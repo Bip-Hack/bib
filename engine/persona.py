@@ -135,16 +135,27 @@ def is_safety_context(
     return False
 
 
+_ROAST_LEVEL_INSTRUCTIONS: dict[int, str] = {
+    1: "Roast level: Mild (light teasing, friendly dry wit, keep edge gentle).",
+    2: "Roast level: Medium (sharp playful roasting and dry sarcasm).",
+    3: "Roast level: Extra Spicy (unfiltered playful roasting of messy desktops, chaotic tabs, and questionable choices while staying strictly within hard safety limits).",
+}
+
+
 def get_bib_system_prompt(
     *,
     spicy_mode: bool = True,
     safety_override: bool = False,
     skill_name: str | None = None,
+    roast_level: int = 2,
 ) -> str:
     """Return the active Bib system prompt with mandatory zero-joke safety override."""
     if safety_override:
         return BIB_SAFETY_SYSTEM_PROMPT
     base = BIB_SPICY_SYSTEM_PROMPT if spicy_mode else BIB_CLEAN_SYSTEM_PROMPT
+    if spicy_mode:
+        clamped = max(1, min(3, int(roast_level)))
+        base = f"{base} {_ROAST_LEVEL_INSTRUCTIONS[clamped]}"
     if skill_name:
         return f"{base} Active skill: {skill_name}."
     return base
@@ -177,13 +188,14 @@ def render_safety_confirmation_speech(
 
 
 class PersonaState:
-    """Runtime persona manager holding Bib's Spicy vs Clean toggle state."""
+    """Runtime persona manager holding Bib's Spicy vs Clean toggle and roast level."""
 
-    def __init__(self, *, spicy_mode: bool | None = None) -> None:
+    def __init__(self, *, spicy_mode: bool | None = None, roast_level: int = 2) -> None:
         if spicy_mode is None:
             self._spicy_mode = _parse_bool_env("PLOV_SPICY_MODE", True)
         else:
             self._spicy_mode = bool(spicy_mode)
+        self._roast_level: int = max(1, min(3, int(roast_level)))
 
     @property
     def name(self) -> str:
@@ -194,11 +206,19 @@ class PersonaState:
         return self._spicy_mode
 
     @property
+    def roast_level(self) -> int:
+        return self._roast_level
+
+    @property
     def mode_label(self) -> str:
         return "spicy" if self._spicy_mode else "clean"
 
     def set_spicy(self, enabled: bool) -> dict[str, Any]:
         self._spicy_mode = bool(enabled)
+        return self.get_status()
+
+    def set_roast_level(self, level: int) -> dict[str, Any]:
+        self._roast_level = max(1, min(3, int(level)))
         return self.get_status()
 
     def toggle_spicy(self, enabled: bool | None = None) -> dict[str, Any]:
@@ -217,6 +237,7 @@ class PersonaState:
             spicy_mode=effective_spicy,
             safety_override=safety_override,
             skill_name=skill_name,
+            roast_level=self._roast_level,
         )
 
     def escalation_filler(
@@ -239,6 +260,7 @@ class PersonaState:
             "name": BIB_NAME,
             "spicy_mode": self._spicy_mode,
             "spicy": self._spicy_mode,
+            "roast_level": self._roast_level,
             "persona_mode": self.mode_label,
             "mode_label": "Spicy" if self._spicy_mode else "Clean",
             "jury_safe": not self._spicy_mode,

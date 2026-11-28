@@ -364,22 +364,45 @@ struct BibGlassPanelView: View {
 
     private var sourceChip: some View {
         let model = state.modelName.flatMap { $0.isEmpty ? nil : Self.shortModelName($0) } ?? "Qwen3.5-\(state.activeModelTier)"
+        let isOnline = state.lastAnswerWasOnline
+        let isOfflineFallback = !isOnline && state.lastCloudFallback
+        let labelText: String = {
+            if isOnline {
+                if let custom = state.lastSourceLabel, !custom.isEmpty {
+                    return custom
+                }
+                return "Online · \(model)"
+            }
+            if isOfflineFallback {
+                return "On this Mac · \(model) · Offline fallback"
+            }
+            return "On this Mac · \(model)"
+        }()
+        let iconName = isOnline ? "cloud.fill" : (isOfflineFallback ? "wifi.slash" : "lock.fill")
+        let tintColor: Color = isOnline
+            ? Color(red: 0.56, green: 0.84, blue: 1.0)
+            : (isOfflineFallback ? Color(red: 1.0, green: 0.72, blue: 0.30) : .white.opacity(0.50))
+        let bgColor: Color = isOnline
+            ? Color(red: 0.25, green: 0.58, blue: 1.0).opacity(0.22)
+            : (isOfflineFallback ? Color(red: 1.0, green: 0.62, blue: 0.14).opacity(0.18) : .white.opacity(0.075))
+
         return HStack(spacing: 6) {
-            Image(systemName: "lock.fill")
+            Image(systemName: iconName)
                 .font(.system(size: 9.5, weight: .bold))
-            Text(verbatim: "On this Mac · \(model)")
+            Text(verbatim: labelText)
                 .font(.system(size: 12.5, weight: .semibold))
+                .lineLimit(1)
             if let latency = state.latencyMs {
                 Text(verbatim: BibAnswerText.latencyLabel(milliseconds: latency))
                     .font(.system(size: 12.5, weight: .semibold))
                     .monospacedDigit()
-                    .foregroundStyle(.white.opacity(0.34))
+                    .foregroundStyle(.white.opacity(0.38))
             }
         }
-        .foregroundStyle(.white.opacity(0.50))
+        .foregroundStyle(tintColor)
         .padding(.horizontal, 11)
         .frame(height: 26)
-        .background(Capsule(style: .continuous).fill(.white.opacity(0.075)))
+        .background(Capsule(style: .continuous).fill(bgColor))
     }
 
     private static func shortModelName(_ raw: String) -> String {

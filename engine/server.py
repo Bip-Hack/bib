@@ -29,6 +29,7 @@ from pydantic import BaseModel, Field
 
 try:
     from .agent_desktop import AgentDesktopAdapter
+    from .cloud_brain import CloudBrainClient, CloudProvider
     from .compare import (
         CompareManager,
         CompareRound,
@@ -56,6 +57,7 @@ try:
         is_low_confidence_2b_output,
     )
     from .gemini_answer import GeminiAnswerClient
+    from .settings_store import EngineSettingsStore, inspect_local_models
     from .tavily_search import TavilyResearchClient, is_factual_research_question
     from .teach import (
         MAX_TEACH_STEPS,
@@ -73,6 +75,7 @@ try:
     from .vonage_2fa import TwoFAChannel, Vonage2FAGate
 except ImportError:
     from agent_desktop import AgentDesktopAdapter
+    from cloud_brain import CloudBrainClient, CloudProvider
     from compare import (
         CompareManager,
         CompareRound,
@@ -100,6 +103,7 @@ except ImportError:
         is_low_confidence_2b_output,
     )
     from gemini_answer import GeminiAnswerClient
+    from settings_store import EngineSettingsStore, inspect_local_models
     from tavily_search import TavilyResearchClient, is_factual_research_question
     from teach import (
         MAX_TEACH_STEPS,
@@ -1252,6 +1256,8 @@ gemini_client = GeminiAnswerClient()
 ax_adapter = AgentDesktopAdapter(plov_ax_bin=AX_BIN_PATH, fallback_runner=_plov_ax_fallback_runner)
 persona_state = PersonaState()
 model_router = ModelRouter(fast_url=LLAMA_BASE_URL)
+settings_store = EngineSettingsStore()
+cloud_brain = CloudBrainClient()
 compare_manager = CompareManager(
     base_url=LLAMA_BASE_URL,
     base_model_path_resolver=discover_local_model,
@@ -1314,7 +1320,7 @@ app.add_middleware(
     ],
     allow_origin_regex=r"^http://(127\.0\.0\.1|localhost):\d+$",
     allow_credentials=False,
-    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
     allow_headers=["*"],
 )
 
@@ -1336,13 +1342,14 @@ async def get_health() -> dict[str, Any]:
         fast_model_name=model_info["model_name"],
     )
     p_status = persona_state.get_status()
+    cloud_status = cloud_brain.get_status()
     compare_status = await compare_manager.get_status(
         http_client,
         base_model_name=model_info["model_name"],
     )
     return {
         "status": "ok",
-        "offline": True,
+        "offline": not cloud_status["effective_enabled"] or not cloud_status["network_online"],
         "llama_ready": llama_ready,
         "llama_url": LLAMA_BASE_URL,
         "llama_model": model_info["model_name"],
@@ -1387,6 +1394,8 @@ async def get_health() -> dict[str, Any]:
         "research_ready": research_status["ready"],
         "research_provider": research_status["provider"],
         "research": research_status,
+        "cloud_brain": cloud_status,
+        "settings": settings_store.to_dict(),
         "version": "0.3.0",
     }
 
@@ -1748,9 +1757,17 @@ async def run_command_endpoint(req: CommandRequest) -> Any:
     total_start = time.perf_counter()
     effective_spicy = persona_state.spicy_mode if req.spicy_mode is None else bool(req.spicy_mode)
     effective_online_research = (
-        bool(req.online_research)
-        if req.online_research is not None
-        else tavily_client.online_enabled
+        (
+            bool(req.online_research)
+            if req.online_research is not None
+            else tavily_client.online_enabled
+        )
+        and not settings_store.offline_only
+    )
+    effective_dry_run = bool(req.dry_run or settings_store.dry_run)
+    effective_require_approval = (
+        bool(req.require_approval)
+        and settings_store.approval_policy != "risky_only"
     )
     pre_safety = is_safety_context(req.prompt)
     should_speak = req.voice_enabled if req.voice_enabled is not None else voice_daemon.enabled
@@ -1944,6 +1961,168 @@ async def run_command_endpoint(req: CommandRequest) -> Any:
             if should_speak and answer_text:
                 voice_daemon.speak_nonblocking(answer_text, play=True)
             return {"ok": True, **online_event, "exec_result": None}
+
+    # 0c. Optional Cloud Brain (Anthropic Claude Opus 5.5 / Gemini) — OFF by default.
+    #     Only handles explicit cloud asks or long reasoning; private/PII, voice, and fast
+    #     computer-use stay 100% local. Screen/AX data NEVER leaves the Mac unless opted in.
+    #     Auto-falls back seamlessly to local Qwen if Wi-Fi is offline or unreachable.
+    cloud_fallback_used = False
+    cloud_fallback_reason: str | None = None
+    if (
+        not settings_store.offline_only
+        and cloud_brain.enabled
+        and not pre_safety
+        and _find_destructive_keyword(req.prompt) is None
+    ):
+        cloud_decision = cloud_brain.should_route_to_cloud(
+            req.prompt,
+            is_voice_turn=False,
+            has_lasso=req.lasso_rect is not None,
+            teach_mode=bool(req.teach_mode),
+        )
+        if cloud_decision.should_use_cloud:
+            screen_ctx: str | None = None
+            if cloud_brain.allow_screen_context:
+                try:
+                    snap = await ax_adapter.snapshot_async(
+                        app=req.app,
+                        max_nodes=min(req.max_nodes, 60),
+                        pid=req.pid,
+                    )
+                    screen_ctx = serialize_screen_contract_v2(
+                        snap,
+                        user_goal=req.prompt,
+                        skill_id="general-buddy",
+                    )
+                except Exception:
+                    screen_ctx = None
+
+            await hub.broadcast(
+                {
+                    "type": "status",
+                    "state": "working",
+                    "beam": "active",
+                    "action": "cloud_reasoning",
+                    "target_rect": None,
+                    "latency_ms": 0,
+                    "speech": f"Asking {cloud_brain.get_status()['model_label']}...",
+                    "model": cloud_brain.resolved_model,
+                    "source_mode": "online",
+                    "source_label": f"Online · {cloud_brain.get_status()['model_label']}",
+                    "handoff_status": cloud_brain.get_status()["handoff_status"],
+                    "risk": "safe",
+                    "prompt": req.prompt,
+                    "timestamp": _utc_now(),
+                }
+            )
+            cloud_sys = persona_state.system_prompt(
+                spicy_override=effective_spicy,
+                safety_override=False,
+            )
+            cloud_res = await cloud_brain.ask(
+                req.prompt,
+                system_prompt=cloud_sys,
+                screen_context=screen_ctx,
+                client=http_client,
+            )
+            if cloud_res.ok and cloud_res.answer:
+                total_ms = round((time.perf_counter() - total_start) * 1000.0, 2)
+                try:
+                    telemetry_store.log_action(
+                        app_name=f"Cloud ({cloud_res.model_label})",
+                        prompt=req.prompt,
+                        action="answer",
+                        target_id=None,
+                        ax_ms=0.0,
+                        llm_ms=cloud_res.latency_ms,
+                        total_ms=total_ms,
+                        model_mode=f"online_{cloud_res.provider}",
+                        ax_backend="cloud_brain",
+                        success=True,
+                        bytes_sent_cloud=cloud_res.bytes_sent_cloud,
+                    )
+                except Exception as exc:
+                    print(f"[plov-telemetry] failed to log cloud answer: {exc}")
+
+                cloud_event: dict[str, Any] = {
+                    "type": "result",
+                    "state": "default",
+                    "beam": "done",
+                    "action": "answer",
+                    "action_id": f"cld_{uuid.uuid4().hex[:10]}",
+                    "target_id": None,
+                    "target_ref": None,
+                    "target_label": "",
+                    "x": None,
+                    "y": None,
+                    "text": cloud_res.answer,
+                    "hotkey": None,
+                    "keys": None,
+                    "query": None,
+                    "target_rect": None,
+                    "window_rect": None,
+                    "latency_ms": total_ms,
+                    "ax_ms": 0.0,
+                    "llm_ms": cloud_res.latency_ms,
+                    "exec_ms": 0.0,
+                    "ax_backend": "cloud_brain",
+                    "delivery": None,
+                    "speech": cloud_res.answer,
+                    "mood": "happy",
+                    "risk": "safe",
+                    "risk_level": "safe",
+                    "twofa_required": False,
+                    "dry_run": effective_dry_run,
+                    "executed": False,
+                    "requires_approval": False,
+                    "requires_confirmation": False,
+                    "safety_reason": None,
+                    "source_mode": "online",
+                    "source_label": cloud_res.source_label,
+                    "cloud_used": True,
+                    "cloud_fallback": False,
+                    "cloud_provider": cloud_res.provider,
+                    "handoff_status": cloud_res.handoff_status,
+                    "online_search": False,
+                    "search_provider": None,
+                    "search_sources": [],
+                    "bytes_sent_cloud": cloud_res.bytes_sent_cloud,
+                    "pii_redacted": [],
+                    "skill": "cloud-brain",
+                    "app": "Bib Cloud Brain",
+                    "elements_seen": 0,
+                    "model": cloud_res.model_label,
+                    "active_tier": "Cloud",
+                    "routed_tier": "Cloud",
+                    "routing_reason": cloud_decision.reason,
+                    "spicy_mode": effective_spicy,
+                    "persona_name": BIB_NAME,
+                    "persona_mode": "spicy" if effective_spicy else "clean",
+                    "mode": req.mode,
+                    "prompt": req.prompt,
+                    "timestamp": _utc_now(),
+                }
+                await hub.broadcast(cloud_event)
+                if should_speak and cloud_res.answer:
+                    voice_daemon.speak_nonblocking(cloud_res.answer, play=True)
+                return {"ok": True, **cloud_event, "exec_result": None}
+            else:
+                cloud_fallback_used = True
+                cloud_fallback_reason = cloud_res.error or "offline_fallback"
+                await hub.broadcast(
+                    {
+                        "type": "cloud_handoff",
+                        "state": "working",
+                        "beam": "active",
+                        "handoff_status": cloud_res.handoff_status,
+                        "cloud_fallback": True,
+                        "cloud_provider": cloud_res.provider,
+                        "source_mode": "local",
+                        "source_label": "On this Mac · Offline fallback",
+                        "speech": "Offline — handing off seamlessly to local Bib.",
+                        "timestamp": _utc_now(),
+                    }
+                )
 
     routing = decide_initial_route(req.prompt, teach_mode=req.teach_mode, is_teach_intent=False)
     routed_tier: TierName = routing.tier
@@ -2525,9 +2704,9 @@ async def run_command_endpoint(req: CommandRequest) -> Any:
                 "ax_backend": ax_backend,
                 "created_at": time.time(),
             }
-    elif req.dry_run and action not in {"answer", "speak"}:
+    elif effective_dry_run and action not in {"answer", "speak"}:
         beam = "done"
-    elif req.require_approval and not is_confirmed and (has_dispatchable_target or can_approve_point_target):
+    elif effective_require_approval and not is_confirmed and (has_dispatchable_target or can_approve_point_target):
         # Point-first policy: Plovik highlights target_rect and waits for the Approval Card before AXPress.
         requires_approval = True
         beam = "active"
@@ -2661,13 +2840,22 @@ async def run_command_endpoint(req: CommandRequest) -> Any:
         "risk": risk,
         "risk_level": risk_level,
         "twofa_required": requires_confirmation,
-        "dry_run": req.dry_run,
+        "dry_run": effective_dry_run,
         "executed": executed,
         "requires_approval": requires_approval,
         "requires_confirmation": requires_confirmation,
         "safety_reason": destructive_reason,
-        "source_mode": source_mode,
-        "source_label": source_label,
+        "source_mode": "local" if cloud_fallback_used else source_mode,
+        "source_label": (
+            f"On this Mac · {model_used} (Offline fallback)"
+            if cloud_fallback_used
+            else source_label
+        ),
+        "cloud_used": False,
+        "cloud_fallback": cloud_fallback_used,
+        "cloud_fallback_reason": cloud_fallback_reason,
+        "cloud_provider": cloud_brain.provider if cloud_fallback_used else None,
+        "handoff_status": cloud_brain.get_status()["handoff_status"],
         "online_search": online_search_used,
         "search_provider": search_provider,
         "search_sources": search_sources,
@@ -3832,6 +4020,235 @@ async def verify_twofa(req: TwoFAVerifyRequest) -> dict[str, Any]:
     return result
 
 
+# ---------------------------------------------------------------------------
+# Settings, Local Models, Optional Cloud Brain & History Endpoints
+# ---------------------------------------------------------------------------
+
+
+class SettingsUpdateRequest(BaseModel):
+    hotkey_behavior: str | None = None
+    placement: str | None = None
+    launch_at_login: bool | None = None
+    language: str | None = None
+    voice_enabled: bool | None = None
+    voice_volume: float | None = None
+    mute_during_recording: bool | None = None
+    mic_device_uid: str | None = None
+    output_device_uid: str | None = None
+    local_tier: str | None = None
+    cloud_enabled: bool | None = None
+    cloud_provider: CloudProvider | None = None
+    cloud_model: str | None = None
+    cloud_routing_mode: str | None = None
+    allow_screen_context_to_cloud: bool | None = None
+    spicy_mode: bool | None = None
+    roast_level: int | None = None
+    approval_policy: str | None = None
+    vonage_phone: str | None = None
+    dry_run: bool | None = None
+    offline_only: bool | None = None
+    tavily_enabled: bool | None = None
+    clickhouse_memory_enabled: bool | None = None
+    network_online: bool | None = None
+
+
+class CloudKeyRequest(BaseModel):
+    provider: CloudProvider = "anthropic"
+    api_key: str = ""
+
+
+class CloudNetworkRequest(BaseModel):
+    online: bool
+    reason: str = "macos_nwpath_monitor"
+
+
+@app.get("/api/settings")
+async def get_settings() -> dict[str, Any]:
+    return {
+        "ok": True,
+        "settings": settings_store.to_dict(),
+        "cloud_brain": cloud_brain.get_status(),
+    }
+
+
+@app.post("/api/settings")
+async def update_settings(req: SettingsUpdateRequest) -> dict[str, Any]:
+    patch = req.model_dump(exclude_none=True)
+    updated = settings_store.update(patch)
+
+    # Apply live changes across engine subsystems.
+    voice_daemon.offline_only = settings_store.offline_only
+    voice_daemon.volume = settings_store.voice_volume
+    voice_daemon.language = settings_store.language
+    if "voice_enabled" in patch:
+        voice_daemon.set_enabled(settings_store.voice_enabled)
+
+    persona_state.set_spicy(settings_store.spicy_mode)
+    persona_state.set_roast_level(settings_store.roast_level)
+
+    effective_tavily = settings_store.tavily_enabled and not settings_store.offline_only
+    tavily_client.set_online_enabled(effective_tavily)
+
+    telemetry_store.set_recording_enabled(settings_store.clickhouse_memory_enabled)
+    if "vonage_phone" in patch:
+        twofa_gate.set_target_number(settings_store.vonage_phone)
+
+    cloud_status, handoff_changed = cloud_brain.configure(
+        enabled=settings_store.cloud_enabled,
+        provider=settings_store.cloud_provider,
+        model=settings_store.cloud_model,
+        routing_mode=settings_store.cloud_routing_mode,
+        allow_screen_context=settings_store.allow_screen_context_to_cloud,
+        offline_only=settings_store.offline_only,
+        network_online=settings_store.network_online if "network_online" in patch else None,
+    )
+
+    await hub.broadcast(
+        {
+            "type": "settings_updated",
+            "state": hub.last_event.get("state", "default"),
+            "beam": hub.last_event.get("beam", "idle"),
+            "voice_enabled": voice_daemon.enabled,
+            "voice_mode": voice_daemon.get_status()["mode"],
+            "voice_provider": voice_daemon.get_status()["active_provider"],
+            "spicy_mode": persona_state.spicy_mode,
+            "persona_mode": persona_state.mode_label,
+            "handoff_status": cloud_status["handoff_status"],
+            "cloud_provider": cloud_status["provider"],
+            "timestamp": _utc_now(),
+        }
+    )
+
+    if handoff_changed:
+        await hub.broadcast(
+            {
+                "type": "cloud_handoff",
+                "state": hub.last_event.get("state", "default"),
+                "beam": hub.last_event.get("beam", "idle"),
+                "handoff_status": cloud_status["handoff_status"],
+                "cloud_provider": cloud_status["provider"],
+                "source_mode": "online" if cloud_status["network_online"] and cloud_status["effective_enabled"] else "local",
+                "timestamp": _utc_now(),
+            }
+        )
+
+    return {
+        "ok": True,
+        "settings": updated,
+        "cloud_brain": cloud_status,
+    }
+
+
+@app.get("/api/models/status")
+async def get_models_status() -> dict[str, Any]:
+    assert http_client is not None
+    llama_ready, model_info = await check_llama_health(http_client)
+    router_status = await model_router.get_status(
+        http_client,
+        fast_ready=llama_ready,
+        fast_model_name=model_info["model_name"],
+    )
+    compare_status = await compare_manager.get_status(
+        http_client,
+        base_model_name=model_info["model_name"],
+    )
+    local_models = inspect_local_models(
+        active_tier=settings_store.local_tier,
+        trained_available=bool(compare_status.get("trained_available", False)),
+        llama_ready=llama_ready,
+        deep_ready=bool((router_status.get("deep_tier") or {}).get("ready", False)),
+    )
+    return {
+        "ok": True,
+        "active_local_tier": settings_store.local_tier,
+        "local_models": local_models,
+        "cloud_brain": cloud_brain.get_status(),
+    }
+
+
+@app.post("/api/cloud/key")
+async def set_cloud_api_key(req: CloudKeyRequest) -> dict[str, Any]:
+    """Store Cloud Brain API key in process memory only (pushed from macOS Keychain)."""
+    status = cloud_brain.set_api_key(req.provider, req.api_key)
+    return {"ok": True, "cloud_brain": status}
+
+
+@app.delete("/api/cloud/key")
+async def delete_cloud_api_key(provider: CloudProvider = "anthropic") -> dict[str, Any]:
+    status = cloud_brain.clear_api_key(provider)
+    return {"ok": True, "cloud_brain": status}
+
+
+@app.post("/api/cloud/network")
+async def update_cloud_network(req: CloudNetworkRequest) -> dict[str, Any]:
+    """Receive instant macOS Wi-Fi online/offline handoff notifications from NWPathMonitor."""
+    settings_store.network_online = bool(req.online)
+    status, changed = cloud_brain.set_network_online(bool(req.online), reason=req.reason)
+    if changed:
+        await hub.broadcast(
+            {
+                "type": "cloud_handoff",
+                "state": hub.last_event.get("state", "default"),
+                "beam": hub.last_event.get("beam", "idle"),
+                "handoff_status": status["handoff_status"],
+                "cloud_provider": status["provider"],
+                "source_mode": "online" if status["network_online"] and status["effective_enabled"] else "local",
+                "timestamp": _utc_now(),
+            }
+        )
+    return {"ok": True, "changed": changed, "cloud_brain": status}
+
+
+@app.post("/api/cloud/test")
+async def test_cloud_connection() -> dict[str, Any]:
+    assert http_client is not None
+    return await cloud_brain.test_connection(client=http_client)
+
+
+@app.get("/api/history")
+async def get_action_history(limit: int = 40) -> dict[str, Any]:
+    bounded = max(1, min(int(limit), 200))
+    stats = telemetry_store.get_stats(recent_limit=bounded)
+    items: list[dict[str, Any]] = []
+    for raw in stats.get("recent_actions") or []:
+        model_mode = str(raw.get("model_mode") or "local")
+        is_online = model_mode.startswith("online") or int(raw.get("bytes_sent_cloud") or 0) > 0
+        items.append(
+            {
+                "ts": str(raw.get("ts") or ""),
+                "app_name": str(raw.get("app_name") or "macOS"),
+                "prompt": str(raw.get("prompt") or ""),
+                "action": str(raw.get("action") or "answer"),
+                "model_mode": model_mode,
+                "source_mode": "online" if is_online else "local",
+                "latency_ms": float(raw.get("total_ms") or raw.get("latency_ms") or 0.0),
+                "success": bool(raw.get("success", True)),
+                "bytes_sent_cloud": int(raw.get("bytes_sent_cloud") or 0),
+            }
+        )
+    return {
+        "ok": True,
+        "engine": stats.get("engine", telemetry_store.engine_label),
+        "recording_enabled": getattr(telemetry_store, "recording_enabled", True),
+        "total_actions": int(stats.get("total_actions") or 0),
+        "items": items,
+    }
+
+
+@app.post("/api/memory/clear")
+async def clear_clickhouse_memory() -> dict[str, Any]:
+    result = telemetry_store.clear_memory()
+    await hub.broadcast(
+        {
+            "type": "memory_cleared",
+            "state": hub.last_event.get("state", "default"),
+            "beam": hub.last_event.get("beam", "idle"),
+            "timestamp": _utc_now(),
+        }
+    )
+    return result
+
+
 @app.websocket("/ws")
 async def websocket_endpoint(ws: WebSocket) -> None:
     model_info = _resolve_default_model_info()
@@ -3839,6 +4256,7 @@ async def websocket_endpoint(ws: WebSocket) -> None:
     voice_status = voice_daemon.get_status()
     p_status = persona_state.get_status()
     r_status = tavily_client.get_status()
+    cb_status = cloud_brain.get_status()
     c_status = await compare_manager.get_status(
         http_client,
         base_model_name=model_info["model_name"],
@@ -3868,6 +4286,8 @@ async def websocket_endpoint(ws: WebSocket) -> None:
             "online_research_enabled": r_status["enabled"],
             "tavily_configured": r_status["configured"],
             "research_ready": r_status["ready"],
+            "handoff_status": cb_status["handoff_status"],
+            "cloud_provider": cb_status["provider"],
         },
     )
     try:

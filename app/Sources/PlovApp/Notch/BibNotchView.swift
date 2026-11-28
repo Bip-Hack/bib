@@ -27,6 +27,7 @@ struct BibNotchActions {
     var onTalk: @MainActor () -> Void
     var onType: @MainActor () -> Void
     var onToggleVoice: @MainActor () -> Void
+    var onOpenSettings: @MainActor () -> Void = {}
     var onOpenChat: @MainActor () -> Void
     var onCollapse: @MainActor () -> Void
 }
@@ -551,6 +552,8 @@ struct BibNotchView: View {
                     action: actions.onToggleVoice
                 )
                 Spacer(minLength: 0)
+                NotchDeckButton(symbol: "gearshape.fill", title: nil, action: actions.onOpenSettings)
+                    .accessibilityLabel("Bib Settings")
                 NotchDeckButton(symbol: "chevron.compact.up", title: nil, action: actions.onCollapse)
                     .rotationEffect(collapseRotation)
                     .accessibilityLabel("Fold Bib away")

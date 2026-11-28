@@ -31,6 +31,7 @@ final class BibNotchController {
         var onTalk: @MainActor () -> Void
         var onType: @MainActor () -> Void
         var onToggleVoice: @MainActor () -> Void
+        var onOpenSettings: @MainActor () -> Void = {}
     }
 
     private enum DefaultsKey {
@@ -197,6 +198,7 @@ final class BibNotchController {
             onTalk: callbacks.onTalk,
             onType: callbacks.onType,
             onToggleVoice: callbacks.onToggleVoice,
+            onOpenSettings: callbacks.onOpenSettings,
             onOpenChat: { [weak self] in self?.openChat() },
             onCollapse: { [weak self] in self?.collapse() }
         )
@@ -773,7 +775,7 @@ final class BibNotchController {
     private var snapshotActions: BibNotchActions {
         BibNotchActions(
             onApprove: {}, onAdjust: {}, onDecline: {}, onClear: {},
-            onTalk: {}, onType: {}, onToggleVoice: {}, onOpenChat: {}, onCollapse: {}
+            onTalk: {}, onType: {}, onToggleVoice: {}, onOpenSettings: {}, onOpenChat: {}, onCollapse: {}
         )
     }
 }
