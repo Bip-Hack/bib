@@ -8,7 +8,7 @@ Apple-grade dark-obsidian landing page and interactive benchmark showcase for **
 2. **Cloud vs. Bib Local Speed Race** — Interactive 4-step macOS workflow benchmark backed by Apple M1 Max measurements (`AXUIElement` 33–70 ms, `Qwen3.5-0.8B` Metal 150–240 ms, `chDB` 2.7 ms, `Phonon` TTS <50 ms = ~240–350 ms/step vs. ~3,000 ms/step cloud VLM loop).
 3. **Crimson Safety Freeze & Vonage 2FA Preview** — Interactive `Delete Folder` destructive trap that flips the window's `BorderBeam` to pulsing Crimson, freezes cursor `CGEvent` execution, and presents the Vonage Verify v2 2FA circuit-breaker.
 4. **Architecture & 6-Partner Strip** — Local `127.0.0.1` loopback topology across **Distil Labs**, **F13**, **ClickHouse (`chDB`)**, **Gradium**, **Vonage**, and **Aikido Security**.
-5. **3-Command Quickstart Footer** — Copy-paste commands (`./start-sample.sh` and `swift run --package-path app PlovApp`) + repository link (`https://github.com/Plov-hack/plov`).
+5. **3-Command Quickstart Footer** — Copy-paste commands (`./start-sample.sh` and `swift run --package-path app PlovApp`) + repository link (`https://github.com/Plov-hack/bib`).
 
 ## Local Development & Verification
 

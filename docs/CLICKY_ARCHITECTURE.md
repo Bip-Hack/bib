@@ -21,7 +21,7 @@ Clicky is a menu-bar-only SwiftUI+AppKit macOS app (`LSUIElement = true`, no Doc
 
 ---
 
-## 2. Clean Adaptation Matrix for Fresh Repo (`Plov-hack/plov`)
+## 2. Clean Adaptation Matrix for Fresh Repo (`Plov-hack/bib`)
 
 Build a **clean fresh macOS Desktop-first Swift/SwiftUI repo** (zero `leanring-buddy` legacy naming, zero unused 10 MB onboarding media, zero external telemetry/updater bloat). Re-implement Clicky's proven AppKit window patterns cleanly under MIT attribution.
 
