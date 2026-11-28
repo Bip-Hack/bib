@@ -33,7 +33,7 @@ import { ClickHouseStatsPopover } from './ClickHouseStatsPopover';
 import { CompareScoreboard } from './CompareScoreboard';
 import { OutfitPopover, type PopoverTab } from './OutfitPopover';
 import { PlovGhostBuddy } from './PlovGhostBuddy';
-import { SpeechBubble } from './SpeechBubble';
+import { GlassAnswerPanel } from './GlassAnswerPanel';
 import { Vonage2FAModal } from './Vonage2FAModal';
 
 interface StageViewProps {
@@ -343,19 +343,36 @@ export function StageView({
       {/* Main Centered Buddy Sanctuary */}
       <main className="stage-main">
         <div className="buddy-cluster">
-          {/* Live Action Speech Bubble */}
-          <SpeechBubble
-            speech={engine.speech}
-            action={engine.action}
-            beamMode={engine.beamMode}
-            targetRect={engine.targetRect}
-            pendingConfirmation={engine.pendingConfirmation}
+          {/* Apple-Intelligence-style glass answer panel */}
+          <GlassAnswerPanel
+            prompt={engine.lastPrompt}
+            answer={engine.speech}
+            busy={engine.busy}
+            listening={engine.voiceListening}
+            liveTranscript={engine.voiceTranscript}
+            speaking={engine.voiceSpeaking}
+            voiceMuted={engine.voiceMuted}
+            modelLabel={compactModelLabel}
+            latencyMs={engine.latencyMs}
             pendingApproval={engine.pendingApproval}
+            pendingConfirmation={engine.pendingConfirmation}
             approving={engine.submitting}
-            onApprovePending={() => void engine.approvePendingAction()}
-            onCancelPending={() => void engine.cancelPendingAction()}
+            reducedMotion={reducedMotion}
+            avatar={
+              <PlovGhostBuddy
+                outfit={outfit}
+                posture={ghostPosture}
+                size={34}
+                reducedMotion={reducedMotion}
+                ariaLabel={`Bib, ${ghostPosture}`}
+              />
+            }
+            onApprove={() => void engine.approvePendingAction()}
+            onDecline={() => void engine.cancelPendingAction()}
+            onToggleMute={() => void engine.toggleVoiceMute()}
+            onFocusInput={() => inputRef.current?.focus()}
+            action={engine.action}
             sourceMode={engine.sourceMode}
-            sourceLabel={engine.sourceLabel}
             searchSources={engine.searchSources}
             cloudBytes={engine.lastCloudBytes}
           />

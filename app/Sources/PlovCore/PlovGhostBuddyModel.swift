@@ -6,6 +6,8 @@ public enum PlovGhostPosture: String, Sendable, Equatable, CaseIterable {
     case idle
     case listening
     case thinking
+    /// Voice output playing: gentle syllable-rate bob.
+    case speaking
     case point
     case happy
     case alert
@@ -196,15 +198,42 @@ public struct GhostAnimationSample: Sendable, Equatable {
                 blinkOpen: blink
             )
 
-        case .listening, .thinking:
-            let bobY = CGFloat(sin(t * 3.8)) * 3.0
-            let pulse = CGFloat(sin(t * 3.8)) * 0.024
-            let tilt = sin(t * 2.4) * 3.0 + Double(eyeOffset.dx) * 5.0
+        case .listening:
+            // Leans in attentively: slower, shallower bob with a slight forward stretch.
+            let bobY = CGFloat(sin(t * 2.6)) * 1.8 - 1.0
+            let pulse = CGFloat(sin(t * 2.6)) * 0.016
+            let tilt = sin(t * 1.7) * 2.0 + Double(eyeOffset.dx) * 5.0
+            return GhostAnimationSample(
+                floatOffsetY: bobY,
+                tiltDegrees: max(-12.0, min(12.0, tilt)),
+                scaleX: 0.99 - pulse,
+                scaleY: 1.03 + pulse,
+                blinkOpen: blink
+            )
+
+        case .thinking:
+            // Ponders: slow side-to-side rock with a lazier float.
+            let bobY = CGFloat(sin(t * 1.9)) * 2.4
+            let pulse = CGFloat(sin(t * 3.8)) * 0.012
+            let tilt = sin(t * 1.3) * 7.0 + Double(eyeOffset.dx) * 3.0
             return GhostAnimationSample(
                 floatOffsetY: bobY,
                 tiltDegrees: max(-12.0, min(12.0, tilt)),
                 scaleX: 1.0 - pulse,
                 scaleY: 1.0 + pulse,
+                blinkOpen: blink
+            )
+
+        case .speaking:
+            // Syllable-rate squash and stretch, like a soft voice pulse through the body.
+            let syllable = abs(sin(t * 2 * .pi * 2.15))
+            let bobY = -CGFloat(syllable) * 2.2
+            let stretch = CGFloat(syllable) * 0.035
+            return GhostAnimationSample(
+                floatOffsetY: bobY,
+                tiltDegrees: sin(t * 1.8) * 2.5 + Double(eyeOffset.dx) * 4.0,
+                scaleX: 1.0 + stretch * 0.6,
+                scaleY: 1.0 - stretch * 0.4 + 0.01,
                 blinkOpen: blink
             )
 
@@ -245,5 +274,15 @@ public struct GhostAnimationSample: Sendable, Equatable {
                 blinkOpen: 1.0
             )
         }
+    }
+}
+
+extension GhostEyeOffset {
+    /// Slow upward wander used while Bib is thinking (eyes drift up-left and up-right).
+    public static func thinkingWander(at elapsed: TimeInterval) -> GhostEyeOffset {
+        let t = elapsed.isFinite ? elapsed : 0
+        let dx = CGFloat(sin(t * 0.9)) * 0.75
+        let dy = -0.55 + CGFloat(sin(t * 1.7)) * 0.12
+        return GhostEyeOffset(dx: dx, dy: dy)
     }
 }

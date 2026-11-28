@@ -24,6 +24,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     private let onCycleDemoBeam: @MainActor () -> Void
     private let onPreviewTeachGuide: @MainActor () -> Void
     private let onPreviewLassoDemo: @MainActor () -> Void
+    private let onPreviewGlassPanel: @MainActor () -> Void
     private let onAdvanceTeachStep: @MainActor () -> Void
     private let onClearBeam: @MainActor () -> Void
     private let onOpenFullHUD: @MainActor () -> Void
@@ -76,6 +77,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         onCycleDemoBeam: @escaping @MainActor () -> Void,
         onPreviewTeachGuide: @escaping @MainActor () -> Void,
         onPreviewLassoDemo: @escaping @MainActor () -> Void = {},
+        onPreviewGlassPanel: @escaping @MainActor () -> Void,
         onAdvanceTeachStep: @escaping @MainActor () -> Void,
         onClearBeam: @escaping @MainActor () -> Void,
         onOpenFullHUD: @escaping @MainActor () -> Void,
@@ -101,6 +103,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         self.onCycleDemoBeam = onCycleDemoBeam
         self.onPreviewTeachGuide = onPreviewTeachGuide
         self.onPreviewLassoDemo = onPreviewLassoDemo
+        self.onPreviewGlassPanel = onPreviewGlassPanel
         self.onAdvanceTeachStep = onAdvanceTeachStep
         self.onClearBeam = onClearBeam
         self.onOpenFullHUD = onOpenFullHUD
@@ -310,6 +313,15 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         previewLasso.keyEquivalentModifierMask = [.option, .command]
         previewLasso.target = self
         menu.addItem(previewLasso)
+
+        let previewPanel = NSMenuItem(
+            title: "Preview Glass Panel (⌥⌘G)",
+            action: #selector(handlePreviewGlassPanel),
+            keyEquivalent: "g"
+        )
+        previewPanel.keyEquivalentModifierMask = [.option, .command]
+        previewPanel.target = self
+        menu.addItem(previewPanel)
 
         let nextTeachStep = NSMenuItem(
             title: "Next Teach Step",
@@ -585,13 +597,13 @@ final class MenuBarController: NSObject, NSMenuDelegate {
 
         // Escape key (keyCode 53) clears active screen drawings/teach/lasso/compare overlays cleanly.
         if keyCode == 53 && primaryFlags.isEmpty && (state.hasActiveAnnotations || state.lassoSession.isVisible || state.activeComparison != nil)
-            && !state.isCommandHUDOpen && state.pendingApproval == nil && state.commandAnswer == nil {
+            && !state.isGlassPanelOpen && state.pendingApproval == nil && state.commandAnswer == nil {
             onClearBeam()
             return true
         }
 
         // Primary summon hotkey: Option+Space (keyCode 49), resilient to Caps Lock / Fn flags.
-        // Quick tap (<220ms) opens CommandHUD; hold (>=220ms) starts Push-to-Talk listening.
+        // Quick tap (<220ms) opens the glass panel type bar; hold (>=220ms) starts Push-to-Talk listening.
         if primaryFlags == [.option] && (keyCode == 49 || characters == " ") {
             if isRepeat {
                 return true
@@ -633,6 +645,9 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         case "l":
             onPreviewLassoDemo()
             return true
+        case "g":
+            onPreviewGlassPanel()
+            return true
         case "h":
             onOpenFullHUD()
             return true
@@ -661,6 +676,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     @objc private func handleCycleDemoBeam() { onCycleDemoBeam() }
     @objc private func handlePreviewTeachGuide() { onPreviewTeachGuide() }
     @objc private func handlePreviewLassoDemo() { onPreviewLassoDemo() }
+    @objc private func handlePreviewGlassPanel() { onPreviewGlassPanel() }
     @objc private func handleAdvanceTeachStep() { onAdvanceTeachStep() }
     @objc private func handleClearBeam() { onClearBeam() }
     @objc private func handleOpenFullHUD() { onOpenFullHUD() }
