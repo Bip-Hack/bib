@@ -383,29 +383,27 @@ struct BuddyContentSurfaceView: View {
 
     private var nativeFallbackCard: some View {
         let palette = BeamPalette.forMode(state.beamMode == .idle ? .active : state.beamMode)
+        let posture = PlovGhostPosture.resolve(
+            buddyState: state.buddyState,
+            beamMode: state.beamMode,
+            isVoiceListening: state.isVoiceListening,
+            isPaused: state.isPaused,
+            action: state.actionLabel,
+            hasTarget: state.targetRect != nil,
+            hasPendingApproval: state.pendingApproval != nil
+        )
 
         return VStack(spacing: 12) {
-            ZStack {
-                Circle()
-                    .fill(
-                        RadialGradient(
-                            colors: [palette.highlight, palette.primary, palette.primary.opacity(0.2)],
-                            center: .topLeading,
-                            startRadius: 4,
-                            endRadius: 34
-                        )
-                    )
-                    .frame(width: 54, height: 54)
-                    .shadow(color: palette.primary.opacity(0.55), radius: 14)
-
-                Image(systemName: "sparkle")
-                    .font(.system(size: 22, weight: .semibold))
-                    .foregroundStyle(.white)
-            }
-            .padding(.top, 4)
+            PlovGhostBuddyView(
+                size: 76,
+                posture: posture,
+                tracksGlobalCursor: true,
+                animateContinuously: true
+            )
+            .padding(.top, 2)
 
             VStack(spacing: 4) {
-                Text("Plov Desktop Buddy")
+                Text("Plovik Ghost Buddy")
                     .font(.system(size: 14, weight: .semibold, design: .rounded))
                     .foregroundStyle(.white)
 

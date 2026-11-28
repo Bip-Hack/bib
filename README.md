@@ -17,7 +17,7 @@ Modeled cleanly after [HeyClicky](https://github.com/farzaa/clicky)'s floating m
 ## Why Plov?
 
 - **100% Offline, ~10x Faster than Cloud Computer Use:** Cloud GUI agents stream screenshots over the internet and take 2–5 seconds per click. Plov captures cross-app & browser Accessibility trees via [`vercel-labs/agent-desktop`](https://github.com/vercel-labs/agent-desktop) (with automatic native Swift `plov-ax` fallback) in milliseconds and runs a Distil Labs fine-tuned **4B** model (`Qwen3.5-4B` / `Qwen3-4B-Instruct-2507`, with compact `2B`/`1.7B` configs and cached `0.8B` fallback) locally on Apple Silicon Metal.
-- **Ultra-Clean Apple-Grade UI (`libraries.dev/beam` + Liquid Glass):** A borderless, non-activating `NSPanel` menu bar companion (`LSUIElement=true`) paired with sleek animated [`BorderBeamKit`](https://libraries.dev/beam) (MIT) state edges around the controlled window / target `AXFrame` (Cobalt-Indigo for Distil, Amber for Base A/B, Crimson for 2FA safety freeze, Emerald for complete), a floating Liquid Glass buddy orb, live **Base vs. Distilled (`⌥⌘M`)** toggle pill, millisecond latency badge, and `NWPathMonitor` offline shield.
+- **Ultra-Clean Apple-Grade UI (`libraries.dev/bots` + `libraries.dev/beam` + Liquid Glass):** Plovik's default character is the fluffy white furry **Ghost** buddy (`type="ghost"`, `shading="fabric"`, `face="eyes"`) from [`bot-avatars`](https://libraries.dev/bots) (MIT License, Jakub Antalik), enhanced with 60fps cursor/AX-target eye tracking, organic float, point/fly swoops, and mirrored natively in SwiftUI (`PlovGhostBuddyView`) for the MacBook notch and click-through `OverlayWindow` — while keeping Wardrobe presets and F13 3D SVG summon selectable. Paired with a borderless, non-activating `NSPanel` menu bar companion (`LSUIElement=true`), sleek animated [`BorderBeamKit`](https://libraries.dev/beam) (MIT) state edges around the controlled window / target `AXFrame` (Cobalt-Indigo for Distil, Amber for Base A/B, Crimson for 2FA safety freeze, Emerald for complete), live **Base vs. Distilled (`⌥⌘M`)** toggle pill, millisecond latency badge, and `NWPathMonitor` offline shield.
 - **Built for Un-Gameable Measurable Distillation Gains:** Every step is a compact strict JSON decision (`visual_task: false`, `output_is_json: true`), scored with a deterministic local harness (`distil/score_local.py`) on a held-out Contract v2 test set written by different people than the training seeds (covering UI actions, `answer`, `web_search` with zero PII leakage, and destructive 2FA traps). Base vs tuned numbers are published only once measured.
 
 ---
@@ -170,6 +170,14 @@ Competition rule: **minimum 4 partner technologies**. Plov integrates **5 core p
 | **5. Pitch, Web & 2-Min Demo Video** | `web/`, `video/` | Live Base-vs-Distil stage narrative, landing page, 2-min demo video before Sunday 13:30 CET |
 
 **Hard Deadlines (CET):** Code freeze **Sun 29 Nov ~11:30** · Target submit **13:30** · Hard submission deadline **14:00** · Live finalist demos **15:30**.
+
+---
+
+## Open-Source Credits & License Audit
+
+- **Plovik Fluffy Ghost Buddy (`bot-avatars`):** [`https://libraries.dev/bots`](https://libraries.dev/bots) (`bot-avatars` v0.2.2 on npm, [`Jakubantalik/Libraries.dev`](https://github.com/Jakubantalik/Libraries.dev/tree/main/packages/bot-avatars)) — verified **MIT License** (`Copyright (c) 2026 Jakub Antalik`, confirmed in package `LICENSE` and `https://libraries.dev/terms.html` *"The libraries as published on npm are open-source packages released under the MIT License"*). Integrated with credit as Plovik's default fluffy white furry Ghost (`type="ghost"`, `shading="fabric"`, `face="eyes"`) in `buddy-ui/` and `web/`, plus a clean-room native SwiftUI mirror (`PlovGhostBuddyView`) in `app/` for zero-dependency macOS notch and `AXFrame` overlay rendering.
+- **Border Beam (`border-beam`):** [`https://libraries.dev/beam`](https://libraries.dev/beam) — **MIT License** (`Copyright (c) 2026 Jakub Antalik`).
+- **Companion Shell Pattern:** Inspired by [`farzaa/clicky`](https://github.com/farzaa/clicky) — **MIT License**.
 
 ---
 

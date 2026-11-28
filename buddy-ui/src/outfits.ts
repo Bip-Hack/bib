@@ -1,9 +1,25 @@
 import { botAvatarPalette, type BotAvatarGlasses, type BotAvatarHat, type BotAvatarShading, type BotAvatarType } from 'bot-avatars';
 import type { BuddyOutfit, DemoPrompt, OutfitPreset } from './types';
 
-export const OUTFIT_STORAGE_KEY = 'plov.buddy.outfit.v1';
+export const OUTFIT_STORAGE_KEY = 'plov.buddy.outfit.v2';
 
 export const OUTFIT_PRESETS: OutfitPreset[] = [
+  {
+    id: 'plovik-ghost',
+    name: 'Plovik Ghost',
+    tagline: 'Ghost · Fluffy Fur · Eyes',
+    outfit: {
+      type: 'ghost',
+      shading: 'fabric',
+      face: 'eyes',
+      hat: 'none',
+      glasses: 'none',
+      headphones: false,
+      bowTie: false,
+      color: '#F4F2FA',
+      accessoryColor: '#1E1A33',
+    },
+  },
   {
     id: 'plush-king',
     name: 'Plush King',
@@ -79,13 +95,13 @@ export const DEFAULT_OUTFIT: BuddyOutfit = {
 };
 
 export const SHAPE_OPTIONS: { value: BotAvatarType; label: string }[] = [
+  { value: 'ghost', label: 'Ghost' },
   { value: 'clover', label: 'Clover' },
   { value: 'cat', label: 'Cat' },
   { value: 'droid', label: 'Droid' },
   { value: 'star', label: 'Star' },
   { value: 'mech', label: 'Mech' },
   { value: 'alien', label: 'Alien' },
-  { value: 'ghost', label: 'Ghost' },
   { value: 'cloud', label: 'Cloud' },
   { value: 'blob', label: 'Blob' },
   { value: 'flower', label: 'Flower' },
@@ -117,6 +133,7 @@ export const GLASSES_OPTIONS: { value: BotAvatarGlasses; label: string }[] = [
 ];
 
 export const COLOR_SWATCHES: { hex: string; name: string }[] = [
+  { hex: '#F4F2FA', name: 'Ghost White' },
   { hex: '#4F7CFF', name: 'Cobalt' },
   { hex: '#4FD1FF', name: 'Cyan' },
   { hex: '#34D399', name: 'Mint' },
@@ -124,7 +141,6 @@ export const COLOR_SWATCHES: { hex: string; name: string }[] = [
   { hex: '#FF9A62', name: 'Apricot' },
   { hex: '#FF5E8A', name: 'Coral' },
   { hex: '#A78BFA', name: 'Iris' },
-  { hex: '#E5E9F0', name: 'Frost' },
 ];
 
 export const DEMO_PROMPTS: DemoPrompt[] = [

@@ -1,5 +1,4 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { BotAvatar } from 'bot-avatars';
 import { BorderBeam } from 'border-beam';
 import {
   ArrowUp,
@@ -13,9 +12,11 @@ import {
   WifiOff,
 } from 'lucide-react';
 import { BEAM_SPECS } from '../beamConfig';
+import { resolveGhostPosture } from '../ghostPhysics';
 import type { BuddyOutfit } from '../types';
 import type { PlovEngineSnapshot } from '../usePlovEngine';
 import { OutfitPopover, type PopoverTab } from './OutfitPopover';
+import { PlovGhostBuddy } from './PlovGhostBuddy';
 import { SpeechBubble } from './SpeechBubble';
 import { Vonage2FAModal } from './Vonage2FAModal';
 
@@ -39,7 +40,14 @@ export function OverlayView({
 
   const spec = BEAM_SPECS[engine.beamMode];
   const beamActive = spec.active && !reducedMotion;
-  const activeCustomPath = outfit.customPath ?? undefined;
+  const ghostPosture = resolveGhostPosture({
+    sleeping: engine.sleeping,
+    busy: engine.busy,
+    beamMode: engine.beamMode,
+    action: engine.action,
+    targetRect: engine.targetRect,
+    hasPendingConfirmation: engine.pendingConfirmation !== null,
+  });
 
   // Keep the 380x420 panel clean when a Vonage 2FA gate opens
   useEffect(() => {
@@ -99,23 +107,14 @@ export function OverlayView({
           >
             <div className="overlay-pod">
               <div className="overlay-avatar-stage">
-                <BotAvatar
-                  type={activeCustomPath ? 'clover' : outfit.type}
-                  path={activeCustomPath}
-                  shading={outfit.shading}
-                  face={outfit.face}
-                  hat={outfit.hat}
-                  glasses={outfit.glasses}
-                  headphones={outfit.headphones}
-                  bowTie={outfit.bowTie}
-                  color={outfit.color}
-                  accessoryColor={outfit.accessoryColor}
-                  state={engine.avatarState}
-                  whirl={engine.busy ? 1.2 : 0}
-                  interactive
-                  theme="dark"
+                <PlovGhostBuddy
+                  outfit={outfit}
+                  posture={ghostPosture}
                   size={84}
-                  aria-label={`Plov buddy, ${engine.avatarState}`}
+                  reducedMotion={reducedMotion}
+                  targetRect={engine.targetRect}
+                  whirl={engine.busy ? 1.2 : 0}
+                  ariaLabel={`Plovik Ghost buddy, ${ghostPosture}`}
                 />
               </div>
 

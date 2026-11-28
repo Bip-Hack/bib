@@ -324,9 +324,12 @@ private struct CommandHUDRootView: View {
     private var askPromptView: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 8) {
-                Image(systemName: "sparkle")
-                    .font(.system(size: 13, weight: .bold))
-                    .foregroundStyle(Color(red: 0.45, green: 0.80, blue: 1.0))
+                PlovGhostBuddyView(
+                    size: 20,
+                    posture: state.isCommandSubmitting ? .thinking : .listening,
+                    tracksGlobalCursor: false,
+                    animateContinuously: state.isCommandSubmitting
+                )
 
                 Text("Ask Plovik")
                     .font(.system(size: 13, weight: .semibold, design: .rounded))

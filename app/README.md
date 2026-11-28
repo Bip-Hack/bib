@@ -5,7 +5,7 @@ Clean, zero-Xcode-conflict Swift Package (`macOS 14+`, Swift 6) inspired by [far
 It runs as a lightweight menu-bar (`LSUIElement` / `.accessory`) desktop shell with two transparent native layers:
 
 1. **Floating `BuddyPanel` (`NSPanel`, `.floating`, `.nonactivatingPanel`, draggable)** — hosts a transparent `WKWebView` (`drawsBackground = false`) pointing at `http://127.0.0.1:5173/?mode=overlay` (`buddy-ui` with `bot-avatars` + `border-beam`), with a clean native glass fallback card and automatic 3-second reconnect whenever `buddy-ui` is not yet running.
-2. **Per-`NSScreen` Click-Through `OverlayWindow` (`.screenSaver`, `ignoresMouseEvents = true`)** — subscribes to `ws://127.0.0.1:8765/ws` (`URLSessionWebSocketTask`) and renders a 60fps shader-free SwiftUI `TimelineView + AngularGradient` **Border Beam** around the active screen/window plus a glowing target `AXFrame` highlight box, pointer indicator, and floating action caption.
+2. **Per-`NSScreen` Click-Through `OverlayWindow` (`.screenSaver`, `ignoresMouseEvents = true`)** — subscribes to `ws://127.0.0.1:8765/ws` (`URLSessionWebSocketTask`) and renders a 60fps shader-free SwiftUI `TimelineView + AngularGradient` **Border Beam** around the active screen/window plus a glowing target `AXFrame` highlight box, native SwiftUI fluffy white **Ghost** buddy (`PlovGhostBuddyView`, mirroring [`libraries.dev/bots`](https://libraries.dev/bots) MIT aesthetic across the MacBook notch, fallback card, and `AXFrame` pointer), and floating action caption.
 
 ---
 
