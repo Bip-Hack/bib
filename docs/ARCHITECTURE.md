@@ -792,8 +792,15 @@ Use of the match:
 - `is_safety_context` returns true for destructive-reason, 2FA actions, high risk values, or a prompt matching `_SAFETY_PROMPT_RE` (2FA, delete, wipe, format, force push, wire transfer, and similar).
   In that case `get_bib_system_prompt` returns the safety prompt: no jokes, no sarcasm, no profanity.
 - `get_escalation_filler` returns a one-line spoken filler per routing reason, in a Spicy and a Clean version, or a neutral line in a safety context.
-- Persona prompts are used by `generate_local_answer` (the `/api/command` answer path).
-  The streaming voice path uses the fixed `VOICE_CONVERSATION_SYSTEM_PROMPT`.
+- Persona prompts are used by `generate_local_answer` (the `/api/command` answer path, trimmed to two sentences in host code) and by the streaming voice path (`iter_local_voice_tokens`), so both speak in the same voice and length.
+
+#### Spoken lines (`speech_lines.py`) and TTS text (`speech_text.py`)
+
+- [`../engine/speech_lines.py`](../engine/speech_lines.py) holds every line Bib speaks from host code (action confirmations, pointing, Teach Mode narration, errors, notices, safety holds, 2FA and memory answers) as static Spicy, Clean and Safety templates.
+  `say(key, spicy=..., **fields)` picks a random variant but never the one used last for that key.
+  The lines were drafted offline with Gemini, critiqued, and picked by hand; nothing calls a model at runtime.
+- [`../engine/speech_text.py`](../engine/speech_text.py) `normalize_for_speech` rewrites text right before synthesis: numbers, units and latencies ("320 ms"), shortcuts ("⌘⇧N", "cmd+shift+n"), terms like 2FA, AX, chDB and macOS, URLs (host only), file paths (file name only), markdown and emoji.
+  The UI keeps the written text.
 
 #### Voice (`voice.py`)
 
@@ -815,8 +822,9 @@ Playback is `afplay` on a temporary WAV, with a timeout of `max(120 s, duration 
 Streaming sentence pipeline:
 
 - `SentenceChunker.feed` emits a chunk at `.`, `!`, `?` or a newline.
-  It does not split on decimals, ellipses, or common abbreviations such as `dr.` and `e.g.`.
-  For the first chunk only, it may split at `,`, `;`, `:` or an em dash once the buffer has at least 48 characters and 6 words, so audio starts before the first sentence finishes.
+  It does not split on decimals, ellipses, or common abbreviations such as `dr.` and `e.g.`, and every boundary needs whitespace after it, so a word or number is never cut.
+  For the first chunk only, it splits at `,`, `;`, `:` or a dash once the clause has 3 words and 16 characters, or before a conjunction in a run-on first sentence, so audio starts before the first sentence finishes.
+  Later sentences shorter than 3 words are held and merged into the next one (or the tail at flush), so the voice never speaks a lone fragment.
 - `StreamingSpeechSession.enqueue` starts synthesis of each sentence immediately as an asyncio task, and a consumer plays results in order, so sentence N+1 is synthesized while sentence N plays.
   `on_audio_start` fires when a sentence's audio begins, which is also what drives `teach_beat` and the first-audio timing.
 - Barge-in: `stop_playback` increments `_playback_gen`.

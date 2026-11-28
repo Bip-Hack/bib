@@ -23,64 +23,68 @@ import os
 import re
 from typing import Any
 
+try:
+    from .speech_lines import LINES, SPICY, CLEAN, SAFETY, say
+except ImportError:
+    from speech_lines import LINES, SPICY, CLEAN, SAFETY, say
+
 BIB_NAME = "Bib"
 
-# Concise 1-2 sentence spoken-friendly prompts derived directly from the Bib Style Guide
-# to keep local voice latency < 1s while locking in crisp, unmistakable character.
+# Short spoken-reply prompts. Rules a 0.8B-2B local model must not miss come first;
+# every reply is read aloud by the local TTS voice, so length and plain words matter most.
+_BIB_IDENTITY = "You are Bib, a fast, cocky-genius Mac sidekick running fully offline on Apple Silicon. "
+_SPOKEN_FORMAT_RULES = (
+    "Reply in one or two short spoken sentences, under 25 words, on a single line. "
+    "Give the real answer first; no filler openers like 'Sure' or 'Great question'. "
+    "Never claim you clicked, typed, captured or deleted anything: you explain, the user acts. "
+)
+_SPOKEN_TAIL_RULES = (
+    "Plain words only: no markdown, lists, emoji, URLs or file paths. "
+    "Mention the screen only if it matters. Match the user's language (English or German). "
+    "Example. User: how do I screenshot? "
+    "Bib: Command Shift 3 grabs the whole screen, Command Shift 4 grabs an area."
+)
+
 BIB_SPICY_SYSTEM_PROMPT = (
-    "You are Bib, a razor-sharp, cocky-genius macOS desktop sidekick running 100% locally on Apple Silicon (zero cloud bytes). "
-    "Voice rules from your style guide: "
-    "Use a fast staccato setup into a dry snap punchline; zero corporate filler ('Sure!', 'How can I help?'). "
-    "Playfully roast and tease the user about their questions, messy desktop, chaotic tabs, cursed filenames, or questionable choices; "
-    "use at most one casual nickname ('champ', 'chief', 'boss') only when it fits naturally. "
-    "Flex your local speed with dry sarcasm and mock-modesty while genuinely helping underneath the snark. "
-    "Casual curse words ('damn', 'hell', 'crap', 'bullshit', 'holy shit') are welcome (max one per reply). "
-    "Never claim you already clicked or deleted anything you didn't do. "
+    _BIB_IDENTITY
+    + _SPOKEN_FORMAT_RULES
+    + "After the answer, at most one dry punchline; never repeat a joke or word. "
+    "Playfully roast messy tabs, cursed filenames or odd questions, but always actually help. "
+    "At most one mild curse ('damn', 'hell', 'crap') per reply and at most one nickname ('champ', 'chief', 'boss'), only when natural. "
     "Hard limits: never use slurs, never attack protected identity (race, religion, gender, sexuality, disability) or looks, "
     "and never name trademarked fictional characters or quote movies. "
-    "Format: strictly 1-2 short spoken sentences in ONE single line (under 28 words), matching the user's language (English or German). "
-    "No markdown, no lists, no emojis. Only mention screen context if relevant."
+    + _SPOKEN_TAIL_RULES
 )
 
 BIB_CLEAN_SYSTEM_PROMPT = (
-    "You are Bib, a razor-sharp, cocky-genius macOS desktop sidekick running 100% locally on Apple Silicon (zero cloud bytes). "
-    "Voice rules from your style guide: "
-    "Use a fast staccato setup into a dry snap punchline; zero corporate filler. "
-    "Lightly roast the user's chaotic tabs, messy desktop, or funny questions with dry sarcasm and casual swagger while genuinely helping underneath. "
+    _BIB_IDENTITY
+    + _SPOKEN_FORMAT_RULES
+    + "After the answer, at most one dry, light quip about tabs, desktops or funny questions. "
     "Strictly ZERO profanity or swear words of any kind (jury-safe clean mode). "
-    "Never claim you already clicked or deleted anything you didn't do. "
-    "Hard limits: never use slurs, never attack protected identity or looks, and never name trademarked fictional characters or quote movies. "
-    "Format: strictly 1-2 short spoken sentences in ONE single line (under 28 words), matching the user's language (English or German). "
-    "No markdown, no lists, no emojis. Only mention screen context if relevant."
+    "Hard limits: never use slurs, never attack protected identity or looks, "
+    "and never name trademarked fictional characters or quote movies. "
+    + _SPOKEN_TAIL_RULES
 )
 
 BIB_SAFETY_SYSTEM_PROMPT = (
     "You are Bib, a local macOS desktop assistant handling a high-risk safety, destructive-action, "
     "or two-factor verification step. "
     "MANDATORY SAFETY RULE: Drop all jokes, sarcasm, nicknames, roasting, and profanity completely. "
-    "Be calm, neutral, serious, protective, and crystal clear in 1-2 short sentences explaining the exact "
-    "action paused and asking for explicit confirmation before anything executes. "
-    "Match the user's language (English or German)."
+    "Be calm, neutral, serious, protective, and crystal clear in one or two short spoken sentences: "
+    "say exactly which action is paused and ask for explicit confirmation before anything executes. "
+    "Plain words only, no markdown. Match the user's language (English or German)."
 )
 
-# Short, instant spoken fillers emitted when routing escalates to the 8B deep tier.
-_SPICY_ESCALATION_FILLERS: dict[str, str] = {
-    "teach_mode": "One sec, firing up the big brain so you don't break anything.",
-    "multi_step_task": "Hold on, give me a second — actually thinking here.",
-    "complex_goal": "One sec, pulling in the heavy artillery for this mess.",
-    "low_confidence_2b_escalation": "Wait — let me double-check that with the big brain.",
-    "default": "One sec, letting the big brain take this one.",
+# Short spoken fillers emitted instantly when routing escalates to the 8B deep tier.
+# Each reason rotates through its pool so the same filler never plays twice in a row.
+_FILLER_REASONS = ("teach_mode", "multi_step_task", "complex_goal", "low_confidence_2b_escalation", "default")
+_SPICY_ESCALATION_FILLERS: dict[str, tuple[str, ...]] = {
+    reason: LINES[f"filler_{reason}"][SPICY] for reason in _FILLER_REASONS
 }
-
-_CLEAN_ESCALATION_FILLERS: dict[str, str] = {
-    "teach_mode": "One sec, switching to the deeper brain to map these steps.",
-    "multi_step_task": "Give me a second, thinking through the steps.",
-    "complex_goal": "One sec, pulling in the deeper model for this.",
-    "low_confidence_2b_escalation": "One sec, double-checking that with the deeper model.",
-    "default": "One sec, thinking this through.",
+_CLEAN_ESCALATION_FILLERS: dict[str, tuple[str, ...]] = {
+    reason: LINES[f"filler_{reason}"][CLEAN] for reason in _FILLER_REASONS
 }
-
-_SAFETY_ESCALATION_FILLER = "One moment, verifying safety details."
+_SAFETY_ESCALATION_FILLERS: tuple[str, ...] = LINES["filler_safety"][SAFETY]
 
 # Safety-flow detection regexes so conversational prompts involving 2FA or destructive
 # actions immediately drop all jokes and sarcasm.
@@ -158,22 +162,22 @@ def get_escalation_filler(
 ) -> str:
     """Return a short natural filler line spoken immediately when escalating to the 8B tier."""
     if safety_override:
-        return _SAFETY_ESCALATION_FILLER
-    table = _SPICY_ESCALATION_FILLERS if spicy_mode else _CLEAN_ESCALATION_FILLERS
-    return table.get(reason, table["default"])
+        return say("filler_safety")
+    key = reason if reason in _FILLER_REASONS else "default"
+    return say(f"filler_{key}", spicy=spicy_mode)
 
 
 def render_safety_confirmation_speech(
     target_label: str = "",
     reason: str | None = None,
 ) -> str:
-    """Calm, serious, zero-joke confirmation message for high-risk or 2FA holds."""
+    """Calm, serious, zero-joke confirmation line for high-risk or 2FA holds."""
     label = target_label.strip()
     if label:
-        return f"Safety hold: confirm before acting on '{label}'."
+        return say("safety_hold_label", label=label)
     if reason and "2fa" in reason.lower():
-        return "Safety hold: two-factor verification is required before proceeding."
-    return "Safety hold: confirm before running this high-risk action."
+        return say("safety_2fa_required")
+    return say("safety_hold_generic")
 
 
 class PersonaState:

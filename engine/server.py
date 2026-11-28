@@ -68,6 +68,8 @@ try:
         resolve_teach_steps,
         serialize_teach_prompt,
     )
+    from .speech_lines import say
+    from .speech_text import spoken_shortcut, trim_to_sentences
     from .telemetry import TelemetryStore
     from .voice import HybridVoiceDaemon, SentenceChunker, VoiceMode
     from .vonage_2fa import TwoFAChannel, Vonage2FAGate
@@ -112,6 +114,8 @@ except ImportError:
         resolve_teach_steps,
         serialize_teach_prompt,
     )
+    from speech_lines import say
+    from speech_text import spoken_shortcut, trim_to_sentences
     from telemetry import TelemetryStore
     from voice import HybridVoiceDaemon, SentenceChunker, VoiceMode
     from vonage_2fa import TwoFAChannel, Vonage2FAGate
@@ -374,12 +378,8 @@ BASE_SYSTEM_PROMPT = _load_contract_system_prompt()
 CONVERSATIONAL_SYSTEM_PROMPT = BIB_SPICY_SYSTEM_PROMPT
 
 # Static system prompt for streaming voice turns (maximize llama-server KV cache hit).
-VOICE_CONVERSATION_SYSTEM_PROMPT = (
-    "You are Bib, a fast, friendly macOS voice buddy running 100% offline on Apple Silicon. "
-    "Always refer to yourself as Bib. "
-    "Answer naturally in 1 to 2 crisp spoken sentences with plain text only (no markdown, bullets, or code blocks). "
-    "Match the user's language."
-)
+# Streaming voice turns use Bib's persona prompt (spicy/clean, safety override) via
+# `persona_state.system_prompt`, so spoken replies keep the same voice and length rules.
 
 # ---------------------------------------------------------------------------
 # Pydantic Contracts
@@ -657,7 +657,7 @@ class EventHub:
             "action": "noop",
             "target_rect": None,
             "latency_ms": 0,
-            "speech": "Bib offline engine ready.",
+            "speech": say("engine_ready", spicy=False),
             "model": model_info["model_name"],
             "model_file": model_info["model_file"],
             "model_tier": model_info["model_tier"],
@@ -805,33 +805,60 @@ def render_decision_template(
     keys: str | None = None,
     query: str | None = None,
     risk: str = "safe",
+    *,
+    spicy: bool = True,
 ) -> tuple[str, str]:
-    """Generate concise speech and mood from Contract v2 decisions in host code."""
+    """Generate short spoken speech and mood from Contract v2 decisions in host code."""
     label = target_label.strip()
-    quoted = f"'{label}'" if label else "target control"
     if action in {"confirm_2fa", "confirm_required"} or risk in {"high", "high_2fa"}:
-        return (f"Safety hold: confirm before acting on {quoted}." if label else "Safety hold: confirm before running this high-risk action.", "alert")
+        return (render_safety_confirmation_speech(label), "alert")
     if action in {"point", "highlight"}:
-        return (f"Pointing to {quoted}.", "focused")
+        return (say("point", spicy=spicy, label=label or "it"), "focused")
     if action in {"click", "double_click"}:
-        return (f"Ready to press {quoted}.", "focused")
+        return (say("press_ready", spicy=spicy, label=label or "that button"), "focused")
     if action == "type":
         snippet = (text or "").strip()[:36]
-        return (f"Ready to type '{snippet}' into {quoted}." if snippet else f"Ready to type into {quoted}.", "focused")
+        field = label or "the field"
+        if snippet:
+            return (say("type_ready", spicy=spicy, snippet=f'"{snippet}"', label=field), "focused")
+        return (say("type_ready_notext", spicy=spicy, label=field), "focused")
     if action == "hotkey":
-        return (f"Ready to send shortcut {keys or ''}.", "focused")
+        return (say("hotkey_ready", spicy=spicy, keys=spoken_shortcut(keys or "") or "that shortcut"), "focused")
     if action == "scroll":
-        direction = (text or "down").strip()
-        return (f"Ready to scroll {direction} on {quoted}.", "focused")
+        direction = (text or "down").strip() or "down"
+        return (say("scroll_ready", spicy=spicy, direction=direction, label=label or "the page"), "focused")
     if action == "web_search":
-        return (f"Needs web search: {query or 'external lookup'}.", "focused")
+        return (say("needs_web", spicy=spicy, query=(query or "").strip() or "that"), "focused")
     if action in {"answer", "speak"}:
         cleaned = (text or "").strip()
+        # Exact placeholder string: the Swift app and buddy UI match on it.
         return (cleaned if cleaned else "Answering locally from screen context.", "happy")
     if action == "done":
         cleaned = (text or "").strip()
-        return (cleaned if cleaned else "Already done on screen.", "happy")
-    return ("Ready.", "happy")
+        return (cleaned if cleaned else say("already_done", spicy=spicy), "happy")
+    return (say("ready", spicy=spicy), "happy")
+
+
+def render_executed_speech(
+    action: str,
+    target_label: str,
+    text: str | None = None,
+    keys: str | None = None,
+    *,
+    spicy: bool = True,
+) -> str | None:
+    """Past-tense line once an action really ran, so Bib never says "ready to" after doing it."""
+    label = target_label.strip()
+    if action in {"click", "double_click"}:
+        return say("pressed", spicy=spicy, label=label) if label else say("pressed_nolabel", spicy=spicy)
+    if action == "type":
+        return say("typed", spicy=spicy, label=label or "the field")
+    if action == "hotkey":
+        return say("hotkey_sent", spicy=spicy, keys=spoken_shortcut(keys or "") or "the shortcut")
+    if action == "scroll":
+        direction = (text or "down").strip() or "down"
+        return say("scrolled", spicy=spicy, direction=direction, label=label or "the page")
+    return None
 
 
 def _extract_partial_answer_text(raw_content: str) -> str | None:
@@ -923,7 +950,8 @@ async def generate_local_answer(
         return "", elapsed_ms
     body = resp.json()
     content = str(body["choices"][0]["message"].get("content") or "").strip()
-    return content, elapsed_ms
+    # Small local models sometimes run long; Bib speaks at most two sentences.
+    return trim_to_sentences(content, 2), elapsed_ms
 
 
 async def iter_local_voice_tokens(
@@ -947,7 +975,10 @@ async def iter_local_voice_tokens(
         "cache_prompt": True,
         "chat_template_kwargs": {"enable_thinking": False},
         "messages": [
-            {"role": "system", "content": VOICE_CONVERSATION_SYSTEM_PROMPT},
+            {
+                "role": "system",
+                "content": persona_state.system_prompt(safety_override=is_safety_context(prompt)),
+            },
             {"role": "user", "content": user_message},
         ],
     }
@@ -1597,7 +1628,7 @@ async def _run_teach_pipeline(
 
     total_ms = round((time.perf_counter() - total_start) * 1000.0, 2)
     model_meta = parse_model_metadata(model_used)
-    beat_sentences = build_step_narration_sentences(steps, goal_summary)
+    beat_sentences = build_step_narration_sentences(steps, goal_summary, spicy=effective_spicy)
     progressive_reveal = len(steps) > 1
     first_sentence = beat_sentences[0] if beat_sentences else None
     session_fields = session.to_event_fields(
@@ -1605,6 +1636,7 @@ async def _run_teach_pipeline(
         narration_beat=0,
         revealed_beat_count=1 if progressive_reveal else len(steps),
         narration_sentence=first_sentence,
+        spicy=effective_spicy,
     )
     active_step = session.active_step
     center_x, center_y = active_step.rect.center() if active_step is not None else (None, None)
@@ -1757,7 +1789,7 @@ async def run_command_endpoint(req: CommandRequest) -> Any:
 
     # 0a. Local ClickHouse chDB action memory Q&A (100% offline, ~2 ms, zero LLM hallucination)
     if not pre_safety and _find_destructive_keyword(req.prompt) is None:
-        memory_reply = telemetry_store.answer_memory_question(req.prompt)
+        memory_reply = telemetry_store.answer_memory_question(req.prompt, spicy=effective_spicy)
         if memory_reply is not None:
             total_ms = round((time.perf_counter() - total_start) * 1000.0, 2)
             mem_event: dict[str, Any] = {
@@ -1836,7 +1868,7 @@ async def run_command_endpoint(req: CommandRequest) -> Any:
                 "action": "web_search",
                 "target_rect": None,
                 "latency_ms": 0,
-                "speech": "Searching online with Tavily...",
+                "speech": say("searching_online", spicy=effective_spicy),
                 "source_mode": "online",
                 "source_label": "Online · Tavily",
                 "online_search": True,
@@ -1969,7 +2001,7 @@ async def run_command_endpoint(req: CommandRequest) -> Any:
             "action": "thinking",
             "target_rect": None,
             "latency_ms": 0,
-            "speech": filler_speech or "Reading screen...",
+            "speech": filler_speech or say("reading_screen", spicy=effective_spicy),
             "filler_speech": filler_speech,
             "routed_tier": routed_tier,
             "active_tier": routed_tier,
@@ -2126,7 +2158,7 @@ async def run_command_endpoint(req: CommandRequest) -> Any:
                     "action": "error",
                     "target_rect": None,
                     "latency_ms": round((time.perf_counter() - total_start) * 1000.0, 2),
-                    "speech": "Could not reach local llama-server.",
+                    "speech": say("model_offline", spicy=effective_spicy),
                     "model": DEFAULT_MODEL_NAME,
                     "risk": "low",
                     "error": err_msg,
@@ -2203,7 +2235,7 @@ async def run_command_endpoint(req: CommandRequest) -> Any:
                         "action": "error",
                         "target_rect": None,
                         "latency_ms": round((time.perf_counter() - total_start) * 1000.0, 2),
-                        "speech": "Local model server offline.",
+                        "speech": say("model_offline", spicy=effective_spicy),
                         "model": DEFAULT_MODEL_NAME,
                         "risk": "low",
                         "error": str(exc.detail),
@@ -2227,7 +2259,7 @@ async def run_command_endpoint(req: CommandRequest) -> Any:
                         "action": "error",
                         "target_rect": None,
                         "latency_ms": round((time.perf_counter() - total_start) * 1000.0, 2),
-                        "speech": "Could not reach local llama-server.",
+                        "speech": say("model_offline", spicy=effective_spicy),
                         "model": DEFAULT_MODEL_NAME,
                         "risk": "low",
                         "error": str(exc),
@@ -2411,6 +2443,7 @@ async def run_command_endpoint(req: CommandRequest) -> Any:
         keys=hotkey_combo,
         query=search_query,
         risk=risk,
+        spicy=effective_spicy,
     )
     speech = str(decision.get("speech") or default_speech)
     if (
@@ -2423,7 +2456,7 @@ async def run_command_endpoint(req: CommandRequest) -> Any:
             online_search_used
             or not decision.get("speech")
             or speech.strip() == "Answering locally from screen context."
-            or speech.startswith("Needs web search:")
+            or action == "web_search"
         ):
             speech = text_to_type
     mood = str(decision.get("mood") or default_mood)
@@ -2567,10 +2600,14 @@ async def run_command_endpoint(req: CommandRequest) -> Any:
                 risk = "high"
                 mood = "alert"
                 beam = "alert"
-                speech = "Safety guard blocked destructive action — confirm to proceed."
+                speech = say("safety_blocked")
             else:
                 executed = bool(exec_result.get("ok", False))
                 beam = "done" if executed else "alert"
+                if executed:
+                    speech = render_executed_speech(
+                        action, target_label, text_to_type, hotkey_combo, spicy=effective_spicy
+                    ) or speech
         else:
             beam = "done"
     else:
@@ -2760,11 +2797,18 @@ async def approve_pending_action(
         "semantic" if exec_backend == "agent-desktop" else "ax_press"
     )
     target_label = str(pending.get("target_label") or "")
-    speech = (
-        f"Pressed '{target_label}' via {delivery}."
-        if executed and target_label
-        else (f"Executed via {delivery}." if executed else f"Action failed: {exec_result.get('error') or exec_result.get('reason') or 'unknown error'}")
-    )
+    spicy_now = persona_state.spicy_mode
+    if executed:
+        speech = render_executed_speech(
+            str(pending["action"]),
+            target_label,
+            action_spec.get("text"),
+            action_spec.get("keys"),
+            spicy=spicy_now,
+        ) or say("pressed_nolabel", spicy=spicy_now)
+    else:
+        error_text = str(exec_result.get("error") or exec_result.get("reason") or "unknown error")
+        speech = say("action_failed", spicy=spicy_now, error=error_text.strip().rstrip(".!?")[:80])
 
     try:
         telemetry_store.log_action(
@@ -2833,7 +2877,7 @@ async def cancel_pending_action(action_id: str) -> dict[str, Any]:
         "target_rect": None,
         "window_rect": None,
         "latency_ms": 0,
-        "speech": "Action cancelled.",
+        "speech": say("cancelled", spicy=persona_state.spicy_mode),
         "requires_approval": False,
         "requires_confirmation": False,
         "model": DEFAULT_MODEL_NAME,
@@ -2873,7 +2917,7 @@ async def get_active_teach_session() -> dict[str, Any]:
         }
     return {
         "active": True,
-        **session.to_event_fields(),
+        **session.to_event_fields(spicy=persona_state.spicy_mode),
     }
 
 
@@ -2886,7 +2930,7 @@ async def _advance_teach_impl(
     if session is None:
         raise HTTPException(status_code=404, detail="No active teach session found.")
 
-    fields = session.to_event_fields()
+    fields = session.to_event_fields(spicy=persona_state.spicy_mode)
     active_step = session.active_step
     center_x, center_y = active_step.rect.center() if active_step is not None else (None, None)
     event_payload: dict[str, Any] = {
@@ -2933,7 +2977,7 @@ async def _clear_teach_impl(session_id: str | None) -> dict[str, Any]:
         "teach_steps": [],
         "annotations": [],
         "latency_ms": 0,
-        "speech": "Annotations cleared.",
+        "speech": say("annotations_cleared", spicy=persona_state.spicy_mode),
         "model": DEFAULT_MODEL_NAME,
         "timestamp": _utc_now(),
     }
@@ -3258,7 +3302,7 @@ async def _iter_voice_stream_turn(req: VoiceStreamTurnRequest):
             "action": "voice_streaming",
             "target_rect": None,
             "latency_ms": 0,
-            "speech": "Bib is thinking...",
+            "speech": say("thinking", spicy=persona_state.spicy_mode),
             "model": model_used,
             "risk": "safe",
             "prompt": req.prompt,
@@ -3305,7 +3349,11 @@ async def _iter_voice_stream_turn(req: VoiceStreamTurnRequest):
                             "target_rect": matched_target_rect,
                             "lasso_rect": req.lasso_rect.model_dump(),
                             "lasso_matched_label": matched_target_label,
-                            "speech": f"Looking at {matched_target_label}...",
+                            "speech": say(
+                                "looking_at",
+                                spicy=persona_state.spicy_mode,
+                                label=matched_target_label or "that",
+                            ),
                             "app": app_name,
                             "timestamp": _utc_now(),
                         }
@@ -3432,7 +3480,7 @@ async def _iter_voice_stream_turn(req: VoiceStreamTurnRequest):
                 "action": "error",
                 "target_rect": None,
                 "latency_ms": round((time.perf_counter() - turn_start) * 1000.0, 2),
-                "speech": "Local model server offline.",
+                "speech": say("model_offline", spicy=persona_state.spicy_mode),
                 "model": model_used,
                 "risk": "low",
                 "error": str(exc.detail),
@@ -3451,7 +3499,7 @@ async def _iter_voice_stream_turn(req: VoiceStreamTurnRequest):
                 "action": "error",
                 "target_rect": None,
                 "latency_ms": round((time.perf_counter() - turn_start) * 1000.0, 2),
-                "speech": "Could not stream reply from local llama-server.",
+                "speech": say("stream_failed", spicy=persona_state.spicy_mode),
                 "model": model_used,
                 "risk": "low",
                 "error": str(exc),
@@ -3751,7 +3799,7 @@ async def start_twofa(req: TwoFAStartRequest) -> dict[str, Any]:
     except Exception as exc:
         print(f"[plov-telemetry] failed to log 2fa start: {exc}")
 
-    speech = f"2FA verification started for high-risk action ({req.reason})."
+    speech = say("twofa_started")
     await hub.broadcast(
         {
             "type": "twofa",
@@ -3799,11 +3847,7 @@ async def verify_twofa(req: TwoFAVerifyRequest) -> dict[str, Any]:
     except Exception as exc:
         print(f"[plov-telemetry] failed to log 2fa verify: {exc}")
 
-    speech = (
-        "2FA verified. Destructive action approved."
-        if verified
-        else "2FA verification failed. Destructive action remains blocked."
-    )
+    speech = say("twofa_verified") if verified else say("twofa_failed")
     await hub.broadcast(
         {
             "type": "twofa",
