@@ -26,6 +26,7 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
     private var overlayManager: OverlayWindowManager?
     private var webViewBridge: BuddyWebViewBridge?
     private var buddyPanelController: BuddyPanelController?
+    private var commandHUDController: CommandHUDController?
     private var notchDockController: NotchDockController?
     private var menuBarController: MenuBarController?
     private var engineClient: PlovEngineClient?
@@ -34,6 +35,9 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
         let overlayManager = OverlayWindowManager(state: state)
         overlayManager.start()
         self.overlayManager = overlayManager
+
+        let commandHUDController = CommandHUDController(state: state)
+        self.commandHUDController = commandHUDController
 
         let sharedBridge = BuddyWebViewBridge(url: state.buddyOverlayURL)
         self.webViewBridge = sharedBridge
@@ -80,6 +84,9 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
 
         let menuBarController = MenuBarController(
             state: state,
+            onAskPlovik: { [weak self] in
+                self?.openAskPlovikHUD()
+            },
             onToggleBuddy: { [weak self] in
                 self?.toggleBuddyVisibility()
             },
@@ -114,7 +121,11 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
         let engineClient = PlovEngineClient(
             url: state.engineWebSocketURL,
             onEvent: { [weak self] event in
-                self?.state.apply(event: event)
+                guard let self else { return }
+                self.state.apply(event: event)
+                if self.state.pendingApproval != nil {
+                    self.commandHUDController?.showApprovalCardIfNeeded()
+                }
             },
             onConnectionChange: { [weak self] connectionState in
                 self?.state.connectionState = connectionState
@@ -131,9 +142,25 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
     func applicationWillTerminate(_ notification: Notification) {
         engineClient?.stop()
         menuBarController?.stop()
+        commandHUDController?.stop()
         notchDockController?.stop()
         buddyPanelController?.stop()
         overlayManager?.stop()
+    }
+
+    private func openAskPlovikHUD() {
+        let myPID = ProcessInfo.processInfo.processIdentifier
+        let frontApp = NSWorkspace.shared.frontmostApplication
+        let pid: Int32?
+        let appName: String?
+        if let frontApp, frontApp.processIdentifier != myPID {
+            pid = frontApp.processIdentifier
+            appName = frontApp.localizedName
+        } else {
+            pid = state.capturedTargetPID
+            appName = state.capturedTargetAppName
+        }
+        commandHUDController?.openPrompt(pid: pid, appName: appName)
     }
 
     private func applyActivePresentationMode(showIfNeeded: Bool) {

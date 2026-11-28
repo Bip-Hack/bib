@@ -34,6 +34,7 @@ swift test
 
 | Action | Shortcut | Behavior |
 |---|---|---|
+| Ask Plovik (Live Loop) | `⌥Space` / `⌥⌘P` | Captures frontmost app PID, opens floating Ask HUD, points Plovik at the AX target, and shows the Approval Card (`↵` to `AXPress`, `⎋` to cancel) |
 | Toggle Floating Buddy | `⌥⌘B` | Show / hide the floating `BuddyPanel` |
 | Cycle Demo BorderBeam Preview | `⌥⌘D` | Cycles **Ocean (Active)** → **Amber (Base)** → **Crimson (2FA Freeze)** → **Emerald (Complete)** → **Idle** |
 | Open Full HUD in Browser | `⌥⌘H` | Opens `http://127.0.0.1:5173` in your default browser |
@@ -49,6 +50,7 @@ swift test
 
 | Variable | Default | Purpose |
 |---|---|---|
+| `PLOV_ENGINE_URL` | `http://127.0.0.1:8765` | Local engine HTTP base URL for `/api/command` and Approval Card `/api/actions/{id}/approve|cancel` |
 | `PLOV_UI_BASE_URL` | `http://127.0.0.1:5173` | Base URL opened by **Open Full HUD** |
 | `PLOV_UI_URL` | `http://127.0.0.1:5173/?mode=overlay` | Transparent `WKWebView` URL loaded inside `BuddyPanel` |
 | `PLOV_WS_URL` | `ws://127.0.0.1:8765/ws` | Local engine WebSocket stream |

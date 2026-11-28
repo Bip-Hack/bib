@@ -126,51 +126,109 @@ public struct PlovEvent: Sendable, Equatable, Decodable {
     public var state: BuddyActivityState
     public var beam: BeamMode
     public var action: String?
+    public var actionId: String?
     public var targetRect: TargetRect?
     public var windowRect: TargetRect?
     public var targetLabel: String?
+    public var appName: String?
     public var latencyMs: Int?
+    public var axMs: Int?
+    public var llmMs: Int?
     public var speech: String?
     public var model: String?
     public var risk: String?
+    public var text: String?
+    public var keys: String?
+    public var query: String?
+    public var delivery: String?
+    public var requiresApproval: Bool
+    public var requiresConfirmation: Bool
+    public var safetyReason: String?
 
     public init(
         state: BuddyActivityState = .default,
         beam: BeamMode = .idle,
         action: String? = nil,
+        actionId: String? = nil,
         targetRect: TargetRect? = nil,
         windowRect: TargetRect? = nil,
         targetLabel: String? = nil,
+        appName: String? = nil,
         latencyMs: Int? = nil,
+        axMs: Int? = nil,
+        llmMs: Int? = nil,
         speech: String? = nil,
         model: String? = nil,
-        risk: String? = nil
+        risk: String? = nil,
+        text: String? = nil,
+        keys: String? = nil,
+        query: String? = nil,
+        delivery: String? = nil,
+        requiresApproval: Bool = false,
+        requiresConfirmation: Bool = false,
+        safetyReason: String? = nil
     ) {
         self.state = state
         self.beam = beam
         self.action = action
+        self.actionId = actionId
         self.targetRect = targetRect
         self.windowRect = windowRect
         self.targetLabel = targetLabel
+        self.appName = appName
         self.latencyMs = latencyMs
+        self.axMs = axMs
+        self.llmMs = llmMs
         self.speech = speech
         self.model = model
         self.risk = risk
+        self.text = text
+        self.keys = keys
+        self.query = query
+        self.delivery = delivery
+        self.requiresApproval = requiresApproval
+        self.requiresConfirmation = requiresConfirmation
+        self.safetyReason = safetyReason
     }
 
     private enum CodingKeys: String, CodingKey {
         case state
         case beam
         case action
+        case actionId = "action_id"
         case targetRect = "target_rect"
         case windowRect = "window_rect"
         case targetLabel = "target_label"
+        case appName = "app"
         case latencyMs = "latency_ms"
+        case axMs = "ax_ms"
+        case llmMs = "llm_ms"
         case speech
         case model
         case risk
+        case text
+        case keys
+        case hotkey
+        case query
+        case delivery
+        case requiresApproval = "requires_approval"
+        case requiresConfirmation = "requires_confirmation"
+        case safetyReason = "safety_reason"
         case x
         case y
+    }
+
+    private static func decodeOptionalRoundedInt(
+        from container: KeyedDecodingContainer<CodingKeys>,
+        forKey key: CodingKeys
+    ) -> Int? {
+        if let intVal = try? container.decodeIfPresent(Int.self, forKey: key) {
+            return intVal
+        }
+        if let doubleVal = try? container.decodeIfPresent(Double.self, forKey: key) {
+            return Int(doubleVal.rounded())
+        }
+        return nil
     }
 
     public init(from decoder: Decoder) throws {
@@ -189,23 +247,32 @@ public struct PlovEvent: Sendable, Equatable, Decodable {
         if resolvedBeam == .active, let model = self.model?.lowercased(), model.contains("base") {
             resolvedBeam = .base
         }
-        if let risk = self.risk?.lowercased(), risk == "high" || risk == "critical", resolvedBeam == .active {
+        if let risk = self.risk?.lowercased(),
+           risk == "high" || risk == "high_2fa" || risk == "critical",
+           resolvedBeam == .active {
             resolvedBeam = .alert
         }
         self.beam = resolvedBeam
 
         self.action = try container.decodeIfPresent(String.self, forKey: .action)
+        self.actionId = try container.decodeIfPresent(String.self, forKey: .actionId)
         self.windowRect = try container.decodeIfPresent(TargetRect.self, forKey: .windowRect)
         self.targetLabel = try container.decodeIfPresent(String.self, forKey: .targetLabel)
+        self.appName = try container.decodeIfPresent(String.self, forKey: .appName)
         self.speech = try container.decodeIfPresent(String.self, forKey: .speech)
+        self.text = try container.decodeIfPresent(String.self, forKey: .text)
+        let decodedKeys = try container.decodeIfPresent(String.self, forKey: .keys)
+        let decodedHotkey = try container.decodeIfPresent(String.self, forKey: .hotkey)
+        self.keys = decodedKeys ?? decodedHotkey
+        self.query = try container.decodeIfPresent(String.self, forKey: .query)
+        self.delivery = try container.decodeIfPresent(String.self, forKey: .delivery)
+        self.requiresApproval = try container.decodeIfPresent(Bool.self, forKey: .requiresApproval) ?? false
+        self.requiresConfirmation = try container.decodeIfPresent(Bool.self, forKey: .requiresConfirmation) ?? false
+        self.safetyReason = try container.decodeIfPresent(String.self, forKey: .safetyReason)
 
-        if let intLatency = try? container.decodeIfPresent(Int.self, forKey: .latencyMs) {
-            self.latencyMs = intLatency
-        } else if let doubleLatency = try? container.decodeIfPresent(Double.self, forKey: .latencyMs) {
-            self.latencyMs = Int(doubleLatency.rounded())
-        } else {
-            self.latencyMs = nil
-        }
+        self.latencyMs = Self.decodeOptionalRoundedInt(from: container, forKey: .latencyMs)
+        self.axMs = Self.decodeOptionalRoundedInt(from: container, forKey: .axMs)
+        self.llmMs = Self.decodeOptionalRoundedInt(from: container, forKey: .llmMs)
 
         if let decodedTarget = try container.decodeIfPresent(TargetRect.self, forKey: .targetRect),
            decodedTarget.isNonEmpty {
