@@ -54,6 +54,9 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
             onToggleVoiceOutput: { [weak self] in
                 self?.toggleVoiceOutputAndSync()
             },
+            onToggleSpicyMode: { [weak self] in
+                self?.toggleSpicyModeAndSync()
+            },
             onToggleDemo: { [weak self] in
                 self?.cycleDemoPreviewAndSync()
             },
@@ -110,6 +113,9 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
             },
             onToggleVoiceOutput: { [weak self] in
                 self?.toggleVoiceOutputAndSync()
+            },
+            onToggleSpicyMode: { [weak self] in
+                self?.toggleSpicyModeAndSync()
             },
             onToggleBuddy: { [weak self] in
                 self?.toggleBuddyVisibility()
@@ -307,12 +313,31 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
         let baseURL = state.engineBaseURL
         Task { @MainActor [weak self] in
             guard let self else { return }
-            if let voice = await PlovEngineHTTPClient.fetchHealthVoiceState(baseURL: baseURL) {
+            if let health = await PlovEngineHTTPClient.fetchHealthVoiceState(baseURL: baseURL) {
                 self.state.applyVoiceStatus(
-                    enabled: voice.resolvedEnabled,
-                    mode: voice.resolvedMode,
-                    provider: voice.resolvedProvider,
-                    speaking: voice.resolvedSpeaking
+                    enabled: health.resolvedEnabled,
+                    mode: health.resolvedMode,
+                    provider: health.resolvedProvider,
+                    speaking: health.resolvedSpeaking
+                )
+                self.state.applyPersonaAndTierStatus(
+                    spicyMode: health.resolvedSpicyMode,
+                    activeTier: health.active_tier
+                )
+            }
+        }
+    }
+
+    private func toggleSpicyModeAndSync() {
+        let targetSpicy = !state.isSpicyMode
+        state.applyPersonaAndTierStatus(spicyMode: targetSpicy)
+        let baseURL = state.engineBaseURL
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            if let updated = await PlovEngineHTTPClient.toggleSpicyMode(baseURL: baseURL, spicyMode: targetSpicy) {
+                self.state.applyPersonaAndTierStatus(
+                    spicyMode: updated.resolvedSpicyMode,
+                    activeTier: updated.active_tier
                 )
             }
         }

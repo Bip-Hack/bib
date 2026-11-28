@@ -27,6 +27,7 @@ final class BuddyPanelController {
         state: PlovAppState,
         webViewBridge: BuddyWebViewBridge? = nil,
         onToggleVoiceOutput: @escaping @MainActor () -> Void,
+        onToggleSpicyMode: @escaping @MainActor () -> Void = {},
         onToggleDemo: @escaping @MainActor () -> Void,
         onAdvanceTeachStep: @escaping @MainActor () -> Void,
         onClearAnnotations: @escaping @MainActor () -> Void,
@@ -56,6 +57,7 @@ final class BuddyPanelController {
             state: state,
             bridge: self.webViewBridge,
             onToggleVoiceOutput: onToggleVoiceOutput,
+            onToggleSpicyMode: onToggleSpicyMode,
             onToggleDemo: onToggleDemo,
             onAdvanceTeachStep: onAdvanceTeachStep,
             onClearAnnotations: onClearAnnotations,
@@ -539,6 +541,7 @@ private struct BuddyPanelRootView: View {
     let state: PlovAppState
     let bridge: BuddyWebViewBridge
     let onToggleVoiceOutput: @MainActor () -> Void
+    let onToggleSpicyMode: @MainActor () -> Void
     let onToggleDemo: @MainActor () -> Void
     let onAdvanceTeachStep: @MainActor () -> Void
     let onClearAnnotations: @MainActor () -> Void
@@ -590,6 +593,45 @@ private struct BuddyPanelRootView: View {
                     .frame(width: 34, height: 4)
 
                 Spacer()
+
+                Button(action: onToggleSpicyMode) {
+                    HStack(spacing: 3.5) {
+                        Image(systemName: state.isSpicyMode ? "flame.fill" : "shield.fill")
+                            .font(.system(size: 9.0, weight: .bold))
+                        Text(state.spicyStatusPillText)
+                            .font(.system(size: 9.5, weight: .bold, design: .rounded))
+                    }
+                    .foregroundStyle(
+                        state.isSpicyMode
+                            ? Color(red: 1.0, green: 0.86, blue: 0.72)
+                            : Color(red: 0.80, green: 0.93, blue: 1.0)
+                    )
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
+                    .background(
+                        Capsule(style: .continuous)
+                            .fill(
+                                state.isSpicyMode
+                                    ? Color(red: 0.72, green: 0.28, blue: 0.08).opacity(0.76)
+                                    : Color(red: 0.14, green: 0.42, blue: 0.62).opacity(0.76)
+                            )
+                            .overlay(
+                                Capsule(style: .continuous)
+                                    .strokeBorder(
+                                        state.isSpicyMode
+                                            ? Color(red: 1.0, green: 0.56, blue: 0.28).opacity(0.65)
+                                            : Color(red: 0.42, green: 0.82, blue: 1.0).opacity(0.6),
+                                        lineWidth: 0.8
+                                    )
+                            )
+                    )
+                }
+                .buttonStyle(.plain)
+                .help(
+                    state.isSpicyMode
+                        ? "Bib Spicy mode ON — click for Jury-Safe Clean mode (⌥⌘S)"
+                        : "Bib Clean mode (Jury-Safe) — click for Spicy mode (⌥⌘S)"
+                )
 
                 Button(action: onToggleVoiceOutput) {
                     HStack(spacing: 4) {

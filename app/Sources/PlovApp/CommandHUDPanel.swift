@@ -37,6 +37,10 @@ enum PlovEngineHTTPClient {
         let enabled: Bool?
     }
 
+    struct SpicyTogglePayload: Encodable {
+        let spicy_mode: Bool?
+    }
+
     struct VoiceStatusResponse: Decodable, Sendable {
         let enabled: Bool?
         let voice_enabled: Bool?
@@ -46,6 +50,9 @@ enum PlovEngineHTTPClient {
         let voice_provider: String?
         let speaking: Bool?
         let voice_speaking: Bool?
+        let spicy_mode: Bool?
+        let spicy: Bool?
+        let active_tier: String?
 
         var resolvedEnabled: Bool? {
             voice_enabled ?? enabled
@@ -62,6 +69,25 @@ enum PlovEngineHTTPClient {
         var resolvedSpeaking: Bool? {
             voice_speaking ?? speaking
         }
+
+        var resolvedSpicyMode: Bool? {
+            spicy_mode ?? spicy
+        }
+    }
+
+    static func toggleSpicyMode(baseURL: URL, spicyMode: Bool? = nil) async -> VoiceStatusResponse? {
+        let url = baseURL.appendingPathComponent("api/persona/spicy")
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 4.0
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try? JSONEncoder().encode(SpicyTogglePayload(spicy_mode: spicyMode))
+        guard let (data, response) = try? await URLSession.shared.data(for: request),
+              let http = response as? HTTPURLResponse,
+              (200..<300).contains(http.statusCode) else {
+            return nil
+        }
+        return try? JSONDecoder().decode(VoiceStatusResponse.self, from: data)
     }
 
     static func fetchHealthVoiceState(baseURL: URL) async -> VoiceStatusResponse? {

@@ -78,6 +78,14 @@ export interface PlovWsEvent {
   voice_provider?: string;
   voice_online_configured?: boolean;
   voice_speaking?: boolean;
+  active_tier?: '2B' | '8B' | string;
+  routed_tier?: '2B' | '8B' | string;
+  routing_reason?: string;
+  filler_speech?: string | null;
+  spicy_mode?: boolean;
+  spicy?: boolean;
+  persona_name?: string;
+  persona_mode?: 'spicy' | 'clean' | 'safety' | string;
 }
 
 export interface PlovCommandResponse {
@@ -99,6 +107,12 @@ export interface PlovCommandResponse {
   llm_ms?: number;
   model?: string;
   mode?: string;
+  active_tier?: '2B' | '8B' | string;
+  routed_tier?: '2B' | '8B' | string;
+  routing_reason?: string;
+  filler_speech?: string | null;
+  spicy_mode?: boolean;
+  persona_mode?: string;
   dry_run?: boolean;
   executed?: boolean;
   delivery?: string | null;

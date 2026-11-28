@@ -8,6 +8,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     private let state: PlovAppState
     private let onAskPlovik: @MainActor () -> Void
     private let onToggleVoiceOutput: @MainActor () -> Void
+    private let onToggleSpicyMode: @MainActor () -> Void
     private let onToggleBuddy: @MainActor () -> Void
     private let onSelectDockMode: @MainActor (NotchDockMode) -> Void
     private let onToggleSimulateNotch: @MainActor () -> Void
@@ -24,6 +25,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     private let menu = NSMenu()
     private var statusSummaryItem: NSMenuItem?
     private var toggleVoiceItem: NSMenuItem?
+    private var toggleSpicyItem: NSMenuItem?
     private var toggleBuddyItem: NSMenuItem?
     private var toggleNotchExpandItem: NSMenuItem?
     private var dockInNotchItem: NSMenuItem?
@@ -40,6 +42,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         state: PlovAppState,
         onAskPlovik: @escaping @MainActor () -> Void,
         onToggleVoiceOutput: @escaping @MainActor () -> Void,
+        onToggleSpicyMode: @escaping @MainActor () -> Void = {},
         onToggleBuddy: @escaping @MainActor () -> Void,
         onSelectDockMode: @escaping @MainActor (NotchDockMode) -> Void,
         onToggleSimulateNotch: @escaping @MainActor () -> Void,
@@ -55,6 +58,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         self.state = state
         self.onAskPlovik = onAskPlovik
         self.onToggleVoiceOutput = onToggleVoiceOutput
+        self.onToggleSpicyMode = onToggleSpicyMode
         self.onToggleBuddy = onToggleBuddy
         self.onSelectDockMode = onSelectDockMode
         self.onToggleSimulateNotch = onToggleSimulateNotch
@@ -133,6 +137,16 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         toggleVoice.target = self
         menu.addItem(toggleVoice)
         toggleVoiceItem = toggleVoice
+
+        let toggleSpicy = NSMenuItem(
+            title: "Bib Tone: Spicy (1-Click Clean)",
+            action: #selector(handleToggleSpicyMode),
+            keyEquivalent: "s"
+        )
+        toggleSpicy.keyEquivalentModifierMask = [.option, .command]
+        toggleSpicy.target = self
+        menu.addItem(toggleSpicy)
+        toggleSpicyItem = toggleSpicy
 
         let toggleBuddy = NSMenuItem(
             title: "Hide Buddy",
@@ -264,7 +278,8 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     func menuNeedsUpdate(_ menu: NSMenu) {
         let latencyPart = state.latencyMs.map { " · \($0) ms" } ?? ""
         let voicePart = state.isVoiceEnabled ? "Voice ON" : "Voice OFF"
-        statusSummaryItem?.title = "\(state.connectionState.rawValue) · \(voicePart) · \(state.beamMode.label)\(latencyPart)"
+        let tonePart = state.isSpicyMode ? "Spicy" : "Clean"
+        statusSummaryItem?.title = "\(state.connectionState.rawValue) · \(state.activeModelTier) · \(tonePart) · \(voicePart)\(latencyPart)"
 
         if state.isVoiceEnabled {
             let speakingSuffix = state.isVoiceSpeaking ? " · Speaking..." : ""
@@ -273,6 +288,14 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         } else {
             toggleVoiceItem?.title = "Voice Output: OFF (Muted)"
             toggleVoiceItem?.state = .off
+        }
+
+        if state.isSpicyMode {
+            toggleSpicyItem?.title = "Bib Tone: Spicy (Click for Jury-Safe Clean)"
+            toggleSpicyItem?.state = .on
+        } else {
+            toggleSpicyItem?.title = "Bib Tone: Clean (Jury-Safe)"
+            toggleSpicyItem?.state = .off
         }
 
         let buddyKindLabel = state.dockMode == .notch ? "Notch Buddy" : "Floating Buddy"
@@ -400,6 +423,9 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         case "v":
             onToggleVoiceOutput()
             return true
+        case "s":
+            onToggleSpicyMode()
+            return true
         case "b":
             onToggleBuddy()
             return true
@@ -427,6 +453,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
 
     @objc private func handleAskPlovik() { onAskPlovik() }
     @objc private func handleToggleVoiceOutput() { onToggleVoiceOutput() }
+    @objc private func handleToggleSpicyMode() { onToggleSpicyMode() }
     @objc private func handleToggleBuddy() { onToggleBuddy() }
     @objc private func handleSelectNotchDock() { onSelectDockMode(.notch) }
     @objc private func handleSelectFloatingWindow() { onSelectDockMode(.floating) }
