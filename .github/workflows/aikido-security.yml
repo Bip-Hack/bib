@@ -24,7 +24,7 @@ jobs:
       - name: Scan working tree for leaked secrets (Gitleaks)
         run: |
           docker run --rm -v "${{ github.workspace }}:/repo" zricethezav/gitleaks:v8.18.4 \
-            dir /repo --no-banner --redact
+            detect --source /repo --no-git --no-banner --redact --verbose
 
       - name: Check Python source for hardcoded secrets and unsafe 0.0.0.0 binds
         run: |
