@@ -166,6 +166,12 @@ public struct PlovEvent: Sendable, Equatable, Decodable {
     public var activeTier: String?
     public var routedTier: String?
     public var fillerSpeech: String?
+    public var compareMode: Bool?
+    public var trainedAvailable: Bool?
+    public var trainedFallbackToBase: Bool?
+    public var comparison: CompareResult?
+    public var compareScoreboard: CompareScoreboard?
+    public var cleared: Bool?
 
     public init(
         eventType: String? = nil,
@@ -210,7 +216,13 @@ public struct PlovEvent: Sendable, Equatable, Decodable {
         personaMode: String? = nil,
         activeTier: String? = nil,
         routedTier: String? = nil,
-        fillerSpeech: String? = nil
+        fillerSpeech: String? = nil,
+        compareMode: Bool? = nil,
+        trainedAvailable: Bool? = nil,
+        trainedFallbackToBase: Bool? = nil,
+        comparison: CompareResult? = nil,
+        compareScoreboard: CompareScoreboard? = nil,
+        cleared: Bool? = nil
     ) {
         self.eventType = eventType
         self.state = state
@@ -255,6 +267,12 @@ public struct PlovEvent: Sendable, Equatable, Decodable {
         self.activeTier = activeTier
         self.routedTier = routedTier
         self.fillerSpeech = fillerSpeech
+        self.compareMode = compareMode
+        self.trainedAvailable = trainedAvailable
+        self.trainedFallbackToBase = trainedFallbackToBase
+        self.comparison = comparison
+        self.compareScoreboard = compareScoreboard
+        self.cleared = cleared
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -303,6 +321,12 @@ public struct PlovEvent: Sendable, Equatable, Decodable {
         case activeTier = "active_tier"
         case routedTier = "routed_tier"
         case fillerSpeech = "filler_speech"
+        case compareMode = "compare_mode"
+        case trainedAvailable = "trained_available"
+        case trainedFallbackToBase = "trained_fallback_to_base"
+        case comparison
+        case compareScoreboard = "compare_scoreboard"
+        case cleared
         case x
         case y
     }
@@ -393,6 +417,12 @@ public struct PlovEvent: Sendable, Equatable, Decodable {
         self.activeTier = try container.decodeIfPresent(String.self, forKey: .activeTier)
         self.routedTier = try container.decodeIfPresent(String.self, forKey: .routedTier)
         self.fillerSpeech = try container.decodeIfPresent(String.self, forKey: .fillerSpeech)
+        self.compareMode = try container.decodeIfPresent(Bool.self, forKey: .compareMode)
+        self.trainedAvailable = try container.decodeIfPresent(Bool.self, forKey: .trainedAvailable)
+        self.trainedFallbackToBase = try container.decodeIfPresent(Bool.self, forKey: .trainedFallbackToBase)
+        self.comparison = try? container.decodeIfPresent(CompareResult.self, forKey: .comparison)
+        self.compareScoreboard = try? container.decodeIfPresent(CompareScoreboard.self, forKey: .compareScoreboard)
+        self.cleared = try container.decodeIfPresent(Bool.self, forKey: .cleared)
 
         self.latencyMs = Self.decodeOptionalRoundedInt(from: container, forKey: .latencyMs)
         self.axMs = Self.decodeOptionalRoundedInt(from: container, forKey: .axMs)

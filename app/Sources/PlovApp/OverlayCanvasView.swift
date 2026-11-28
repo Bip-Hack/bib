@@ -15,11 +15,11 @@ struct OverlayCanvasView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var shouldRenderOverlay: Bool {
-        state.beamMode.isVisible || state.isVoiceListening || state.lassoSession.isVisible
+        state.beamMode.isVisible || state.isVoiceListening || state.lassoSession.isVisible || state.activeComparison != nil
     }
 
     private var effectiveBeamMode: BeamMode {
-        state.beamMode.isVisible ? state.beamMode : ((state.isVoiceListening || state.lassoSession.isVisible) ? .active : .idle)
+        state.beamMode.isVisible ? state.beamMode : ((state.isVoiceListening || state.lassoSession.isVisible || state.activeComparison != nil) ? .active : .idle)
     }
 
     private var flyingTargetLocalRect: CGRect? {
@@ -52,7 +52,18 @@ struct OverlayCanvasView: View {
                 perimeterOrWindowBeam
                     .transition(.opacity)
 
-                if !state.hasActiveAnnotations, let targetLocalRect = mappedTargetRect {
+                if !state.hasActiveAnnotations, let comparison = state.activeComparison {
+                    CompareOverlayLayerView(
+                        comparison: comparison,
+                        scoreboard: state.compareScoreboard,
+                        trainedAvailable: state.isTrainedModelAvailable,
+                        screenFrame: screenFrame,
+                        primaryScreenHeight: primaryScreenHeight,
+                        topSafeInset: topSafeInset,
+                        isPrimaryScreen: isPrimaryScreen
+                    )
+                    .transition(.opacity)
+                } else if !state.hasActiveAnnotations, let targetLocalRect = mappedTargetRect {
                     let targetKey = "\(Int(targetLocalRect.origin.x.rounded()))-\(Int(targetLocalRect.origin.y.rounded()))-\(Int(targetLocalRect.width.rounded()))-\(Int(targetLocalRect.height.rounded()))"
                     TargetAXHighlightView(
                         rect: targetLocalRect,
@@ -72,7 +83,7 @@ struct OverlayCanvasView: View {
                     )
                 }
 
-                if !state.hasActiveAnnotations && !state.lassoSession.isVisible && isPrimaryScreen && !(state.dockMode == .notch && state.isBuddyVisible) {
+                if !state.hasActiveAnnotations && !state.lassoSession.isVisible && state.activeComparison == nil && isPrimaryScreen && !(state.dockMode == .notch && state.isBuddyVisible) {
                     stageStatusPill
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                         .padding(.top, max(38, topSafeInset + 10))
@@ -82,6 +93,15 @@ struct OverlayCanvasView: View {
                                 : .opacity.combined(with: .scale(scale: 0.96, anchor: .top))
                         )
                 }
+            } else if isPrimaryScreen && state.isCompareModeEnabled && state.compareScoreboard.rounds > 0 && !state.hasActiveAnnotations {
+                CompareScoreboardHUDView(
+                    comparison: nil,
+                    scoreboard: state.compareScoreboard,
+                    trainedAvailable: state.isTrainedModelAvailable
+                )
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                .padding(.top, max(44, topSafeInset + 14))
+                .transition(.opacity)
             }
 
             if state.hasActiveAnnotations {

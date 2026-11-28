@@ -14,6 +14,9 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     private let onTalkMicTapped: @MainActor () -> Void
     private let onToggleVoiceOutput: @MainActor () -> Void
     private let onToggleSpicyMode: @MainActor () -> Void
+    private let onToggleCompareMode: @MainActor () -> Void
+    private let onPreviewCompare: @MainActor () -> Void
+    private let onResetCompareScoreboard: @MainActor () -> Void
     private let onToggleBuddy: @MainActor () -> Void
     private let onSelectDockMode: @MainActor (NotchDockMode) -> Void
     private let onToggleSimulateNotch: @MainActor () -> Void
@@ -33,6 +36,8 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     private var talkToBibItem: NSMenuItem?
     private var toggleVoiceItem: NSMenuItem?
     private var toggleSpicyItem: NSMenuItem?
+    private var toggleCompareItem: NSMenuItem?
+    private var resetCompareItem: NSMenuItem?
     private var toggleBuddyItem: NSMenuItem?
     private var toggleNotchExpandItem: NSMenuItem?
     private var dockInNotchItem: NSMenuItem?
@@ -61,6 +66,9 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         onTalkMicTapped: @escaping @MainActor () -> Void,
         onToggleVoiceOutput: @escaping @MainActor () -> Void,
         onToggleSpicyMode: @escaping @MainActor () -> Void = {},
+        onToggleCompareMode: @escaping @MainActor () -> Void = {},
+        onPreviewCompare: @escaping @MainActor () -> Void = {},
+        onResetCompareScoreboard: @escaping @MainActor () -> Void = {},
         onToggleBuddy: @escaping @MainActor () -> Void,
         onSelectDockMode: @escaping @MainActor (NotchDockMode) -> Void,
         onToggleSimulateNotch: @escaping @MainActor () -> Void,
@@ -83,6 +91,9 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         self.onTalkMicTapped = onTalkMicTapped
         self.onToggleVoiceOutput = onToggleVoiceOutput
         self.onToggleSpicyMode = onToggleSpicyMode
+        self.onToggleCompareMode = onToggleCompareMode
+        self.onPreviewCompare = onPreviewCompare
+        self.onResetCompareScoreboard = onResetCompareScoreboard
         self.onToggleBuddy = onToggleBuddy
         self.onSelectDockMode = onSelectDockMode
         self.onToggleSimulateNotch = onToggleSimulateNotch
@@ -193,6 +204,33 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         toggleSpicy.target = self
         menu.addItem(toggleSpicy)
         toggleSpicyItem = toggleSpicy
+
+        let toggleCompare = NSMenuItem(
+            title: "Compare Mode: Base vs Bib (⌥⌘C)",
+            action: #selector(handleToggleCompareMode),
+            keyEquivalent: "c"
+        )
+        toggleCompare.keyEquivalentModifierMask = [.option, .command]
+        toggleCompare.target = self
+        menu.addItem(toggleCompare)
+        toggleCompareItem = toggleCompare
+
+        let previewCompare = NSMenuItem(
+            title: "Preview Base vs Bib Overlay",
+            action: #selector(handlePreviewCompare),
+            keyEquivalent: ""
+        )
+        previewCompare.target = self
+        menu.addItem(previewCompare)
+
+        let resetCompare = NSMenuItem(
+            title: "Reset Compare Scoreboard",
+            action: #selector(handleResetCompareScoreboard),
+            keyEquivalent: ""
+        )
+        resetCompare.target = self
+        menu.addItem(resetCompare)
+        resetCompareItem = resetCompare
 
         let toggleBuddy = NSMenuItem(
             title: "Hide Buddy",
@@ -357,6 +395,14 @@ final class MenuBarController: NSObject, NSMenuDelegate {
             toggleSpicyItem?.title = "Bib Tone: Clean (Jury-Safe)"
             toggleSpicyItem?.state = .off
         }
+
+        let sb = state.compareScoreboard
+        let scoreSuffix = sb.rounds > 0 ? " · Base \(sb.baseCorrect)/\(sb.rounds) vs Bib \(sb.bibCorrect)/\(sb.rounds)" : ""
+        toggleCompareItem?.title = state.isCompareModeEnabled
+            ? "Compare Mode: Base vs Bib ON\(scoreSuffix)"
+            : "Compare Mode: Base vs Bib (⌥⌘C)"
+        toggleCompareItem?.state = state.isCompareModeEnabled ? .on : .off
+        resetCompareItem?.isHidden = sb.rounds == 0
 
         let buddyKindLabel = state.dockMode == .notch ? "Notch Buddy" : "Floating Buddy"
         toggleBuddyItem?.title = state.isBuddyVisible ? "Hide \(buddyKindLabel)" : "Show \(buddyKindLabel)"
@@ -537,8 +583,8 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         let primaryFlags = NSEvent.ModifierFlags(rawValue: modifierRawValue)
             .intersection([.command, .option, .control, .shift])
 
-        // Escape key (keyCode 53) clears active screen drawings/teach annotations/lasso cleanly.
-        if keyCode == 53 && primaryFlags.isEmpty && (state.hasActiveAnnotations || state.lassoSession.isVisible)
+        // Escape key (keyCode 53) clears active screen drawings/teach/lasso/compare overlays cleanly.
+        if keyCode == 53 && primaryFlags.isEmpty && (state.hasActiveAnnotations || state.lassoSession.isVisible || state.activeComparison != nil)
             && !state.isCommandHUDOpen && state.pendingApproval == nil && state.commandAnswer == nil {
             onClearBeam()
             return true
@@ -568,6 +614,9 @@ final class MenuBarController: NSObject, NSMenuDelegate {
             return true
         case "s":
             onToggleSpicyMode()
+            return true
+        case "c":
+            onToggleCompareMode()
             return true
         case "b":
             onToggleBuddy()
@@ -601,6 +650,9 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     @objc private func handleTalkMicTapped() { onTalkMicTapped() }
     @objc private func handleToggleVoiceOutput() { onToggleVoiceOutput() }
     @objc private func handleToggleSpicyMode() { onToggleSpicyMode() }
+    @objc private func handleToggleCompareMode() { onToggleCompareMode() }
+    @objc private func handlePreviewCompare() { onPreviewCompare() }
+    @objc private func handleResetCompareScoreboard() { onResetCompareScoreboard() }
     @objc private func handleToggleBuddy() { onToggleBuddy() }
     @objc private func handleSelectNotchDock() { onSelectDockMode(.notch) }
     @objc private func handleSelectFloatingWindow() { onSelectDockMode(.floating) }

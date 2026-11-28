@@ -17,6 +17,10 @@ MODEL_PATH="${PLOV_MODEL_PATH:-}"
 MODEL_8B_PATH="${PLOV_8B_MODEL_PATH:-}"
 MODEL_8B_PORT="${PLOV_8B_PORT:-8081}"
 MODEL_8B_IDLE_UNLOAD_SEC="${PLOV_8B_IDLE_UNLOAD_SEC:-300}"
+TRAINED_MODEL_PATH="${BIB_TRAINED_MODEL_PATH:-${PLOV_TRAINED_MODEL_PATH:-}}"
+TRAINED_LORA_PATH="${BIB_TRAINED_LORA_PATH:-${PLOV_TRAINED_LORA_PATH:-}}"
+TRAINED_PORT="${BIB_TRAINED_PORT:-${PLOV_TRAINED_PORT:-8082}}"
+COMPARE_MODE="${BIB_COMPARE_MODE:-0}"
 SPICY_MODE="${PLOV_SPICY_MODE:-1}"
 AX_BACKEND="${PLOV_AX_BACKEND:-plov-ax}"
 VOICE_ENABLED="${PLOV_VOICE_ENABLED:-1}"
@@ -43,9 +47,12 @@ for arg in "$@"; do
         --clean)
             SPICY_MODE=0
             ;;
+        --compare)
+            COMPARE_MODE=1
+            ;;
         -h|--help)
             cat <<'EOF'
-Usage: ./start-sample.sh [--no-app] [--no-ui] [--download-2b] [--download-8b] [--clean]
+Usage: ./start-sample.sh [--no-app] [--no-ui] [--download-2b] [--download-8b] [--clean] [--compare]
 
 Starts the 100% local Bib Mac prototype stack on 127.0.0.1:
   1. llama-server (:8080) with always-warm fast Qwen3.5-2B GGUF + JSON-schema grammar
@@ -231,6 +238,10 @@ PLOV_MODEL_NAME="$(basename "$MODEL_PATH" .gguf)" \
 PLOV_8B_MODEL_PATH="$MODEL_8B_PATH" \
 PLOV_8B_PORT="$MODEL_8B_PORT" \
 PLOV_8B_IDLE_UNLOAD_SEC="$MODEL_8B_IDLE_UNLOAD_SEC" \
+BIB_TRAINED_MODEL_PATH="$TRAINED_MODEL_PATH" \
+BIB_TRAINED_LORA_PATH="$TRAINED_LORA_PATH" \
+BIB_TRAINED_PORT="$TRAINED_PORT" \
+BIB_COMPARE_MODE="$COMPARE_MODE" \
 PLOV_SPICY_MODE="$SPICY_MODE" \
 PLOV_AX_BACKEND="$AX_BACKEND" \
 PLOV_VOICE_ENABLED="$VOICE_ENABLED" \

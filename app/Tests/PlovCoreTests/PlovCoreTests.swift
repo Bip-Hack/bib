@@ -190,4 +190,87 @@ struct PlovCoreTests {
         #expect(event.routedTier == "8B")
         #expect(event.fillerSpeech == "One sec, thinking this through.")
     }
+
+    @Test("Decodes Base vs Bib comparison result and running scoreboard")
+    func decodesBaseVsBibCompareEvent() throws {
+        let payload = """
+        {
+          "type": "result",
+          "state": "default",
+          "beam": "active",
+          "action": "point",
+          "compare_mode": true,
+          "trained_available": true,
+          "trained_fallback_to_base": false,
+          "comparison": {
+            "round_id": "cmp_1234abcd",
+            "prompt": "Export canvas as PNG",
+            "app": "Figma",
+            "trained_fallback_to_base": false,
+            "base": {
+              "side": "base",
+              "label": "Base Qwen3.5-2B",
+              "model": "Qwen3.5-2B-Q4_K_M",
+              "action": "click",
+              "target_id": 1,
+              "target_label": "Cancel",
+              "target_rect": { "x": 220, "y": 540, "w": 110, "h": 34 },
+              "latency_ms": 342.4,
+              "correct": false,
+              "verdict_source": "auto_ax",
+              "reason": "Picked 'Cancel' instead of 'Export PNG'"
+            },
+            "bib": {
+              "side": "bib",
+              "label": "Bib (Distil)",
+              "model": "bib-qwen3.5-2b-distil",
+              "action": "point",
+              "target_id": 2,
+              "target_label": "Export PNG",
+              "target_rect": { "x": 960, "y": 540, "w": 164, "h": 36 },
+              "latency_ms": 184.2,
+              "correct": true,
+              "verdict_source": "auto_ax",
+              "reason": "Matched 'Export PNG'"
+            }
+          },
+          "compare_scoreboard": {
+            "rounds": 3,
+            "base_correct": 1,
+            "base_incorrect": 2,
+            "bib_correct": 3,
+            "bib_incorrect": 0,
+            "base_accuracy_pct": 33.3,
+            "bib_accuracy_pct": 100.0,
+            "base_avg_ms": 338,
+            "bib_avg_ms": 182,
+            "bib_wins": 2,
+            "base_wins": 0,
+            "ties": 1
+          }
+        }
+        """
+
+        let event = try JSONDecoder().decode(PlovEvent.self, from: Data(payload.utf8))
+        #expect(event.compareMode == true)
+        #expect(event.trainedAvailable == true)
+        #expect(event.trainedFallbackToBase == false)
+        let comp = try #require(event.comparison)
+        #expect(comp.roundId == "cmp_1234abcd")
+        #expect(comp.base.targetLabel == "Cancel")
+        #expect(comp.base.correct == false)
+        #expect(comp.base.latencyMs == 342)
+        #expect(comp.base.targetRect == TargetRect(x: 220, y: 540, width: 110, height: 34))
+        #expect(comp.bib.targetLabel == "Export PNG")
+        #expect(comp.bib.correct == true)
+        #expect(comp.bib.latencyMs == 184)
+        #expect(comp.bib.targetRect == TargetRect(x: 960, y: 540, width: 164, height: 36))
+        let sb = try #require(event.compareScoreboard)
+        #expect(sb.rounds == 3)
+        #expect(sb.baseCorrect == 1)
+        #expect(sb.bibCorrect == 3)
+        #expect(sb.bibWins == 2)
+        #expect(sb.baseAvgMs == 338)
+        #expect(sb.bibAvgMs == 182)
+    }
 }
