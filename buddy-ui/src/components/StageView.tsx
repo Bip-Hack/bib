@@ -201,35 +201,69 @@ export function StageView({
 
           <span className="hud-divider" aria-hidden="true" />
 
-          {/* Gradium Offline Phonon vs Online Realtime Voice Toggle Pill + Mute */}
-          <div className="voice-pill-group" role="group" aria-label="Gradium voice controls">
+          {/* Gradium Offline Phonon vs Online Realtime Voice Toggle Pill + Obvious Speaker ON/OFF */}
+          <div
+            className={`voice-pill-group ${
+              !engine.voiceMuted && engine.voiceSpeaking ? 'is-speaking' : ''
+            }`}
+            role="group"
+            aria-label="Gradium voice controls"
+          >
             <button
               type="button"
-              className={`voice-mode-btn ${
-                engine.voiceMode === 'online' ? 'is-online' : 'is-offline'
+              className={`voice-toggle-btn ${
+                engine.voiceMuted
+                  ? 'is-muted'
+                  : engine.voiceSpeaking
+                    ? 'is-on is-speaking'
+                    : 'is-on'
               }`}
-              onClick={() => void engine.toggleVoiceMode()}
-              title="Toggle Gradium voice mode (POST /api/voice/mode)"
+              onClick={() => void engine.toggleVoiceMute()}
+              aria-pressed={!engine.voiceMuted}
+              aria-label={
+                engine.voiceMuted ? 'Unmute Plov voice output' : 'Mute Plov voice output'
+              }
+              title={
+                engine.voiceMuted
+                  ? 'Voice output OFF — click to unmute (POST /api/voice/toggle)'
+                  : engine.voiceSpeaking
+                    ? 'Plov is speaking — click to mute'
+                    : 'Voice output ON — click to mute (POST /api/voice/toggle)'
+              }
             >
-              {engine.voiceMode === 'offline' ? (
-                <WifiOff size={12} />
-              ) : (
-                <Radio size={12} />
-              )}
+              {engine.voiceMuted ? <VolumeX size={13.5} /> : <Volume2 size={13.5} />}
               <span>
-                {engine.voiceMode === 'offline' ? 'Offline Phonon' : 'Online Realtime'}
+                {engine.voiceMuted
+                  ? 'Voice OFF'
+                  : engine.voiceSpeaking
+                    ? 'Speaking'
+                    : 'Voice ON'}
               </span>
             </button>
             <button
               type="button"
-              className={`voice-mute-btn ${engine.voiceMuted ? 'is-muted' : ''}`}
-              onClick={() => void engine.toggleVoiceMute()}
-              aria-label={
-                engine.voiceMuted ? 'Unmute Gradium voice' : 'Mute Gradium voice'
+              className={`voice-mode-btn ${
+                engine.voiceMode === 'online' && engine.voiceOnlineConfigured
+                  ? 'is-online'
+                  : 'is-offline'
+              }`}
+              onClick={() => void engine.toggleVoiceMode()}
+              title={
+                engine.voiceOnlineConfigured
+                  ? 'Switch Gradium voice backend (Offline Phonon vs Online Realtime)'
+                  : 'Offline Phonon active (set GRADIUM_API_KEY to enable Online Realtime)'
               }
-              title={engine.voiceMuted ? 'Unmute voice' : 'Mute voice'}
             >
-              {engine.voiceMuted ? <VolumeX size={13} /> : <Volume2 size={13} />}
+              {engine.voiceMode === 'online' && engine.voiceOnlineConfigured ? (
+                <Radio size={12} />
+              ) : (
+                <WifiOff size={12} />
+              )}
+              <span>
+                {engine.voiceMode === 'online' && engine.voiceOnlineConfigured
+                  ? 'Gradium Live'
+                  : 'Phonon'}
+              </span>
             </button>
           </div>
 
@@ -288,6 +322,25 @@ export function StageView({
                   </div>
 
                   <div className="buddy-card__controls">
+                    <button
+                      type="button"
+                      className={`glass-action-btn glass-action-btn--pill voice-card-toggle ${
+                        engine.voiceMuted
+                          ? 'is-muted'
+                          : engine.voiceSpeaking
+                            ? 'is-on is-speaking'
+                            : 'is-on'
+                      }`}
+                      onClick={() => void engine.toggleVoiceMute()}
+                      aria-pressed={!engine.voiceMuted}
+                      title={engine.voiceMuted ? 'Turn voice ON' : 'Mute voice'}
+                      aria-label={engine.voiceMuted ? 'Turn voice ON' : 'Mute voice'}
+                    >
+                      {engine.voiceMuted ? <VolumeX size={13.5} /> : <Volume2 size={13.5} />}
+                      <span>
+                        {engine.voiceMuted ? 'Muted' : engine.voiceSpeaking ? 'Speaking' : 'ON'}
+                      </span>
+                    </button>
                     <button
                       type="button"
                       className="glass-action-btn"

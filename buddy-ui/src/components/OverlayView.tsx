@@ -169,40 +169,67 @@ export function OverlayView({
                   <div className="voice-compact-group" role="group" aria-label="Gradium voice">
                     <button
                       type="button"
-                      className={`overlay-chip voice-compact-mode ${
-                        engine.voiceMode === 'online' ? 'is-online' : 'is-offline'
+                      className={`overlay-chip voice-compact-toggle ${
+                        engine.voiceMuted
+                          ? 'is-muted'
+                          : engine.voiceSpeaking
+                            ? 'is-on is-speaking'
+                            : 'is-on'
                       }`}
-                      onClick={() => void engine.toggleVoiceMode()}
-                      title={`Gradium Voice: ${
-                        engine.voiceMode === 'offline'
-                          ? 'Offline Phonon'
-                          : 'Online Realtime'
-                      }`}
+                      onClick={() => void engine.toggleVoiceMute()}
+                      aria-pressed={!engine.voiceMuted}
+                      aria-label={
+                        engine.voiceMuted ? 'Unmute Plov voice' : 'Mute Plov voice'
+                      }
+                      title={
+                        engine.voiceMuted
+                          ? 'Voice OFF — click to unmute'
+                          : engine.voiceSpeaking
+                            ? 'Speaking — click to mute'
+                            : 'Voice ON — click to mute'
+                      }
                     >
-                      {engine.voiceMode === 'offline' ? (
-                        <WifiOff size={10.5} />
+                      {engine.voiceMuted ? (
+                        <VolumeX size={11.5} />
                       ) : (
-                        <Radio size={10.5} />
+                        <Volume2 size={11.5} />
                       )}
                       <span>
-                        {engine.voiceMode === 'offline' ? 'Phonon' : 'Live'}
+                        {engine.voiceMuted
+                          ? 'OFF'
+                          : engine.voiceSpeaking
+                            ? 'LIVE'
+                            : 'ON'}
                       </span>
                     </button>
                     <button
                       type="button"
-                      className={`overlay-chip voice-compact-mute ${
-                        engine.voiceMuted ? 'is-muted' : ''
+                      className={`overlay-chip voice-compact-mode ${
+                        engine.voiceMode === 'online' && engine.voiceOnlineConfigured
+                          ? 'is-online'
+                          : 'is-offline'
                       }`}
-                      onClick={() => void engine.toggleVoiceMute()}
-                      aria-label={
-                        engine.voiceMuted ? 'Unmute voice' : 'Mute voice'
+                      onClick={() => void engine.toggleVoiceMode()}
+                      title={
+                        engine.voiceOnlineConfigured
+                          ? `Gradium Voice: ${
+                              engine.voiceMode === 'offline'
+                                ? 'Offline Phonon'
+                                : 'Online Realtime'
+                            }`
+                          : 'Offline Phonon active (set GRADIUM_API_KEY for Online Realtime)'
                       }
                     >
-                      {engine.voiceMuted ? (
-                        <VolumeX size={11} />
+                      {engine.voiceMode === 'online' && engine.voiceOnlineConfigured ? (
+                        <Radio size={10.5} />
                       ) : (
-                        <Volume2 size={11} />
+                        <WifiOff size={10.5} />
                       )}
+                      <span>
+                        {engine.voiceMode === 'online' && engine.voiceOnlineConfigured
+                          ? 'Live'
+                          : 'Phonon'}
+                      </span>
                     </button>
                   </div>
                   <button

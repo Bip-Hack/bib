@@ -7,6 +7,7 @@ import PlovCore
 final class MenuBarController: NSObject, NSMenuDelegate {
     private let state: PlovAppState
     private let onAskPlovik: @MainActor () -> Void
+    private let onToggleVoiceOutput: @MainActor () -> Void
     private let onToggleBuddy: @MainActor () -> Void
     private let onSelectDockMode: @MainActor (NotchDockMode) -> Void
     private let onToggleSimulateNotch: @MainActor () -> Void
@@ -22,6 +23,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     private var statusItem: NSStatusItem?
     private let menu = NSMenu()
     private var statusSummaryItem: NSMenuItem?
+    private var toggleVoiceItem: NSMenuItem?
     private var toggleBuddyItem: NSMenuItem?
     private var toggleNotchExpandItem: NSMenuItem?
     private var dockInNotchItem: NSMenuItem?
@@ -37,6 +39,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     init(
         state: PlovAppState,
         onAskPlovik: @escaping @MainActor () -> Void,
+        onToggleVoiceOutput: @escaping @MainActor () -> Void,
         onToggleBuddy: @escaping @MainActor () -> Void,
         onSelectDockMode: @escaping @MainActor (NotchDockMode) -> Void,
         onToggleSimulateNotch: @escaping @MainActor () -> Void,
@@ -51,6 +54,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     ) {
         self.state = state
         self.onAskPlovik = onAskPlovik
+        self.onToggleVoiceOutput = onToggleVoiceOutput
         self.onToggleBuddy = onToggleBuddy
         self.onSelectDockMode = onSelectDockMode
         self.onToggleSimulateNotch = onToggleSimulateNotch
@@ -119,6 +123,16 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         askPlovik.keyEquivalentModifierMask = [.option, .command]
         askPlovik.target = self
         menu.addItem(askPlovik)
+
+        let toggleVoice = NSMenuItem(
+            title: "Voice Output: ON (Phonon)",
+            action: #selector(handleToggleVoiceOutput),
+            keyEquivalent: "v"
+        )
+        toggleVoice.keyEquivalentModifierMask = [.option, .command]
+        toggleVoice.target = self
+        menu.addItem(toggleVoice)
+        toggleVoiceItem = toggleVoice
 
         let toggleBuddy = NSMenuItem(
             title: "Hide Buddy",
@@ -249,7 +263,17 @@ final class MenuBarController: NSObject, NSMenuDelegate {
 
     func menuNeedsUpdate(_ menu: NSMenu) {
         let latencyPart = state.latencyMs.map { " · \($0) ms" } ?? ""
-        statusSummaryItem?.title = "\(state.connectionState.rawValue) · \(state.beamMode.label)\(latencyPart)"
+        let voicePart = state.isVoiceEnabled ? "Voice ON" : "Voice OFF"
+        statusSummaryItem?.title = "\(state.connectionState.rawValue) · \(voicePart) · \(state.beamMode.label)\(latencyPart)"
+
+        if state.isVoiceEnabled {
+            let speakingSuffix = state.isVoiceSpeaking ? " · Speaking..." : ""
+            toggleVoiceItem?.title = "Voice Output: ON (\(state.voiceProviderShortLabel))\(speakingSuffix)"
+            toggleVoiceItem?.state = .on
+        } else {
+            toggleVoiceItem?.title = "Voice Output: OFF (Muted)"
+            toggleVoiceItem?.state = .off
+        }
 
         let buddyKindLabel = state.dockMode == .notch ? "Notch Buddy" : "Floating Buddy"
         toggleBuddyItem?.title = state.isBuddyVisible ? "Hide \(buddyKindLabel)" : "Show \(buddyKindLabel)"
@@ -373,6 +397,9 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         case "p":
             onAskPlovik()
             return true
+        case "v":
+            onToggleVoiceOutput()
+            return true
         case "b":
             onToggleBuddy()
             return true
@@ -399,6 +426,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     // MARK: - Menu Actions
 
     @objc private func handleAskPlovik() { onAskPlovik() }
+    @objc private func handleToggleVoiceOutput() { onToggleVoiceOutput() }
     @objc private func handleToggleBuddy() { onToggleBuddy() }
     @objc private func handleSelectNotchDock() { onSelectDockMode(.notch) }
     @objc private func handleSelectFloatingWindow() { onSelectDockMode(.floating) }

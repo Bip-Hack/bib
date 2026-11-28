@@ -148,4 +148,24 @@ struct PlovCoreTests {
         #expect(event.requiresApproval == false)
         #expect(event.targetRect == nil)
     }
+
+    @Test("Decodes voice toggle and speaking state WebSocket event")
+    func decodesVoiceStateEvent() throws {
+        let payload = """
+        {
+          "type": "voice",
+          "voice_enabled": true,
+          "voice_mode": "auto",
+          "voice_provider": "offline_phonon",
+          "voice_speaking": true
+        }
+        """
+
+        let event = try JSONDecoder().decode(PlovEvent.self, from: Data(payload.utf8))
+        #expect(event.eventType == "voice")
+        #expect(event.voiceEnabled == true)
+        #expect(event.voiceMode == "auto")
+        #expect(event.voiceProvider == "offline_phonon")
+        #expect(event.voiceSpeaking == true)
+    }
 }

@@ -12,6 +12,8 @@ FALLBACK_MODEL_08B="$MODEL_CACHE_DIR/Qwen3.5-0.8B-Q4_K_M.gguf"
 MODEL_2B_URL="https://huggingface.co/unsloth/Qwen3.5-2B-GGUF/resolve/main/Qwen3.5-2B-Q4_K_M.gguf"
 MODEL_PATH="${PLOV_MODEL_PATH:-}"
 AX_BACKEND="${PLOV_AX_BACKEND:-plov-ax}"
+VOICE_ENABLED="${PLOV_VOICE_ENABLED:-1}"
+VOICE_MODE="${PLOV_VOICE_MODE:-offline_phonon}"
 LAUNCH_APP="${PLOV_LAUNCH_APP:-1}"
 LAUNCH_UI="${PLOV_LAUNCH_UI:-1}"
 AUTO_DOWNLOAD_2B=0
@@ -39,11 +41,13 @@ Starts the 100% local Plov Mac prototype stack on 127.0.0.1:
   5. PlovApp native macOS overlay + hotkey (Option+Space / Option+Cmd+P) + Approval Card (unless --no-app)
 
 Environment overrides:
-  PLOV_MODEL_PATH   Explicit GGUF file path
-  PLOV_MODEL_DIR    Model cache directory (default: ~/.cache/plov-models)
-  PLOV_AX_BACKEND   plov-ax (default) | auto | agent-desktop
-  PLOV_LAUNCH_APP   1 (default) | 0
-  PLOV_LAUNCH_UI    1 (default) | 0
+  PLOV_MODEL_PATH      Explicit GGUF file path
+  PLOV_MODEL_DIR       Model cache directory (default: ~/.cache/plov-models)
+  PLOV_AX_BACKEND      plov-ax (default) | auto | agent-desktop
+  PLOV_VOICE_ENABLED   1 (default, ON) | 0 (muted)
+  PLOV_VOICE_MODE      offline_phonon (default) | auto | online_gradium
+  PLOV_LAUNCH_APP      1 (default) | 0
+  PLOV_LAUNCH_UI       1 (default) | 0
 EOF
             exit 0
             ;;
@@ -183,6 +187,8 @@ PLOV_LLAMA_URL="http://127.0.0.1:$LLAMA_PORT" \
 PLOV_MODEL_PATH="$MODEL_PATH" \
 PLOV_MODEL_NAME="$(basename "$MODEL_PATH" .gguf)" \
 PLOV_AX_BACKEND="$AX_BACKEND" \
+PLOV_VOICE_ENABLED="$VOICE_ENABLED" \
+PLOV_VOICE_MODE="$VOICE_MODE" \
 "$ENGINE_DIR/.venv/bin/uvicorn" server:app \
     --app-dir "$ENGINE_DIR" \
     --host 127.0.0.1 \
@@ -234,6 +240,7 @@ echo "  PLOV LOCAL MAC PROTOTYPE — 100% OFFLINE ON 127.0.0.1"
 echo "=================================================================="
 echo "  Local LLM (Metal):   http://127.0.0.1:$LLAMA_PORT  ($MODEL_BASENAME · $MODEL_TIER)"
 echo "  AX Backend:          $ACTIVE_AX_BACKEND"
+echo "  Voice TTS:           enabled=$VOICE_ENABLED (mode=$VOICE_MODE · Phonon offline / Gradium online)"
 echo "  Plov Engine API:     http://127.0.0.1:$ENGINE_PORT/api/health"
 echo "  Plov WebSocket:      ws://127.0.0.1:$ENGINE_PORT/ws"
 if [[ "$UI_STARTED" == "true" ]]; then

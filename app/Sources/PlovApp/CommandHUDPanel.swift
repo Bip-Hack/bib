@@ -33,6 +33,65 @@ enum PlovEngineHTTPClient {
         let confirmed: Bool
     }
 
+    struct VoiceTogglePayload: Encodable {
+        let enabled: Bool?
+    }
+
+    struct VoiceStatusResponse: Decodable, Sendable {
+        let enabled: Bool?
+        let voice_enabled: Bool?
+        let mode: String?
+        let voice_mode: String?
+        let active_provider: String?
+        let voice_provider: String?
+        let speaking: Bool?
+        let voice_speaking: Bool?
+
+        var resolvedEnabled: Bool? {
+            voice_enabled ?? enabled
+        }
+
+        var resolvedMode: String? {
+            voice_mode ?? mode
+        }
+
+        var resolvedProvider: String? {
+            voice_provider ?? active_provider
+        }
+
+        var resolvedSpeaking: Bool? {
+            voice_speaking ?? speaking
+        }
+    }
+
+    static func fetchHealthVoiceState(baseURL: URL) async -> VoiceStatusResponse? {
+        let url = baseURL.appendingPathComponent("api/health")
+        var request = URLRequest(url: url)
+        request.httpMethod = "GET"
+        request.timeoutInterval = 3.0
+        guard let (data, response) = try? await URLSession.shared.data(for: request),
+              let http = response as? HTTPURLResponse,
+              (200..<300).contains(http.statusCode) else {
+            return nil
+        }
+        return try? JSONDecoder().decode(VoiceStatusResponse.self, from: data)
+    }
+
+    static func toggleVoice(baseURL: URL, enabled: Bool? = nil) async -> VoiceStatusResponse? {
+        let url = baseURL.appendingPathComponent("api/voice/toggle")
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 4.0
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try? JSONEncoder().encode(VoiceTogglePayload(enabled: enabled))
+        guard let (data, response) = try? await URLSession.shared.data(for: request),
+              let http = response as? HTTPURLResponse,
+              (200..<300).contains(http.statusCode) else {
+            return nil
+        }
+        return try? JSONDecoder().decode(VoiceStatusResponse.self, from: data)
+    }
+
     static func submitCommand(
         baseURL: URL,
         prompt: String,
@@ -164,7 +223,10 @@ final class CommandHUDController {
     private let panelWidth: CGFloat = 500
     private let panelHeight: CGFloat = 224
 
-    init(state: PlovAppState) {
+    init(
+        state: PlovAppState,
+        onToggleVoiceOutput: @escaping @MainActor () -> Void
+    ) {
         self.state = state
 
         let initialFrame = Self.centeredTopFrame(width: panelWidth, height: panelHeight)
@@ -186,6 +248,7 @@ final class CommandHUDController {
 
         let rootView = CommandHUDRootView(
             state: state,
+            onToggleVoiceOutput: onToggleVoiceOutput,
             onSubmitPrompt: { [weak self] prompt in
                 self?.submitPrompt(prompt)
             },
@@ -380,6 +443,7 @@ private struct CommandHUDVisualEffect: NSViewRepresentable {
 
 private struct CommandHUDRootView: View {
     let state: PlovAppState
+    let onToggleVoiceOutput: @MainActor () -> Void
     let onSubmitPrompt: @MainActor (String) -> Void
     let onApprove: @MainActor () -> Void
     let onAskAgain: @MainActor () -> Void
@@ -509,6 +573,8 @@ private struct CommandHUDRootView: View {
 
                 Spacer()
 
+                voiceTogglePill
+
                 if let latency = answer.latencyMs {
                     Text("\(latency) ms")
                         .font(.system(size: 11, weight: .semibold, design: .monospaced))
@@ -598,6 +664,47 @@ private struct CommandHUDRootView: View {
         return BeamPalette.forMode(.active).secondary
     }
 
+    private var voiceTogglePill: some View {
+        Button(action: onToggleVoiceOutput) {
+            HStack(spacing: 4) {
+                Image(systemName: state.isVoiceEnabled ? "speaker.wave.2.fill" : "speaker.slash.fill")
+                    .font(.system(size: 10, weight: .bold))
+                Text(state.voiceStatusPillText)
+                    .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+            }
+            .foregroundStyle(
+                state.isVoiceEnabled
+                    ? Color(red: 0.80, green: 1.0, blue: 0.86)
+                    : Color(red: 1.0, green: 0.66, blue: 0.64)
+            )
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3)
+            .background(
+                Capsule(style: .continuous)
+                    .fill(
+                        state.isVoiceEnabled
+                            ? Color(red: 0.14, green: 0.64, blue: 0.32).opacity(state.isVoiceSpeaking ? 0.56 : 0.34)
+                            : Color(red: 0.85, green: 0.24, blue: 0.24).opacity(0.28)
+                    )
+                    .overlay(
+                        Capsule(style: .continuous)
+                            .strokeBorder(
+                                state.isVoiceEnabled
+                                    ? Color(red: 0.42, green: 0.94, blue: 0.60).opacity(state.isVoiceSpeaking ? 0.88 : 0.55)
+                                    : Color(red: 1.0, green: 0.45, blue: 0.42).opacity(0.55),
+                                lineWidth: 0.8
+                            )
+                    )
+            )
+        }
+        .buttonStyle(.plain)
+        .help(
+            state.isVoiceEnabled
+                ? "Voice ON (\(state.voiceProviderShortLabel)) — click to mute (⌥⌘V)"
+                : "Voice OFF — click to unmute (⌥⌘V)"
+        )
+    }
+
     private var askPromptView: some View {
         let aurora = BeamPalette.forMode(.active)
         return VStack(alignment: .leading, spacing: 11) {
@@ -621,6 +728,8 @@ private struct CommandHUDRootView: View {
                 }
 
                 Spacer()
+
+                voiceTogglePill
 
                 Button {
                     state.isTeachModeEnabled.toggle()

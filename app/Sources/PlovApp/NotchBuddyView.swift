@@ -351,10 +351,18 @@ struct NotchBuddyView: View {
 
     @ViewBuilder
     private var collapsedRightIndicator: some View {
-        if state.isVoiceListening {
+        if state.isVoiceSpeaking || state.isVoiceListening {
             Image(systemName: "waveform")
                 .font(.system(size: 10.5, weight: .bold))
-                .foregroundStyle(BeamPalette.forMode(.active).highlight)
+                .foregroundStyle(
+                    state.isVoiceSpeaking
+                        ? Color(red: 0.30, green: 0.90, blue: 0.50)
+                        : BeamPalette.forMode(.active).highlight
+                )
+        } else if !state.isVoiceEnabled {
+            Image(systemName: "speaker.slash.fill")
+                .font(.system(size: 9.5, weight: .bold))
+                .foregroundStyle(Color(red: 1.0, green: 0.52, blue: 0.48))
         } else if state.isPaused {
             Image(systemName: "pause.fill")
                 .font(.system(size: 9, weight: .bold))
@@ -426,9 +434,15 @@ struct NotchBuddyView: View {
                     }
 
                     NotchIconButton(
-                        systemName: state.isVoiceListening ? "mic.fill" : "mic",
-                        tint: state.isVoiceListening ? BeamPalette.forMode(.active).primary : nil,
-                        helpText: state.isVoiceListening ? "Mute Voice" : "Toggle Voice",
+                        systemName: state.isVoiceEnabled ? "speaker.wave.2.fill" : "speaker.slash.fill",
+                        tint: state.isVoiceEnabled
+                            ? (state.isVoiceSpeaking
+                                ? Color(red: 0.19, green: 0.88, blue: 0.44)
+                                : Color(red: 0.19, green: 0.72, blue: 0.36))
+                            : Color(red: 0.92, green: 0.28, blue: 0.28),
+                        helpText: state.isVoiceEnabled
+                            ? "Voice ON (\(state.voiceProviderShortLabel)) — Click to Mute (⌥⌘V)"
+                            : "Voice OFF — Click to Unmute (⌥⌘V)",
                         action: onToggleVoice
                     )
 
@@ -474,6 +488,7 @@ struct NotchBuddyView: View {
             BuddyContentSurfaceView(
                 state: state,
                 bridge: bridge,
+                onToggleVoiceOutput: onToggleVoice,
                 onToggleDemo: onToggleDemo,
                 onOpenFullHUD: onOpenFullHUD
             )
@@ -608,9 +623,15 @@ struct NotchBuddyView: View {
             }
 
             NotchIconButton(
-                systemName: state.isVoiceListening ? "mic.fill" : "mic",
-                tint: state.isVoiceListening ? BeamPalette.forMode(.active).primary : nil,
-                helpText: state.isVoiceListening ? "Mute Voice" : "Toggle Voice",
+                systemName: state.isVoiceEnabled ? "speaker.wave.2.fill" : "speaker.slash.fill",
+                tint: state.isVoiceEnabled
+                    ? (state.isVoiceSpeaking
+                        ? Color(red: 0.19, green: 0.88, blue: 0.44)
+                        : Color(red: 0.19, green: 0.72, blue: 0.36))
+                    : Color(red: 0.92, green: 0.28, blue: 0.28),
+                helpText: state.isVoiceEnabled
+                    ? "Voice ON (\(state.voiceProviderShortLabel)) — Click to Mute (⌥⌘V)"
+                    : "Voice OFF — Click to Unmute (⌥⌘V)",
                 action: onToggleVoice
             )
 

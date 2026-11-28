@@ -373,6 +373,12 @@ class VoiceModeRequest(BaseModel):
     provider: str | None = None
 
 
+class VoiceToggleRequest(BaseModel):
+    enabled: bool | None = None
+    voice_enabled: bool | None = None
+    muted: bool | None = None
+
+
 class VoiceSpeakRequest(BaseModel):
     text: str = Field(..., min_length=1, max_length=1000)
     play: bool = True
@@ -546,8 +552,9 @@ class EventHub:
     def disconnect(self, ws: WebSocket) -> None:
         self._clients.discard(ws)
 
-    async def broadcast(self, payload: dict[str, Any]) -> None:
-        self.last_event = payload
+    async def broadcast(self, payload: dict[str, Any], *, update_last_event: bool = True) -> None:
+        if update_last_event:
+            self.last_event = payload
         dead: list[WebSocket] = []
         for ws in list(self._clients):
             try:
@@ -726,6 +733,16 @@ def _build_answer_context_summary(ax_data: dict[str, Any] | None) -> str:
     if titles:
         return f"Active app: {app_name} (window: {window_title}). Visible UI: " + "; ".join(titles[:20])
     return f"Active app: {app_name} (window: {window_title})."
+
+
+_PLAIN_GREETING_RE = re.compile(
+    r"^\s*(?:hey|hi|hello|hallo|servus|moin|yo|sup|heya|good\s+(?:morning|afternoon|evening)|guten\s+(?:morgen|tag|abend))(?:[\s,!?.]+(?:plov|plovik|buddy|there))?[\s,!?.]*$",
+    re.IGNORECASE,
+)
+
+
+def _is_plain_greeting(prompt: str) -> bool:
+    return bool(_PLAIN_GREETING_RE.match(prompt or ""))
 
 
 async def generate_local_answer(
@@ -914,10 +931,36 @@ async def _plov_ax_fallback_runner(args: list[str], timeout_sec: float = 5.0) ->
     return await run_ax_command(args, timeout_sec=timeout_sec)
 
 
+def _build_voice_ws_event(status: dict[str, Any] | None = None) -> dict[str, Any]:
+    v = status if status is not None else voice_daemon.get_status()
+    return {
+        "type": "voice",
+        "voice_enabled": bool(v["enabled"]),
+        "voice_mode": str(v["mode"]),
+        "voice_provider": str(v["active_provider"]),
+        "voice_speaking": bool(v.get("speaking", False)),
+        "voice_online_configured": bool(v.get("online_configured", False)),
+        "voice_offline_ready": bool(v.get("offline_ready", v.get("phonon_available", False))),
+        "timestamp": _utc_now(),
+    }
+
+
+async def _broadcast_voice_state(status: dict[str, Any] | None = None) -> None:
+    await hub.broadcast(_build_voice_ws_event(status), update_last_event=False)
+
+
+def _schedule_voice_state_broadcast(_is_speaking: bool) -> None:
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return
+    loop.create_task(_broadcast_voice_state())
+
+
 hub = EventHub()
 skills_registry = SkillRegistry(SKILL_DIRS)
 telemetry_store = TelemetryStore()
-voice_daemon = HybridVoiceDaemon()
+voice_daemon = HybridVoiceDaemon(on_speaking_change=_schedule_voice_state_broadcast)
 twofa_gate = Vonage2FAGate()
 ax_adapter = AgentDesktopAdapter(plov_ax_bin=AX_BIN_PATH, fallback_runner=_plov_ax_fallback_runner)
 http_client: httpx.AsyncClient | None = None
@@ -1010,8 +1053,10 @@ async def get_health() -> dict[str, Any]:
         "telemetry_engine": telemetry_store.engine_label,
         "voice_mode": voice_status["mode"],
         "voice_enabled": voice_status["enabled"],
+        "voice_speaking": voice_status["speaking"],
         "voice_provider": voice_status["active_provider"],
-        "voice_offline_ready": voice_status["phonon_available"],
+        "voice_online_configured": voice_status["online_configured"],
+        "voice_offline_ready": voice_status["offline_ready"],
         "twofa_provider": twofa_status["provider"],
         "twofa_sandbox_mode": twofa_status["sandbox_mode"],
         "version": "0.3.0",
@@ -1339,6 +1384,14 @@ async def run_command_endpoint(req: CommandRequest) -> dict[str, Any]:
     search_query = decision.get("query")
     risk = str(decision.get("risk") or "safe")
 
+    # Plain conversational greetings (e.g. "hey") are never UI actions and never gated by Dry-Run.
+    if _is_plain_greeting(req.prompt) and action not in {"answer", "speak"}:
+        action = "answer"
+        target_id = None
+        x = None
+        y = None
+        risk = "safe"
+
     target_element = elements_by_id.get(int(target_id)) if isinstance(target_id, int) else None
     target_rect: dict[str, int] | None = None
     target_label = ""
@@ -1395,7 +1448,7 @@ async def run_command_endpoint(req: CommandRequest) -> dict[str, Any]:
     speech = str(decision.get("speech") or default_speech)
     if action in {"answer", "speak"} and isinstance(text_to_type, str) and text_to_type.strip():
         text_to_type = text_to_type.strip()
-        if not decision.get("speech"):
+        if not decision.get("speech") or speech.strip() == "Answering locally from screen context.":
             speech = text_to_type
     mood = str(decision.get("mood") or default_mood)
 
@@ -1498,7 +1551,7 @@ async def run_command_endpoint(req: CommandRequest) -> dict[str, Any]:
                 "ax_backend": ax_backend,
                 "created_at": time.time(),
             }
-    elif req.dry_run:
+    elif req.dry_run and action not in {"answer", "speak"}:
         beam = "done"
     elif req.require_approval and not is_confirmed and (has_dispatchable_target or can_approve_point_target):
         # Point-first policy: Plovik highlights target_rect and waits for the Approval Card before AXPress.
@@ -1945,6 +1998,9 @@ async def set_voice_mode(req: VoiceModeRequest) -> dict[str, Any]:
             status_code=422,
             detail=f"Unsupported voice mode '{req.mode}'. Expected auto, offline_phonon, or online_gradium.",
         )
+    if normalized_mode == "online_gradium" and not voice_daemon.online_configured:
+        # Never lock into online_gradium when GRADIUM_API_KEY is unconfigured; stay on offline Phonon.
+        normalized_mode = "offline_phonon"
     if req.enabled is not None:
         enabled: bool | None = req.enabled
     elif req.voice_enabled is not None:
@@ -1953,7 +2009,24 @@ async def set_voice_mode(req: VoiceModeRequest) -> dict[str, Any]:
         enabled = not req.muted
     else:
         enabled = None
-    return voice_daemon.set_mode(normalized_mode, enabled=enabled)
+    status = voice_daemon.set_mode(normalized_mode, enabled=enabled)
+    await _broadcast_voice_state(status)
+    return status
+
+
+@app.post("/api/voice/toggle")
+async def toggle_voice_output(req: VoiceToggleRequest | None = None) -> dict[str, Any]:
+    explicit_enabled: bool | None = None
+    if req is not None:
+        if req.enabled is not None:
+            explicit_enabled = req.enabled
+        elif req.voice_enabled is not None:
+            explicit_enabled = req.voice_enabled
+        elif req.muted is not None:
+            explicit_enabled = not req.muted
+    status = voice_daemon.toggle_enabled(explicit_enabled)
+    await _broadcast_voice_state(status)
+    return status
 
 
 @app.post("/api/voice/speak")
@@ -2078,6 +2151,7 @@ async def verify_twofa(req: TwoFAVerifyRequest) -> dict[str, Any]:
 async def websocket_endpoint(ws: WebSocket) -> None:
     model_info = _resolve_default_model_info()
     ax_status = ax_adapter.get_status()
+    voice_status = voice_daemon.get_status()
     await hub.connect(
         ws,
         hello_extra={
@@ -2087,6 +2161,11 @@ async def websocket_endpoint(ws: WebSocket) -> None:
             "model_quant": model_info["model_quant"],
             "ax_backend": ax_status["active_backend"],
             "agent_desktop_available": ax_status["agent_desktop_available"],
+            "voice_enabled": voice_status["enabled"],
+            "voice_mode": voice_status["mode"],
+            "voice_provider": voice_status["active_provider"],
+            "voice_online_configured": voice_status["online_configured"],
+            "voice_speaking": voice_status["speaking"],
         },
     )
     try:
@@ -2096,9 +2175,20 @@ async def websocket_endpoint(ws: WebSocket) -> None:
                 msg = json.loads(raw)
             except json.JSONDecodeError:
                 continue
-            if msg.get("type") == "ping":
+            msg_type = msg.get("type")
+            if msg_type == "ping":
                 await ws.send_json({"type": "pong", "timestamp": _utc_now()})
-            elif msg.get("type") == "state":
+            elif msg_type == "voice_toggle":
+                explicit: bool | None = None
+                if isinstance(msg.get("enabled"), bool):
+                    explicit = msg["enabled"]
+                elif isinstance(msg.get("voice_enabled"), bool):
+                    explicit = msg["voice_enabled"]
+                elif isinstance(msg.get("muted"), bool):
+                    explicit = not msg["muted"]
+                status = voice_daemon.toggle_enabled(explicit)
+                await _broadcast_voice_state(status)
+            elif msg_type == "state":
                 state = msg.get("state", "default")
                 beam = msg.get("beam", "idle")
                 await hub.broadcast(
