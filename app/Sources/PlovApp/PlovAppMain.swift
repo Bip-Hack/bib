@@ -24,7 +24,9 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
     private let state = PlovAppState()
 
     private var overlayManager: OverlayWindowManager?
+    private var webViewBridge: BuddyWebViewBridge?
     private var buddyPanelController: BuddyPanelController?
+    private var notchDockController: NotchDockController?
     private var menuBarController: MenuBarController?
     private var engineClient: PlovEngineClient?
 
@@ -33,8 +35,12 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
         overlayManager.start()
         self.overlayManager = overlayManager
 
+        let sharedBridge = BuddyWebViewBridge(url: state.buddyOverlayURL)
+        self.webViewBridge = sharedBridge
+
         let buddyPanelController = BuddyPanelController(
             state: state,
+            webViewBridge: sharedBridge,
             onToggleDemo: { [weak self] in
                 self?.cycleDemoPreviewAndSync()
             },
@@ -42,13 +48,49 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
                 self?.openFullHUD()
             }
         )
-        buddyPanelController.show()
         self.buddyPanelController = buddyPanelController
+
+        let notchDockController = NotchDockController(
+            state: state,
+            webViewBridge: sharedBridge,
+            onToggleVoice: { [weak self] in
+                self?.toggleVoiceAndSync()
+            },
+            onTogglePauseOrStop: { [weak self] in
+                self?.togglePauseOrStopAndSync()
+            },
+            onToggleDemo: { [weak self] in
+                self?.cycleDemoPreviewAndSync()
+            },
+            onOpenFullHUD: { [weak self] in
+                self?.openFullHUD()
+            },
+            onSwitchToFloating: { [weak self] in
+                self?.selectDockMode(.floating)
+            }
+        )
+        self.notchDockController = notchDockController
+
+        state.onNotchStateDidChange = { [weak self] in
+            self?.notchDockController?.syncInteractivity()
+        }
+
+        // Default to Notch Docking when a hardware notch is detected, otherwise floating panel.
+        applyActivePresentationMode(showIfNeeded: true)
 
         let menuBarController = MenuBarController(
             state: state,
             onToggleBuddy: { [weak self] in
-                self?.buddyPanelController?.toggle()
+                self?.toggleBuddyVisibility()
+            },
+            onSelectDockMode: { [weak self] mode in
+                self?.selectDockMode(mode)
+            },
+            onToggleSimulateNotch: { [weak self] in
+                self?.toggleSimulateNotch()
+            },
+            onToggleNotchExpand: { [weak self] in
+                self?.toggleNotchExpanded()
             },
             onCycleDemoBeam: { [weak self] in
                 self?.cycleDemoPreviewAndSync()
@@ -60,10 +102,10 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
                 self?.openFullHUD()
             },
             onReloadBuddy: { [weak self] in
-                self?.buddyPanelController?.reloadWebView()
+                self?.webViewBridge?.reload()
             },
             onResetBuddyPosition: { [weak self] in
-                self?.buddyPanelController?.resetPosition()
+                self?.resetBuddyPosition()
             }
         )
         menuBarController.start()
@@ -82,15 +124,100 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
         self.engineClient = engineClient
 
         logger.info(
-            "PlovApp launched (overlay=\(self.state.buddyOverlayURL.absoluteString, privacy: .public), ws=\(self.state.engineWebSocketURL.absoluteString, privacy: .public))"
+            "PlovApp launched (mode=\(self.state.dockMode.rawValue, privacy: .public), notch=\(self.state.notchGeometry.kind.rawValue, privacy: .public), overlay=\(self.state.buddyOverlayURL.absoluteString, privacy: .public), ws=\(self.state.engineWebSocketURL.absoluteString, privacy: .public))"
         )
     }
 
     func applicationWillTerminate(_ notification: Notification) {
         engineClient?.stop()
         menuBarController?.stop()
+        notchDockController?.stop()
         buddyPanelController?.stop()
         overlayManager?.stop()
+    }
+
+    private func applyActivePresentationMode(showIfNeeded: Bool) {
+        guard showIfNeeded && state.isBuddyVisible else {
+            notchDockController?.hide()
+            buddyPanelController?.hide()
+            return
+        }
+
+        switch state.dockMode {
+        case .notch:
+            buddyPanelController?.hide()
+            state.isBuddyVisible = true
+            notchDockController?.show()
+        case .floating:
+            notchDockController?.hide()
+            buddyPanelController?.show()
+        }
+    }
+
+    private func toggleBuddyVisibility() {
+        if state.isBuddyVisible {
+            state.isBuddyVisible = false
+            notchDockController?.hide()
+            buddyPanelController?.hide()
+        } else {
+            state.isBuddyVisible = true
+            applyActivePresentationMode(showIfNeeded: true)
+        }
+    }
+
+    private func selectDockMode(_ mode: NotchDockMode) {
+        state.dockMode = mode
+        state.isBuddyVisible = true
+        applyActivePresentationMode(showIfNeeded: true)
+    }
+
+    private func toggleSimulateNotch() {
+        state.simulateNotch.toggle()
+        if state.simulateNotch {
+            state.dockMode = .notch
+            state.isBuddyVisible = true
+        }
+        notchDockController?.refreshGeometry(repositionPanel: true)
+        applyActivePresentationMode(showIfNeeded: true)
+    }
+
+    private func toggleNotchExpanded() {
+        if state.dockMode != .notch {
+            selectDockMode(.notch)
+            notchDockController?.expand()
+            return
+        }
+        if !state.isBuddyVisible {
+            state.isBuddyVisible = true
+            notchDockController?.show()
+            notchDockController?.expand()
+            return
+        }
+        notchDockController?.toggleExpanded()
+    }
+
+    private func resetBuddyPosition() {
+        switch state.dockMode {
+        case .notch:
+            notchDockController?.refreshGeometry(repositionPanel: true)
+            notchDockController?.collapse()
+        case .floating:
+            buddyPanelController?.resetPosition()
+        }
+    }
+
+    private func toggleVoiceAndSync() {
+        state.toggleVoiceListening()
+        syncStateToWebView()
+    }
+
+    private func togglePauseOrStopAndSync() {
+        let cleared = state.togglePauseOrStop()
+        if cleared {
+            clearBeamAndSync()
+        } else {
+            syncStateToWebView()
+        }
     }
 
     private func openFullHUD() {
@@ -99,25 +226,29 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
 
     private func cycleDemoPreviewAndSync() {
         state.cycleDemoPreview()
-        buddyPanelController?.pushDemoEventToWebView(
+        syncStateToWebView()
+    }
+
+    private func clearBeamAndSync() {
+        state.clearBeam()
+        webViewBridge?.pushOverlayEvent(
+            state: state.buddyState,
+            beam: .idle,
+            action: nil,
+            speech: nil,
+            latencyMs: nil,
+            model: nil
+        )
+    }
+
+    private func syncStateToWebView() {
+        webViewBridge?.pushOverlayEvent(
             state: state.buddyState,
             beam: state.beamMode,
             action: state.actionLabel,
             speech: state.speech,
             latencyMs: state.latencyMs,
             model: state.modelName
-        )
-    }
-
-    private func clearBeamAndSync() {
-        state.clearBeam()
-        buddyPanelController?.pushDemoEventToWebView(
-            state: .default,
-            beam: .idle,
-            action: nil,
-            speech: nil,
-            latencyMs: nil,
-            model: nil
         )
     }
 }

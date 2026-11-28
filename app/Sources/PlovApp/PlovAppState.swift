@@ -27,11 +27,41 @@ final class PlovAppState {
     var isDemoPreviewActive: Bool = false
     var demoStepIndex: Int = 0
 
+    var dockMode: NotchDockMode
+    var simulateNotch: Bool = false
+    var notchStateMachine = NotchDockStateMachine()
+    var notchGeometry: NotchGeometry
+    var isVoiceListening: Bool = false
+    var isPaused: Bool = false
+
+    var onNotchStateDidChange: (@MainActor () -> Void)?
+
     let buddyOverlayURL: URL
     let fullHUDURL: URL
     let engineWebSocketURL: URL
 
     private var doneFadeTask: Task<Void, Never>?
+
+    var hasHardwareNotch: Bool {
+        notchGeometry.hasHardwareNotch
+    }
+
+    var notchState: NotchDockState {
+        notchStateMachine.state
+    }
+
+    var isActivityActive: Bool {
+        if isPaused && !beamMode.isVisible {
+            return false
+        }
+        if beamMode.isVisible || buddyState == .working || isVoiceListening {
+            return true
+        }
+        if let speech, !speech.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return true
+        }
+        return false
+    }
 
     init(environment: [String: String] = ProcessInfo.processInfo.environment) {
         let baseUI = environment["PLOV_UI_BASE_URL"] ?? "http://127.0.0.1:5173"
@@ -41,11 +71,60 @@ final class PlovAppState {
         self.fullHUDURL = URL(string: baseUI) ?? URL(string: "http://127.0.0.1:5173")!
         self.buddyOverlayURL = URL(string: overlayRaw) ?? URL(string: "http://127.0.0.1:5173/?mode=overlay")!
         self.engineWebSocketURL = URL(string: wsRaw) ?? URL(string: "ws://127.0.0.1:8765/ws")!
+
+        let metrics = NSScreen.activeNotchMetrics()
+        let simulateFromEnv = environment["PLOV_SIMULATE_NOTCH"]
+            .map { $0 == "1" || $0.lowercased() == "true" } ?? false
+        self.simulateNotch = simulateFromEnv
+        self.dockMode = (NSScreen.hasAnyHardwareNotch || simulateFromEnv) ? .notch : .floating
+        self.notchGeometry = NotchGeometry.compute(from: metrics, simulateNotch: simulateFromEnv)
+    }
+
+    func refreshNotchGeometry(from metrics: ScreenNotchMetrics) {
+        notchGeometry = NotchGeometry.compute(from: metrics, simulateNotch: simulateNotch)
+    }
+
+    func handleNotchEvent(_ event: NotchDockStateMachine.Event) {
+        let previous = notchStateMachine.state
+        notchStateMachine.handle(event)
+        if notchStateMachine.state != previous {
+            onNotchStateDidChange?()
+        }
+    }
+
+    func syncNotchActivity() {
+        handleNotchEvent(.activityChanged(isActive: isActivityActive))
+    }
+
+    func toggleVoiceListening() {
+        isVoiceListening.toggle()
+        if isVoiceListening {
+            isPaused = false
+        }
+        syncNotchActivity()
+    }
+
+    /// Stops an active action if running; otherwise toggles paused/sleeping posture.
+    /// Returns `true` when an active beam was cleared so callers can sync the WebView.
+    @discardableResult
+    func togglePauseOrStop() -> Bool {
+        if beamMode.isVisible || buddyState == .working {
+            isVoiceListening = false
+            clearBeam()
+            return true
+        }
+        isPaused.toggle()
+        buddyState = isPaused ? .sleeping : .default
+        syncNotchActivity()
+        return false
     }
 
     func apply(event: PlovEvent) {
         doneFadeTask?.cancel()
         isDemoPreviewActive = false
+        if event.state == .working || event.beam.isVisible {
+            isPaused = false
+        }
 
         buddyState = event.state
         beamMode = event.beam
@@ -60,17 +139,19 @@ final class PlovAppState {
         if event.beam == .done {
             scheduleDoneAutoFade()
         }
+        syncNotchActivity()
     }
 
     func clearBeam() {
         doneFadeTask?.cancel()
         isDemoPreviewActive = false
         beamMode = .idle
-        buddyState = .default
+        buddyState = isPaused ? .sleeping : .default
         targetRect = nil
         windowRect = nil
         actionLabel = nil
         speech = nil
+        syncNotchActivity()
     }
 
     /// Toggles a live local BorderBeam + AXFrame target preview so teammates can
@@ -156,6 +237,9 @@ final class PlovAppState {
             modelName = "qwen3.5-0.8b-distil"
             scheduleDoneAutoFade()
         }
+
+        isPaused = false
+        syncNotchActivity()
     }
 
     private func scheduleDoneAutoFade() {
@@ -167,7 +251,10 @@ final class PlovAppState {
                 self.beamMode = .idle
                 self.targetRect = nil
                 self.windowRect = nil
+                self.actionLabel = nil
+                self.speech = nil
                 self.isDemoPreviewActive = false
+                self.syncNotchActivity()
             }
         }
     }
