@@ -1,7 +1,7 @@
 import { botAvatarPalette, type BotAvatarGlasses, type BotAvatarHat, type BotAvatarShading, type BotAvatarType } from 'bot-avatars';
 import type { BuddyOutfit, DemoPrompt, OutfitPreset } from './types';
 
-export const OUTFIT_STORAGE_KEY = 'plov.buddy.outfit.v2';
+export const OUTFIT_STORAGE_KEY = 'plov.buddy.outfit.v2'; // gitleaks:allow (localStorage key name, not a secret)
 
 export const OUTFIT_PRESETS: OutfitPreset[] = [
   {

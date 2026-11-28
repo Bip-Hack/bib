@@ -1,6 +1,6 @@
 import { normalizeSvgPath } from './svgNormalize.ts';
 
-export const F13_BUDDIES_STORAGE_KEY = 'plov.f13.buddies';
+export const F13_BUDDIES_STORAGE_KEY = 'plov.f13.buddies'; // gitleaks:allow (localStorage key name, not a secret)
 
 export type F13BuddySource = 'f13-live' | 'preset' | 'offline-synth';
 
