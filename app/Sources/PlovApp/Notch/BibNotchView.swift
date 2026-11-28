@@ -1,0 +1,944 @@
+import AppKit
+import Observation
+import PlovCore
+import SwiftUI
+
+/// Placement facts the controller owns and the view draws from.
+@MainActor
+@Observable
+final class BibNotchModel {
+    var edge: NotchEdge = .top
+    /// The hardware (or simulated) notch this body is joined to, if any.
+    var joinedCutout: HardwareCutout?
+    /// True while the notch is carried along the screen edge.
+    var isDragging = false
+    /// The hover hint card, shown after the pointer rests on the peeked notch.
+    var showsHint = false
+
+    var panelSize: CGSize { NotchLayout.panelSize(for: edge) }
+}
+
+/// Everything the notch can ask the app to do.
+struct BibNotchActions {
+    var onApprove: @MainActor () -> Void
+    var onAdjust: @MainActor () -> Void
+    var onDecline: @MainActor () -> Void
+    var onClear: @MainActor () -> Void
+    var onTalk: @MainActor () -> Void
+    var onType: @MainActor () -> Void
+    var onToggleVoice: @MainActor () -> Void
+    var onOpenChat: @MainActor () -> Void
+    var onCollapse: @MainActor () -> Void
+}
+
+/// Pure view-side derivations, shared by the view and the controller so hit
+/// regions always match what is drawn.
+@MainActor
+enum BibNotchScene {
+    static func activity(for state: PlovAppState) -> BibNotchActivity {
+        BibNotchActivity.resolve(
+            isVoiceListening: state.isVoiceListening,
+            isWorking: state.buddyState == .working || state.isCommandSubmitting || state.isApprovalExecuting,
+            isVoiceSpeaking: state.isVoiceSpeaking,
+            hasPendingApproval: state.pendingApproval != nil,
+            hasVisibleTarget: (state.beamMode.isVisible && state.beamMode != .done && state.targetRect != nil)
+                || state.hasActiveAnnotations,
+            isPaused: state.isPaused
+        )
+    }
+
+    static func presentation(state: PlovAppState, model: BibNotchModel) -> NotchPresentation {
+        if model.isDragging { return .folded }
+        return NotchPresentation.resolve(dockState: state.notchState, activity: activity(for: state))
+    }
+
+    static func plan(for state: PlovAppState) -> PlanPreview? {
+        guard let approval = state.pendingApproval else { return nil }
+        return PlanPreview.build(
+            action: approval.action,
+            targetLabel: approval.targetLabel,
+            appName: approval.appName,
+            text: approval.text,
+            keys: approval.keys,
+            query: approval.query,
+            risk: approval.risk,
+            requiresConfirmation: approval.requiresConfirmation,
+            safetyReason: approval.safetyReason
+        )
+    }
+
+    /// Something on screen (or in the speaker) that a Clear pill can take away.
+    static func hasClearable(state: PlovAppState) -> Bool {
+        state.isVoiceSpeaking
+            || state.hasActiveAnnotations
+            || (state.beamMode.isVisible && state.targetRect != nil)
+    }
+
+    static func showsClearPill(state: PlovAppState, model: BibNotchModel) -> Bool {
+        guard !model.isDragging, state.pendingApproval == nil else { return false }
+        return presentation(state: state, model: model) == .stage && hasClearable(state: state)
+    }
+
+    /// Side edges have no room for words inside the body, so the stage label
+    /// rides in a small card beside it.
+    static func showsStageCaption(state: PlovAppState, model: BibNotchModel) -> Bool {
+        guard model.edge.isVertical, !model.isDragging, state.pendingApproval == nil else { return false }
+        return presentation(state: state, model: model) == .stage
+    }
+
+    static func showsHintCard(state: PlovAppState, model: BibNotchModel) -> Bool {
+        model.showsHint && !model.isDragging && !state.isGlassPanelOpen
+            && presentation(state: state, model: model) == .peek
+    }
+
+    static func planCardSize(edge: NotchEdge) -> NotchLayout.BodySize {
+        let card = NotchLayout.planCardSize
+        let tail = NotchLayout.cardTailLength
+        return edge.isVertical
+            ? NotchLayout.BodySize(length: card.depth, depth: card.length + tail)
+            : NotchLayout.BodySize(length: card.length, depth: card.depth + tail)
+    }
+
+    static func hintCardSize(edge: NotchEdge) -> NotchLayout.BodySize {
+        let tail = NotchLayout.cardTailLength
+        return edge.isVertical
+            ? NotchLayout.BodySize(length: 82, depth: 170 + tail)
+            : NotchLayout.BodySize(length: 318, depth: 58 + tail)
+    }
+
+    static func captionCardSize(edge: NotchEdge, withClear: Bool) -> NotchLayout.BodySize {
+        let tail = NotchLayout.cardTailLength
+        return NotchLayout.BodySize(length: withClear ? 76 : 40, depth: 128 + tail)
+    }
+
+    /// The plan card docks at the notch unless the glass panel is open: the panel
+    /// then carries the same approval, and one surface per action is enough.
+    static func showsPlanCard(state: PlovAppState, model: BibNotchModel) -> Bool {
+        !model.isDragging && state.pendingApproval != nil && !state.isGlassPanelOpen
+    }
+
+    /// Mic or speech permission missing: the banner docks at the notch, since
+    /// that is where the user just tried to talk.
+    static func showsPermissionCard(state: PlovAppState, model: BibNotchModel) -> Bool {
+        state.voicePermissionIssue != nil && state.pendingApproval == nil && !model.isDragging
+    }
+
+    static func permissionCardSize(edge: NotchEdge) -> NotchLayout.BodySize {
+        let tail = NotchLayout.cardTailLength
+        return edge.isVertical
+            ? NotchLayout.BodySize(length: 128, depth: 336 + tail)
+            : NotchLayout.BodySize(length: 336, depth: 128 + tail)
+    }
+
+    static func clearPillSize(edge: NotchEdge) -> NotchLayout.BodySize {
+        let pill = NotchLayout.clearPillSize
+        return edge.isVertical
+            ? NotchLayout.BodySize(length: pill.height, depth: pill.width)
+            : NotchLayout.BodySize(length: pill.width, depth: pill.height)
+    }
+
+    struct Regions {
+        var body: CGRect
+        var planCard: CGRect?
+        var clearPill: CGRect?
+        var caption: CGRect?
+        var hint: CGRect?
+        var permission: CGRect?
+        var bodySize: NotchLayout.BodySize
+        var presentation: NotchPresentation
+    }
+
+    static func regions(state: PlovAppState, model: BibNotchModel) -> Regions {
+        let edge = model.edge
+        let panel = model.panelSize
+        let presentation = presentation(state: state, model: model)
+        let bodySize = NotchLayout.bodySize(edge: edge, presentation: presentation, cutout: model.joinedCutout)
+        let body = NotchLayout.bodyRect(panelSize: panel, edge: edge, body: bodySize)
+        var regions = Regions(body: body, bodySize: bodySize, presentation: presentation)
+        if showsPlanCard(state: state, model: model) {
+            regions.planCard = NotchLayout.cardRect(
+                panelSize: panel, edge: edge, body: bodySize, card: planCardSize(edge: edge)
+            )
+        }
+        if showsPermissionCard(state: state, model: model) {
+            regions.permission = NotchLayout.cardRect(
+                panelSize: panel, edge: edge, body: bodySize, card: permissionCardSize(edge: edge)
+            )
+            return regions
+        }
+        if showsStageCaption(state: state, model: model) {
+            regions.caption = NotchLayout.cardRect(
+                panelSize: panel, edge: edge, body: bodySize,
+                card: captionCardSize(edge: edge, withClear: hasClearable(state: state))
+            )
+        } else if showsClearPill(state: state, model: model) {
+            regions.clearPill = NotchLayout.cardRect(
+                panelSize: panel, edge: edge, body: bodySize, card: clearPillSize(edge: edge)
+            )
+        }
+        if showsHintCard(state: state, model: model) {
+            regions.hint = NotchLayout.cardRect(
+                panelSize: panel, edge: edge, body: bodySize, card: hintCardSize(edge: edge)
+            )
+        }
+        return regions
+    }
+}
+
+/// Bib's home: the black notch, its live voice stage, and the plan card.
+struct BibNotchView: View {
+    @Bindable var state: PlovAppState
+    @Bindable var model: BibNotchModel
+    let actions: BibNotchActions
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var activity: BibNotchActivity { BibNotchScene.activity(for: state) }
+
+    var body: some View {
+        let regions = BibNotchScene.regions(state: state, model: model)
+        let presentation = regions.presentation
+        let edge = model.edge
+        let motion = NotchMotion.respectingReduceMotion(model.isDragging ? NotchMotion.lift : NotchMotion.unfold, reduceMotion)
+
+        ZStack(alignment: .topLeading) {
+            notchBody(regions: regions, presentation: presentation)
+                .frame(width: regions.body.width, height: regions.body.height)
+                .offset(x: regions.body.minX, y: regions.body.minY)
+                .animation(motion, value: presentation)
+                .animation(motion, value: model.joinedCutout)
+
+            if let card = regions.planCard, let plan = BibNotchScene.plan(for: state) {
+                NotchPlanCard(
+                    plan: plan,
+                    direction: edge.cardDirection,
+                    isExecuting: state.isApprovalExecuting,
+                    errorMessage: state.lastErrorMessage,
+                    actions: actions
+                )
+                .frame(width: card.width, height: card.height)
+                .offset(x: card.minX, y: card.minY)
+                .transition(cardTransition(edge: edge))
+            }
+
+            if let rect = regions.permission, let issue = state.voicePermissionIssue {
+                NotchPermissionCard(state: state, issue: issue, direction: edge.cardDirection)
+                    .frame(width: rect.width, height: rect.height)
+                    .offset(x: rect.minX, y: rect.minY)
+                    .transition(cardTransition(edge: edge))
+            }
+
+            if let pill = regions.clearPill {
+                NotchClearPill(action: actions.onClear)
+                    .frame(width: pill.width, height: pill.height)
+                    .offset(x: pill.minX, y: pill.minY)
+                    .transition(cardTransition(edge: edge))
+            }
+
+            if let caption = regions.caption {
+                NotchStageCaption(
+                    label: stageLabel,
+                    tint: NotchStageIndicator.tint(for: activity),
+                    showsClear: BibNotchScene.hasClearable(state: state),
+                    direction: edge.cardDirection,
+                    onClear: actions.onClear
+                )
+                .frame(width: caption.width, height: caption.height)
+                .offset(x: caption.minX, y: caption.minY)
+                .transition(cardTransition(edge: edge))
+            }
+
+            if let hint = regions.hint {
+                NotchHintCard(direction: edge.cardDirection, isVertical: edge.isVertical)
+                    .frame(width: hint.width, height: hint.height)
+                    .offset(x: hint.minX, y: hint.minY)
+                    .transition(cardTransition(edge: edge))
+                    .allowsHitTesting(false)
+            }
+        }
+        .frame(width: model.panelSize.width, height: model.panelSize.height, alignment: .topLeading)
+        .animation(NotchMotion.respectingReduceMotion(NotchMotion.glide, reduceMotion), value: regions.planCard != nil)
+        .animation(NotchMotion.respectingReduceMotion(NotchMotion.contents, reduceMotion), value: regions.clearPill != nil)
+        .animation(NotchMotion.respectingReduceMotion(NotchMotion.contents, reduceMotion), value: regions.caption != nil)
+        .animation(NotchMotion.respectingReduceMotion(NotchMotion.contents, reduceMotion), value: regions.hint != nil)
+        .animation(NotchMotion.respectingReduceMotion(NotchMotion.glide, reduceMotion), value: regions.permission != nil)
+        .environment(\.colorScheme, .dark)
+    }
+
+    // MARK: - Body
+
+    private func notchBody(regions: BibNotchScene.Regions, presentation: NotchPresentation) -> some View {
+        let shape = NotchShape(
+            edge: model.edge,
+            flareRadius: model.joinedCutout != nil ? NotchLayout.cutoutFilletRadius : NotchLayout.curlRadius,
+            cornerRadius: cornerRadius(for: presentation),
+            bezelHidden: 1
+        )
+        return ZStack {
+            // The shadow lives on the plain black shape only: on a group that
+            // also holds the animated contents it was re-rasterised every frame.
+            shape
+                .fill(Color.black)
+                .shadow(color: .black.opacity(shadowOpacity(for: presentation)), radius: presentation == .open ? 18 : 6, y: 2)
+            shape
+                .stroke(rimGradient, lineWidth: 1)
+                .opacity(model.joinedCutout != nil ? 0 : rimOpacity(for: presentation))
+            bodyContent(presentation: presentation, size: regions.bodySize)
+                .clipShape(shape)
+        }
+    }
+
+    private var rimGradient: LinearGradient {
+        let tint = NotchStageIndicator.tint(for: activity)
+        let start: UnitPoint
+        let end: UnitPoint
+        switch model.edge {
+        case .top: (start, end) = (.top, .bottom)
+        case .bottom: (start, end) = (.bottom, .top)
+        case .left: (start, end) = (.leading, .trailing)
+        case .right: (start, end) = (.trailing, .leading)
+        }
+        return LinearGradient(
+            colors: [.white.opacity(0.0), activity.isLive ? tint.opacity(0.55) : .white.opacity(0.16)],
+            startPoint: start,
+            endPoint: end
+        )
+    }
+
+    private func rimOpacity(for presentation: NotchPresentation) -> Double {
+        switch presentation {
+        case .folded: 0.7
+        case .peek, .stage, .open: 1
+        }
+    }
+
+    private func shadowOpacity(for presentation: NotchPresentation) -> Double {
+        switch presentation {
+        case .folded: 0.18
+        case .peek, .stage: 0.28
+        case .open: 0.42
+        }
+    }
+
+    private func cornerRadius(for presentation: NotchPresentation) -> CGFloat {
+        switch presentation {
+        case .folded: model.edge.isVertical ? 11 : 10
+        case .peek, .stage: 13
+        case .open: 22
+        }
+    }
+
+    @ViewBuilder
+    private func bodyContent(presentation: NotchPresentation, size: NotchLayout.BodySize) -> some View {
+        ZStack {
+            switch presentation {
+            case .folded:
+                foldedContent
+                    .transition(contentTransition)
+            case .peek:
+                peekContent
+                    .transition(contentTransition)
+            case .stage:
+                stageContent
+                    .transition(contentTransition)
+            case .open:
+                openContent
+                    .transition(contentTransition)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private var contentTransition: AnyTransition {
+        reduceMotion ? .opacity : .modifier(
+            active: NotchBlurFade(progress: 0),
+            identity: NotchBlurFade(progress: 1)
+        )
+    }
+
+    private func cardTransition(edge: NotchEdge) -> AnyTransition {
+        if reduceMotion { return .opacity }
+        let anchor: UnitPoint = switch edge {
+        case .top: .top
+        case .bottom: .bottom
+        case .left: .leading
+        case .right: .trailing
+        }
+        return .modifier(
+            active: NotchCardEmerge(progress: 0, anchor: anchor),
+            identity: NotchCardEmerge(progress: 1, anchor: anchor)
+        )
+    }
+
+    /// Padding that keeps content clear of the flares at both ends and of the
+    /// bezel band, in the body's own orientation.
+    private var contentInsets: EdgeInsets {
+        let ends = (model.joinedCutout != nil ? NotchLayout.cutoutFilletRadius : NotchLayout.curlRadius) + 8
+        switch model.edge {
+        case .top: return EdgeInsets(top: 1, leading: ends, bottom: 0, trailing: ends)
+        case .bottom: return EdgeInsets(top: 0, leading: ends, bottom: 1, trailing: ends)
+        case .left: return EdgeInsets(top: ends, leading: 1, bottom: ends, trailing: 0)
+        case .right: return EdgeInsets(top: ends, leading: 0, bottom: ends, trailing: 1)
+        }
+    }
+
+    /// Room kept clear in the middle for the camera when joined to a notch.
+    private var cameraGap: CGFloat {
+        guard let cutout = model.joinedCutout else { return 6 }
+        return cutout.width + 12
+    }
+
+    private var ghostPosture: PlovGhostPosture {
+        switch activity {
+        case .listening: .listening
+        case .thinking: .thinking
+        case .speaking: .happy
+        case .awaitingApproval: .alert
+        case .pointing: .point
+        case .paused: .sleeping
+        case .idle: .idle
+        }
+    }
+
+    private func ghost(size: CGFloat, animates: Bool) -> some View {
+        PlovGhostBuddyView(
+            size: size,
+            posture: ghostPosture,
+            tracksGlobalCursor: false,
+            animateContinuously: animates
+        )
+        .frame(width: size, height: size)
+    }
+
+    private var stageLabel: String {
+        if activity == .thinking && state.activeModelTier.uppercased().contains("8B") {
+            return "8B · One sec"
+        }
+        return activity.label
+    }
+
+    // MARK: Folded
+
+    @ViewBuilder
+    private var foldedContent: some View {
+        if model.edge.isVertical {
+            VStack(spacing: 6) {
+                ghost(size: 18, animates: false)
+                statusDot
+            }
+            .padding(contentInsets)
+        } else {
+            HStack(spacing: 0) {
+                ghost(size: 18, animates: false)
+                Spacer(minLength: cameraGap)
+                statusDot
+                    .frame(width: 18)
+            }
+            .padding(contentInsets)
+        }
+    }
+
+    private var statusDot: some View {
+        let color: Color = switch state.connectionState {
+        case .connected: Color(red: 0.30, green: 0.86, blue: 0.52)
+        case .connecting: Color(red: 1.0, green: 0.66, blue: 0.14)
+        case .disconnected: Color.white.opacity(0.32)
+        }
+        return Circle()
+            .fill(color)
+            .frame(width: 5.5, height: 5.5)
+            .shadow(color: color.opacity(0.7), radius: 3)
+            .accessibilityLabel(state.connectionState.rawValue)
+    }
+
+    // MARK: Peek
+
+    @ViewBuilder
+    private var peekContent: some View {
+        if model.edge.isVertical {
+            VStack(spacing: 5) {
+                ghost(size: 24, animates: true)
+                Text("Bib")
+                    .font(.system(size: 11.5, weight: .semibold, design: .rounded))
+                    .foregroundStyle(.white.opacity(0.92))
+                statusDot
+            }
+            .padding(contentInsets)
+        } else {
+            HStack(spacing: 7) {
+                ghost(size: 22, animates: true)
+                Text("Bib")
+                    .font(.system(size: 13, weight: .semibold, design: .rounded))
+                    .foregroundStyle(.white.opacity(0.94))
+                    .fixedSize()
+                Spacer(minLength: cameraGap)
+                NotchKeycap(text: "⌥ Space")
+            }
+            .padding(contentInsets)
+        }
+    }
+
+    // MARK: Stage
+
+    @ViewBuilder
+    private var stageContent: some View {
+        if model.edge.isVertical {
+            VStack(spacing: 10) {
+                ghost(size: 24, animates: true)
+                NotchStageIndicator(activity: activity, state: state)
+                    .frame(width: 30, height: 20)
+            }
+            .padding(contentInsets)
+        } else {
+            HStack(spacing: 7) {
+                ghost(size: 22, animates: true)
+                Text(stageLabel)
+                    .font(.system(size: 12.5, weight: .semibold, design: .rounded))
+                    .foregroundStyle(.white.opacity(0.94))
+                    .contentTransition(.opacity)
+                    .lineLimit(1)
+                    .fixedSize()
+                    .animation(NotchMotion.crossfade, value: stageLabel)
+                Spacer(minLength: cameraGap)
+                NotchStageIndicator(activity: activity, state: state)
+                    .frame(width: 34, height: 20)
+            }
+            .padding(contentInsets)
+        }
+    }
+
+    // MARK: Open
+
+    private var openContent: some View {
+        let joined = model.joinedCutout
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                ghost(size: joined == nil ? 26 : 22, animates: true)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Bib")
+                        .font(.system(size: 14, weight: .semibold, design: .rounded))
+                        .foregroundStyle(.white)
+                        .fixedSize()
+                    if joined == nil {
+                        connectionCaption
+                    }
+                }
+                Spacer(minLength: joined != nil ? cameraGap : 8)
+                NotchTag(text: state.activeModelTier)
+                NotchTag(text: state.isSpicyMode ? "Spicy" : "Clean")
+            }
+            // Joined to the hardware notch, the header row is the camera band.
+            .frame(height: joined.map { $0.height - 2 } ?? 34)
+
+            VStack(alignment: .leading, spacing: 3) {
+                if joined != nil {
+                    connectionCaption
+                }
+                Text(openMessage)
+                    .font(.system(size: 12.5, weight: .regular, design: .rounded))
+                    .foregroundStyle(.white.opacity(0.78))
+                    .lineLimit(2)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            HStack(spacing: 6) {
+                NotchDeckButton(symbol: "mic.fill", title: "Talk", isProminent: true, action: actions.onTalk)
+                NotchDeckButton(symbol: "text.cursor", title: "Ask", action: actions.onOpenChat)
+                NotchDeckButton(
+                    symbol: state.isVoiceEnabled ? "speaker.wave.2.fill" : "speaker.slash.fill",
+                    title: state.isVoiceEnabled ? "Voice" : "Muted",
+                    action: actions.onToggleVoice
+                )
+                Spacer(minLength: 0)
+                NotchDeckButton(symbol: "chevron.compact.up", title: nil, action: actions.onCollapse)
+                    .rotationEffect(collapseRotation)
+                    .accessibilityLabel("Fold Bib away")
+            }
+        }
+        .padding(.horizontal, model.edge.isVertical ? 18 : NotchLayout.curlRadius + 12)
+        .padding(.top, joined == nil ? 12 : 1)
+        .padding(.bottom, 12)
+        .padding(openEdgeInset)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: model.edge == .bottom ? .bottomLeading : .topLeading)
+    }
+
+    private var connectionCaption: some View {
+        Text(connectionLine)
+            .font(.system(size: 10.5, weight: .medium, design: .rounded))
+            .foregroundStyle(.white.opacity(0.55))
+            .lineLimit(1)
+    }
+
+    private var collapseRotation: Angle {
+        switch model.edge {
+        case .top: .zero
+        case .bottom: .degrees(180)
+        case .left: .degrees(-90)
+        case .right: .degrees(90)
+        }
+    }
+
+    private var openEdgeInset: EdgeInsets {
+        switch model.edge {
+        case .top: EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0)
+        case .bottom: EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0)
+        case .left: EdgeInsets(top: NotchLayout.curlRadius, leading: 0, bottom: NotchLayout.curlRadius, trailing: 0)
+        case .right: EdgeInsets(top: NotchLayout.curlRadius, leading: 0, bottom: NotchLayout.curlRadius, trailing: 0)
+        }
+    }
+
+    private var connectionLine: String {
+        switch state.connectionState {
+        case .connected: "On this Mac · 0 bytes to the cloud"
+        case .connecting: "Waking up the local engine…"
+        case .disconnected: "Local engine offline"
+        }
+    }
+
+    private var openMessage: String {
+        if let speech = state.speech?.trimmingCharacters(in: .whitespacesAndNewlines), !speech.isEmpty {
+            return speech
+        }
+        if let answer = state.commandAnswer?.text, !answer.isEmpty {
+            return answer
+        }
+        return "Hold ⌥ Space and talk, or tap it to type. Drag me to any screen edge."
+    }
+}
+
+// MARK: - Transitions
+
+/// Contents arrive out of a soft blur and leave into one, so a swap inside the
+/// moving body reads as one surface changing rather than two layers crossing.
+private struct NotchBlurFade: ViewModifier {
+    let progress: Double
+
+    func body(content: Content) -> some View {
+        content
+            .opacity(progress)
+            .blur(radius: (1 - progress) * 5)
+            .scaleEffect(0.94 + 0.06 * progress)
+    }
+}
+
+/// Cards grow out of the notch, from the side facing the bezel.
+private struct NotchCardEmerge: ViewModifier {
+    let progress: Double
+    let anchor: UnitPoint
+
+    func body(content: Content) -> some View {
+        content
+            .opacity(progress)
+            .blur(radius: (1 - progress) * 4)
+            .scaleEffect(0.86 + 0.14 * progress, anchor: anchor)
+    }
+}
+
+// MARK: - Small parts
+
+private struct NotchKeycap: View {
+    let text: String
+
+    var body: some View {
+        Text(text)
+            .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+            .foregroundStyle(.white.opacity(0.70))
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2.5)
+            .background(
+                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                    .fill(.white.opacity(0.10))
+            )
+            .fixedSize()
+    }
+}
+
+private struct NotchTag: View {
+    let text: String
+
+    var body: some View {
+        Text(text)
+            .font(.system(size: 10, weight: .semibold, design: .rounded))
+            .foregroundStyle(.white.opacity(0.72))
+            .padding(.horizontal, 7)
+            .padding(.vertical, 3)
+            .background(Capsule(style: .continuous).fill(.white.opacity(0.09)))
+            .fixedSize()
+    }
+}
+
+private struct NotchDeckButton: View {
+    let symbol: String
+    let title: String?
+    var isProminent: Bool = false
+    let action: @MainActor () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                Image(systemName: symbol)
+                    .font(.system(size: 11, weight: .semibold))
+                if let title {
+                    Text(title)
+                        .font(.system(size: 11.5, weight: .semibold, design: .rounded))
+                }
+            }
+            .foregroundStyle(isProminent ? Color.black : Color.white.opacity(0.88))
+            .padding(.horizontal, title == nil ? 9 : 11)
+            .frame(height: 28)
+            .background(
+                Capsule(style: .continuous)
+                    .fill(isProminent ? Color.white : Color.white.opacity(0.10))
+            )
+            .contentShape(Capsule())
+        }
+        .buttonStyle(NotchPressStyle())
+    }
+}
+
+/// Immediate press feedback: a quick scale-down on pointer-down.
+struct NotchPressStyle: ButtonStyle {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.96 : 1)
+            .opacity(configuration.isPressed ? 0.85 : 1)
+            .animation(.spring(response: 0.2, dampingFraction: 0.8), value: configuration.isPressed)
+    }
+}
+
+/// Listening, thinking, speaking and approval indicators for the voice stage.
+struct NotchStageIndicator: View {
+    let activity: BibNotchActivity
+    /// The mic level is read per frame inside the timeline (it is lock-backed,
+    /// not observable), so only these five bars redraw for it.
+    let state: PlovAppState
+
+    /// Perceptual 0...1 loudness from `VoiceInputLevel`.
+    private var level: Double { Double(state.voiceInputLevel.current) }
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    static func tint(for activity: BibNotchActivity) -> Color {
+        switch activity {
+        case .listening: Color(red: 0.36, green: 0.93, blue: 0.84)
+        case .thinking: Color(red: 0.52, green: 0.62, blue: 1.0)
+        case .speaking: Color(red: 1.0, green: 0.68, blue: 0.26)
+        case .awaitingApproval: Color(red: 1.0, green: 0.78, blue: 0.30)
+        case .pointing: Color(red: 0.34, green: 0.88, blue: 0.56)
+        case .paused, .idle: Color.white.opacity(0.5)
+        }
+    }
+
+    var body: some View {
+        let tint = Self.tint(for: activity)
+        Group {
+            if reduceMotion {
+                indicator(time: 0, tint: tint)
+            } else {
+                TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { timeline in
+                    indicator(time: timeline.date.timeIntervalSinceReferenceDate, tint: tint)
+                }
+                .drawingGroup()
+            }
+        }
+        .accessibilityLabel(activity.label)
+    }
+
+    @ViewBuilder
+    private func indicator(time: Double, tint: Color) -> some View {
+        switch activity {
+        case .listening, .speaking:
+            waveform(time: time, tint: tint)
+        case .thinking:
+            thinkingDots(time: time, tint: tint)
+        case .awaitingApproval, .pointing:
+            beacon(time: time, tint: tint)
+        case .idle, .paused:
+            Circle().fill(tint).frame(width: 5, height: 5)
+        }
+    }
+
+    private func waveform(time: Double, tint: Color) -> some View {
+        let barCount = 5
+        return HStack(alignment: .center, spacing: 2.5) {
+            ForEach(0..<barCount, id: \.self) { index in
+                Capsule(style: .continuous)
+                    .fill(
+                        LinearGradient(
+                            colors: [tint, tint.opacity(0.65)],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    )
+                    .frame(width: 3, height: barHeight(index: index, time: time))
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private func barHeight(index: Int, time: Double) -> CGFloat {
+        let minHeight: CGFloat = 3.5
+        let maxHeight: CGFloat = 18
+        let phase = Double(index) * 1.27
+        // Taller in the middle, like a voice rather than an equaliser.
+        let envelope = 0.55 + 0.45 * sin(Double(index + 1) / 6.0 * .pi)
+        let energy: Double
+        if activity == .listening {
+            let mic = min(1, max(0, level))
+            let shimmer = 0.5 + 0.5 * sin(time * 11 + phase)
+            // A quiet breath even in silence, so an open mic never looks dead.
+            let breath = 0.10 * (0.5 + 0.5 * sin(time * 2.6 + phase * 0.8))
+            energy = min(1, 0.14 + breath + mic * (0.45 + 0.55 * shimmer))
+        } else {
+            let primary = 0.5 + 0.5 * sin(time * 7.4 + phase)
+            let secondary = 0.6 + 0.4 * sin(time * 3.1 + phase * 0.7)
+            energy = 0.18 + 0.82 * primary * secondary
+        }
+        return minHeight + (maxHeight - minHeight) * CGFloat(energy * envelope)
+    }
+
+    private func thinkingDots(time: Double, tint: Color) -> some View {
+        HStack(spacing: 4) {
+            ForEach(0..<3, id: \.self) { index in
+                let wave = 0.5 + 0.5 * sin(time * 5.2 - Double(index) * 0.9)
+                Circle()
+                    .fill(tint)
+                    .frame(width: 5, height: 5)
+                    .opacity(0.35 + 0.65 * wave)
+                    .scaleEffect(0.8 + 0.35 * wave)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private func beacon(time: Double, tint: Color) -> some View {
+        let pulse = 0.5 + 0.5 * sin(time * 4.0)
+        return ZStack {
+            Circle()
+                .fill(tint.opacity(0.25 * (1 - pulse)))
+                .frame(width: 8 + 10 * pulse, height: 8 + 10 * pulse)
+            Circle()
+                .fill(tint)
+                .frame(width: 7, height: 7)
+                .shadow(color: tint.opacity(0.8), radius: 4)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+/// HeyClicky-style context pill under the notch: only there while something
+/// can be cleared, gone once it is.
+private struct NotchClearPill: View {
+    let action: @MainActor () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                Image(systemName: "xmark")
+                    .font(.system(size: 9, weight: .bold))
+                Text("Clear")
+                    .font(.system(size: 11.5, weight: .semibold, design: .rounded))
+            }
+            .foregroundStyle(.white.opacity(0.92))
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Capsule(style: .continuous).fill(Color.black))
+            .overlay(Capsule(style: .continuous).strokeBorder(.white.opacity(0.14), lineWidth: 0.75))
+            .contentShape(Capsule())
+        }
+        .buttonStyle(NotchPressStyle())
+        .accessibilityLabel("Clear what Bib is showing")
+    }
+}
+
+/// The stage label on a side edge, in a small card beside the notch.
+private struct NotchStageCaption: View {
+    let label: String
+    let tint: Color
+    let showsClear: Bool
+    let direction: NotchCardDirection
+    let onClear: @MainActor () -> Void
+
+    var body: some View {
+        let shape = NotchCardShape(direction: direction, cornerRadius: 14)
+        ZStack {
+            shape.fill(Color.black)
+            shape.stroke(.white.opacity(0.10), lineWidth: 0.75)
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 6) {
+                    Circle().fill(tint).frame(width: 6, height: 6)
+                    Text(label)
+                        .font(.system(size: 12, weight: .semibold, design: .rounded))
+                        .foregroundStyle(.white.opacity(0.94))
+                        .lineLimit(1)
+                }
+                if showsClear {
+                    Button(action: onClear) {
+                        Text("Clear")
+                            .font(.system(size: 11, weight: .semibold, design: .rounded))
+                            .foregroundStyle(.white.opacity(0.9))
+                            .padding(.horizontal, 10)
+                            .frame(height: 22)
+                            .background(Capsule().fill(.white.opacity(0.12)))
+                    }
+                    .buttonStyle(NotchPressStyle())
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(shape.contentInsets)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+}
+
+/// The hover hint, a codenotch-style tooltip with its tail on the notch.
+/// The voice permission banner, in the notch's black card.
+private struct NotchPermissionCard: View {
+    let state: PlovAppState
+    let issue: VoicePermissionIssue
+    let direction: NotchCardDirection
+
+    var body: some View {
+        let shape = NotchCardShape(direction: direction, cornerRadius: 18)
+        ZStack {
+            shape.fill(Color.black)
+            shape.stroke(.white.opacity(0.10), lineWidth: 0.75)
+            VoicePermissionBanner(state: state, issue: issue, showsBackground: false)
+                .padding(shape.contentInsets)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        }
+    }
+}
+
+private struct NotchHintCard: View {
+    let direction: NotchCardDirection
+    let isVertical: Bool
+
+    var body: some View {
+        let shape = NotchCardShape(direction: direction, cornerRadius: 14)
+        ZStack {
+            shape.fill(Color.black)
+            shape.stroke(.white.opacity(0.10), lineWidth: 0.75)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(isVertical ? "Ask Bib anything" : "Ask Bib anything on your screen")
+                    .font(.system(size: 12, weight: .semibold, design: .rounded))
+                    .foregroundStyle(.white.opacity(0.95))
+                    .lineLimit(1)
+                Text(isVertical
+                     ? "Hold ⌥ Space to talk\nTap it to type\nDrag me to any edge"
+                     : "Hold ⌥ Space to talk · tap it to type · drag me anywhere")
+                    .font(.system(size: 10.5, weight: .medium, design: .rounded))
+                    .foregroundStyle(.white.opacity(0.58))
+                    .lineSpacing(2)
+                    .lineLimit(isVertical ? 3 : 1)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .padding(shape.contentInsets)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+        }
+    }
+}

@@ -3,190 +3,347 @@ import Foundation
 import PlovCore
 import Testing
 
-@Suite("NotchGeometry")
-struct NotchGeometryTests {
-    @Test("Detects MacBook Pro 16-inch hardware notch from safe area and auxiliary areas")
-    func detectsHardwareNotchFromAuxiliaryAreas() {
-        // MacBook Pro 16-inch default scaled resolution: 1728x1117, 38pt notch centered between aux rects.
-        let screenFrame = CGRect(x: 0, y: 0, width: 1728, height: 1117)
-        let visibleFrame = CGRect(x: 0, y: 0, width: 1728, height: 1079)
-        let auxLeft = CGRect(x: 0, y: 1079, width: 760, height: 38)
-        let auxRight = CGRect(x: 968, y: 1079, width: 760, height: 38)
+private let macStudio = CGRect(x: 0, y: 0, width: 1920, height: 1080)
+private let macBook16 = CGRect(x: 0, y: 0, width: 1728, height: 1117)
+private let secondary = CGRect(x: 1920, y: -200, width: 2560, height: 1440)
 
-        let metrics = ScreenNotchMetrics(
-            screenFrame: screenFrame,
-            visibleFrame: visibleFrame,
-            safeAreaTopInset: 38,
-            auxiliaryTopLeftArea: auxLeft,
-            auxiliaryTopRightArea: auxRight,
-            displayID: 1
-        )
-
-        let geometry = NotchGeometry.compute(from: metrics, simulateNotch: false)
-
-        #expect(geometry.kind == .hardware)
-        #expect(geometry.hasHardwareNotch)
-        #expect(geometry.isNotchShaped)
-        #expect(geometry.notchRect == CGRect(x: 760, y: 1079, width: 208, height: 38))
-        #expect(geometry.notchRect.maxY == screenFrame.maxY)
-        #expect(geometry.cameraClearance == 38)
-        #expect(geometry.topEarRadius > 0)
+@Suite("Notch placement on every edge")
+struct NotchPlacementTests {
+    @Test("Panel sits flush against its edge and centred by default", arguments: NotchEdge.allCases)
+    func panelFlushAndCentred(edge: NotchEdge) {
+        let frame = NotchLayout.panelFrame(screen: macStudio, edge: edge, alongOffset: 0)
+        let size = NotchLayout.panelSize(for: edge)
+        #expect(frame.size == size)
+        switch edge {
+        case .top:
+            #expect(frame.maxY == macStudio.maxY)
+            #expect(frame.midX == macStudio.midX)
+        case .bottom:
+            #expect(frame.minY == macStudio.minY)
+            #expect(frame.midX == macStudio.midX)
+        case .left:
+            #expect(frame.minX == macStudio.minX)
+            #expect(frame.midY == macStudio.midY)
+        case .right:
+            #expect(frame.maxX == macStudio.maxX)
+            #expect(frame.midY == macStudio.midY)
+        }
     }
 
-    @Test("Hardware notch takes precedence even if simulateNotch is true")
-    func hardwareNotchPrecedenceOverSimulation() {
-        let screenFrame = CGRect(x: 0, y: 0, width: 1512, height: 982)
-        let metrics = ScreenNotchMetrics(
-            screenFrame: screenFrame,
-            visibleFrame: CGRect(x: 0, y: 0, width: 1512, height: 950),
-            safeAreaTopInset: 32,
-            auxiliaryTopLeftArea: CGRect(x: 0, y: 950, width: 666, height: 32),
-            auxiliaryTopRightArea: CGRect(x: 846, y: 950, width: 666, height: 32)
-        )
-
-        let geometry = NotchGeometry.compute(from: metrics, simulateNotch: true)
-
-        #expect(geometry.kind == .hardware)
-        #expect(geometry.notchRect == CGRect(x: 666, y: 950, width: 180, height: 32))
+    @Test("Along offset runs right on horizontal edges and down on vertical ones")
+    func alongOffsetDirection() {
+        let top = NotchLayout.panelFrame(screen: macStudio, edge: .top, alongOffset: 200)
+        #expect(top.midX == macStudio.midX + 200)
+        let right = NotchLayout.panelFrame(screen: macStudio, edge: .right, alongOffset: 120)
+        #expect(right.midY == macStudio.midY - 120)
     }
 
-    @Test("Falls back to centered width when safeAreaTopInset > 0 but auxiliary areas are nil")
-    func hardwareNotchFallbackWidthWhenAuxiliaryAreasMissing() {
-        let screenFrame = CGRect(x: 0, y: 0, width: 1512, height: 982)
-        let metrics = ScreenNotchMetrics(
-            screenFrame: screenFrame,
-            visibleFrame: CGRect(x: 0, y: 0, width: 1512, height: 948),
-            safeAreaTopInset: 34,
-            auxiliaryTopLeftArea: nil,
-            auxiliaryTopRightArea: nil
-        )
-
-        let geometry = NotchGeometry.compute(from: metrics)
-
-        #expect(geometry.kind == .hardware)
-        #expect(geometry.notchRect.height == 34)
-        #expect(geometry.notchRect.maxY == screenFrame.maxY)
-        #expect(abs(geometry.notchRect.midX - screenFrame.midX) <= 1.0)
-        #expect(geometry.notchRect.width >= 164 && geometry.notchRect.width <= 210)
+    @Test("Offsets are clamped so the whole panel stays on screen", arguments: NotchEdge.allCases)
+    func clampsToScreen(edge: NotchEdge) {
+        for offset in [-5000.0, 5000.0] {
+            let frame = NotchLayout.panelFrame(screen: macStudio, edge: edge, alongOffset: offset)
+            #expect(macStudio.contains(frame))
+        }
     }
 
-    @Test("Falls back to top-edge pill on non-notch display (Mac Studio)")
-    func nonNotchTopEdgePillFallback() {
-        // Studio Display 5K scaled 2560x1440 with 24pt menu bar and zero safeAreaTopInset.
-        let screenFrame = CGRect(x: 0, y: 0, width: 2560, height: 1440)
-        let visibleFrame = CGRect(x: 0, y: 0, width: 2560, height: 1416)
-        let metrics = ScreenNotchMetrics(
-            screenFrame: screenFrame,
-            visibleFrame: visibleFrame,
-            safeAreaTopInset: 0
-        )
-
-        let geometry = NotchGeometry.compute(from: metrics, simulateNotch: false)
-
-        #expect(geometry.kind == .topEdgePill)
-        #expect(!geometry.hasHardwareNotch)
-        #expect(!geometry.isNotchShaped)
-        #expect(geometry.topEarRadius == 0)
-        #expect(geometry.cameraClearance == 0)
-        // Sits cleanly below the 24pt menu bar (6pt gap -> maxY = 1440 - 30 = 1410).
-        #expect(geometry.notchRect.maxY == 1410)
-        #expect(geometry.topGlowPadding == 12)
-        #expect(geometry.panelStageFrame().maxY == 1422)
-        #expect(abs(geometry.notchRect.midX - screenFrame.midX) <= 1.0)
+    @Test("Placement works on an offset secondary display")
+    func secondaryDisplay() {
+        let frame = NotchLayout.panelFrame(screen: secondary, edge: .left, alongOffset: 0)
+        #expect(frame.minX == secondary.minX)
+        #expect(secondary.contains(frame))
+        let bottom = NotchLayout.panelFrame(screen: secondary, edge: .bottom, alongOffset: -400)
+        #expect(bottom.minY == secondary.minY)
+        #expect(bottom.midX == secondary.midX - 400)
     }
 
-    @Test("Non-notch top-edge pill docks near top when menu bar is auto-hidden")
-    func nonNotchAutoHiddenMenuBarFallback() {
-        let screenFrame = CGRect(x: 0, y: 0, width: 2560, height: 1440)
-        let metrics = ScreenNotchMetrics(
-            screenFrame: screenFrame,
-            visibleFrame: screenFrame,
-            safeAreaTopInset: 0
-        )
-
-        let geometry = NotchGeometry.compute(from: metrics, simulateNotch: false)
-
-        #expect(geometry.kind == .topEdgePill)
-        #expect(geometry.menuBarHeight == 0)
-        #expect(geometry.notchRect.maxY == screenFrame.maxY - 8)
+    @Test("Body is centred along the panel and welded to the bezel", arguments: NotchEdge.allCases)
+    func bodyWeldedToBezel(edge: NotchEdge) {
+        let panel = NotchLayout.panelSize(for: edge)
+        let body = NotchLayout.bodySize(edge: edge, presentation: .stage, cutout: nil)
+        let rect = NotchLayout.bodyRect(panelSize: panel, edge: edge, body: body)
+        switch edge {
+        case .top:
+            #expect(rect.minY == 0)
+            #expect(rect.width == body.length && rect.height == body.depth)
+        case .bottom:
+            #expect(rect.maxY == panel.height)
+        case .left:
+            #expect(rect.minX == 0)
+            #expect(rect.height == body.length && rect.width == body.depth)
+        case .right:
+            #expect(rect.maxX == panel.width)
+        }
+        #expect(abs((edge.isVertical ? rect.midY : rect.midX) - (edge.isVertical ? panel.height : panel.width) / 2) <= 0.5)
     }
 
-    @Test("Supports simulated MacBook Pro notch preview on non-notch Mac Studio display")
-    func simulatedNotchModeOnNonNotchDisplay() {
-        let screenFrame = CGRect(x: 0, y: 0, width: 2560, height: 1440)
-        let visibleFrame = CGRect(x: 0, y: 0, width: 2560, height: 1416)
-        let metrics = ScreenNotchMetrics(
-            screenFrame: screenFrame,
-            visibleFrame: visibleFrame,
-            safeAreaTopInset: 0
-        )
-
-        let geometry = NotchGeometry.compute(from: metrics, simulateNotch: true)
-
-        #expect(geometry.kind == .simulated)
-        #expect(!geometry.hasHardwareNotch)
-        #expect(geometry.isNotchShaped)
-        #expect(geometry.notchRect.width == 210)
-        #expect(geometry.notchRect.height == 32)
-        #expect(geometry.notchRect.maxY == screenFrame.maxY)
-        #expect(abs(geometry.notchRect.midX - screenFrame.midX) <= 1.0)
-        #expect(geometry.cameraClearance == 32)
+    @Test("Cards leave the body away from the bezel and fit in the panel", arguments: NotchEdge.allCases)
+    func cardsFitAwayFromBezel(edge: NotchEdge) {
+        let panel = NotchLayout.panelSize(for: edge)
+        let body = NotchLayout.bodySize(edge: edge, presentation: .stage, cutout: nil)
+        let bodyRect = NotchLayout.bodyRect(panelSize: panel, edge: edge, body: body)
+        let card = edge.isVertical
+            ? NotchLayout.BodySize(length: NotchLayout.planCardSize.depth, depth: NotchLayout.planCardSize.length + 10)
+            : NotchLayout.BodySize(length: NotchLayout.planCardSize.length, depth: NotchLayout.planCardSize.depth + 10)
+        let cardRect = NotchLayout.cardRect(panelSize: panel, edge: edge, body: body, card: card)
+        #expect(CGRect(origin: .zero, size: panel).contains(cardRect))
+        #expect(!cardRect.intersects(bodyRect))
+        switch edge.cardDirection {
+        case .down: #expect(cardRect.minY >= bodyRect.maxY)
+        case .up: #expect(cardRect.maxY <= bodyRect.minY)
+        case .leading: #expect(cardRect.maxX <= bodyRect.minX)
+        case .trailing: #expect(cardRect.minX >= bodyRect.maxX)
+        }
     }
 
-    @Test("Computes aligned panel stage frame and state hit rects on offset secondary screen")
-    func offsetSecondaryScreenGeometryAndHitRects() {
-        let secondaryFrame = CGRect(x: 1728, y: -323, width: 2560, height: 1440)
-        let visibleFrame = CGRect(x: 1728, y: -323, width: 2560, height: 1416)
-        let metrics = ScreenNotchMetrics(
-            screenFrame: secondaryFrame,
-            visibleFrame: visibleFrame,
-            safeAreaTopInset: 0
-        )
-
-        let geometry = NotchGeometry.compute(from: metrics, simulateNotch: true)
-        let stage = geometry.panelStageFrame()
-        let collapsedRect = geometry.interactiveRect(for: .collapsed)
-        let peekRect = geometry.interactiveRect(for: .peek)
-        let expandedRect = geometry.interactiveRect(for: .expanded)
-
-        #expect(stage.maxY == secondaryFrame.maxY)
-        #expect(stage.minX >= secondaryFrame.minX)
-        #expect(stage.maxX <= secondaryFrame.maxX)
-
-        #expect(collapsedRect.maxY == secondaryFrame.maxY)
-        #expect(peekRect.maxY == secondaryFrame.maxY)
-        #expect(expandedRect.maxY == secondaryFrame.maxY)
-
-        // Progressive growth: collapsed < peek < expanded in both width and height.
-        #expect(collapsedRect.width < peekRect.width)
-        #expect(peekRect.width < expandedRect.width)
-        #expect(collapsedRect.height < peekRect.height)
-        #expect(peekRect.height < expandedRect.height)
-
-        // Hover activation rect encompasses the entire collapsed surface and the exact top screen edge.
-        #expect(geometry.hoverActivationRect.contains(collapsedRect))
-        #expect(geometry.hoverActivationRect.contains(CGPoint(x: geometry.notchRect.midX, y: secondaryFrame.maxY)))
+    @Test("Every presentation fits inside the fixed panel", arguments: NotchEdge.allCases)
+    func everyPresentationFits(edge: NotchEdge) {
+        let panel = NotchLayout.panelSize(for: edge)
+        for presentation in NotchPresentation.allCases {
+            for cutout in [nil, HardwareCutout(width: 185, height: 32)] {
+                let body = NotchLayout.bodySize(edge: edge, presentation: presentation, cutout: cutout)
+                let rect = NotchLayout.bodyRect(panelSize: panel, edge: edge, body: body)
+                #expect(CGRect(origin: .zero, size: panel).contains(rect))
+            }
+        }
     }
 
-    @Test("Selects active display when valid and falls back to primary screen")
-    func selectsTargetScreen() {
-        let primary = ScreenNotchMetrics(
-            screenFrame: CGRect(x: 0, y: 0, width: 1728, height: 1117),
-            visibleFrame: CGRect(x: 0, y: 0, width: 1728, height: 1079),
-            safeAreaTopInset: 38,
-            displayID: 10
-        )
-        let external = ScreenNotchMetrics(
-            screenFrame: CGRect(x: 1728, y: 0, width: 2560, height: 1440),
-            visibleFrame: CGRect(x: 1728, y: 0, width: 2560, height: 1416),
-            safeAreaTopInset: 0,
-            displayID: 20
-        )
+    @Test("Converts panel-local rects to AppKit global coordinates")
+    func globalRectConversion() {
+        let panel = CGRect(x: 680, y: 680, width: 560, height: 400)
+        let local = CGRect(x: 236, y: 0, width: 88, height: 28)
+        let global = NotchLayout.globalRect(local, panelFrame: panel)
+        #expect(global == CGRect(x: 916, y: 1052, width: 88, height: 28))
+    }
+}
 
-        #expect(NotchGeometry.selectTargetScreen(from: [primary, external], activeScreenIndex: 1)?.displayID == 20)
-        #expect(NotchGeometry.selectTargetScreen(from: [primary, external], activeScreenIndex: 99)?.displayID == 10)
-        #expect(NotchGeometry.selectTargetScreen(from: [primary, external], activeScreenIndex: nil)?.displayID == 10)
-        #expect(NotchGeometry.selectTargetScreen(from: [], activeScreenIndex: 0) == nil)
+@Suite("Hardware notch join")
+struct HardwareNotchJoinTests {
+    @Test("Measures the camera housing from the menu-bar strips either side")
+    func measuresCutout() {
+        let cutout = HardwareCutout.measure(
+            screenWidth: 1728,
+            safeAreaTop: 32,
+            auxiliaryLeft: CGRect(x: 0, y: 1085, width: 764, height: 32),
+            auxiliaryRight: CGRect(x: 949, y: 1085, width: 779, height: 32)
+        )
+        #expect(cutout == HardwareCutout(width: 185, height: 32))
+    }
+
+    @Test("Keeps the cutout depth when the menu bar auto-hides")
+    func keepsDepthWhenSafeAreaCollapses() {
+        let cutout = HardwareCutout.measure(
+            screenWidth: 1728,
+            safeAreaTop: 0,
+            auxiliaryLeft: CGRect(x: 0, y: 1085, width: 764, height: 32),
+            auxiliaryRight: CGRect(x: 949, y: 1085, width: 779, height: 32)
+        )
+        #expect(cutout?.height == 32)
+    }
+
+    @Test("Displays without auxiliary strips have no cutout")
+    func noCutoutOnMacStudio() {
+        #expect(HardwareCutout.measure(screenWidth: 1920, safeAreaTop: 0, auxiliaryLeft: nil, auxiliaryRight: nil) == nil)
+    }
+
+    @Test("Only the top edge near the middle joins the hardware notch")
+    func joinRules() {
+        let cutout = HardwareCutout(width: 185, height: 32)
+        #expect(NotchLayout.joinsCutout(edge: .top, alongOffset: 0, cutout: cutout))
+        #expect(NotchLayout.joinsCutout(edge: .top, alongOffset: 80, cutout: cutout))
+        #expect(!NotchLayout.joinsCutout(edge: .top, alongOffset: 300, cutout: cutout))
+        #expect(!NotchLayout.joinsCutout(edge: .right, alongOffset: 0, cutout: cutout))
+        #expect(!NotchLayout.joinsCutout(edge: .top, alongOffset: 0, cutout: nil))
+    }
+
+    @Test("Joined body is exactly as deep as the cutout and wider than it", arguments: [
+        NotchPresentation.folded, .peek, .stage
+    ])
+    func joinedBodyHugsCutout(presentation: NotchPresentation) {
+        let cutout = HardwareCutout(width: 185, height: 32)
+        let body = NotchLayout.bodySize(edge: .top, presentation: presentation, cutout: cutout)
+        #expect(body.depth == cutout.height)
+        #expect(body.length > cutout.width + 60)
+    }
+
+    @Test("Open deck grows down below the camera")
+    func openDeckClearsCamera() {
+        let cutout = HardwareCutout(width: 185, height: 32)
+        let body = NotchLayout.bodySize(edge: .top, presentation: .open, cutout: cutout)
+        #expect(body.depth > cutout.height + 100)
+        _ = macBook16
+    }
+}
+
+@Suite("Dragging round the screen")
+struct NotchDragTests {
+    @Test("Stays on its edge until another is clearly nearer")
+    func stickyEdgeHysteresis() {
+        // Near the top-right corner: still on top until the right edge is 40pt nearer.
+        let nearCorner = CGPoint(x: 1890, y: 1050)
+        #expect(NotchLayout.stickyEdge(current: .top, pointer: nearCorner, frame: macStudio) == .top)
+        let deepRight = CGPoint(x: 1900, y: 700)
+        #expect(NotchLayout.stickyEdge(current: .top, pointer: deepRight, frame: macStudio) == .right)
+    }
+
+    @Test("Goes round to every edge", arguments: [
+        (CGPoint(x: 960, y: 1075), NotchEdge.top),
+        (CGPoint(x: 960, y: 5), NotchEdge.bottom),
+        (CGPoint(x: 5, y: 540), NotchEdge.left),
+        (CGPoint(x: 1915, y: 540), NotchEdge.right)
+    ])
+    func reachesEveryEdge(pointer: CGPoint, expected: NotchEdge) {
+        let current: NotchEdge = expected == .top ? .bottom : .top
+        #expect(NotchLayout.stickyEdge(current: current, pointer: pointer, frame: macStudio) == expected)
+    }
+
+    @Test("Along offset centres the notch under the pointer")
+    func alongOffsetUnderPointer() {
+        #expect(NotchLayout.alongOffset(on: .top, at: CGPoint(x: 1160, y: 1070), frame: macStudio) == 200)
+        #expect(NotchLayout.alongOffset(on: .left, at: CGPoint(x: 4, y: 340), frame: macStudio) == 200)
+    }
+
+    @Test("Saved display wins, then the active one, then the first")
+    func screenSelection() {
+        let ids: [String?] = ["A", "B", "C"]
+        #expect(NotchLayout.selectScreenIndex(identifiers: ids, preferred: "C", fallbackIndex: 1) == 2)
+        #expect(NotchLayout.selectScreenIndex(identifiers: ids, preferred: "Z", fallbackIndex: 1) == 1)
+        #expect(NotchLayout.selectScreenIndex(identifiers: ids, preferred: nil, fallbackIndex: nil) == 0)
+        #expect(NotchLayout.selectScreenIndex(identifiers: [], preferred: "A", fallbackIndex: 0) == nil)
+    }
+
+    @Test("Follow spring converges on its target without running away")
+    func springConverges() {
+        var position: CGFloat = 0
+        var velocity: CGFloat = 0
+        for _ in 0..<120 {
+            let step = NotchLayout.springStep(
+                gap: 300 - position, velocity: velocity, elapsed: 1.0 / 60.0,
+                response: 0.2, damping: 0.84
+            )
+            position += step.moved
+            velocity = step.velocity
+        }
+        #expect(abs(position - 300) < 0.5)
+        #expect(abs(velocity) < 5)
+    }
+}
+
+@Suite("Voice stage")
+struct NotchVoiceStageTests {
+    @Test("Activity priority: approval, listening, speaking, thinking, pointing, paused")
+    func activityPriority() {
+        #expect(BibNotchActivity.resolve(isVoiceListening: true, isWorking: true, isVoiceSpeaking: true,
+                                         hasPendingApproval: true, hasVisibleTarget: true, isPaused: true) == .awaitingApproval)
+        #expect(BibNotchActivity.resolve(isVoiceListening: true, isWorking: true, isVoiceSpeaking: true,
+                                         hasPendingApproval: false, hasVisibleTarget: false, isPaused: false) == .listening)
+        #expect(BibNotchActivity.resolve(isVoiceListening: false, isWorking: true, isVoiceSpeaking: true,
+                                         hasPendingApproval: false, hasVisibleTarget: false, isPaused: false) == .speaking)
+        #expect(BibNotchActivity.resolve(isVoiceListening: false, isWorking: true, isVoiceSpeaking: false,
+                                         hasPendingApproval: false, hasVisibleTarget: true, isPaused: false) == .thinking)
+        #expect(BibNotchActivity.resolve(isVoiceListening: false, isWorking: false, isVoiceSpeaking: false,
+                                         hasPendingApproval: false, hasVisibleTarget: true, isPaused: false) == .pointing)
+        #expect(BibNotchActivity.resolve(isVoiceListening: false, isWorking: false, isVoiceSpeaking: false,
+                                         hasPendingApproval: false, hasVisibleTarget: false, isPaused: true) == .paused)
+        #expect(BibNotchActivity.resolve(isVoiceListening: false, isWorking: false, isVoiceSpeaking: false,
+                                         hasPendingApproval: false, hasVisibleTarget: false, isPaused: false) == .idle)
+    }
+
+    @Test("Live activity opens the stage whether folded or hovered")
+    func liveActivityShowsStage() {
+        for activity in BibNotchActivity.allCases where activity.isLive {
+            #expect(NotchPresentation.resolve(dockState: .collapsed, activity: activity) == .stage)
+            #expect(NotchPresentation.resolve(dockState: .peek, activity: activity) == .stage)
+        }
+    }
+
+    @Test("Idle notch folds, peeks on hover and opens on click")
+    func idlePresentations() {
+        #expect(NotchPresentation.resolve(dockState: .collapsed, activity: .idle) == .folded)
+        #expect(NotchPresentation.resolve(dockState: .peek, activity: .idle) == .peek)
+        #expect(NotchPresentation.resolve(dockState: .expanded, activity: .idle) == .open)
+        #expect(NotchPresentation.resolve(dockState: .expanded, activity: .speaking) == .open)
+    }
+
+    @Test("A pending approval keeps the compact stage so the plan card leads")
+    func approvalKeepsStage() {
+        #expect(NotchPresentation.resolve(dockState: .expanded, activity: .awaitingApproval) == .stage)
+    }
+
+    @Test("Stage is wider than peek, peek wider than folded", arguments: NotchEdge.allCases)
+    func sizesGrowWithPresentation(edge: NotchEdge) {
+        let folded = NotchLayout.bodySize(edge: edge, presentation: .folded, cutout: nil)
+        let peek = NotchLayout.bodySize(edge: edge, presentation: .peek, cutout: nil)
+        let stage = NotchLayout.bodySize(edge: edge, presentation: .stage, cutout: nil)
+        #expect(folded.length < peek.length && peek.length < stage.length)
+        #expect(folded.depth <= peek.depth && peek.depth <= stage.depth)
+    }
+}
+
+@Suite("Plan preview card")
+struct PlanPreviewTests {
+    @Test("Click plan names the target, the app and three steps")
+    func clickPlan() {
+        let plan = PlanPreview.build(action: "click", targetLabel: "Export", appName: "Pages",
+                                     text: nil, keys: nil, query: nil, risk: "safe",
+                                     requiresConfirmation: false, safetyReason: nil)
+        #expect(plan.steps.count == 3)
+        #expect(plan.steps[0] == "Find “Export” in Pages")
+        #expect(plan.headline == "I'll press “Export” in Pages")
+        #expect(plan.outcome == "“Export” pressed in Pages")
+        #expect(plan.approveLabel == "Do it")
+        #expect(plan.adjustLabel == "Adjust")
+        #expect(plan.declineLabel == "No")
+        #expect(!plan.isSerious)
+    }
+
+    @Test("Typing plan quotes the text and promises nothing is sent")
+    func typePlan() {
+        let plan = PlanPreview.build(action: "type", targetLabel: "Search", appName: "Safari",
+                                     text: "berlin hack", keys: nil, query: nil, risk: "safe",
+                                     requiresConfirmation: false, safetyReason: nil)
+        #expect(plan.steps.contains("Type “berlin hack”"))
+        #expect(plan.outcome == "Text typed, nothing sent")
+    }
+
+    @Test("Risky or 2FA actions switch to serious wording")
+    func seriousPlan() {
+        let plan = PlanPreview.build(action: "click", targetLabel: "Delete Account", appName: "Settings",
+                                     text: nil, keys: nil, query: nil, risk: "high",
+                                     requiresConfirmation: true, safetyReason: "Deletes data permanently")
+        #expect(plan.isSerious)
+        #expect(plan.headline == "This step needs your confirmation")
+        #expect(plan.outcomeDetail == "Deletes data permanently")
+        #expect(plan.approveLabel == "Confirm")
+        #expect(plan.declineLabel == "Cancel")
+    }
+
+    @Test("Engine safety codes read as sentences")
+    func readableSafetyReasons() {
+        #expect(PlanPreview.readableSafetyReason("destructive_target:löschen")
+                == "“löschen” may not be undoable, so Bib waits for you")
+        #expect(PlanPreview.readableSafetyReason("destructive_hotkey:cmd+q")
+                == "cmd+q can change things, so Bib waits for you")
+        #expect(PlanPreview.readableSafetyReason("unknown_code") == "Bib will not act until you confirm")
+        #expect(PlanPreview.readableSafetyReason(nil) == nil)
+    }
+
+    @Test("Hotkey, scroll, point and search plans", arguments: ["hotkey", "scroll", "point", "web_search"])
+    func otherPlans(action: String) {
+        let plan = PlanPreview.build(action: action, targetLabel: "", appName: "",
+                                     text: nil, keys: "⌘K", query: "weather", risk: "safe",
+                                     requiresConfirmation: false, safetyReason: nil)
+        #expect(!plan.steps.isEmpty && plan.steps.count <= 3)
+        #expect(!plan.outcome.isEmpty)
+        #expect(!plan.headline.contains("“”"))
+    }
+
+    @Test("Long text is shortened with an ellipsis")
+    func shortensLongText() {
+        let long = String(repeating: "a", count: 80)
+        let plan = PlanPreview.build(action: "type", targetLabel: "Notes", appName: "Notes",
+                                     text: long, keys: nil, query: nil, risk: "safe",
+                                     requiresConfirmation: false, safetyReason: nil)
+        #expect(plan.headline.contains("…"))
     }
 }
 

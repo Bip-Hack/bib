@@ -27,11 +27,12 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
     private var webViewBridge: BuddyWebViewBridge?
     private var buddyPanelController: BuddyPanelController?
     private var glassPanelController: BibGlassPanelController?
-    private var notchDockController: NotchDockController?
+    private var notchController: BibNotchController?
     private var menuBarController: MenuBarController?
     private var speechInputController: SpeechInputController?
     private var engineClient: PlovEngineClient?
     private var globalClickThroughMonitor: Any?
+    private var notchProofRunner: NotchProofRunner?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let overlayManager = OverlayWindowManager(state: state)
@@ -108,38 +109,41 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
         )
         self.buddyPanelController = buddyPanelController
 
-        let notchDockController = NotchDockController(
+        let notchController = BibNotchController(
             state: state,
-            webViewBridge: sharedBridge,
-            onToggleVoice: { [weak self] in
-                self?.toggleVoiceOutputAndSync()
-            },
-            onTalkMicTapped: { [weak self] in
-                self?.speechInputController?.handleMicButtonTap()
-            },
-            onTogglePauseOrStop: { [weak self] in
-                self?.togglePauseOrStopAndSync()
-            },
-            onAdvanceTeachStep: { [weak self] in
-                self?.advanceTeachStepAndSync()
-            },
-            onClearAnnotations: { [weak self] in
-                self?.clearBeamAndSync()
-            },
-            onToggleDemo: { [weak self] in
-                self?.cycleDemoPreviewAndSync()
-            },
-            onOpenFullHUD: { [weak self] in
-                self?.openFullHUD()
-            },
-            onSwitchToFloating: { [weak self] in
-                self?.selectDockMode(.floating)
-            }
+            callbacks: BibNotchController.Callbacks(
+                onApprove: { [weak self] in
+                    self?.glassPanelController?.approvePending()
+                },
+                onAdjust: { [weak self] in
+                    self?.glassPanelController?.adjustPending()
+                },
+                onDecline: { [weak self] in
+                    self?.glassPanelController?.declinePending()
+                },
+                onClear: { [weak self] in
+                    self?.clearFromNotch()
+                },
+                onTalk: { [weak self] in
+                    self?.speechInputController?.handleMicButtonTap()
+                },
+                onType: { [weak self] in
+                    self?.openAskPlovikHUD()
+                },
+                onToggleVoice: { [weak self] in
+                    self?.toggleVoiceOutputAndSync()
+                }
+            )
         )
-        self.notchDockController = notchDockController
-
-        state.onNotchStateDidChange = { [weak self] in
-            self?.notchDockController?.syncInteractivity()
+        self.notchController = notchController
+        // Clicking the notch opens the glass panel out of it.
+        notchController.chatPanel = glassPanelController
+        glassPanelController.approvalIsDockedInNotch = { [weak self] in
+            guard let self else { return false }
+            return self.state.dockMode == .notch
+                && self.state.isBuddyVisible
+                && (self.notchController?.isVisible ?? false)
+                && !(self.glassPanelController?.isShown ?? false)
         }
 
         // Default to Notch Docking when a hardware notch is detected, otherwise floating panel.
@@ -191,6 +195,12 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
             },
             onToggleNotchExpand: { [weak self] in
                 self?.toggleNotchExpanded()
+            },
+            onSelectNotchEdge: { [weak self] edge in
+                self?.selectNotchEdge(edge)
+            },
+            currentNotchEdge: { [weak self] in
+                self?.notchController?.edge ?? .top
             },
             onCycleDemoBeam: { [weak self] in
                 self?.cycleDemoPreviewAndSync()
@@ -248,6 +258,15 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
             }
         }
 
+        if let runner = NotchProofRunner(
+               state: state,
+               controller: notchController,
+               environment: ProcessInfo.processInfo.environment
+           ) {
+            notchProofRunner = runner
+            runner.start()
+        }
+
         let engineClient = PlovEngineClient(
             url: state.engineWebSocketURL,
             onEvent: { [weak self] event in
@@ -270,7 +289,7 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
         refreshVoiceStateFromEngine()
 
         logger.info(
-            "PlovApp launched (mode=\(self.state.dockMode.rawValue, privacy: .public), notch=\(self.state.notchGeometry.kind.rawValue, privacy: .public), overlay=\(self.state.buddyOverlayURL.absoluteString, privacy: .public), ws=\(self.state.engineWebSocketURL.absoluteString, privacy: .public))"
+            "PlovApp launched (mode=\(self.state.dockMode.rawValue, privacy: .public), notch=\(self.notchController?.edge.rawValue ?? "none", privacy: .public), overlay=\(self.state.buddyOverlayURL.absoluteString, privacy: .public), ws=\(self.state.engineWebSocketURL.absoluteString, privacy: .public))"
         )
     }
 
@@ -283,7 +302,7 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
         speechInputController?.stop()
         menuBarController?.stop()
         glassPanelController?.stop()
-        notchDockController?.stop()
+        notchController?.stop()
         buddyPanelController?.stop()
         overlayManager?.stop()
     }
@@ -334,7 +353,7 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
 
     private func applyActivePresentationMode(showIfNeeded: Bool) {
         guard showIfNeeded && state.isBuddyVisible else {
-            notchDockController?.hide()
+            notchController?.hide()
             buddyPanelController?.hide()
             return
         }
@@ -343,9 +362,9 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
         case .notch:
             buddyPanelController?.hide()
             state.isBuddyVisible = true
-            notchDockController?.show()
+            notchController?.show()
         case .floating:
-            notchDockController?.hide()
+            notchController?.hide()
             buddyPanelController?.show()
         }
     }
@@ -353,7 +372,7 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
     private func toggleBuddyVisibility() {
         if state.isBuddyVisible {
             state.isBuddyVisible = false
-            notchDockController?.hide()
+            notchController?.hide()
             buddyPanelController?.hide()
         } else {
             state.isBuddyVisible = true
@@ -373,23 +392,43 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
             state.dockMode = .notch
             state.isBuddyVisible = true
         }
-        notchDockController?.refreshGeometry(repositionPanel: true)
+        notchController?.refreshPlacement()
         applyActivePresentationMode(showIfNeeded: true)
+    }
+
+    private func selectNotchEdge(_ edge: NotchEdge) {
+        if state.dockMode != .notch || !state.isBuddyVisible {
+            selectDockMode(.notch)
+        }
+        notchController?.move(to: edge)
+    }
+
+    /// The notch's Clear pill: takes away highlights and stops Bib talking.
+    private func clearFromNotch() {
+        let wasSpeaking = state.isVoiceSpeaking
+        clearBeamAndSync()
+        if wasSpeaking {
+            state.applyVoiceStatus(enabled: nil, speaking: false)
+            let baseURL = state.engineBaseURL
+            Task {
+                await PlovEngineHTTPClient.stopVoicePlayback(baseURL: baseURL)
+            }
+        }
     }
 
     private func toggleNotchExpanded() {
         if state.dockMode != .notch {
             selectDockMode(.notch)
-            notchDockController?.expand()
+            notchController?.expand()
             return
         }
         if !state.isBuddyVisible {
             state.isBuddyVisible = true
-            notchDockController?.show()
-            notchDockController?.expand()
+            notchController?.show()
+            notchController?.expand()
             return
         }
-        notchDockController?.toggleExpanded()
+        notchController?.toggleExpanded()
     }
 
     /// Brings the Buddy surface forward so the permission banner is visible no matter where
@@ -398,8 +437,8 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
         state.isBuddyVisible = true
         switch state.dockMode {
         case .notch:
-            notchDockController?.show()
-            notchDockController?.expand()
+            notchController?.show()
+            notchController?.expand()
         case .floating:
             buddyPanelController?.show()
         }
@@ -408,8 +447,8 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
     private func resetBuddyPosition() {
         switch state.dockMode {
         case .notch:
-            notchDockController?.refreshGeometry(repositionPanel: true)
-            notchDockController?.collapse()
+            notchController?.move(to: .top)
+            notchController?.collapse()
         case .floating:
             buddyPanelController?.resetPosition()
         }

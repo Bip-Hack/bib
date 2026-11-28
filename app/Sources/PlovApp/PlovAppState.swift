@@ -88,7 +88,6 @@ final class PlovAppState {
     var dockMode: NotchDockMode
     var simulateNotch: Bool = false
     var notchStateMachine = NotchDockStateMachine()
-    var notchGeometry: NotchGeometry
     var isVoiceListening: Bool = false
     var liveTranscript: String = ""
     var voiceErrorMessage: String?
@@ -144,7 +143,7 @@ final class PlovAppState {
     private var progressiveBeatTimerTask: Task<Void, Never>?
 
     var hasHardwareNotch: Bool {
-        notchGeometry.hasHardwareNotch
+        NSScreen.hasAnyHardwareNotch
     }
 
     var notchState: NotchDockState {
@@ -162,17 +161,18 @@ final class PlovAppState {
         !activeAnnotations.isEmpty
     }
 
+    /// True while Bib is doing something the notch's voice stage shows.
     var isActivityActive: Bool {
         if isPaused && !beamMode.isVisible && !hasActiveAnnotations && !lassoSession.isVisible && activeComparison == nil && pendingApproval == nil && commandAnswer == nil && !isGlassPanelOpen {
             return false
         }
-        if beamMode.isVisible || hasActiveAnnotations || lassoSession.isVisible || activeComparison != nil || buddyState == .working || isVoiceListening || pendingApproval != nil || commandAnswer != nil || isGlassPanelOpen {
+        if beamMode.isVisible || hasActiveAnnotations || lassoSession.isVisible || activeComparison != nil || buddyState == .working || isVoiceListening || isVoiceSpeaking || pendingApproval != nil || commandAnswer != nil || isGlassPanelOpen {
             return true
         }
-        if let speech, !speech.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        if isCommandSubmitting || isApprovalExecuting {
             return true
         }
-        return false
+        return (beamMode.isVisible && beamMode != .done && targetRect != nil) || hasActiveAnnotations
     }
 
     init(environment: [String: String] = ProcessInfo.processInfo.environment) {
@@ -186,16 +186,13 @@ final class PlovAppState {
         self.engineWebSocketURL = URL(string: wsRaw) ?? URL(string: "ws://127.0.0.1:8765/ws")!
         self.engineBaseURL = URL(string: engineRaw) ?? URL(string: "http://127.0.0.1:8765")!
 
-        let metrics = NSScreen.activeNotchMetrics()
         let simulateFromEnv = environment["PLOV_SIMULATE_NOTCH"]
             .map { $0 == "1" || $0.lowercased() == "true" } ?? false
         self.simulateNotch = simulateFromEnv
-        self.dockMode = (NSScreen.hasAnyHardwareNotch || simulateFromEnv) ? .notch : .floating
-        self.notchGeometry = NotchGeometry.compute(from: metrics, simulateNotch: simulateFromEnv)
-    }
-
-    func refreshNotchGeometry(from metrics: ScreenNotchMetrics) {
-        notchGeometry = NotchGeometry.compute(from: metrics, simulateNotch: simulateNotch)
+        // The notch is Bib's home on every Mac: in the hardware notch where there
+        // is one, otherwise welded to a screen edge. PLOV_DOCK_MODE=floating
+        // brings back the classic floating window.
+        self.dockMode = environment["PLOV_DOCK_MODE"].flatMap(NotchDockMode.init(rawValue:)) ?? .notch
     }
 
     func handleNotchEvent(_ event: NotchDockStateMachine.Event) {
@@ -257,6 +254,7 @@ final class PlovAppState {
         }
         if isVoiceSpeaking != wasSpeaking {
             onVoiceSpeakingDidChange?(isVoiceSpeaking)
+            syncNotchActivity()
         }
     }
 
@@ -520,7 +518,9 @@ final class PlovAppState {
             standaloneAnnotations = []
         }
 
-        if event.requiresApproval, let actionId = event.actionId, !actionId.isEmpty {
+        // The engine's `connected` greeting repeats its last event, which can be
+        // an approval that has since expired; only fresh results open the plan card.
+        if event.requiresApproval, event.eventType != "connected", let actionId = event.actionId, !actionId.isEmpty {
             isCommandSubmitting = false
             isApprovalExecuting = false
             lastErrorMessage = nil

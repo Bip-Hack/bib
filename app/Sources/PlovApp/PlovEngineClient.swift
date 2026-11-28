@@ -52,14 +52,17 @@ final class PlovEngineClient {
             var receivedAtLeastOneFrame = false
 
             do {
-                // Send an initial ping to confirm handshake before marking connected.
-                try await sendPing(on: socket)
-                onConnectionChange(.connected)
-                backoffSeconds = 1.0
-                logger.info("Connected to Plov engine WebSocket at \(self.url.absoluteString, privacy: .public)")
-
+                // The engine greets every client with a `connected` frame, so the
+                // first frame is the handshake. A WebSocket ping is not used for
+                // this: uvicorn + websockets 17 never answer URLSession's ping, which
+                // left the app stuck in "connecting" and deaf to every broadcast.
                 while !Task.isCancelled {
                     let message = try await socket.receive()
+                    if !receivedAtLeastOneFrame {
+                        onConnectionChange(.connected)
+                        backoffSeconds = 1.0
+                        logger.info("Connected to Plov engine WebSocket at \(self.url.absoluteString, privacy: .public)")
+                    }
                     receivedAtLeastOneFrame = true
                     let payloadData: Data
                     switch message {
@@ -95,18 +98,6 @@ final class PlovEngineClient {
 
             try? await Task.sleep(for: .seconds(backoffSeconds))
             backoffSeconds = min(backoffSeconds * 1.5, 3.0)
-        }
-    }
-
-    private func sendPing(on socket: URLSessionWebSocketTask) async throws {
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-            socket.sendPing { error in
-                if let error {
-                    continuation.resume(throwing: error)
-                } else {
-                    continuation.resume()
-                }
-            }
         }
     }
 }

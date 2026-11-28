@@ -293,9 +293,12 @@ struct BibGlassPanelView: View {
     }
 
     private var conversationContent: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            ForEach(Array(session.turns.enumerated()), id: \.element.id) { index, turn in
-                turnView(turn, previous: index > 0 ? session.turns[index - 1] : nil)
+        // One snapshot of the turns: the row closures run later, after a close
+        // can have reset `session.turns`, and indexing the live array crashed.
+        let turns = session.turns
+        return VStack(alignment: .leading, spacing: 0) {
+            ForEach(Array(turns.enumerated()), id: \.element.id) { index, turn in
+                turnView(turn, previous: index > 0 ? turns[index - 1] : nil)
             }
 
             if session.isAwaitingAnswer {

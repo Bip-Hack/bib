@@ -286,6 +286,7 @@ Built in one weekend at Big Berlin Hack 2026 by Alan Yuldashev, Andrii Boiko, Ba
 
 ## Credits
 
+- Bib's notch adapts code from [codenotch](https://github.com/vinzdg/codenotch) by Vinz (MIT): the notch shape, docking on any screen edge, drag between edges, hardware-notch join, hover fold and motion springs.
 - Base models: **Qwen** (Apache-2.0), trained with **Distil Labs**.
 - Offline voice: **Gradium Phonon** (Apache-2.0).
 - Third-party code and assets used in Bib are listed, with their full license texts, in [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).

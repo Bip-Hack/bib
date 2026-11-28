@@ -179,6 +179,13 @@ struct BorderBeamView: View {
                         washScale: 0.92 + 0.16 * waveB
                     )
                 }
+                // Rasterised on the GPU: as plain SwiftUI layers the conic
+                // gradients were shaded by CoreGraphics on the CPU every frame,
+                // ~80-100% of a core for a full-screen beam while listening.
+                // The padding keeps the outward glow inside the offscreen layer.
+                .padding(glowBlur * 3)
+                .drawingGroup()
+                .padding(-glowBlur * 3)
             }
         }
     }
