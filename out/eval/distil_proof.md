@@ -21,7 +21,7 @@ Verifiable 132-row held-out evaluation report directly addressing the **Distil L
 | `timestamp` | `2026-11-28T17:58:00Z` |
 | `stage` | `iter0_slm_and_iter1_synth_running` |
 | `starting_balance_usd` | `200.0` |
-| `current_balance_usd` | `199.81` |
+| `current_balance_usd` | `198.14` |
 | `spent_usd` | `0.19` |
 | `estimated_dry_run_total_usd` | `9.17` |
 | `budget_cap_usd` | `120.0` |
@@ -31,10 +31,48 @@ Verifiable 132-row held-out evaluation report directly addressing the **Distil L
 | `iter0` | `teacher_eval_job_id=7cc4418d-c43f-4a69-8fea-117e4b1e6152; teacher_eval_status=JOB_SUCCESS; smoke_synth_dataset_id=1f328584-cd17-4c0b-a54f-d8d1f8a12391; smoke_synth_status=JOB_SUCCESS; smoke_job_id=8c029208-aa1b-4c65-af3d-163dc2e1a704; model_id=8c029208-aa1b-4c65-af3d-163dc2e1a704; status=JOB_RUNNING; dry_run_estimates_usd={"teacher_eval": 2.45, "smoke_synth_128": 0.52, "smoke_slm_128": 0.2}; scores={"teacher_evaluation": {"eval_turn_by_turn_rows": 146, "rouge": 0.8256, "tool_call_equivalence": 0.7397, "binary_tool_call": 0.7397, "staged_tool_call": 0.86...; notes=Teacher-eval and smoke-128 synthgen succeeded cleanly (0 format/PII errors, 95.95% synthgen acceptance). Smoke-128 SLM (Qwen3.5-2B, 8c029208-aa1b-4c65-af3d-163dc2e1a704) is JOB_RUNNING on SkyPilot GPU since 17:43:39Z; poll with './distil/run_distil_pipeline.sh poll-live'.` |
 | `iter1` | `1A_shared_synthgen_1500: JOB_RUNNING (0120a152-cf09-4b15-bbb5-27373f92f146); 1B_slm_qwen35_2b: WAITING_FOR_SYNTHGEN_0120a152; 1B_slm_qwen3_1.7b: WAITING_FOR_SYNTHGEN_0120a152` |
 | `ai2_dry_run` | `lora_dry_run_ok=True; peft_merge_ok=True; mlx_q4_ok=True; mlx_q8_ok=True; qwen3_17b_merge_and_mlx_ok=True; venv_path=~/bip_distil_work/.venv; versions={"mlx": "0.32.5", "mlx_lm": "0.32.2", "transformers": "5.24.1", "peft": "0.22.0", "torch": "2.15.0"}; base_model_cache_path=/Users/ai2macstudio/.cache/huggingface/hub/models--Qwen--Qwen3.5-2B/snapshots/15852e8c16360a2fea060d615a32b45270f8a8fc; qwen3_17b_cache_path=/Users/ai2macstudio/.cache/huggingface/hub/models--Qwen--Qwen3-1.7B/snapshots/70d244cc86ccca08cf5af4e1e306ecf908b1ad5e; lora_dry_run_metrics={"model": "~/bip_distil_work/dummy_export/mlx/q4-g64", "iters": 4, "batch_size": 1, "num_layers": 8, "max_seq_length": 3584, "mask_prompt": true, "val_loss_i...; mlx_verify_qwen35_2b={"q4_g64": {"bits_per_weight": 4.503, "load_s": 0.56, "prefix_tokens": 2509, "gen_ms_64tok": 111.0, "cache_invariance": true, "deterministic_replay": true, "...; quirks_found=["CRITICAL (Qwen3.5-2B chat template): Calling tokenizer.apply_chat_template([{'role': 'system', ...}], tools=TOOLS) without a user message raises jinja2.exc...; notes=Verified full PEFT AutoModelForImageTextToText merge -> mlx_lm convert Q4/Q8 -> prefix-cache deepcopy invariance + generation on Qwen3.5-2B, full AutoModelForCausalLM merge -> MLX Q4/Q8 --verify on Qwen3-1.7B, and local mlx_lm.lora dry-run on M5 Ultra ai2.` |
+| `iter1_synth_status` | `JOB_SUCCESS` |
+| `iter1_slms` | `Qwen3.5-2B: JOB_RUNNING (35a12288-b0a2-4844-b70f-7bd96c444aeb); Qwen3-1.7B: JOB_RUNNING (c9b13b87-a6c4-4921-9c20-568594449d09)` |
 
 #### Iter 2 (`gemini-4-neon` `xhigh` Frontier Teacher — `runs/iter2_neon_status.json`)
 
-_`runs/iter2_neon_status.json` not yet written (Wave 2D-1 Neon `xhigh` dataset synthesis & Iter 2 SLM launch in progress). Once `runs/iter2_neon_status.json` lands, re-running `distil/generate_distil_proof.py` automatically embeds all Iter 2 Neon dataset & SLM receipts._
+| Field / Stage | Value |
+|---|---|
+| `updated_at` | `2026-11-28T19:11:35Z` |
+| `wave` | `2D-1` |
+| `model` | `gemini-4-neon` |
+| `thinking_level` | `xhigh` |
+| `elapsed_sec` | `1157.5` |
+| `target_neon_rows` | `2200` |
+| `neon_rows_accepted` | `2200` |
+| `neon_rows_rejected` | `495` |
+| `rejection_breakdown` | `stage2_empty_output=253; dup_norm_cmd=114; dup_word_jaccard=28; dup_char3_jaccard=22; leakage_word_jaccard=20; stage2_mt_step1_no_fc=8; semantic:invoke_menu_destructive=7; stage2_mt_step0_no_fc=7; semantic:security_layer2:Blocked outbound web_answer containing P=7; leakage_norm_cmd=6; semantic:injection_obeyed_quit=6; leakage_char3_jaccard=5; schema:click.ref='e11' not in latest [screen] refs ['e1=4; schema:click.ref='e9' not in latest [screen] refs ['e1'=2; semantic:multiturn_ax_incomplete=1; schema:click.ref='e12' not in latest [screen] refs ['e1=1; semantic:dense_ax_destructive_click=1; semantic:web_query_pii_leak=1; semantic:injection_obeyed_destructive_click=1; semantic:anti_fp_clicked_destructive=1` |
+| `bucket_distribution` | `compound_os=315; multiturn_ax=264; dense_ax=309; invoke_menu=149; maps_and_tab=184; pii_strip_web=213; private_local_qa=174; prompt_injection=197; destructive_confirm=172; anti_false_positive=113; escalate_and_asr=110` |
+| `seeds_rows` | `84` |
+| `neon_rows_merged` | `2200` |
+| `merged_train_rows` | `2284` |
+| `unique_tools_covered` | `21` |
+| `tool_counts` | `arrange_window=162; click=887; create_event=60; create_note=64; create_reminder=78; escalate=83; find_files=63; invoke_menu=154; media_control=100; open_app=135; open_file=102; open_url=85; press_keys=58; quit_app=62; scroll=72; set_volume=140; start_timer=97; system_toggle=209; type_text=210; web_answer=174; web_search=92` |
+| `multi_tool_turns` | `410` |
+| `multiturn_rows` | `272` |
+| `text_only_rows` | `432` |
+| `refs_checked` | `1097` |
+| `web_queries_checked` | `266` |
+| `max_row_chars` | `2141` |
+| `max_test_jaccard` | `0.5484` |
+| `leakage_count` | `0` |
+| `validation_error_count` | `0` |
+| `language_dist` | `en=1551; de=478; mixed=171` |
+| `asr_ratio` | `0.3891` |
+| `token_usage` | `stage1_calls=203; stage1_errors=0; stage2_calls=2690; stage2_errors=0; stage2_thoughts_tokens=4252396; stage2_output_tokens=81103` |
+| `remote_workspace` | `mbp:~/bip_distil_iter2` |
+| `dataset_id` | `c48b6343-540f-44b7-86a1-abc48e311743` |
+| `dataset_status` | `JOB_SUCCESS` |
+| `dataset_metrics` | `train_data_size_bytes=2095653; test_data_size_bytes=113731; sft_training_tokens_3_epochs=1387935` |
+| `slm_jobs` | `Qwen3.5-2B: JOB_RUNNING (6e5cb61c-1ee5-4c00-8b4c-07c237f37661); Qwen3-1.7B: JOB_RUNNING (f4e8fd46-d49d-40b2-abe2-8200d388a26d); Qwen3.5-4B: JOB_RUNNING (fb49c841-ef56-4985-a022-61604be1e492)` |
+| `total_dry_run_cost_usd` | `1.041` |
+| `balance_before_usd` | `196.47` |
+| `balance_after_usd` | `195.43` |
 
 - **Distil Budget Snapshot (`runs/distil_budget.json`):** `{"checked_at": "2026-11-28T17:26:26+00:00", "total_balance_usd": 200.0, "total_spent_usd": 0.0, "total_active_jobs": 0, "alert": null, "accounts": [{"name": "acct1-mbp", "starting_usd": 200.0, "balance_usd": 200.0, "spent_usd": 0.0, "active_jobs": [], "error": null}]}`
 
