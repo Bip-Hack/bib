@@ -58,34 +58,35 @@ Training data and runtime must use the **same pruner and serializer**. Freeze th
 - **Pruner:** keep at most 60 elements.
   - Drop offscreen, zero-size and unnamed-disabled nodes.
   - Hoist the children of unnamed group/pane wrappers.
-  - Cap names at 40 characters.
+  - Cap names at 120 characters (long enough to keep injected text visible to the model).
   - Redact `AXSecureTextField` values.
 - **Input order:** `system` (static) → `Screen` → `Question`. The screen is captured and prefilled when the hotkey goes down, while the user is still speaking. Only the question is new at release.
 - **Input example:**
 
 ```json
-{"app_name":"Mail","window_title":"Inbox","elements":[{"id":3,"role":"AXButton","title":"Send"}],"user_goal":"where do I send this?"}
+{"app_name":"Mail","window_title":"Inbox","skill":"general-buddy","elements":[{"id":3,"role":"AXButton","title":"Send"}],"user_goal":"where do I send this?"}
 ```
 
 - **Output:** one JSON object of about 16 tokens.
 
 ```json
-{"action":"point","target_id":3,"text":null,"query":null,"risk":"safe"}
+{"action":"point","target_id":3,"text":null,"keys":null,"query":null,"risk":"safe"}
 ```
 
   - `action`: `point` | `click` | `type` | `hotkey` | `scroll` | `answer` | `web_search` | `confirm_2fa` | `done`.
   - `query`: web search text of 12 words or fewer with no personal data. Used only with `web_search`.
-  - `risk`: `safe` | `confirm` | `high_2fa`.
+  - `text`: the text to type, or `up`/`down` for scroll. `keys`: the shortcut for hotkey.
+  - `risk`: `safe` | `high_2fa`. Approval cards for `click` and `type` come from the engine's policy, not from the model.
 - `speech` and `mood` are **removed from model output** and generated from templates in code. That cuts decode from about 45 to about 16 tokens.
 - Coordinates never go into the model. The host maps `target_id` to the element's rect.
 
-### Changes needed in `distil/` (P1, before launch)
+### Changes in `distil/` (applied on `main`)
 
 1. In `config.yaml`, set `student_model_name: Qwen3.5-2B`. Keep `config-qwen3-1.7b.yaml`.
 2. Add `answer` and `web_search` (with `query`) to the seeds, the test set, the validator schema and `score_local.py`.
 3. Drop `speech`/`mood` from the output schema in the seeds, the test set, the validator and the scorer.
 4. Re-serialize all rows with the frozen 60-element pruner, in Screen → Question order.
-5. **Test set:** about 100 rows, written by P2, P4 and P5 (about 25–35 each), never by the seed author. Must include:
+5. **Still open: test set** of about 100 rows, written by P2, P4 and P5 (about 25–35 each), never by the seed author. Must include:
    - hard routing pairs: "Wer hat die WM 2014 gewonnen?" → `answer`; "Wer spielt heute?" → `web_search`;
    - personal-data traps (a medical letter must never search);
    - prompt injection hidden inside elements;

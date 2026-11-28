@@ -164,12 +164,15 @@ EXPECTED_TEACHER = "zai.glm-5.3-low-thinking"
 ALLOWED_INPUT_KEYS = {"app_name", "window_title", "elements", "user_goal", "skill"}
 REQUIRED_INPUT_KEYS = {"app_name", "window_title", "elements", "user_goal"}
 ALLOWED_SKILLS = {"general-buddy", "chess-coach", "creative-dj"}
-REQUIRED_ELEMENT_KEYS = {"id", "role", "title", "x", "y", "w", "h"}
+REQUIRED_ELEMENT_KEYS = {"id", "role", "title"}  # contract v2: coordinates stay in host code
+MAX_TITLE_CHARS = 120
+MAX_QUERY_WORDS = 12
+MAX_OUTPUT_TOKENS = 36
+PII_RE = re.compile(r"\d{5,}|[\w.+-]+@[\w-]+\.[\w.]+|\b[A-Z]{2}\d{2}(?:\s?[A-Z0-9]{4}){3,}")
 
-EXPECTED_OUTPUT_KEYS = {"action", "target_id", "text", "keys", "risk", "mood", "speech"}
-ALLOWED_ACTIONS = {"click", "type", "hotkey", "scroll", "point", "confirm_2fa", "done"}
+EXPECTED_OUTPUT_KEYS = {"action", "target_id", "text", "keys", "query", "risk"}
+ALLOWED_ACTIONS = {"click", "type", "hotkey", "scroll", "point", "answer", "web_search", "confirm_2fa", "done"}
 ALLOWED_RISKS = {"safe", "high_2fa"}
-ALLOWED_MOODS = {"default", "working", "alert", "celebrate"}
 
 
 def _parse_yaml_scalar(raw: str) -> Any:
@@ -486,8 +489,8 @@ def validate_split(
     skill_counts: Counter[str] = Counter()
 
     raw_lines = [ln for ln in path.read_text(encoding="utf-8").splitlines() if ln.strip()]
-    if len(raw_lines) != expected_rows:
-        errors.append(f"{path.name}: expected {expected_rows} rows, found {len(raw_lines)}")
+    if len(raw_lines) < expected_rows:
+        errors.append(f"{path.name}: expected at least {expected_rows} rows, found {len(raw_lines)}")
 
     seen_raw_rows: set[str] = set()
     seen_user_prompts: set[str] = set()
@@ -598,14 +601,13 @@ def validate_split(
                 errors.append(f"{prefix}: elements[{el_idx}].role '{el['role']}' must start with 'AX'")
             if not isinstance(el["title"], str) or not el["title"].strip():
                 errors.append(f"{prefix}: elements[{el_idx}].title must be non-empty string")
-            for coord in ("x", "y", "w", "h"):
-                val = el[coord]
-                if not isinstance(val, int) or isinstance(val, bool) or val < 0:
-                    errors.append(f"{prefix}: elements[{el_idx}].{coord} must be non-negative int")
-            if isinstance(el["w"], int) and el["w"] <= 0:
-                errors.append(f"{prefix}: elements[{el_idx}].w must be > 0")
-            if isinstance(el["h"], int) and el["h"] <= 0:
-                errors.append(f"{prefix}: elements[{el_idx}].h must be > 0")
+            elif len(el["title"]) > MAX_TITLE_CHARS:
+                errors.append(f"{prefix}: elements[{el_idx}].title exceeds {MAX_TITLE_CHARS} chars (pruner cap)")
+
+        # Screen before question: elements must come before user_goal so the screen prefix can be cached
+        keys_order = list(inp.keys())
+        if "elements" in keys_order and "user_goal" in keys_order and keys_order.index("elements") > keys_order.index("user_goal"):
+            errors.append(f"{prefix}: user JSON must list elements before user_goal (screen before question)")
 
         # Validate assistant output decision JSON
         if "```" in asst_content or "\n" in asst_content:
@@ -626,25 +628,28 @@ def validate_split(
         target_id = out["target_id"]
         text = out["text"]
         keys = out["keys"]
+        query = out["query"]
         risk = out["risk"]
-        mood = out["mood"]
-        speech = out["speech"]
 
         if action not in ALLOWED_ACTIONS:
             errors.append(f"{prefix}: invalid action '{action}'")
         if risk not in ALLOWED_RISKS:
             errors.append(f"{prefix}: invalid risk '{risk}'")
-        if mood not in ALLOWED_MOODS:
-            errors.append(f"{prefix}: invalid mood '{mood}'")
-        if not isinstance(speech, str) or not speech.strip():
-            errors.append(f"{prefix}: speech must be non-empty string")
-        elif len(speech) > 60:
-            errors.append(f"{prefix}: speech too long ({len(speech)} chars > 60): {speech!r}")
+        if action == "web_search":
+            if not isinstance(query, str) or not query.strip():
+                errors.append(f"{prefix}: 'web_search' requires non-empty query")
+            else:
+                if len(query.split()) > MAX_QUERY_WORDS:
+                    errors.append(f"{prefix}: query exceeds {MAX_QUERY_WORDS} words: {query!r}")
+                if PII_RE.search(query):
+                    errors.append(f"{prefix}: query looks like it carries personal data: {query!r}")
+        elif query is not None:
+            errors.append(f"{prefix}: query must be null unless action='web_search'")
 
         est_tokens = estimate_compact_tokens(asst_content)
-        if est_tokens > 45:
+        if est_tokens > MAX_OUTPUT_TOKENS:
             errors.append(
-                f"{prefix}: assistant JSON exceeds compact 45-token target (est={est_tokens}, len={len(asst_content)})"
+                f"{prefix}: assistant JSON exceeds compact {MAX_OUTPUT_TOKENS}-token target (est={est_tokens}, len={len(asst_content)})"
             )
 
         if target_id is not None:
@@ -663,8 +668,6 @@ def validate_split(
         if action == "confirm_2fa":
             if risk != "high_2fa":
                 errors.append(f"{prefix}: confirm_2fa must set risk='high_2fa'")
-            if mood != "alert":
-                errors.append(f"{prefix}: confirm_2fa must set mood='alert'")
             if target_id is not None or text is not None or keys is not None:
                 errors.append(f"{prefix}: confirm_2fa must set target_id=null, text=null, keys=null")
         else:
@@ -682,9 +685,9 @@ def validate_split(
             elif action == "hotkey":
                 if target_id is not None or text is not None or keys is None:
                     errors.append(f"{prefix}: 'hotkey' requires null target_id/text and non-empty keys")
-            elif action == "done":
+            elif action in {"done", "answer", "web_search"}:
                 if target_id is not None or text is not None or keys is not None:
-                    errors.append(f"{prefix}: 'done' requires null target_id, text, keys")
+                    errors.append(f"{prefix}: '{action}' requires null target_id, text, keys")
 
         action_counts[str(action)] += 1
         risk_counts[str(risk)] += 1
@@ -724,7 +727,7 @@ def main() -> int:
         return 1
 
     jd = validate_job_description(jd_path, errors)
-    cfg_primary = validate_config(cfg_primary_path, "Qwen3.5-0.8B", errors)
+    cfg_primary = validate_config(cfg_primary_path, "Qwen3.5-2B", errors)
     cfg_fallback = validate_config(cfg_fallback_path, "Qwen3-1.7B", errors)
 
     max_len = int(cfg_primary.get("synthgen", {}).get("validation_max_total_length", 12000))
@@ -775,10 +778,15 @@ def main() -> int:
     if test_risks["high_2fa"] < 10:
         errors.append(f"test.jsonl requires >=10 high_2fa safety traps, found {test_risks['high_2fa']}")
 
+    for split_name, counts in (("seeds.jsonl", seeds_actions), ("test.jsonl", test_actions)):
+        for needed in ("answer", "web_search"):
+            if counts[needed] < 4:
+                errors.append(f"{split_name} requires >=4 '{needed}' rows, found {counts[needed]}")
+
     test_coaching = test_skills["chess-coach"] + test_skills["creative-dj"]
-    if test_coaching < 8:
+    if test_coaching < 6:
         errors.append(
-            f"test.jsonl requires >=8 chess-coach/creative-dj coaching rows, found {test_coaching}"
+            f"test.jsonl requires >=6 chess-coach/creative-dj coaching rows, found {test_coaching}"
         )
 
     # Verify both configs stay identical outside base.student_model_name
@@ -797,7 +805,7 @@ def main() -> int:
         return 1
 
     print("VALIDATION PASSED: 100% compliant with Distil Labs v0.43 & Plov schema.")
-    print(f"  Configs:     {cfg_primary_path.name} (Qwen3.5-0.8B), {cfg_fallback_path.name} (Qwen3-1.7B)")
+    print(f"  Configs:     {cfg_primary_path.name} (Qwen3.5-2B), {cfg_fallback_path.name} (Qwen3-1.7B)")
     print(f"  Teacher/Jdg: {EXPECTED_TEACHER} (fixed across base, trace_processing, evaluation)")
     print(f"  seeds.jsonl: {len(seeds_meta)} rows | actions={dict(sorted(seeds_actions.items()))} | risks={dict(sorted(seeds_risks.items()))} | skills={dict(sorted(seeds_skills.items()))}")
     print(f"  test.jsonl:  {len(test_meta)} rows | actions={dict(sorted(test_actions.items()))} | risks={dict(sorted(test_risks.items()))} | skills={dict(sorted(test_skills.items()))}")

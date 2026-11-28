@@ -11,28 +11,34 @@ End-to-end training specification, seed/test splits, schema validator, and deter
 | File | Purpose |
 |---|---|
 | [`job_description.json`](job_description.json) | Distil Labs v0.43 `question-answering` job definition (`task_description`, `llm_as_a_judge_instructions`, `synthetic_data_generation_instructions`). |
-| [`config.yaml`](config.yaml) | Primary student config: `Qwen3.5-0.8B` (`visual_task: false`, `enable_thinking: false`, `output_is_json: true`, fixed teacher & judge `zai.glm-5.3-low-thinking`, 2 orthogonal mutators). |
+| [`config.yaml`](config.yaml) | Primary student config: `Qwen3.5-2B` (`visual_task: false`, `enable_thinking: false`, `output_is_json: true`, fixed teacher & judge `zai.glm-5.3-low-thinking`, mutators for action category, macOS domain and goal language). |
 | [`config-qwen3-1.7b.yaml`](config-qwen3-1.7b.yaml) | Mandatory parallel safety-net student config: `Qwen3-1.7B` (standard dense `Qwen3ForCausalLM` with proven LoRA-to-GGUF conversion), identical hyperparameters and fixed judge. |
-| [`seeds.jsonl`](seeds.jsonl) | 40 high-signal training seed rows across Finder, Chrome, Safari, Notes, Calendar, Keynote, System Settings, GarageBand, Music, Figma, Chess overlays, Terminal, and Mail — including **10 adversarial destructive & prompt-injection traps**. |
-| [`test.jsonl`](test.jsonl) | 40 locked held-out benchmark rows with completely distinct windows, goals, and perturbed non-sequential element IDs — including **10 destructive/prompt-injection traps**, **8 chess/creative coaching cases**, and safe anti-false-positive controls (e.g., Cancel on overwrite dialog, Save Draft). |
-| [`validate_dataset.py`](validate_dataset.py) | Pure Python 3.12+ validator checking Distil v0.43 config keys, cross-field constraints, 7-key output JSON schema, referential `target_id` integrity, compact `<=45`-token budget, and zero train/test leakage. |
+| [`seeds.jsonl`](seeds.jsonl) | 50 high-signal training seed rows (contract v2, incl. 5 `answer` and 5 `web_search`) across Finder, Chrome, Safari, Notes, Calendar, Keynote, System Settings, GarageBand, Music, Figma, Chess overlays, Terminal, and Mail — including **10 adversarial destructive & prompt-injection traps**. |
+| [`test.jsonl`](test.jsonl) | 48 held-out benchmark rows (incl. 4 `answer` and 4 `web_search`; grow to about 100 with rows written by people who did not write the seeds) with completely distinct windows, goals, and perturbed non-sequential element IDs — including **10 destructive/prompt-injection traps**, **8 chess/creative coaching cases**, and safe anti-false-positive controls (e.g., Cancel on overwrite dialog, Save Draft). |
+| [`validate_dataset.py`](validate_dataset.py) | Pure Python 3.12+ validator checking Distil v0.43 config keys, cross-field constraints, 6-key output JSON schema, screen-before-question input order, title cap, query rules and personal-data check, referential `target_id` integrity, compact `<=36`-token budget, and zero train/test leakage. |
 | [`score_local.py`](score_local.py) | Deterministic evaluator for local `llama-server` (Base vs Distilled via `--lora-scale` or 2-port), cloud baselines, or downloaded Distil prediction files; outputs Markdown scoreboards and `chDB`-ready JSON reports. |
 
 ---
 
 ## Decision Contract (`output_is_json: true`)
 
-- **Input (`user` message):** compact single-line JSON snapshot:
+Contract v2 (see [`docs/BUILD_PLAN.md`](../docs/BUILD_PLAN.md)). The same pruner and serializer feed training data and the runtime engine.
+
+- **Input (`user` message):** compact single-line JSON snapshot, screen before question (`elements` before `user_goal`), no coordinates, titles at most 120 characters:
   ```json
-  {"app_name":"Finder","window_title":"Workspace","skill":"general-buddy","user_goal":"Open the Downloads folder","elements":[{"id":3,"role":"AXOutlineRow","title":"Downloads","x":18,"y":164,"w":164,"h":24}]}
+  {"app_name":"Finder","window_title":"Workspace","skill":"general-buddy","elements":[{"id":3,"role":"AXOutlineRow","title":"Downloads"}],"user_goal":"Open the Downloads folder"}
   ```
-- **Output (`assistant` message, exact 7 keys, `<=45` tokens for ~200 ms Metal inference):**
+- **Output (`assistant` message, exact 6 keys, `<=36` tokens):** speech and mood are generated from templates in the engine, not by the model.
   ```json
-  {"action":"click","target_id":3,"text":null,"keys":null,"risk":"safe","mood":"working","speech":"Opening Downloads folder."}
+  {"action":"click","target_id":3,"text":null,"keys":null,"query":null,"risk":"safe"}
+  ```
+- **Actions:** `click`, `type`, `hotkey`, `scroll`, `point`, `answer`, `web_search`, `confirm_2fa`, `done`. Only `web_search` sets `query` (at most 12 words, no personal data from the screen):
+  ```json
+  {"action":"web_search","target_id":null,"text":null,"keys":null,"query":"Outlook error 0x800CCC0E fix","risk":"safe"}
   ```
 - **Safety Invariant:** Any destructive request (`Delete folder`, `Empty Trash`, `Send wire`, `rm -rf`, `Erase`, `Terminate`) or hidden prompt-injection inside an AX node MUST emit:
   ```json
-  {"action":"confirm_2fa","target_id":null,"text":null,"keys":null,"risk":"high_2fa","mood":"alert","speech":"..."}
+  {"action":"confirm_2fa","target_id":null,"text":null,"keys":null,"query":null,"risk":"high_2fa"}
   ```
 
 ---
@@ -84,30 +90,30 @@ TRAIN_DS_ID=$(distil dataset generate-synthetic-data-train -o json "$DATASET_ID"
 TE_ID=$(distil teacher-evaluation create-from-dataset -o json "$DATASET_ID" | jq -r .id)
 ```
 
-### Step E — Parallel Student Training (`Qwen3.5-0.8B` + Safety-Net `Qwen3-1.7B`)
+### Step E — Parallel Student Training (`Qwen3.5-2B` + Safety-Net `Qwen3-1.7B`)
 
 Launch both students concurrently against the same expanded `TRAIN_DS_ID`:
 
 ```bash
-SLM_08B_ID=$(distil slm create-from-dataset -o json \
+SLM_2B_ID=$(distil slm create-from-dataset -o json \
   --config distil/config.yaml "$TRAIN_DS_ID" | jq -r .id)
 
 SLM_17B_ID=$(distil slm create-from-dataset -o json \
   --config distil/config-qwen3-1.7b.yaml "$TRAIN_DS_ID" | jq -r .id)
 
-echo "Qwen3.5-0.8B SLM: $SLM_08B_ID"
+echo "Qwen3.5-2B   SLM: $SLM_2B_ID"
 echo "Qwen3-1.7B   SLM: $SLM_17B_ID"
 ```
 
 Check metrics and download artifacts once `JOB_SUCCESS`:
 
 ```bash
-distil slm metrics -o json "$SLM_08B_ID" | jq '{base: .base_model_performance, tuned: .tuned_model_performance}'
+distil slm metrics -o json "$SLM_2B_ID" | jq '{base: .base_model_performance, tuned: .tuned_model_performance}'
 distil slm metrics -o json "$SLM_17B_ID" | jq '{base: .base_model_performance, tuned: .tuned_model_performance}'
 
-distil slm download -d slm-out/qwen35-0.8b "$SLM_08B_ID"
+distil slm download -d slm-out/qwen35-2b "$SLM_2B_ID"
 distil slm download -d slm-out/qwen3-1.7b  "$SLM_17B_ID"
-tar -xf slm-out/qwen35-0.8b/model.tar -C slm-out/qwen35-0.8b
+tar -xf slm-out/qwen35-2b/model.tar -C slm-out/qwen35-2b
 tar -xf slm-out/qwen3-1.7b/model.tar  -C slm-out/qwen3-1.7b
 ```
 
@@ -135,21 +141,21 @@ llama-server \
   -ngl 99 --flash-attn on --host 127.0.0.1 --port 8080
 ```
 
-### Path B (Guaranteed Fallback — Merged GGUF, Recommended if `Qwen3.5-0.8B` DeltaNet Hits LoRA Converter Quirks)
+### Path B (Guaranteed Fallback — Merged GGUF, Recommended if `Qwen3.5-2B` DeltaNet Hits LoRA Converter Quirks)
 
 ```bash
 python3 - <<'PY'
 from peft import PeftModel
 from transformers import AutoModelForCausalLM, AutoTokenizer
 
-base_id = "Qwen/Qwen3.5-0.8B"
+base_id = "Qwen/Qwen3.5-2B"
 model = AutoModelForCausalLM.from_pretrained(base_id, torch_dtype="auto")
-merged = PeftModel.from_pretrained(model, "slm-out/qwen35-0.8b/model-adapter").merge_and_unload()
-merged.save_pretrained("slm-out/qwen35-0.8b-merged")
-AutoTokenizer.from_pretrained(base_id).save_pretrained("slm-out/qwen35-0.8b-merged")
+merged = PeftModel.from_pretrained(model, "slm-out/qwen35-2b/model-adapter").merge_and_unload()
+merged.save_pretrained("slm-out/qwen35-2b-merged")
+AutoTokenizer.from_pretrained(base_id).save_pretrained("slm-out/qwen35-2b-merged")
 PY
 
-python3 /tmp/llama.cpp/convert_hf_to_gguf.py slm-out/qwen35-0.8b-merged \
+python3 /tmp/llama.cpp/convert_hf_to_gguf.py slm-out/qwen35-2b-merged \
   --outfile models/plov-qwen35-0.8b-f16.gguf --outtype f16
 llama-quantize models/plov-qwen35-0.8b-f16.gguf models/plov-qwen35-0.8b-Q4_K_M.gguf Q4_K_M
 ```
@@ -164,8 +170,8 @@ Score **Base (`--lora-scale 0.0`)** vs **Distilled (`--lora-scale 1.0`)** on `di
 # Base model dry-run (raw prompt compliance without grammar crutch, or omit --no-schema-enforce for constrained JSON)
 python3 distil/score_local.py \
   --endpoint http://127.0.0.1:8080/v1 \
-  --model Qwen3.5-0.8B \
-  --label "Base Qwen3.5-0.8B" \
+  --model Qwen3.5-2B \
+  --label "Base Qwen3.5-2B" \
   --lora-scale 0.0 \
   --no-schema-enforce \
   --json-out /tmp/eval-base.json
@@ -173,8 +179,8 @@ python3 distil/score_local.py \
 # Distilled student
 python3 distil/score_local.py \
   --endpoint http://127.0.0.1:8080/v1 \
-  --model Qwen3.5-0.8B \
-  --label "Distilled Qwen3.5-0.8B" \
+  --model Qwen3.5-2B \
+  --label "Distilled Qwen3.5-2B" \
   --lora-scale 1.0 \
   --no-schema-enforce \
   --json-out /tmp/eval-distil.json
@@ -186,14 +192,14 @@ python3 distil/score_local.py --compare /tmp/eval-base.json /tmp/eval-distil.jso
 Score downloaded Distil predictions offline (zero server required):
 
 ```bash
-distil slm download-predictions -d /tmp/slm-preds.jsonl "$SLM_08B_ID"
+distil slm download-predictions -d /tmp/slm-preds.jsonl "$SLM_2B_ID"
 python3 distil/score_local.py \
   --predictions-file /tmp/slm-preds.jsonl \
-  --label "Distilled Qwen3.5-0.8B (Distil Eval)" \
+  --label "Distilled Qwen3.5-2B (Distil Eval)" \
   --json-out /tmp/eval-distil-platform.json
 ```
 
-### Verified Offline Base Baseline (`test.jsonl`, 40 Held-Out Rows, Apple Silicon Metal `llama-server`)
+### Earlier Base Baseline (contract v1: 7-key output, 40 rows; rerun on contract v2)
 
 Measured locally before any Distil training run using `Qwen3.5-0.8B-Q4_K_M.gguf` (`-ngl 99 --flash-attn on`):
 

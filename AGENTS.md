@@ -64,7 +64,7 @@ Phase 2 / stretch only: iPhone `MultipeerConnectivity` remote. Keep Desktop rock
 
 - Read [`docs/BUILD_PLAN.md`](docs/BUILD_PLAN.md) before starting any task. It sets scope, owners, the frozen model contract and checkpoints.
 - The model contract is frozen: one pruner (60 elements max) and one serializer, shared by `distil/` data and `engine/` runtime, with input order system, then Screen, then Question. Changing either requires regenerating the data.
-- Model output is one JSON object (`action`, `target_id`, `text`, `query`, `risk`). Speech and mood come from templates in code, not from the model.
+- Model output is one JSON object (`action`, `target_id`, `text`, `keys`, `query`, `risk`). Speech and mood come from templates in code, not from the model.
 - Serve with a JSON schema grammar in `llama-server`; do not use `--jinja` tool calling.
 - Gemini: use `gemini-4-neon` (fallbacks `gemini-3.5-flash`, then `gemini-3.1-flash-lite` on 503). Read the model name only from `GEMINI_MODEL`. Gemini runs only on the answer server, never in the sub-second loop (about 4-5 s per call).
 - `GEMINI_API_KEY` lives only in a local `.env`. Never hardcode it, log it, or put it in a URL; send it as the `x-goog-api-key` header or let the SDK read the environment. The key uses the `AQ.` format; do not validate for `AIza`.

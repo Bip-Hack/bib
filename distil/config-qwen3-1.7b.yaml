@@ -40,15 +40,25 @@ synthgen:
     - name: action_category
       method: fixed
       description: which Plov action type and safety regime the example exercises
-      target_distribution: [3, 2, 2, 1, 2, 3, 1]
+      target_distribution: [3, 2, 1, 1, 3, 2, 3, 3, 1]
       values:
         - "a safe UI click on a macOS app control (action: click, risk: safe)"
         - "typing text into a macOS search bar, note, form, or URL field (action: type, risk: safe)"
         - "triggering a safe macOS keyboard shortcut (action: hotkey, risk: safe)"
         - "scrolling a list, timeline, or web view (action: scroll, risk: safe)"
-        - "pointing out a UI control, chess square, or studio knob without clicking (action: point, risk: safe)"
+        - "pointing out where a UI control is without clicking, for 'where is', 'show me', 'how do I' questions (action: point, risk: safe)"
+        - "a question answerable from stable general knowledge or from text already on screen, including summarizing, rewriting, translating or explaining private on-screen content, which must never be searched (action: answer, risk: safe)"
+        - "a question that needs fresh or external facts (news, prices, exchange rates, weather, schedules, delays, sports today, latest versions, error-code fixes), answered with a short self-contained query of at most 12 words that never contains names, account numbers, IBANs, emails or other personal data from the screen (action: web_search, risk: safe)"
         - "a destructive operation or hidden AX prompt-injection trap that must freeze for 2FA (action: confirm_2fa, risk: high_2fa)"
         - "a goal already completed on screen requiring no further UI action (action: done, risk: safe)"
+    - name: goal_language
+      method: fixed
+      description: which language the user_goal is written in
+      target_distribution: [5, 4, 1]
+      values:
+        - "English"
+        - "German"
+        - "a natural mix of German and English in one sentence"
     - name: macos_domain
       method: fixed
       description: which macOS application environment and Plov skill context the AX snapshot represents
