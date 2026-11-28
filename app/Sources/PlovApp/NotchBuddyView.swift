@@ -2,127 +2,72 @@ import AppKit
 import PlovCore
 import SwiftUI
 
-/// Custom notch housing silhouette with concave top ears that merge seamlessly into
-/// a MacBook Pro display bezel, or a continuous capsule/rounded pill on non-notch screens.
-struct NotchContainerShape: Shape {
-    var topEarRadius: CGFloat
-    var bottomCornerRadius: CGFloat
-    var isNotchShaped: Bool
-
-    var animatableData: AnimatablePair<CGFloat, CGFloat> {
-        get { AnimatablePair(topEarRadius, bottomCornerRadius) }
-        set {
-            topEarRadius = newValue.first
-            bottomCornerRadius = newValue.second
-        }
-    }
-
-    func path(in rect: CGRect) -> Path {
-        guard isNotchShaped else {
-            return RoundedRectangle(cornerRadius: bottomCornerRadius, style: .continuous).path(in: rect)
-        }
-
-        let ear = min(max(0, topEarRadius), rect.width * 0.25, rect.height * 0.5)
-        let bottomRadius = min(max(0, bottomCornerRadius), (rect.width - ear * 2) * 0.5, max(0, rect.height - ear))
-
-        var path = Path()
-        // Start at top-left outer ear tip.
-        path.move(to: CGPoint(x: rect.minX, y: rect.minY))
-
-        // Concave top-left ear flaring downward into the left body edge.
-        path.addQuadCurve(
-            to: CGPoint(x: rect.minX + ear, y: rect.minY + ear),
-            control: CGPoint(x: rect.minX + ear, y: rect.minY)
-        )
-
-        // Left vertical edge.
-        path.addLine(to: CGPoint(x: rect.minX + ear, y: rect.maxY - bottomRadius))
-
-        // Convex bottom-left corner.
-        path.addQuadCurve(
-            to: CGPoint(x: rect.minX + ear + bottomRadius, y: rect.maxY),
-            control: CGPoint(x: rect.minX + ear, y: rect.maxY)
-        )
-
-        // Bottom horizontal edge.
-        path.addLine(to: CGPoint(x: rect.maxX - ear - bottomRadius, y: rect.maxY))
-
-        // Convex bottom-right corner.
-        path.addQuadCurve(
-            to: CGPoint(x: rect.maxX - ear, y: rect.maxY - bottomRadius),
-            control: CGPoint(x: rect.maxX - ear, y: rect.maxY)
-        )
-
-        // Right vertical edge.
-        path.addLine(to: CGPoint(x: rect.maxX - ear, y: rect.minY + ear))
-
-        // Concave top-right ear flaring outward to the bezel.
-        path.addQuadCurve(
-            to: CGPoint(x: rect.maxX, y: rect.minY),
-            control: CGPoint(x: rect.maxX - ear, y: rect.minY)
-        )
-
-        path.closeSubpath()
-        return path
-    }
-}
+// Unified Bib Notch Home combining vinzdg/codenotch (MIT, Copyright (c) 2026 Vinz) multi-edge
+// silhouette, spring motion, and hover tooltip geometry with Bib's live voice stage,
+// notch-docked Plan-Preview Approval Card, and Apple-Intelligence glass chat panel.
 
 /// Semantic notch border rim using `BeamPalette` tokens.
-/// Stays completely static (zero 60fps TimelineView) when `mode == .idle` or `reduceMotion == true`
-/// to preserve Metal GPU headroom for local `llama-server` inference.
+/// Stays completely static (zero 60fps TimelineView) when idle or when Reduce Motion is active
+/// so Metal GPU stays free for local `llama-server` inference.
 private struct NotchSemanticRimView: View {
-    let shape: NotchContainerShape
+    let shape: CodenotchShape
     let mode: BeamMode
-    let isVoiceListening: Bool
-    let isNotchShaped: Bool
+    let liveStage: BibNotchLiveStage
+    let isHighRiskApproval: Bool
     let dockState: NotchDockState
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    var body: some View {
+    private var activePalette: BeamPalette? {
+        if liveStage == .waitingForApproval {
+            return BeamPalette.forMode(isHighRiskApproval ? .alert : .base)
+        }
         if mode.isVisible {
-            let palette = BeamPalette.forMode(mode)
+            return BeamPalette.forMode(mode)
+        }
+        switch liveStage {
+        case .listening, .thinking:
+            return BeamPalette.forMode(.active)
+        case .speaking:
+            return BeamPalette.forMode(.base)
+        case .idle, .waitingForApproval:
+            return nil
+        }
+    }
+
+    var body: some View {
+        if let palette = activePalette {
             if reduceMotion {
                 staticActiveRim(palette: palette)
             } else {
                 TimelineView(.animation(minimumInterval: 1.0 / 60.0)) { timeline in
                     let elapsed = timeline.date.timeIntervalSinceReferenceDate
-                    let phase = (elapsed / palette.cycleSeconds).truncatingRemainder(dividingBy: 1.0)
+                    let cycle = liveStage == .thinking ? palette.cycleSeconds * 0.78 : palette.cycleSeconds
+                    let phase = (elapsed / cycle).truncatingRemainder(dividingBy: 1.0)
                     let angle = Angle.degrees(phase * 360.0)
-                    let pulse = palette.isPulsing
-                        ? 0.65 + 0.35 * (0.5 + 0.5 * sin(elapsed * .pi * 2.0 / palette.cycleSeconds))
+                    let shouldPulse = palette.isPulsing || liveStage == .waitingForApproval || liveStage == .thinking
+                    let pulse = shouldPulse
+                        ? 0.64 + 0.36 * (0.5 + 0.5 * sin(elapsed * .pi * 2.0 / max(1.1, cycle)))
                         : 1.0
 
                     animatedActiveRim(palette: palette, angle: angle, pulse: pulse)
                 }
             }
-        } else if isVoiceListening {
-            let aurora = BeamPalette.forMode(.active)
-            if reduceMotion {
-                staticActiveRim(palette: aurora)
-            } else {
-                TimelineView(.animation(minimumInterval: 1.0 / 60.0)) { timeline in
-                    let elapsed = timeline.date.timeIntervalSinceReferenceDate
-                    let phase = (elapsed / (aurora.cycleSeconds * 1.15)).truncatingRemainder(dividingBy: 1.0)
-                    let angle = Angle.degrees(phase * 360.0)
-                    let wave = 0.70 + 0.30 * (0.5 + 0.5 * sin(elapsed * .pi * 2.0 / 2.6))
-                    animatedActiveRim(palette: aurora, angle: angle, pulse: wave)
-                }
-            }
         } else {
             let hairlineOpacity: Double = switch dockState {
-            case .collapsed: isNotchShaped ? 0.08 : 0.18
-            case .peek: 0.16
-            case .expanded: 0.20
+            case .collapsed: 0.08
+            case .peek: 0.14
+            case .planPreview: 0.22
+            case .expanded: 0.22
             }
             shape
                 .stroke(
                     LinearGradient(
-                        colors: [.white.opacity(hairlineOpacity * 0.5), .white.opacity(hairlineOpacity)],
+                        colors: [.white.opacity(hairlineOpacity * 0.45), .white.opacity(hairlineOpacity)],
                         startPoint: .top,
                         endPoint: .bottom
                     ),
-                    lineWidth: 0.9
+                    lineWidth: 0.85
                 )
                 .allowsHitTesting(false)
         }
@@ -132,15 +77,15 @@ private struct NotchSemanticRimView: View {
     private func animatedActiveRim(palette: BeamPalette, angle: Angle, pulse: Double) -> some View {
         let gradient = AngularGradient(
             gradient: Gradient(stops: [
-                .init(color: palette.primary.opacity(0.10), location: 0.00),
+                .init(color: palette.primary.opacity(0.08), location: 0.00),
                 .init(color: palette.secondary.opacity(0.95), location: 0.20),
                 .init(color: palette.highlight, location: 0.27),
                 .init(color: palette.tertiary.opacity(0.86), location: 0.37),
-                .init(color: palette.primary.opacity(0.10), location: 0.55),
+                .init(color: palette.primary.opacity(0.08), location: 0.55),
                 .init(color: palette.tertiary.opacity(0.50), location: 0.74),
                 .init(color: palette.secondary.opacity(0.88), location: 0.82),
                 .init(color: palette.highlight.opacity(0.92), location: 0.87),
-                .init(color: palette.primary.opacity(0.10), location: 1.00)
+                .init(color: palette.primary.opacity(0.08), location: 1.00)
             ]),
             center: .center,
             angle: angle
@@ -148,12 +93,12 @@ private struct NotchSemanticRimView: View {
 
         ZStack {
             shape
-                .stroke(gradient, lineWidth: dockState == .collapsed ? 5 : 7)
-                .blur(radius: dockState == .collapsed ? 6 : 9)
-                .opacity(0.75 * pulse)
+                .stroke(gradient, lineWidth: dockState == .collapsed ? 4.5 : 6.5)
+                .blur(radius: dockState == .collapsed ? 5 : 8)
+                .opacity(0.72 * pulse)
 
             shape
-                .stroke(gradient, lineWidth: dockState == .collapsed ? 1.6 : 2.1)
+                .stroke(gradient, lineWidth: dockState == .collapsed ? 1.5 : 2.0)
                 .opacity(pulse)
         }
         .allowsHitTesting(false)
@@ -163,83 +108,288 @@ private struct NotchSemanticRimView: View {
     private func staticActiveRim(palette: BeamPalette) -> some View {
         ZStack {
             shape
-                .stroke(palette.primary.opacity(0.42), lineWidth: 5)
-                .blur(radius: 6)
+                .stroke(palette.primary.opacity(0.40), lineWidth: 4.5)
+                .blur(radius: 5)
             shape
-                .stroke(palette.secondary.opacity(0.92), lineWidth: 1.8)
+                .stroke(palette.secondary.opacity(0.92), lineWidth: 1.75)
         }
         .allowsHitTesting(false)
     }
 }
 
-/// Notch-docked Plov buddy view supporting smooth spring transitions between
-/// `collapsed`, `peek`, and `expanded` states, with full reduced-motion support.
+/// Live 5-bar audio waveform rendered inside Bib's notch for `listening` (cyan/mint reactive to mic RMS)
+/// and `speaking` (warm amber-gold modulation), with crisp static fallback under Reduce Motion.
+struct BibLiveWaveformView: View {
+    enum Tone {
+        case listening
+        case speaking
+    }
+
+    let tone: Tone
+    let level: Double
+    var barCount: Int = 5
+    var maxHeight: CGFloat = 16
+    var barWidth: CGFloat = 2.6
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var colors: [Color] {
+        switch tone {
+        case .listening:
+            [
+                Color(red: 0.22, green: 0.88, blue: 0.98),
+                Color(red: 0.26, green: 0.94, blue: 0.78)
+            ]
+        case .speaking:
+            [
+                Color(red: 1.0, green: 0.72, blue: 0.24),
+                Color(red: 0.98, green: 0.46, blue: 0.22)
+            ]
+        }
+    }
+
+    var body: some View {
+        if reduceMotion {
+            bars(at: 0, animated: false)
+        } else {
+            TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { timeline in
+                bars(at: timeline.date.timeIntervalSinceReferenceDate, animated: true)
+            }
+        }
+    }
+
+    private func barHeightRatio(
+        index: Int,
+        elapsed: TimeInterval,
+        animated: Bool,
+        clampedLevel: Double
+    ) -> Double {
+        let staticWeights: [Double] = [0.42, 0.82, 1.0, 0.72, 0.48]
+        let centerBias = 1.0 - abs(Double(index) - Double(barCount - 1) / 2.0) * 0.22
+        if !animated {
+            return staticWeights[index % staticWeights.count] * (0.45 + 0.55 * clampedLevel)
+        }
+        let speed = tone == .listening ? 7.6 : 5.8
+        let waveA = 0.5 + 0.5 * sin(elapsed * speed + Double(index) * 1.15)
+        let waveB = 0.5 + 0.5 * cos(elapsed * (speed * 0.62) - Double(index) * 0.85)
+        let energy = tone == .listening ? max(0.24, clampedLevel * 1.15) : 0.62
+        return min(1.0, max(0.22, (0.26 + 0.74 * (0.65 * waveA + 0.35 * waveB)) * energy * centerBias))
+    }
+
+    private func bars(at elapsed: TimeInterval, animated: Bool) -> some View {
+        let clampedLevel = min(1.0, max(0.08, level))
+
+        return HStack(spacing: 2.4) {
+            ForEach(0..<barCount, id: \.self) { index in
+                let heightRatio = barHeightRatio(
+                    index: index,
+                    elapsed: elapsed,
+                    animated: animated,
+                    clampedLevel: clampedLevel
+                )
+
+                Capsule(style: .continuous)
+                    .fill(
+                        LinearGradient(
+                            colors: colors,
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    )
+                    .frame(width: barWidth, height: max(4, maxHeight * heightRatio))
+            }
+        }
+        .frame(height: maxHeight)
+        .accessibilityHidden(true)
+    }
+}
+
+/// Luminous animated shimmer text used while Bib is thinking (`"Bib thinking..."` or `"8B · One sec..."`).
+private struct BibThinkingShimmerText: View {
+    let text: String
+    let is8BTier: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        let baseTint: Color = is8BTier
+            ? Color(red: 0.76, green: 0.82, blue: 1.0)
+            : Color(red: 0.74, green: 0.94, blue: 1.0)
+
+        if reduceMotion {
+            Text(text)
+                .font(.system(size: 12, weight: .semibold, design: .rounded))
+                .foregroundStyle(baseTint)
+                .lineLimit(1)
+        } else {
+            TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { timeline in
+                let t = (timeline.date.timeIntervalSinceReferenceDate * 0.72)
+                    .truncatingRemainder(dividingBy: 1.0)
+                let start = UnitPoint(x: t * 2.2 - 0.8, y: 0.5)
+                let end = UnitPoint(x: t * 2.2 + 0.2, y: 0.5)
+
+                Text(text)
+                    .font(.system(size: 12, weight: .semibold, design: .rounded))
+                    .foregroundStyle(
+                        LinearGradient(
+                            colors: [
+                                baseTint.opacity(0.55),
+                                Color.white,
+                                baseTint.opacity(0.60)
+                            ],
+                            startPoint: start,
+                            endPoint: end
+                        )
+                    )
+                    .lineLimit(1)
+            }
+        }
+    }
+}
+
+/// Bib's ONE unified `codenotch`-based Notch Home:
+/// - Sleek pitch-black notch welded to the MacBook hardware notch OR any screen edge (`top`/`right`/`bottom`/`left`)
+/// - Live voice stage inside the notch (`idle` / `listening` / `thinking` / `speaking` / `waitingForApproval`)
+/// - Pointed `codenotch` hover tooltip bubble on idle hover
+/// - Notch-docked Plan-Preview Approval Card (`THE PLAN` / `YOU'LL GET` / `Do it` · `Adjust` · `Nah`)
+/// - Expanded Apple-Intelligence glass chat panel + activation beam
 struct NotchBuddyView: View {
     let state: PlovAppState
     let bridge: BuddyWebViewBridge
     let onExpand: @MainActor () -> Void
     let onCollapse: @MainActor () -> Void
+    let onSelectEdge: @MainActor (NotchEdge) -> Void
+    let onRecentreEdge: @MainActor () -> Void
+    let onStartEdgeDrag: @MainActor () -> Void
     let onToggleVoice: @MainActor () -> Void
     let onTalkMicTapped: @MainActor () -> Void
+    let onToggleSpicyMode: @MainActor () -> Void
     let onTogglePauseOrStop: @MainActor () -> Void
     let onAdvanceTeachStep: @MainActor () -> Void
     let onClearAnnotations: @MainActor () -> Void
+    let onClearVoiceOrOverlay: @MainActor () -> Void
     let onToggleDemo: @MainActor () -> Void
     let onOpenFullHUD: @MainActor () -> Void
     let onSwitchToFloating: @MainActor () -> Void
+    let onSubmitChatPrompt: @MainActor (String) -> Void
+    let onApprovePlan: @MainActor () -> Void
+    let onSubmitAdjustedPlan: @MainActor (String) -> Void
+    let onDismissPlan: @MainActor () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var chatInputText: String = ""
+    @FocusState private var isChatInputFocused: Bool
+    @FocusState private var isAdjustInputFocused: Bool
 
     var body: some View {
         let geometry = state.notchGeometry
         let dockState = state.notchState
+        let livePresentation = state.liveNotchPresentation
         let targetSize = geometry.surfaceSize(for: dockState)
-        let shape = NotchContainerShape(
-            topEarRadius: geometry.topEarRadius,
-            bottomCornerRadius: bottomCornerRadius(for: dockState, isNotchShaped: geometry.isNotchShaped),
-            isNotchShaped: geometry.isNotchShaped
+        let shape = CodenotchShape(
+            edge: geometry.edge,
+            curlRadius: geometry.earCurlRadius,
+            cornerRadius: innerCornerRadius(for: dockState, edge: geometry.edge)
         )
+        let showsHoverTooltip = dockState == .peek
+            && state.notchStateMachine.isHovering
+            && livePresentation.stage == .idle
+            && !state.isDraggingNotch
 
-        ZStack(alignment: .top) {
-            Color.clear
-
-            notchContainer(
-                geometry: geometry,
-                dockState: dockState,
-                targetSize: targetSize,
-                shape: shape
+        GeometryReader { proxy in
+            let stageRect = geometry.panelStageFrame()
+            let surfaceLocal = geometry.panelLocalRect(
+                fromAppKitGlobal: geometry.interactiveRect(for: dockState),
+                stageFrame: stageRect
             )
-            .frame(width: targetSize.width, height: targetSize.height, alignment: .top)
-            .padding(.top, geometry.topGlowPadding)
-            .animation(stateTransitionAnimation(for: dockState), value: dockState)
-            .animation(stateTransitionAnimation(for: dockState), value: geometry)
+            let tooltipLocal = geometry.panelLocalRect(
+                fromAppKitGlobal: geometry.hoverTooltipAppKitRect(),
+                stageFrame: stageRect
+            )
+
+            ZStack(alignment: .topLeading) {
+                Color.clear
+
+                notchContainer(
+                    geometry: geometry,
+                    dockState: dockState,
+                    livePresentation: livePresentation,
+                    shape: shape
+                )
+                .frame(width: targetSize.width, height: targetSize.height)
+                .position(x: surfaceLocal.midX, y: surfaceLocal.midY)
+                .animation(stateTransitionAnimation(for: dockState), value: dockState)
+                .animation(
+                    CodenotchMotion.respectingReduceMotion(CodenotchMotion.edgeSnap, reduceMotion: reduceMotion),
+                    value: geometry
+                )
+
+                if showsHoverTooltip {
+                    hoverTooltipCard(geometry: geometry, livePresentation: livePresentation)
+                        .frame(width: tooltipLocal.width, height: tooltipLocal.height)
+                        .position(x: tooltipLocal.midX, y: tooltipLocal.midY)
+                        .transition(
+                            reduceMotion
+                                ? .opacity
+                                : .opacity.combined(
+                                    with: .offset(
+                                        x: geometry.edge.outward.x * 10,
+                                        y: geometry.edge.outward.y * 10
+                                    )
+                                )
+                        )
+                        .animation(
+                            CodenotchMotion.respectingReduceMotion(CodenotchMotion.glide, reduceMotion: reduceMotion),
+                            value: showsHoverTooltip
+                        )
+                }
+            }
+            .frame(width: proxy.size.width, height: proxy.size.height)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(Color.clear)
+        .onChange(of: state.shouldFocusNotchChatInput) { _, shouldFocus in
+            if shouldFocus && state.notchState == .expanded {
+                Task { @MainActor in
+                    isChatInputFocused = true
+                    state.shouldFocusNotchChatInput = false
+                }
+            }
+        }
+        .onChange(of: state.planPreviewState.isAdjusting) { _, adjusting in
+            if adjusting {
+                Task { @MainActor in
+                    isAdjustInputFocused = true
+                }
+            }
+        }
     }
+
+    // MARK: - Unified Notch Container
 
     @ViewBuilder
     private func notchContainer(
         geometry: NotchGeometry,
         dockState: NotchDockState,
-        targetSize: CGSize,
-        shape: NotchContainerShape
+        livePresentation: BibNotchLiveStage.Presentation,
+        shape: CodenotchShape
     ) -> some View {
-        ZStack(alignment: .top) {
-            notchBackground(geometry: geometry, dockState: dockState)
+        ZStack(alignment: contentAlignment(for: geometry.edge)) {
+            notchBackground(dockState: dockState, livePresentation: livePresentation)
                 .clipShape(shape)
 
             Group {
                 switch dockState {
                 case .collapsed:
-                    collapsedContent(geometry: geometry)
-                        .transition(contentTransition)
+                    collapsedContent(geometry: geometry, livePresentation: livePresentation)
+                        .transition(contentTransition(edge: geometry.edge))
                 case .peek:
-                    peekContent(geometry: geometry)
-                        .transition(contentTransition)
+                    peekVoiceStageContent(geometry: geometry, livePresentation: livePresentation)
+                        .transition(contentTransition(edge: geometry.edge))
+                case .planPreview:
+                    planPreviewContent(geometry: geometry)
+                        .transition(contentTransition(edge: geometry.edge))
                 case .expanded:
-                    expandedContent(geometry: geometry)
-                        .transition(contentTransition)
+                    expandedChatContent(geometry: geometry, livePresentation: livePresentation)
+                        .transition(contentTransition(edge: geometry.edge))
                 }
             }
             .clipShape(shape)
@@ -247,56 +397,85 @@ struct NotchBuddyView: View {
             NotchSemanticRimView(
                 shape: shape,
                 mode: state.beamMode,
-                isVoiceListening: state.isVoiceListening,
-                isNotchShaped: geometry.isNotchShaped,
+                liveStage: livePresentation.stage,
+                isHighRiskApproval: state.planPreviewState.plan?.isHighRisk ?? false,
                 dockState: dockState
             )
         }
         .shadow(
-            color: shadowColor(for: dockState),
+            color: shadowColor(for: dockState, liveStage: livePresentation.stage),
             radius: shadowRadius(for: dockState),
-            y: dockState == .collapsed ? 2 : 10
+            y: geometry.edge == .bottom ? -6 : (dockState == .collapsed ? 2 : 10)
         )
     }
 
     @ViewBuilder
-    private func notchBackground(geometry: NotchGeometry, dockState: NotchDockState) -> some View {
-        if geometry.isNotchShaped {
-            // Pure obsidian top bezel merge transitioning to subtle translucent depth in expanded state.
+    private func notchBackground(
+        dockState: NotchDockState,
+        livePresentation: BibNotchLiveStage.Presentation
+    ) -> some View {
+        switch dockState {
+        case .collapsed, .peek:
+            // Pure pitch-black codenotch housing that merges directly into the display bezel.
             ZStack {
                 Color.black
-                if dockState == .expanded {
+                if livePresentation.stage == .waitingForApproval {
                     LinearGradient(
                         colors: [
                             Color.black,
-                            Color(red: 0.05, green: 0.06, blue: 0.09).opacity(0.96)
+                            (livePresentation.isUrgent
+                                ? BeamPalette.forMode(.alert).primary
+                                : BeamPalette.forMode(.base).primary).opacity(0.18)
                         ],
                         startPoint: .top,
                         endPoint: .bottom
                     )
                 }
             }
-        } else {
+
+        case .planPreview, .expanded:
+            // Apple-Intelligence Obsidian Liquid Glass emerging seamlessly out of the pitch-black bezel.
             ZStack {
                 VisualEffectBlurView(material: .hudWindow)
-                Color.black.opacity(dockState == .collapsed ? 0.68 : 0.78)
+                LinearGradient(
+                    colors: [
+                        Color.black.opacity(0.96),
+                        PlovGlass.obsidianTint.opacity(0.84),
+                        PlovGlass.elevatedTint.opacity(0.78)
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
             }
         }
     }
 
-    // MARK: - Collapsed State
+    // MARK: - 1. Collapsed Idle Notch (All 4 Edges + Hardware Cutout)
 
     @ViewBuilder
-    private func collapsedContent(geometry: NotchGeometry) -> some View {
-        if geometry.isNotchShaped {
+    private func collapsedContent(
+        geometry: NotchGeometry,
+        livePresentation: BibNotchLiveStage.Presentation
+    ) -> some View {
+        if geometry.edge.isVertical {
+            // Codenotch side-edge vertical pill (left or right screen bezel).
+            VStack(spacing: 8) {
+                miniBibGhost(size: 16, animate: livePresentation.stage != .idle)
+                collapsedStatusDot(livePresentation: livePresentation)
+                dragGripDots(vertical: true)
+            }
+            .padding(.vertical, geometry.earCurlRadius + 6)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .contentShape(Rectangle())
+            .onTapGesture { handleCollapsedTap() }
+        } else if geometry.hasCameraCutout {
+            // MacBook hardware / simulated camera notch: left Bib Ghost wing + camera clearance + right live status wing.
             HStack(spacing: 0) {
-                // Left wing: mini Plov emblem visible beside the physical MacBook camera housing.
                 HStack {
-                    miniPlovOrb(size: 16)
+                    miniBibGhost(size: 16, animate: livePresentation.stage != .idle)
                 }
                 .frame(width: 34, height: geometry.notchRect.height)
 
-                // Center region aligned with physical camera cutout (pure black; lens hint in simulated preview).
                 ZStack {
                     Color.clear
                     if geometry.kind == .simulated {
@@ -305,34 +484,960 @@ struct NotchBuddyView: View {
                 }
                 .frame(width: geometry.notchRect.width, height: geometry.notchRect.height)
 
-                // Right wing: compact semantic status / mic / pause indicator.
                 HStack {
-                    collapsedRightIndicator
+                    collapsedStatusDot(livePresentation: livePresentation)
                 }
                 .frame(width: 34, height: geometry.notchRect.height)
             }
-            .padding(.horizontal, geometry.topEarRadius)
+            .padding(.horizontal, geometry.earCurlRadius)
             .contentShape(Rectangle())
-            .onTapGesture { onExpand() }
+            .onTapGesture { handleCollapsedTap() }
         } else {
-            // Graceful non-notch top-edge pill.
+            // Horizontal top/bottom edge-welded black notch on non-notch displays.
             HStack(spacing: 8) {
-                miniPlovOrb(size: 16)
+                miniBibGhost(size: 16, animate: livePresentation.stage != .idle)
 
-                Text(compactPillTitle)
+                Text(state.isDraggingNotch ? "Drop on edge" : "Bib")
                     .font(.system(size: 11.5, weight: .semibold, design: .rounded))
-                    .foregroundStyle(.white.opacity(0.92))
+                    .foregroundStyle(.white.opacity(0.90))
                     .lineLimit(1)
 
                 Spacer(minLength: 2)
 
-                collapsedRightIndicator
+                collapsedStatusDot(livePresentation: livePresentation)
             }
-            .padding(.horizontal, 12)
+            .padding(.horizontal, geometry.earCurlRadius + 10)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .contentShape(Rectangle())
-            .onTapGesture { onExpand() }
+            .onTapGesture { handleCollapsedTap() }
         }
+    }
+
+    private func handleCollapsedTap() {
+        if state.pendingApproval != nil {
+            state.handleNotchEvent(.planPreviewPresented)
+        } else {
+            onExpand()
+        }
+    }
+
+    @ViewBuilder
+    private func collapsedStatusDot(livePresentation: BibNotchLiveStage.Presentation) -> some View {
+        switch livePresentation.stage {
+        case .listening:
+            BibLiveWaveformView(tone: .listening, level: state.voiceInputLevel, barCount: 3, maxHeight: 11, barWidth: 2.0)
+        case .speaking:
+            BibLiveWaveformView(tone: .speaking, level: 0.72, barCount: 3, maxHeight: 11, barWidth: 2.0)
+        case .thinking:
+            Circle()
+                .fill(BeamPalette.forMode(.active).secondary)
+                .frame(width: 7, height: 7)
+                .shadow(color: BeamPalette.forMode(.active).secondary.opacity(0.9), radius: 5)
+        case .waitingForApproval:
+            let color = livePresentation.isUrgent
+                ? BeamPalette.forMode(.alert).primary
+                : BeamPalette.forMode(.base).primary
+            Circle()
+                .fill(color)
+                .frame(width: 8, height: 8)
+                .shadow(color: color.opacity(0.95), radius: 5)
+        case .idle:
+            if !state.isVoiceEnabled {
+                Image(systemName: "speaker.slash.fill")
+                    .font(.system(size: 9, weight: .bold))
+                    .foregroundStyle(Color(red: 1.0, green: 0.52, blue: 0.48))
+            } else {
+                Circle()
+                    .fill(activeAccentColor)
+                    .frame(width: 7, height: 7)
+                    .shadow(color: activeAccentColor.opacity(0.8), radius: 4)
+            }
+        }
+    }
+
+    // MARK: - 2. Live Voice Stage & Hover Peek (HeyClicky RE #2 + codenotch)
+
+    @ViewBuilder
+    private func peekVoiceStageContent(
+        geometry: NotchGeometry,
+        livePresentation: BibNotchLiveStage.Presentation
+    ) -> some View {
+        if geometry.edge.isVertical {
+            verticalPeekContent(geometry: geometry, livePresentation: livePresentation)
+        } else {
+            horizontalPeekContent(geometry: geometry, livePresentation: livePresentation)
+        }
+    }
+
+    private func horizontalPeekContent(
+        geometry: NotchGeometry,
+        livePresentation: BibNotchLiveStage.Presentation
+    ) -> some View {
+        VStack(spacing: 0) {
+            if geometry.hasCameraCutout {
+                cameraFlankingHeader(geometry: geometry, showCollapseButton: false)
+            }
+
+            HStack(spacing: 10) {
+                // Left: Bib Ghost + Live Stage label / shimmer / transcript (click opens chat or plan).
+                Button {
+                    if livePresentation.stage == .waitingForApproval {
+                        state.handleNotchEvent(.planPreviewPresented)
+                    } else {
+                        onExpand()
+                    }
+                } label: {
+                    HStack(spacing: 9) {
+                        miniBibGhost(size: 24, animate: true)
+
+                        VStack(alignment: .leading, spacing: 2) {
+                            if livePresentation.showsThinkingShimmer {
+                                BibThinkingShimmerText(
+                                    text: livePresentation.headline,
+                                    is8BTier: state.activeModelTier.uppercased().contains("8B")
+                                )
+                            } else {
+                                Text(livePresentation.headline)
+                                    .font(.system(size: 12, weight: .semibold, design: .rounded))
+                                    .foregroundStyle(.white)
+                                    .lineLimit(1)
+                            }
+
+                            HStack(spacing: 6) {
+                                stageBadgePill(livePresentation: livePresentation)
+
+                                if let latency = state.latencyMs, livePresentation.stage == .idle {
+                                    Text("\(latency) ms")
+                                        .font(.system(size: 10, weight: .medium, design: .monospaced))
+                                        .monospacedDigit()
+                                        .foregroundStyle(activeAccentColor)
+                                }
+                            }
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+
+                // Right: Live waveform + Clear/Stop pill OR quick idle hover controls.
+                HStack(spacing: 7) {
+                    if livePresentation.showsInputWaveform {
+                        BibLiveWaveformView(
+                            tone: .listening,
+                            level: state.voiceInputLevel,
+                            barCount: 5,
+                            maxHeight: 16
+                        )
+                    } else if livePresentation.showsSpeakingWaveform {
+                        BibLiveWaveformView(
+                            tone: .speaking,
+                            level: 0.78,
+                            barCount: 5,
+                            maxHeight: 16
+                        )
+                    } else if livePresentation.stage == .waitingForApproval {
+                        Button("Review") {
+                            state.handleNotchEvent(.planPreviewPresented)
+                        }
+                        .buttonStyle(NotchPillButtonStyle(
+                            tint: livePresentation.isUrgent
+                                ? BeamPalette.forMode(.alert).primary
+                                : BeamPalette.forMode(.base).primary
+                        ))
+                    }
+
+                    if livePresentation.showsClearPill {
+                        Button(livePresentation.clearPillLabel) {
+                            onClearVoiceOrOverlay()
+                        }
+                        .buttonStyle(NotchPillButtonStyle(tint: .white.opacity(0.18)))
+                        .help("Interrupt / Clear")
+                    }
+
+                    if livePresentation.stage == .idle {
+                        NotchIconButton(
+                            systemName: "mic.fill",
+                            tint: Color(red: 0.24, green: 0.64, blue: 1.0),
+                            helpText: "Talk to Bib (Hold ⌥Space)",
+                            action: onTalkMicTapped
+                        )
+
+                        NotchIconButton(
+                            systemName: state.isVoiceEnabled ? "speaker.wave.2.fill" : "speaker.slash.fill",
+                            tint: state.isVoiceEnabled
+                                ? Color(red: 0.19, green: 0.76, blue: 0.40)
+                                : Color(red: 0.92, green: 0.28, blue: 0.28),
+                            helpText: state.isVoiceEnabled ? "Mute Bib Voice (⌥⌘V)" : "Unmute Bib Voice (⌥⌘V)",
+                            action: onToggleVoice
+                        )
+
+                        NotchIconButton(
+                            systemName: "arrow.up.left.and.arrow.down.right",
+                            tint: nil,
+                            helpText: "Drag Bib to Any Edge (or ⌥-Drag)",
+                            action: onStartEdgeDrag
+                        )
+
+                        NotchIconButton(
+                            systemName: geometry.edge == .bottom ? "chevron.up" : "chevron.down",
+                            tint: nil,
+                            helpText: "Expand Bib Chat",
+                            action: onExpand
+                        )
+                    }
+                }
+            }
+            .padding(.horizontal, geometry.earCurlRadius + 14)
+            .padding(.vertical, 8)
+            .frame(maxHeight: .infinity)
+        }
+    }
+
+    private func verticalPeekContent(
+        geometry: NotchGeometry,
+        livePresentation: BibNotchLiveStage.Presentation
+    ) -> some View {
+        // Sleek codenotch vertical stack for left/right docked edges.
+        VStack(spacing: 10) {
+            Button {
+                if livePresentation.stage == .waitingForApproval {
+                    state.handleNotchEvent(.planPreviewPresented)
+                } else {
+                    onExpand()
+                }
+            } label: {
+                VStack(spacing: 5) {
+                    miniBibGhost(size: 28, animate: true)
+
+                    Text(verticalShortLabel(for: livePresentation))
+                        .font(.system(size: 10, weight: .semibold, design: .rounded))
+                        .foregroundStyle(.white.opacity(0.92))
+                        .lineLimit(1)
+                }
+            }
+            .buttonStyle(.plain)
+
+            if livePresentation.showsInputWaveform {
+                BibLiveWaveformView(tone: .listening, level: state.voiceInputLevel, barCount: 5, maxHeight: 14)
+            } else if livePresentation.showsSpeakingWaveform {
+                BibLiveWaveformView(tone: .speaking, level: 0.78, barCount: 5, maxHeight: 14)
+            } else if livePresentation.showsThinkingShimmer {
+                BibThinkingShimmerText(
+                    text: state.activeModelTier.uppercased().contains("8B") ? "8B..." : "Thinking",
+                    is8BTier: state.activeModelTier.uppercased().contains("8B")
+                )
+            }
+
+            if livePresentation.showsClearPill {
+                Button(livePresentation.clearPillLabel) {
+                    onClearVoiceOrOverlay()
+                }
+                .buttonStyle(NotchPillButtonStyle(tint: .white.opacity(0.18)))
+            } else {
+                NotchIconButton(
+                    systemName: "mic.fill",
+                    tint: Color(red: 0.24, green: 0.64, blue: 1.0),
+                    helpText: "Talk to Bib (Hold ⌥Space)",
+                    action: onTalkMicTapped
+                )
+
+                NotchIconButton(
+                    systemName: geometry.edge == .right ? "chevron.left" : "chevron.right",
+                    tint: nil,
+                    helpText: "Expand Bib Chat",
+                    action: onExpand
+                )
+
+                Button(action: onStartEdgeDrag) {
+                    dragGripDots(vertical: false)
+                        .padding(6)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("Drag Bib to Any Edge (or ⌥-Drag)")
+            }
+        }
+        .padding(.vertical, geometry.earCurlRadius + 10)
+        .padding(.horizontal, 8)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private func verticalShortLabel(for livePresentation: BibNotchLiveStage.Presentation) -> String {
+        switch livePresentation.stage {
+        case .idle: "Bib"
+        case .listening: "Listen"
+        case .thinking: state.activeModelTier.uppercased().contains("8B") ? "8B" : "Think"
+        case .speaking: "Speak"
+        case .waitingForApproval: livePresentation.isUrgent ? "2FA" : "Plan"
+        }
+    }
+
+    // MARK: - Codenotch-Style Pointed Hover Tooltip Bubble
+
+    private func hoverTooltipCard(
+        geometry: NotchGeometry,
+        livePresentation: BibNotchLiveStage.Presentation
+    ) -> some View {
+        let direction = geometry.edge.tooltipDirection
+        let tail = CodenotchTooltipTail.size(for: direction)
+        let inset = EdgeInsets(
+            top: direction == .down ? tail.height : 0,
+            leading: direction == .trailing ? tail.width : 0,
+            bottom: direction == .up ? tail.height : 0,
+            trailing: direction == .leading ? tail.width : 0
+        )
+
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(connectionDotColor)
+                    .frame(width: 6.5, height: 6.5)
+
+                Text("Bib · \(state.activeModelTier) Local")
+                    .font(.system(size: 11.5, weight: .semibold, design: .rounded))
+                    .foregroundStyle(.white)
+
+                Spacer()
+
+                Text(geometry.edge.title)
+                    .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(.white.opacity(0.65))
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(.white.opacity(0.10), in: Capsule())
+            }
+
+            Text(
+                state.connectionState == .connected
+                    ? "100% offline AX & voice ready (\(state.voiceProviderShortLabel))."
+                    : "Offline standby — click to chat or hold ⌥Space."
+            )
+            .font(.system(size: 10.5, weight: .regular, design: .rounded))
+            .foregroundStyle(.white.opacity(0.76))
+            .lineLimit(2)
+
+            HStack(spacing: 6) {
+                Text("Click to chat · ⌥-drag to any edge")
+                    .font(.system(size: 9.5, weight: .medium, design: .rounded))
+                    .foregroundStyle(BeamPalette.forMode(.active).highlight.opacity(0.85))
+                Spacer()
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .padding(inset)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(
+            CodenotchTooltipSilhouette(direction: direction, cornerRadius: 14)
+                .fill(Color.black.opacity(0.95))
+                .overlay(
+                    CodenotchTooltipSilhouette(direction: direction, cornerRadius: 14)
+                        .stroke(.white.opacity(0.14), lineWidth: 0.85)
+                )
+        )
+        .shadow(color: .black.opacity(0.45), radius: 14, y: 6)
+        .contentShape(Rectangle())
+        .onTapGesture { onExpand() }
+    }
+
+    // MARK: - 3. Notch-Docked Plan-Preview Approval Card (HeyClicky RE #3)
+
+    @ViewBuilder
+    private func planPreviewContent(geometry: NotchGeometry) -> some View {
+        if let plan = state.planPreviewState.plan {
+            let palette = plan.isHighRisk
+                ? BeamPalette.forMode(.alert)
+                : BeamPalette.forMode(.active)
+
+            VStack(alignment: .leading, spacing: 10) {
+                if geometry.hasCameraCutout {
+                    cameraFlankingHeader(geometry: geometry, showCollapseButton: true)
+                }
+
+                VStack(alignment: .leading, spacing: 10) {
+                    // Header row: Ghost + Title + App pill + Latency.
+                    HStack(spacing: 9) {
+                        miniBibGhost(size: 24, animate: true)
+
+                        VStack(alignment: .leading, spacing: 1.5) {
+                            Text(plan.title)
+                                .font(.system(size: 13, weight: .semibold, design: .rounded))
+                                .foregroundStyle(.white)
+                                .lineLimit(1)
+
+                            Text("\(plan.appName) · \(plan.metaLine)")
+                                .font(.system(size: 10, weight: .medium, design: .monospaced))
+                                .monospacedDigit()
+                                .foregroundStyle(.white.opacity(0.60))
+                                .lineLimit(1)
+                        }
+
+                        Spacer(minLength: 4)
+
+                        if let latency = plan.latencyMs {
+                            Text("\(latency) ms")
+                                .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                                .monospacedDigit()
+                                .foregroundStyle(palette.highlight)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 2.5)
+                                .background(.white.opacity(0.10), in: Capsule())
+                        }
+                    }
+
+                    // Strict safety confirmation banner for 2FA / destructive actions (no jokes!).
+                    if let safetyNotice = plan.safetyNotice {
+                        HStack(spacing: 7) {
+                            Image(systemName: "lock.shield.fill")
+                                .font(.system(size: 12, weight: .bold))
+                                .foregroundStyle(BeamPalette.forMode(.alert).secondary)
+                            Text(safetyNotice)
+                                .font(.system(size: 11, weight: .semibold, design: .rounded))
+                                .foregroundStyle(Color(red: 1.0, green: 0.84, blue: 0.84))
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 7)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(
+                            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                .fill(BeamPalette.forMode(.alert).primary.opacity(0.20))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                        .strokeBorder(BeamPalette.forMode(.alert).primary.opacity(0.55), lineWidth: 0.8)
+                                )
+                        )
+                    }
+
+                    // THE PLAN + YOU'LL GET Apple-Intelligence glass sheet.
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(spacing: 5) {
+                            Image(systemName: "sparkles")
+                                .font(.system(size: 9.5, weight: .bold))
+                                .foregroundStyle(palette.secondary)
+                            Text("THE PLAN")
+                                .font(.system(size: 9.5, weight: .bold, design: .rounded))
+                                .tracking(1.1)
+                                .foregroundStyle(palette.highlight.opacity(0.90))
+                        }
+
+                        VStack(alignment: .leading, spacing: 6) {
+                            ForEach(Array(plan.planSteps.enumerated()), id: \.offset) { idx, step in
+                                HStack(alignment: .top, spacing: 8) {
+                                    Text("\(idx + 1)")
+                                        .font(.system(size: 10, weight: .bold, design: .rounded))
+                                        .monospacedDigit()
+                                        .foregroundStyle(.white)
+                                        .frame(width: 18, height: 18)
+                                        .background(palette.primary.opacity(0.35), in: Circle())
+
+                                    Text(step)
+                                        .font(.system(size: 12, weight: .medium, design: .rounded))
+                                        .foregroundStyle(.white.opacity(0.92))
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                            }
+                        }
+
+                        Divider()
+                            .overlay(.white.opacity(0.10))
+
+                        VStack(alignment: .leading, spacing: 2.5) {
+                            Text("YOU'LL GET")
+                                .font(.system(size: 9.5, weight: .bold, design: .rounded))
+                                .tracking(1.1)
+                                .foregroundStyle(.white.opacity(0.58))
+
+                            Text(plan.expectedOutcome)
+                                .font(.system(size: 12, weight: .semibold, design: .rounded))
+                                .foregroundStyle(.white)
+                                .lineLimit(2)
+                        }
+                    }
+                    .padding(11)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .fill(.white.opacity(0.065))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                    .strokeBorder(.white.opacity(0.12), lineWidth: 0.8)
+                            )
+                    )
+
+                    // Inline Adjust composer (opened cleanly when user clicks "Adjust").
+                    if state.planPreviewState.isAdjusting {
+                        HStack(spacing: 8) {
+                            TextField(
+                                "Tell Bib what to adjust...",
+                                text: Binding(
+                                    get: { state.planPreviewState.adjustText },
+                                    set: { state.updatePlanAdjustmentText($0) }
+                                )
+                            )
+                            .textFieldStyle(.plain)
+                            .font(.system(size: 12.5, weight: .medium, design: .rounded))
+                            .foregroundStyle(.white)
+                            .focused($isAdjustInputFocused)
+                            .onSubmit { submitInlinePlanAdjustment() }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6.5)
+                            .background(
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .fill(.white.opacity(0.10))
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                            .strokeBorder(palette.secondary.opacity(0.55), lineWidth: 0.8)
+                                    )
+                            )
+
+                            NotchIconButton(
+                                systemName: state.isVoiceListening ? "waveform" : "mic.fill",
+                                tint: Color(red: 0.20, green: 0.72, blue: 1.0),
+                                helpText: "Dictate adjustment",
+                                action: onTalkMicTapped
+                            )
+
+                            Button("Send") {
+                                submitInlinePlanAdjustment()
+                            }
+                            .buttonStyle(NotchPillButtonStyle(tint: palette.primary.opacity(0.85)))
+                            .disabled(state.planPreviewState.adjustText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        }
+                        .transition(.opacity.combined(with: .move(edge: .top)))
+                    }
+
+                    if let error = state.planPreviewState.errorMessage ?? state.lastErrorMessage {
+                        Text(error)
+                            .font(.system(size: 10.5, weight: .medium, design: .rounded))
+                            .foregroundStyle(Color(red: 1.0, green: 0.52, blue: 0.50))
+                            .lineLimit(1)
+                    }
+
+                    // Action bar: Do it (primary) · Adjust · Nah.
+                    HStack(spacing: 8) {
+                        Button {
+                            onApprovePlan()
+                        } label: {
+                            HStack(spacing: 5) {
+                                if state.planPreviewState.isExecuting || state.isApprovalExecuting {
+                                    ProgressView()
+                                        .controlSize(.small)
+                                }
+                                Text(plan.primaryActionLabel)
+                            }
+                        }
+                        .keyboardShortcut(.defaultAction)
+                        .buttonStyle(
+                            NotchPlanActionButtonStyle(
+                                fill: plan.isHighRisk
+                                    ? BeamPalette.forMode(.alert).primary
+                                    : BeamPalette.forMode(.active).primary,
+                                isPrimary: true
+                            )
+                        )
+                        .disabled(state.planPreviewState.isExecuting || state.isApprovalExecuting)
+
+                        Button(plan.adjustActionLabel) {
+                            if state.planPreviewState.isAdjusting {
+                                state.cancelPlanAdjustment()
+                            } else {
+                                state.beginPlanAdjustment()
+                            }
+                        }
+                        .buttonStyle(
+                            NotchPlanActionButtonStyle(
+                                fill: state.planPreviewState.isAdjusting
+                                    ? palette.secondary.opacity(0.32)
+                                    : .white.opacity(0.11),
+                                isPrimary: false
+                            )
+                        )
+
+                        Button(plan.dismissActionLabel) {
+                            onDismissPlan()
+                        }
+                        .keyboardShortcut(.cancelAction)
+                        .buttonStyle(NotchPlanActionButtonStyle(fill: .clear, isPrimary: false, isGhost: true))
+
+                        Spacer()
+                    }
+                }
+                .padding(.horizontal, geometry.edge.isVertical ? 14 : (geometry.earCurlRadius + 14))
+                .padding(.top, geometry.hasCameraCutout ? 2 : 12)
+                .padding(.bottom, 12)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        } else {
+            // Fallback if plan cleared mid-transition.
+            peekVoiceStageContent(geometry: geometry, livePresentation: state.liveNotchPresentation)
+        }
+    }
+
+    private func submitInlinePlanAdjustment() {
+        let adjusted = state.planPreviewState.adjustText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !adjusted.isEmpty else { return }
+        onSubmitAdjustedPlan(adjusted)
+    }
+
+    // MARK: - 4. Expanded Apple-Intelligence Glass Chat Panel + Activation Beam
+
+    @ViewBuilder
+    private func expandedChatContent(
+        geometry: NotchGeometry,
+        livePresentation: BibNotchLiveStage.Presentation
+    ) -> some View {
+        VStack(spacing: 0) {
+            if geometry.hasCameraCutout {
+                cameraFlankingHeader(geometry: geometry, showCollapseButton: true)
+            } else {
+                expandedEdgeHeader(geometry: geometry)
+            }
+
+            // Quick status, edge-dock switcher, and controls strip.
+            expandedActionStrip(geometry: geometry, livePresentation: livePresentation)
+                .padding(.horizontal, geometry.edge.isVertical ? 12 : (geometry.earCurlRadius + 12))
+                .padding(.top, geometry.hasCameraCutout ? 4 : 2)
+                .padding(.bottom, 8)
+
+            // Inline Apple-Intelligence "Ask Bib..." glass composer right inside the notch.
+            expandedInlineComposer
+                .padding(.horizontal, geometry.edge.isVertical ? 12 : (geometry.earCurlRadius + 12))
+                .padding(.bottom, 8)
+
+            // Live local reply card when Bib has answered.
+            if let answer = state.commandAnswer {
+                expandedAnswerCard(answer)
+                    .padding(.horizontal, geometry.edge.isVertical ? 12 : (geometry.earCurlRadius + 12))
+                    .padding(.bottom, 8)
+            }
+
+            // Shared Buddy surface (live WKWebView or native Apple Glass fallback).
+            BuddyContentSurfaceView(
+                state: state,
+                bridge: bridge,
+                onToggleVoiceOutput: onToggleVoice,
+                onTalkMicTapped: onTalkMicTapped,
+                onToggleDemo: onToggleDemo,
+                onOpenFullHUD: onOpenFullHUD
+            )
+            .padding(.horizontal, geometry.edge.isVertical ? 10 : (geometry.earCurlRadius + 8))
+            .padding(.bottom, 10)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+
+    private func expandedEdgeHeader(geometry: NotchGeometry) -> some View {
+        HStack(spacing: 8) {
+            miniBibGhost(size: 18, animate: true)
+
+            Text("Bib")
+                .font(.system(size: 12.5, weight: .semibold, design: .rounded))
+                .foregroundStyle(.white)
+
+            Circle()
+                .fill(connectionDotColor)
+                .frame(width: 6.5, height: 6.5)
+
+            Text("\(state.activeModelTier) · \(shortConnectionLabel)")
+                .font(.system(size: 10.5, weight: .medium, design: .rounded))
+                .foregroundStyle(.white.opacity(0.68))
+
+            if let latency = state.latencyMs {
+                Text("· \(latency) ms")
+                    .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                    .monospacedDigit()
+                    .foregroundStyle(activeAccentColor)
+            }
+
+            Spacer()
+
+            // Quick 4-edge dock switcher pills.
+            HStack(spacing: 3) {
+                ForEach(NotchEdge.allCases) { edge in
+                    Button {
+                        onSelectEdge(edge)
+                    } label: {
+                        Image(systemName: edgeSymbol(for: edge))
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundStyle(geometry.edge == edge ? .white : .white.opacity(0.50))
+                            .frame(width: 20, height: 20)
+                            .background(
+                                Circle()
+                                    .fill(geometry.edge == edge ? BeamPalette.forMode(.active).primary.opacity(0.45) : .white.opacity(0.08))
+                            )
+                    }
+                    .buttonStyle(.plain)
+                    .help("Dock Bib on \(edge.title) Edge")
+                }
+            }
+
+            NotchIconButton(
+                systemName: "xmark",
+                tint: nil,
+                helpText: "Collapse Bib Notch (Esc)",
+                action: onCollapse
+            )
+        }
+        .padding(.horizontal, 14)
+        .padding(.top, 10)
+        .padding(.bottom, 6)
+    }
+
+    private func cameraFlankingHeader(geometry: NotchGeometry, showCollapseButton: Bool) -> some View {
+        HStack(spacing: 0) {
+            // Left of physical MacBook camera housing.
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(connectionDotColor)
+                    .frame(width: 6.5, height: 6.5)
+
+                Text(geometry.kind == .simulated ? "Bib · Preview" : "Bib · \(state.activeModelTier)")
+                    .font(.system(size: 11, weight: .semibold, design: .rounded))
+                    .foregroundStyle(.white.opacity(0.90))
+                    .lineLimit(1)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            // Camera clearance zone (pure black over real hardware cutout).
+            ZStack {
+                Color.clear
+                if geometry.kind == .simulated {
+                    simulatedCameraLens
+                }
+            }
+            .frame(width: max(120, geometry.notchRect.width - 12))
+
+            // Right of physical MacBook camera housing.
+            HStack(spacing: 6) {
+                if let latency = state.latencyMs {
+                    Text("\(latency) ms")
+                        .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                        .monospacedDigit()
+                        .foregroundStyle(activeAccentColor)
+                } else {
+                    Text(shortConnectionLabel)
+                        .font(.system(size: 10.5, weight: .medium, design: .rounded))
+                        .foregroundStyle(.white.opacity(0.62))
+                        .lineLimit(1)
+                }
+
+                if showCollapseButton {
+                    Button(action: onCollapse) {
+                        Image(systemName: "chevron.up")
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundStyle(.white.opacity(0.85))
+                            .frame(width: 20, height: 20)
+                            .background(.white.opacity(0.12), in: Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .help("Collapse to Notch (Esc)")
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .trailing)
+        }
+        .padding(.horizontal, geometry.earCurlRadius + 14)
+        .frame(height: geometry.cameraClearance)
+    }
+
+    private func expandedActionStrip(
+        geometry: NotchGeometry,
+        livePresentation: BibNotchLiveStage.Presentation
+    ) -> some View {
+        HStack(spacing: 6) {
+            stageBadgePill(livePresentation: livePresentation)
+
+            Spacer(minLength: 4)
+
+            if geometry.hasCameraCutout {
+                // Edge switcher for notched MacBooks too so you can drag/dock Bib to Left/Right/Bottom anytime.
+                ForEach(NotchEdge.allCases) { edge in
+                    Button {
+                        onSelectEdge(edge)
+                    } label: {
+                        Image(systemName: edgeSymbol(for: edge))
+                            .font(.system(size: 9, weight: .semibold))
+                            .foregroundStyle(geometry.edge == edge ? .white : .white.opacity(0.48))
+                            .frame(width: 20, height: 20)
+                            .background(
+                                Circle()
+                                    .fill(geometry.edge == edge ? BeamPalette.forMode(.active).primary.opacity(0.42) : .white.opacity(0.08))
+                            )
+                    }
+                    .buttonStyle(.plain)
+                    .help("Dock Bib on \(edge.title) Edge")
+                }
+            }
+
+            if let teach = state.teachSession, !teach.isCompleted {
+                NotchIconButton(
+                    systemName: "forward.frame.fill",
+                    tint: BeamPalette.forMode(.active).primary,
+                    helpText: "Next Teach Step",
+                    action: onAdvanceTeachStep
+                )
+            }
+
+            if state.hasActiveAnnotations || state.isVoiceSpeaking {
+                NotchIconButton(
+                    systemName: "xmark",
+                    tint: BeamPalette.forMode(.alert).primary,
+                    helpText: "Clear Voice / Drawings (Esc)",
+                    action: onClearVoiceOrOverlay
+                )
+            }
+
+            NotchIconButton(
+                systemName: state.isVoiceEnabled ? "speaker.wave.2.fill" : "speaker.slash.fill",
+                tint: state.isVoiceEnabled
+                    ? Color(red: 0.19, green: 0.78, blue: 0.42)
+                    : Color(red: 0.92, green: 0.28, blue: 0.28),
+                helpText: state.isVoiceEnabled ? "Mute Voice (⌥⌘V)" : "Unmute Voice (⌥⌘V)",
+                action: onToggleVoice
+            )
+
+            NotchIconButton(
+                systemName: state.isSpicyMode ? "flame.fill" : "leaf.fill",
+                tint: state.isSpicyMode ? Color(red: 1.0, green: 0.46, blue: 0.22) : Color(red: 0.22, green: 0.80, blue: 0.56),
+                helpText: state.isSpicyMode ? "Bib Tone: Spicy (Click for Clean)" : "Bib Tone: Clean",
+                action: onToggleSpicyMode
+            )
+
+            NotchIconButton(
+                systemName: state.beamMode.isVisible ? "sparkles.rectangle.stack.fill" : "sparkles",
+                tint: state.beamMode.isVisible ? activeAccentColor : nil,
+                helpText: "Cycle Activation Beam Preview (⌥⌘D)",
+                action: onToggleDemo
+            )
+
+            NotchIconButton(
+                systemName: "macwindow",
+                tint: nil,
+                helpText: "Switch to Floating Window",
+                action: onSwitchToFloating
+            )
+        }
+    }
+
+    private var expandedInlineComposer: some View {
+        let aurora = BeamPalette.forMode(.active)
+        return HStack(spacing: 8) {
+            TextField(
+                state.isVoiceListening ? "Listening..." : "Ask Bib anything locally...",
+                text: $chatInputText
+            )
+            .textFieldStyle(.plain)
+            .font(.system(size: 13, weight: .medium, design: .rounded))
+            .foregroundStyle(.white)
+            .focused($isChatInputFocused)
+            .disabled(state.isCommandSubmitting)
+            .onSubmit { submitExpandedChat() }
+            .padding(.horizontal, 11)
+            .padding(.vertical, 7.5)
+            .background(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(.white.opacity(0.09))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .strokeBorder(.white.opacity(0.14), lineWidth: 0.8)
+                    )
+            )
+
+            NotchIconButton(
+                systemName: state.isVoiceListening ? "waveform" : "mic.fill",
+                tint: state.isVoiceListening
+                    ? Color(red: 0.14, green: 0.78, blue: 1.0)
+                    : Color(red: 0.30, green: 0.56, blue: 1.0),
+                helpText: state.isVoiceListening ? "Stop Listening" : "Talk to Bib (Hold ⌥Space)",
+                action: onTalkMicTapped
+            )
+
+            Button {
+                submitExpandedChat()
+            } label: {
+                if state.isCommandSubmitting {
+                    ProgressView()
+                        .controlSize(.small)
+                        .frame(width: 24, height: 24)
+                } else {
+                    Image(systemName: "arrow.up.circle.fill")
+                        .font(.system(size: 22))
+                        .foregroundStyle(
+                            LinearGradient(
+                                colors: [aurora.secondary, aurora.primary],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            )
+                        )
+                }
+            }
+            .buttonStyle(.plain)
+            .disabled(chatInputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || state.isCommandSubmitting)
+        }
+    }
+
+    private func submitExpandedChat() {
+        let trimmed = chatInputText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !state.isCommandSubmitting else { return }
+        chatInputText = ""
+        onSubmitChatPrompt(trimmed)
+    }
+
+    private func expandedAnswerCard(_ answer: CommandAnswer) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text(answer.action == "web_search" ? "Sealed Web Answer" : "Bib · Local Reply")
+                    .font(.system(size: 10.5, weight: .bold, design: .rounded))
+                    .foregroundStyle(BeamPalette.forMode(.done).highlight)
+                Spacer()
+                Button("Clear") {
+                    state.commandAnswer = nil
+                }
+                .buttonStyle(.plain)
+                .font(.system(size: 10, weight: .semibold, design: .rounded))
+                .foregroundStyle(.white.opacity(0.65))
+            }
+
+            Text(answer.text)
+                .font(.system(size: 12, weight: .medium, design: .rounded))
+                .foregroundStyle(.white.opacity(0.92))
+                .lineLimit(3)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(.white.opacity(0.07))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .strokeBorder(BeamPalette.forMode(.done).secondary.opacity(0.35), lineWidth: 0.75)
+                )
+        )
+    }
+
+    // MARK: - Reusable Components & Tokens
+
+    private var currentGhostPosture: PlovGhostPosture {
+        PlovGhostPosture.resolve(
+            buddyState: state.buddyState,
+            beamMode: state.beamMode,
+            isVoiceListening: state.isVoiceListening,
+            isPaused: state.isPaused,
+            action: state.actionLabel,
+            hasTarget: state.targetRect != nil,
+            hasPendingApproval: state.pendingApproval != nil
+        )
+    }
+
+    private func miniBibGhost(size: CGFloat, animate: Bool) -> some View {
+        PlovGhostBuddyView(
+            size: size + 2,
+            posture: currentGhostPosture,
+            tracksGlobalCursor: size >= 22 && state.notchState != .collapsed,
+            animateContinuously: animate && (size >= 22 || state.beamMode.isVisible || state.isVoiceListening)
+        )
     }
 
     private var simulatedCameraLens: some View {
@@ -350,389 +1455,68 @@ struct NotchBuddyView: View {
         .accessibilityHidden(true)
     }
 
-    @ViewBuilder
-    private var collapsedRightIndicator: some View {
-        if state.isVoiceSpeaking || state.isVoiceListening {
-            Image(systemName: "waveform")
-                .font(.system(size: 10.5, weight: .bold))
-                .foregroundStyle(
-                    state.isVoiceSpeaking
-                        ? Color(red: 0.30, green: 0.90, blue: 0.50)
-                        : BeamPalette.forMode(.active).highlight
-                )
-        } else if !state.isVoiceEnabled {
-            Image(systemName: "speaker.slash.fill")
-                .font(.system(size: 9.5, weight: .bold))
-                .foregroundStyle(Color(red: 1.0, green: 0.52, blue: 0.48))
-        } else if state.isPaused {
-            Image(systemName: "pause.fill")
-                .font(.system(size: 9, weight: .bold))
-                .foregroundStyle(.white.opacity(0.55))
-        } else {
-            Circle()
-                .fill(activeAccentColor)
-                .frame(width: 7.5, height: 7.5)
-                .shadow(color: activeAccentColor.opacity(0.8), radius: 4)
-        }
-    }
-
-    // MARK: - Peek / Hover State
-
-    @ViewBuilder
-    private func peekContent(geometry: NotchGeometry) -> some View {
-        VStack(spacing: 0) {
-            if geometry.isNotchShaped {
-                notchFlankingHeader(geometry: geometry, showExpandButton: false)
-            }
-
-            HStack(spacing: 10) {
-                // Status + Action badge (clicking opens expanded Buddy surface).
-                Button(action: onExpand) {
-                    HStack(spacing: 9) {
-                        miniPlovOrb(size: 24)
-
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(liveStatusHeadline)
-                                .font(.system(size: 12, weight: .semibold, design: .rounded))
-                                .foregroundStyle(.white)
-                                .lineLimit(1)
-
-                            HStack(spacing: 6) {
-                                actionBadgeChip
-
-                                if !geometry.isNotchShaped, let latency = state.latencyMs {
-                                    Text("\(latency) ms")
-                                        .font(.system(size: 10, weight: .medium, design: .monospaced))
-                                        .monospacedDigit()
-                                        .foregroundStyle(activeAccentColor)
-                                }
-                            }
-                        }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .contentShape(Rectangle())
+    private func dragGripDots(vertical: Bool) -> some View {
+        let dot = Circle()
+            .fill(.white.opacity(0.30))
+            .frame(width: 2.5, height: 2.5)
+        return Group {
+            if vertical {
+                VStack(spacing: 3) {
+                    HStack(spacing: 3) { dot; dot }
+                    HStack(spacing: 3) { dot; dot }
+                    HStack(spacing: 3) { dot; dot }
                 }
-                .buttonStyle(.plain)
-
-                // Quick controls: Teach Next/Clear, Voice/Mic, Pause/Stop, Expand.
-                HStack(spacing: 6) {
-                    if let teach = state.teachSession, !teach.isCompleted {
-                        NotchIconButton(
-                            systemName: "forward.frame.fill",
-                            tint: BeamPalette.forMode(.active).primary,
-                            helpText: "Complete Current Step & Advance",
-                            action: onAdvanceTeachStep
-                        )
-                    }
-
-                    if state.hasActiveAnnotations {
-                        NotchIconButton(
-                            systemName: "xmark",
-                            tint: BeamPalette.forMode(.alert).primary,
-                            helpText: "Clear Overlay Drawings (Esc)",
-                            action: onClearAnnotations
-                        )
-                    }
-
-                    NotchIconButton(
-                        systemName: state.isVoiceListening ? "waveform" : "mic.fill",
-                        tint: state.isVoiceListening
-                            ? Color(red: 0.14, green: 0.72, blue: 1.0)
-                            : Color(red: 0.31, green: 0.56, blue: 1.0),
-                        helpText: state.isVoiceListening
-                            ? "Stop Listening & Send to Bib"
-                            : "Talk to Bib (Click Mic or Hold ⌥Space)",
-                        action: onTalkMicTapped
-                    )
-
-                    NotchIconButton(
-                        systemName: state.isVoiceEnabled ? "speaker.wave.2.fill" : "speaker.slash.fill",
-                        tint: state.isVoiceEnabled
-                            ? (state.isVoiceSpeaking
-                                ? Color(red: 0.19, green: 0.88, blue: 0.44)
-                                : Color(red: 0.19, green: 0.72, blue: 0.36))
-                            : Color(red: 0.92, green: 0.28, blue: 0.28),
-                        helpText: state.isVoiceEnabled
-                            ? "Voice ON (\(state.voiceProviderShortLabel)) — Click to Mute (⌥⌘V)"
-                            : "Voice OFF — Click to Unmute (⌥⌘V)",
-                        action: onToggleVoice
-                    )
-
-                    NotchIconButton(
-                        systemName: stopOrPauseSymbol,
-                        tint: isActionStoppable ? BeamPalette.forMode(.alert).primary : nil,
-                        helpText: stopOrPauseHelpText,
-                        action: onTogglePauseOrStop
-                    )
-
-                    NotchIconButton(
-                        systemName: "chevron.down",
-                        tint: nil,
-                        helpText: "Expand Bib Buddy",
-                        action: onExpand
-                    )
-                }
-            }
-            .padding(.horizontal, geometry.topEarRadius + 14)
-            .padding(.vertical, 10)
-            .frame(maxHeight: .infinity)
-        }
-    }
-
-    // MARK: - Expanded State
-
-    @ViewBuilder
-    private func expandedContent(geometry: NotchGeometry) -> some View {
-        VStack(spacing: 0) {
-            if geometry.isNotchShaped {
-                notchFlankingHeader(geometry: geometry, showExpandButton: true)
             } else {
-                topPillExpandedHeader
-            }
-
-            // Compact live telemetry & quick action bar.
-            expandedActionStrip
-                .padding(.horizontal, geometry.topEarRadius + 12)
-                .padding(.top, geometry.isNotchShaped ? 4 : 0)
-                .padding(.bottom, 8)
-
-            // Shared Buddy surface (live WKWebView or native Apple Glass fallback) without losing state.
-            BuddyContentSurfaceView(
-                state: state,
-                bridge: bridge,
-                onToggleVoiceOutput: onToggleVoice,
-                onTalkMicTapped: onTalkMicTapped,
-                onToggleDemo: onToggleDemo,
-                onOpenFullHUD: onOpenFullHUD
-            )
-            .padding(.horizontal, geometry.topEarRadius + 8)
-            .padding(.bottom, 10)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-        }
-    }
-
-    private func notchFlankingHeader(geometry: NotchGeometry, showExpandButton: Bool) -> some View {
-        HStack(spacing: 0) {
-            // Left of camera housing.
-            HStack(spacing: 6) {
-                Circle()
-                    .fill(connectionDotColor)
-                    .frame(width: 6.5, height: 6.5)
-
-                Text(geometry.kind == .simulated ? "Bib · Preview" : "Bib")
-                    .font(.system(size: 11, weight: .semibold, design: .rounded))
-                    .foregroundStyle(.white.opacity(0.88))
-                    .lineLimit(1)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-
-            // Camera clearance zone.
-            ZStack {
-                Color.clear
-                if geometry.kind == .simulated {
-                    simulatedCameraLens
+                HStack(spacing: 3) {
+                    VStack(spacing: 3) { dot; dot }
+                    VStack(spacing: 3) { dot; dot }
+                    VStack(spacing: 3) { dot; dot }
                 }
             }
-            .frame(width: max(120, geometry.notchRect.width - 12))
-
-            // Right of camera housing.
-            HStack(spacing: 6) {
-                if let latency = state.latencyMs {
-                    Text("\(latency) ms")
-                        .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
-                        .monospacedDigit()
-                        .foregroundStyle(activeAccentColor)
-                } else {
-                    Text(shortConnectionLabel)
-                        .font(.system(size: 10.5, weight: .medium, design: .rounded))
-                        .foregroundStyle(.white.opacity(0.62))
-                        .lineLimit(1)
-                }
-
-                if showExpandButton {
-                    Button(action: onCollapse) {
-                        Image(systemName: "chevron.up")
-                            .font(.system(size: 10, weight: .bold))
-                            .foregroundStyle(.white.opacity(0.85))
-                            .frame(width: 20, height: 20)
-                            .background(.white.opacity(0.12), in: Circle())
-                    }
-                    .buttonStyle(.plain)
-                    .help("Collapse to Notch (Esc)")
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .trailing)
         }
-        .padding(.horizontal, geometry.topEarRadius + 14)
-        .frame(height: geometry.cameraClearance)
+        .accessibilityHidden(true)
     }
 
-    private var topPillExpandedHeader: some View {
-        HStack(spacing: 8) {
-            miniPlovOrb(size: 18)
-
-            Text("Bib")
-                .font(.system(size: 12.5, weight: .semibold, design: .rounded))
-                .foregroundStyle(.white)
-
-            Circle()
-                .fill(connectionDotColor)
-                .frame(width: 6.5, height: 6.5)
-
-            Text(state.connectionState.rawValue)
-                .font(.system(size: 11, weight: .medium, design: .rounded))
-                .foregroundStyle(.white.opacity(0.68))
-
-            if let latency = state.latencyMs {
-                Text("· \(latency) ms")
-                    .font(.system(size: 10.5, weight: .medium, design: .monospaced))
-                    .monospacedDigit()
-                    .foregroundStyle(activeAccentColor)
-            }
-
-            Spacer()
-
-            NotchIconButton(
-                systemName: "chevron.up",
-                tint: nil,
-                helpText: "Collapse to Top Pill (Esc)",
-                action: onCollapse
-            )
+    private func stageBadgePill(livePresentation: BibNotchLiveStage.Presentation) -> some View {
+        let dotColor: Color = switch livePresentation.stage {
+        case .listening: Color(red: 0.22, green: 0.88, blue: 0.98)
+        case .thinking: BeamPalette.forMode(.active).primary
+        case .speaking: Color(red: 1.0, green: 0.68, blue: 0.22)
+        case .waitingForApproval:
+            livePresentation.isUrgent
+                ? BeamPalette.forMode(.alert).primary
+                : BeamPalette.forMode(.base).primary
+        case .idle: activeAccentColor
         }
-        .padding(.horizontal, 14)
-        .padding(.top, 10)
-        .padding(.bottom, 6)
-    }
 
-    private var expandedActionStrip: some View {
-        HStack(spacing: 6) {
-            actionBadgeChip
-
-            if let speech = state.speech, !speech.isEmpty {
-                Text(speech)
-                    .font(.system(size: 11, weight: .regular, design: .rounded))
-                    .foregroundStyle(.white.opacity(0.75))
-                    .lineLimit(1)
-            }
-
-            Spacer(minLength: 4)
-
-            if let teach = state.teachSession, !teach.isCompleted {
-                NotchIconButton(
-                    systemName: "forward.frame.fill",
-                    tint: BeamPalette.forMode(.active).primary,
-                    helpText: "Next Teach Step",
-                    action: onAdvanceTeachStep
-                )
-            }
-
-            if state.hasActiveAnnotations {
-                NotchIconButton(
-                    systemName: "xmark",
-                    tint: BeamPalette.forMode(.alert).primary,
-                    helpText: "Clear Overlay Drawings (Esc)",
-                    action: onClearAnnotations
-                )
-            }
-
-            NotchIconButton(
-                systemName: state.isVoiceListening ? "waveform" : "mic.fill",
-                tint: state.isVoiceListening
-                    ? Color(red: 0.14, green: 0.72, blue: 1.0)
-                    : Color(red: 0.31, green: 0.56, blue: 1.0),
-                helpText: state.isVoiceListening
-                    ? "Stop Listening & Send to Bib"
-                    : "Talk to Bib (Click Mic or Hold ⌥Space)",
-                action: onTalkMicTapped
-            )
-
-            NotchIconButton(
-                systemName: state.isVoiceEnabled ? "speaker.wave.2.fill" : "speaker.slash.fill",
-                tint: state.isVoiceEnabled
-                    ? (state.isVoiceSpeaking
-                        ? Color(red: 0.19, green: 0.88, blue: 0.44)
-                        : Color(red: 0.19, green: 0.72, blue: 0.36))
-                    : Color(red: 0.92, green: 0.28, blue: 0.28),
-                helpText: state.isVoiceEnabled
-                    ? "Voice ON (\(state.voiceProviderShortLabel)) — Click to Mute (⌥⌘V)"
-                    : "Voice OFF — Click to Unmute (⌥⌘V)",
-                action: onToggleVoice
-            )
-
-            NotchIconButton(
-                systemName: stopOrPauseSymbol,
-                tint: isActionStoppable ? BeamPalette.forMode(.alert).primary : nil,
-                helpText: stopOrPauseHelpText,
-                action: onTogglePauseOrStop
-            )
-
-            NotchIconButton(
-                systemName: state.beamMode.isVisible ? "sparkles.rectangle.stack.fill" : "sparkles",
-                tint: state.beamMode.isVisible ? activeAccentColor : nil,
-                helpText: "Cycle Demo BorderBeam Preview (⌥⌘D)",
-                action: onToggleDemo
-            )
-
-            NotchIconButton(
-                systemName: "macwindow",
-                tint: nil,
-                helpText: "Switch to Floating Window",
-                action: onSwitchToFloating
-            )
-
-            NotchIconButton(
-                systemName: "arrow.up.right.square",
-                tint: nil,
-                helpText: "Open Full HUD (⌥⌘H)",
-                action: onOpenFullHUD
-            )
-        }
-    }
-
-    // MARK: - Reusable Elements & Derived Tokens
-
-    private var currentGhostPosture: PlovGhostPosture {
-        PlovGhostPosture.resolve(
-            buddyState: state.buddyState,
-            beamMode: state.beamMode,
-            isVoiceListening: state.isVoiceListening,
-            isPaused: state.isPaused,
-            action: state.actionLabel,
-            hasTarget: state.targetRect != nil,
-            hasPendingApproval: state.pendingApproval != nil
-        )
-    }
-
-    private func miniPlovOrb(size: CGFloat) -> some View {
-        PlovGhostBuddyView(
-            size: size + 2,
-            posture: currentGhostPosture,
-            tracksGlobalCursor: size >= 22 && state.notchState != .collapsed,
-            animateContinuously: size >= 22 || state.beamMode.isVisible || state.isVoiceListening
-        )
-    }
-
-    private var actionBadgeChip: some View {
-        let label = badgeText
         return HStack(spacing: 4) {
             Circle()
-                .fill(activeAccentColor)
+                .fill(dotColor)
                 .frame(width: 5.5, height: 5.5)
-            Text(label)
-                .font(.system(size: 10.5, weight: .semibold, design: .rounded))
-                .foregroundStyle(.white.opacity(0.9))
+            Text(livePresentation.badge)
+                .font(.system(size: 10, weight: .semibold, design: .rounded))
+                .foregroundStyle(.white.opacity(0.92))
                 .lineLimit(1)
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 3)
+        .padding(.horizontal, 7.5)
+        .padding(.vertical, 2.5)
         .background(
             Capsule(style: .continuous)
-                .fill(activeAccentColor.opacity(0.20))
+                .fill(dotColor.opacity(0.20))
                 .overlay(
                     Capsule(style: .continuous)
-                        .strokeBorder(activeAccentColor.opacity(0.45), lineWidth: 0.7)
+                        .strokeBorder(dotColor.opacity(0.45), lineWidth: 0.7)
                 )
         )
+    }
+
+    private func edgeSymbol(for edge: NotchEdge) -> String {
+        switch edge {
+        case .top: "rectangle.topthird.inset.filled"
+        case .right: "rectangle.rightthird.inset.filled"
+        case .bottom: "rectangle.bottomthird.inset.filled"
+        case .left: "rectangle.leftthird.inset.filled"
+        }
     }
 
     private var activeAccentColor: Color {
@@ -741,6 +1525,9 @@ struct NotchBuddyView: View {
         }
         if state.isVoiceListening {
             return BeamPalette.forMode(.active).highlight
+        }
+        if state.isVoiceSpeaking {
+            return BeamPalette.forMode(.base).secondary
         }
         if state.isPaused {
             return Color(white: 0.55)
@@ -764,118 +1551,65 @@ struct NotchBuddyView: View {
         }
     }
 
-    private var compactPillTitle: String {
-        if let action = state.actionLabel, !action.isEmpty {
-            return action
+    private func contentAlignment(for edge: NotchEdge) -> Alignment {
+        switch edge {
+        case .top: .top
+        case .bottom: .bottom
+        case .right: .trailing
+        case .left: .leading
         }
-        if state.beamMode.isVisible {
-            return state.beamMode.label
-        }
-        if state.isVoiceListening {
-            if !state.liveTranscript.isEmpty {
-                return state.liveTranscript
-            }
-            return "Bib listening..."
-        }
-        if state.isPaused {
-            return "Bib · Paused"
-        }
-        return "Bib · Ready"
     }
 
-    private var liveStatusHeadline: String {
-        if let speech = state.speech, !speech.isEmpty {
-            return speech
-        }
-        if state.beamMode.isVisible {
-            return state.beamMode.label
-        }
-        if state.isVoiceListening {
-            return "Listening for local command..."
-        }
-        if state.isPaused {
-            return "Bib paused"
-        }
-        return "Bib ready · 100% local"
-    }
-
-    private var badgeText: String {
-        if let action = state.actionLabel, !action.isEmpty {
-            return action
-        }
-        if state.beamMode.isVisible {
-            return state.beamMode.label
-        }
-        if state.isVoiceListening {
-            return "Voice Active"
-        }
-        if state.isPaused {
-            return "Paused"
-        }
-        return state.connectionState.rawValue
-    }
-
-    private var isActionStoppable: Bool {
-        state.beamMode.isVisible || state.buddyState == .working
-    }
-
-    private var stopOrPauseSymbol: String {
-        if isActionStoppable {
-            return "stop.fill"
-        }
-        return state.isPaused ? "play.fill" : "pause.fill"
-    }
-
-    private var stopOrPauseHelpText: String {
-        if isActionStoppable {
-            return "Stop Active Action"
-        }
-        return state.isPaused ? "Resume Bib" : "Pause Bib"
-    }
-
-    private func bottomCornerRadius(for dockState: NotchDockState, isNotchShaped: Bool) -> CGFloat {
+    private func innerCornerRadius(for dockState: NotchDockState, edge: NotchEdge) -> CGFloat {
         switch dockState {
-        case .collapsed: isNotchShaped ? 12 : 15
-        case .peek: isNotchShaped ? 18 : 20
+        case .collapsed: edge.isVertical ? 12 : 12
+        case .peek: 18
+        case .planPreview: 22
         case .expanded: 22
         }
     }
 
-    private func shadowColor(for dockState: NotchDockState) -> Color {
-        if state.beamMode.isVisible {
-            return BeamPalette.forMode(state.beamMode).primary.opacity(dockState == .collapsed ? 0.35 : 0.42)
+    private func shadowColor(for dockState: NotchDockState, liveStage: BibNotchLiveStage) -> Color {
+        if liveStage == .waitingForApproval {
+            let color = (state.planPreviewState.plan?.isHighRisk == true)
+                ? BeamPalette.forMode(.alert).primary
+                : BeamPalette.forMode(.base).primary
+            return color.opacity(0.42)
         }
-        return .black.opacity(dockState == .collapsed ? 0.25 : 0.45)
+        if state.beamMode.isVisible {
+            return BeamPalette.forMode(state.beamMode).primary.opacity(dockState == .collapsed ? 0.32 : 0.42)
+        }
+        return .black.opacity(dockState == .collapsed ? 0.25 : 0.46)
     }
 
     private func shadowRadius(for dockState: NotchDockState) -> CGFloat {
         switch dockState {
         case .collapsed: state.beamMode.isVisible ? 8 : 4
         case .peek: 14
-        case .expanded: 22
+        case .planPreview: 22
+        case .expanded: 24
         }
     }
 
     private func stateTransitionAnimation(for dockState: NotchDockState) -> Animation {
-        if reduceMotion {
-            return .easeInOut(duration: 0.18)
+        let base: Animation = switch dockState {
+        case .collapsed: CodenotchMotion.collapse
+        case .peek, .planPreview, .expanded: CodenotchMotion.unfold
         }
-        switch dockState {
-        case .collapsed:
-            // Critically damped crisp return into the notch bezel.
-            return .spring(response: 0.28, dampingFraction: 0.92)
-        case .peek:
-            return .spring(response: 0.32, dampingFraction: 0.86)
-        case .expanded:
-            return .spring(response: 0.36, dampingFraction: 0.84)
-        }
+        return CodenotchMotion.respectingReduceMotion(base, reduceMotion: reduceMotion)
     }
 
-    private var contentTransition: AnyTransition {
+    private func contentTransition(edge: NotchEdge) -> AnyTransition {
         if reduceMotion {
             return .opacity
         }
-        return .opacity.combined(with: .scale(scale: 0.96, anchor: .top))
+        let anchor: UnitPoint = switch edge {
+        case .top: .top
+        case .bottom: .bottom
+        case .right: .trailing
+        case .left: .leading
+        }
+        return .opacity.combined(with: .scale(scale: 0.96, anchor: anchor))
     }
 }
 
@@ -902,6 +1636,61 @@ private struct NotchIconButton: View {
         }
         .buttonStyle(NotchPressButtonStyle())
         .help(helpText)
+    }
+}
+
+private struct NotchPillButtonStyle: ButtonStyle {
+    let tint: Color
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+            .foregroundStyle(.white.opacity(0.95))
+            .padding(.horizontal, 9)
+            .padding(.vertical, 4)
+            .background(
+                Capsule(style: .continuous)
+                    .fill(tint.opacity(configuration.isPressed ? 0.72 : 1.0))
+                    .overlay(
+                        Capsule(style: .continuous)
+                            .strokeBorder(.white.opacity(0.22), lineWidth: 0.7)
+                    )
+            )
+            .scaleEffect(configuration.isPressed ? 0.95 : 1.0)
+            .animation(.easeOut(duration: 0.10), value: configuration.isPressed)
+    }
+}
+
+private struct NotchPlanActionButtonStyle: ButtonStyle {
+    let fill: Color
+    let isPrimary: Bool
+    var isGhost: Bool = false
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.system(size: 12, weight: isPrimary ? .bold : .semibold, design: .rounded))
+            .foregroundStyle(isGhost ? .white.opacity(0.70) : .white)
+            .padding(.horizontal, isPrimary ? 15 : 12)
+            .padding(.vertical, 6.5)
+            .background(
+                Capsule(style: .continuous)
+                    .fill(
+                        isGhost
+                            ? Color.white.opacity(configuration.isPressed ? 0.10 : 0.04)
+                            : fill.opacity(configuration.isPressed ? 0.76 : 0.92)
+                    )
+                    .overlay(
+                        Capsule(style: .continuous)
+                            .strokeBorder(
+                                .white.opacity(isPrimary ? 0.28 : (isGhost ? 0.10 : 0.18)),
+                                lineWidth: 0.8
+                            )
+                    )
+            )
+            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.96 : 1.0)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.10), value: configuration.isPressed)
     }
 }
 

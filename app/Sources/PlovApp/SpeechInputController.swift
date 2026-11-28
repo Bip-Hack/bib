@@ -332,10 +332,9 @@ final class SpeechInputController {
             inputNode.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in
                 request.append(buffer)
                 let rms = Self.computeRMS(buffer: buffer)
-                if rms > 0.015 {
-                    Task { @MainActor [weak self] in
-                        self?.noteAudioActivity(sessionID: sessionID)
-                    }
+                let normalized = min(1.0, max(0.0, Double(rms) * 8.5))
+                Task { @MainActor [weak self] in
+                    self?.updateVoiceLevel(normalized, sessionID: sessionID, isSpeechActive: rms > 0.015)
                 }
             }
 
@@ -390,10 +389,9 @@ final class SpeechInputController {
         inputNode.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in
             pcmSink.append(buffer: buffer)
             let rms = Self.computeRMS(buffer: buffer)
-            if rms > 0.015 {
-                Task { @MainActor [weak self] in
-                    self?.noteAudioActivity(sessionID: sessionID)
-                }
+            let normalized = min(1.0, max(0.0, Double(rms) * 8.5))
+            Task { @MainActor [weak self] in
+                self?.updateVoiceLevel(normalized, sessionID: sessionID, isSpeechActive: rms > 0.015)
             }
         }
 
@@ -407,6 +405,15 @@ final class SpeechInputController {
             state.voiceErrorMessage = msg
             state.speech = msg
             apply(effects: stateMachine.handle(.permissionDenied(message: msg)))
+        }
+    }
+
+    private func updateVoiceLevel(_ level: Double, sessionID: UUID, isSpeechActive: Bool) {
+        guard activeSessionID == sessionID, stateMachine.phase.isListening else { return }
+        // Exponential smoothing for buttery 60fps notch audio waveform bars.
+        state.voiceInputLevel = state.voiceInputLevel * 0.55 + level * 0.45
+        if isSpeechActive {
+            noteAudioActivity(sessionID: sessionID)
         }
     }
 

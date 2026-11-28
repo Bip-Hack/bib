@@ -6,6 +6,16 @@ import PlovCore
 struct PlovAppMain {
     @MainActor
     static func main() {
+        let args = CommandLine.arguments
+        if let flagIndex = args.firstIndex(of: "--render-notch-proof"),
+           args.indices.contains(flagIndex + 1) {
+            let outputDir = args[flagIndex + 1]
+            let app = NSApplication.shared
+            app.setActivationPolicy(.prohibited)
+            NotchProofRenderer.renderAll(to: outputDir)
+            return
+        }
+
         let app = NSApplication.shared
         // LSUIElement-equivalent menu bar posture (no Dock icon) for SwiftPM `swift run`.
         app.setActivationPolicy(.accessory)
@@ -102,6 +112,9 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
             onTalkMicTapped: { [weak self] in
                 self?.speechInputController?.handleMicButtonTap()
             },
+            onToggleSpicyMode: { [weak self] in
+                self?.toggleSpicyModeAndSync()
+            },
             onTogglePauseOrStop: { [weak self] in
                 self?.togglePauseOrStopAndSync()
             },
@@ -111,6 +124,9 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
             onClearAnnotations: { [weak self] in
                 self?.clearBeamAndSync()
             },
+            onClearVoiceOrOverlay: { [weak self] in
+                self?.clearVoiceOrOverlayAndSync()
+            },
             onToggleDemo: { [weak self] in
                 self?.cycleDemoPreviewAndSync()
             },
@@ -119,6 +135,21 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
             },
             onSwitchToFloating: { [weak self] in
                 self?.selectDockMode(.floating)
+            },
+            onSubmitChatPrompt: { [weak self] prompt in
+                self?.submitNotchChatPrompt(prompt)
+            },
+            onApprovePlan: { [weak self] in
+                self?.approvePendingPlanFromNotch()
+            },
+            onSubmitAdjustedPlan: { [weak self] adjustedPrompt in
+                self?.submitAdjustedPlanFromNotch(adjustedPrompt)
+            },
+            onDismissPlan: { [weak self] in
+                self?.dismissPendingPlanFromNotch()
+            },
+            onPreviewPlanCard: { [weak self] in
+                self?.previewNotchPlanCard()
             }
         )
         self.notchDockController = notchDockController
@@ -127,7 +158,7 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
             self?.notchDockController?.syncInteractivity()
         }
 
-        // Default to Notch Docking when a hardware notch is detected, otherwise floating panel.
+        // Launch directly into Bib's unified codenotch home (hardware notch or any screen edge).
         applyActivePresentationMode(showIfNeeded: true)
 
         let menuBarController = MenuBarController(
@@ -156,11 +187,17 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
             onSelectDockMode: { [weak self] mode in
                 self?.selectDockMode(mode)
             },
+            onSelectNotchEdge: { [weak self] edge in
+                self?.selectNotchEdge(edge)
+            },
             onToggleSimulateNotch: { [weak self] in
                 self?.toggleSimulateNotch()
             },
             onToggleNotchExpand: { [weak self] in
                 self?.toggleNotchExpanded()
+            },
+            onPreviewPlanCard: { [weak self] in
+                self?.previewNotchPlanCard()
             },
             onCycleDemoBeam: { [weak self] in
                 self?.cycleDemoPreviewAndSync()
@@ -195,7 +232,11 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
                 guard let self else { return }
                 self.state.apply(event: event)
                 if self.state.pendingApproval != nil {
-                    self.commandHUDController?.showApprovalCardIfNeeded()
+                    if self.state.dockMode == .notch && self.state.isBuddyVisible {
+                        self.notchDockController?.showPlanPreviewCard()
+                    } else {
+                        self.commandHUDController?.showApprovalCardIfNeeded()
+                    }
                 }
             },
             onConnectionChange: { [weak self] connectionState in
@@ -270,7 +311,171 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
             pid = state.capturedTargetPID
             appName = state.capturedTargetAppName
         }
+        state.capturedTargetPID = pid
+        state.capturedTargetAppName = appName
+
+        // Single unified Notch home: expand Bib's glass chat directly in the notch when docked.
+        if state.dockMode == .notch && state.isBuddyVisible {
+            notchDockController?.expand(focusPrompt: true)
+            return
+        }
         commandHUDController?.openPrompt(pid: pid, appName: appName)
+    }
+
+    private func selectNotchEdge(_ edge: NotchEdge) {
+        if state.dockMode != .notch {
+            selectDockMode(.notch)
+        }
+        notchDockController?.snapToEdge(edge)
+    }
+
+    private func previewNotchPlanCard() {
+        if state.dockMode != .notch {
+            selectDockMode(.notch)
+        }
+        state.startDemoPlanPreview(highRisk: false)
+        notchDockController?.showPlanPreviewCard()
+        syncStateToWebView()
+    }
+
+    private func clearVoiceOrOverlayAndSync() {
+        if state.isVoiceListening {
+            speechInputController?.cancel()
+            state.voiceInputLevel = 0
+        }
+        if state.isVoiceSpeaking {
+            state.isVoiceSpeaking = false
+            let baseURL = state.engineBaseURL
+            Task {
+                await PlovEngineHTTPClient.stopVoicePlayback(baseURL: baseURL)
+            }
+        }
+        clearBeamAndSync()
+    }
+
+    private func submitNotchChatPrompt(_ rawPrompt: String) {
+        let prompt = rawPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !prompt.isEmpty, !state.isCommandSubmitting else { return }
+
+        state.isCommandSubmitting = true
+        state.lastErrorMessage = nil
+        state.buddyState = .working
+        state.syncNotchActivity()
+
+        let targetPID = state.capturedTargetPID
+        let baseURL = state.engineBaseURL
+        let teachEnabled = state.isTeachModeEnabled
+
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                let event: PlovEvent
+                if teachEnabled {
+                    event = try await PlovEngineHTTPClient.submitTeach(
+                        baseURL: baseURL,
+                        prompt: prompt,
+                        pid: targetPID,
+                        maxSteps: 4
+                    )
+                } else {
+                    event = try await PlovEngineHTTPClient.submitCommand(
+                        baseURL: baseURL,
+                        prompt: prompt,
+                        pid: targetPID,
+                        requireApproval: true
+                    )
+                }
+                self.state.isCommandSubmitting = false
+                self.state.apply(event: event)
+                if self.state.pendingApproval != nil {
+                    self.notchDockController?.showPlanPreviewCard()
+                }
+                self.syncStateToWebView()
+            } catch {
+                self.state.isCommandSubmitting = false
+                self.state.buddyState = .default
+                self.state.lastErrorMessage = error.localizedDescription
+                self.state.syncNotchActivity()
+                self.logger.error("Notch chat command failed: \(error.localizedDescription, privacy: .public)")
+            }
+        }
+    }
+
+    private func approvePendingPlanFromNotch() {
+        guard let effect = state.planPreviewState.handle(.doIt),
+              case .approveAndExecute(let actionId, let confirmed) = effect else { return }
+
+        if actionId.hasPrefix("demo-") {
+            state.isApprovalExecuting = false
+            state.pendingApproval = nil
+            _ = state.planPreviewState.handle(.executionFinished)
+            state.beamMode = .done
+            state.buddyState = .default
+            state.speech = "Executed locally via AXPress."
+            state.handleNotchEvent(.planPreviewDismissed)
+            state.syncNotchActivity()
+            syncStateToWebView()
+            return
+        }
+
+        state.isApprovalExecuting = true
+        let baseURL = state.engineBaseURL
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                let event = try await PlovEngineHTTPClient.approveAction(
+                    baseURL: baseURL,
+                    actionId: actionId,
+                    confirmed: confirmed
+                )
+                self.state.isApprovalExecuting = false
+                self.state.pendingApproval = nil
+                _ = self.state.planPreviewState.handle(.executionFinished)
+                self.state.apply(event: event)
+                self.state.handleNotchEvent(.planPreviewDismissed)
+                self.syncStateToWebView()
+            } catch {
+                self.state.isApprovalExecuting = false
+                _ = self.state.planPreviewState.handle(.executionFailed(error.localizedDescription))
+                self.state.lastErrorMessage = error.localizedDescription
+                self.logger.error("Notch plan approval failed: \(error.localizedDescription, privacy: .public)")
+            }
+        }
+    }
+
+    private func submitAdjustedPlanFromNotch(_ adjustedPrompt: String) {
+        state.updatePlanAdjustmentText(adjustedPrompt)
+        guard let effect = state.planPreviewState.handle(.submitAdjust),
+              case .submitAdjustedPrompt(let previousActionId, let prompt) = effect else { return }
+
+        state.pendingApproval = nil
+        state.handleNotchEvent(.planPreviewDismissed)
+        let baseURL = state.engineBaseURL
+        if !previousActionId.hasPrefix("demo-") {
+            Task {
+                await PlovEngineHTTPClient.cancelAction(baseURL: baseURL, actionId: previousActionId)
+            }
+        }
+        submitNotchChatPrompt(prompt)
+    }
+
+    private func dismissPendingPlanFromNotch() {
+        let effect = state.planPreviewState.handle(.nah)
+        let cancelledId: String? = if case .cancelPending(let actionId) = effect {
+            actionId
+        } else {
+            state.pendingApproval?.actionId
+        }
+        state.pendingApproval = nil
+        state.clearBeam()
+        notchDockController?.collapse()
+        syncStateToWebView()
+        if let cancelledId, !cancelledId.hasPrefix("demo-") {
+            let baseURL = state.engineBaseURL
+            Task {
+                await PlovEngineHTTPClient.cancelAction(baseURL: baseURL, actionId: cancelledId)
+            }
+        }
     }
 
     private func applyActivePresentationMode(showIfNeeded: Bool) {
@@ -336,7 +541,7 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
     private func resetBuddyPosition() {
         switch state.dockMode {
         case .notch:
-            notchDockController?.refreshGeometry(repositionPanel: true)
+            notchDockController?.recentreOnCurrentEdge()
             notchDockController?.collapse()
         case .floating:
             buddyPanelController?.resetPosition()

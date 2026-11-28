@@ -80,9 +80,16 @@ final class PlovAppState {
 
     var dockMode: NotchDockMode
     var simulateNotch: Bool = false
+    var notchEdge: NotchEdge = .top
+    var notchAlongOffsets: [NotchEdge: CGFloat] = [:]
+    var notchDisplayID: UInt32?
+    var isDraggingNotch: Bool = false
+    var shouldFocusNotchChatInput: Bool = false
     var notchStateMachine = NotchDockStateMachine()
     var notchGeometry: NotchGeometry
+    var planPreviewState = PlanPreviewInteractionState()
     var isVoiceListening: Bool = false
+    var voiceInputLevel: Double = 0.0
     var liveTranscript: String = ""
     var voiceErrorMessage: String?
     var isVoiceEnabled: Bool = true
@@ -93,6 +100,31 @@ final class PlovAppState {
     var activeModelTier: String = "2B"
     var isPaused: Bool = false
     var onVoiceSpeakingDidChange: (@MainActor (Bool) -> Void)?
+
+    var isThinking: Bool {
+        if isCommandSubmitting || isApprovalExecuting {
+            return true
+        }
+        return buddyState == .working && !isVoiceListening && !isVoiceSpeaking && pendingApproval == nil
+    }
+
+    var liveNotchPresentation: BibNotchLiveStage.Presentation {
+        BibNotchLiveStage.presentation(
+            isVoiceListening: isVoiceListening,
+            isVoiceSpeaking: isVoiceSpeaking,
+            isThinking: isThinking,
+            hasPendingApproval: pendingApproval != nil || planPreviewState.plan != nil,
+            isHighRiskApproval: planPreviewState.plan?.isHighRisk ?? (pendingApproval?.requiresConfirmation ?? false),
+            activeModelTier: activeModelTier,
+            liveTranscript: liveTranscript,
+            speech: speech,
+            hasActiveAnnotations: hasActiveAnnotations
+        )
+    }
+
+    var liveNotchStage: BibNotchLiveStage {
+        liveNotchPresentation.stage
+    }
 
     var spicyStatusPillText: String {
         isSpicyMode ? "Spicy" : "Clean"
@@ -145,10 +177,10 @@ final class PlovAppState {
     }
 
     var isActivityActive: Bool {
-        if isPaused && !beamMode.isVisible && !hasActiveAnnotations && pendingApproval == nil && commandAnswer == nil && !isCommandHUDOpen {
+        if isPaused && !beamMode.isVisible && !hasActiveAnnotations && pendingApproval == nil && commandAnswer == nil && !isCommandHUDOpen && !isVoiceSpeaking {
             return false
         }
-        if beamMode.isVisible || hasActiveAnnotations || buddyState == .working || isVoiceListening || pendingApproval != nil || commandAnswer != nil || isCommandHUDOpen {
+        if beamMode.isVisible || hasActiveAnnotations || buddyState == .working || isVoiceListening || isVoiceSpeaking || isCommandSubmitting || pendingApproval != nil || commandAnswer != nil || isCommandHUDOpen {
             return true
         }
         if let speech, !speech.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -172,12 +204,130 @@ final class PlovAppState {
         let simulateFromEnv = environment["PLOV_SIMULATE_NOTCH"]
             .map { $0 == "1" || $0.lowercased() == "true" } ?? false
         self.simulateNotch = simulateFromEnv
-        self.dockMode = (NSScreen.hasAnyHardwareNotch || simulateFromEnv) ? .notch : .floating
-        self.notchGeometry = NotchGeometry.compute(from: metrics, simulateNotch: simulateFromEnv)
+        // Unified codenotch home works seamlessly on notched MacBooks AND any edge of non-notch displays.
+        self.dockMode = .notch
+        let savedEdgeRaw = UserDefaults.standard.string(forKey: "bib.notch.edge")
+        let initialEdge = savedEdgeRaw.flatMap(NotchEdge.init(rawValue:)) ?? .top
+        self.notchEdge = initialEdge
+        self.notchGeometry = NotchGeometry.compute(
+            from: metrics,
+            simulateNotch: simulateFromEnv,
+            edge: initialEdge,
+            alongOffset: 0
+        )
     }
 
     func refreshNotchGeometry(from metrics: ScreenNotchMetrics) {
-        notchGeometry = NotchGeometry.compute(from: metrics, simulateNotch: simulateNotch)
+        let offset = notchAlongOffsets[notchEdge] ?? 0
+        notchGeometry = NotchGeometry.compute(
+            from: metrics,
+            simulateNotch: simulateNotch,
+            edge: notchEdge,
+            alongOffset: offset
+        )
+    }
+
+    func selectNotchEdge(_ edge: NotchEdge) {
+        notchEdge = edge
+        UserDefaults.standard.set(edge.rawValue, forKey: "bib.notch.edge")
+        let metrics = NSScreen.activeNotchMetrics(preferredDisplayID: notchDisplayID)
+        refreshNotchGeometry(from: metrics)
+    }
+
+    func recentreCurrentNotchEdge() {
+        notchAlongOffsets[notchEdge] = 0
+        let metrics = NSScreen.activeNotchMetrics(preferredDisplayID: notchDisplayID)
+        refreshNotchGeometry(from: metrics)
+    }
+
+    func applyNotchSnap(_ snap: NotchSnapResult) {
+        notchEdge = snap.edge
+        notchAlongOffsets[snap.edge] = snap.alongOffset
+        notchDisplayID = snap.screen.displayID
+        UserDefaults.standard.set(snap.edge.rawValue, forKey: "bib.notch.edge")
+        notchGeometry = NotchGeometry.compute(
+            from: snap.screen,
+            simulateNotch: simulateNotch,
+            edge: snap.edge,
+            alongOffset: snap.alongOffset
+        )
+    }
+
+    func presentPlanPreview(from approval: PendingApproval, explicitSteps: [String] = []) {
+        let preview = BibPlanPreview.make(
+            actionId: approval.actionId,
+            action: approval.action,
+            targetLabel: approval.targetLabel,
+            appName: approval.appName,
+            speech: approval.speech,
+            text: approval.text,
+            keys: approval.keys,
+            query: approval.query,
+            risk: approval.risk,
+            requiresConfirmation: approval.requiresConfirmation,
+            safetyReason: approval.safetyReason,
+            latencyMs: approval.latencyMs,
+            axMs: approval.axMs,
+            llmMs: approval.llmMs,
+            modelName: approval.modelName,
+            explicitSteps: explicitSteps
+        )
+        planPreviewState.handle(.present(preview))
+        handleNotchEvent(.planPreviewPresented)
+    }
+
+    func beginPlanAdjustment() {
+        _ = planPreviewState.handle(.beginAdjust)
+    }
+
+    func updatePlanAdjustmentText(_ text: String) {
+        _ = planPreviewState.handle(.updateAdjustText(text))
+    }
+
+    func cancelPlanAdjustment() {
+        _ = planPreviewState.handle(.cancelAdjust)
+    }
+
+    func startDemoPlanPreview(highRisk: Bool = false) {
+        let demoApproval = PendingApproval(
+            actionId: "demo-plan-\(highRisk ? "2fa" : "axpress")",
+            action: highRisk ? "confirm_2fa" : "click",
+            targetLabel: highRisk ? "Delete Production Key" : "Export PDF",
+            appName: highRisk ? "Keychain Access" : "Preview",
+            speech: highRisk
+                ? "Confirm destructive action before execution."
+                : "Ready to export your document as a local PDF.",
+            text: nil,
+            keys: nil,
+            query: nil,
+            risk: highRisk ? "high_2fa" : "safe",
+            requiresConfirmation: highRisk,
+            safetyReason: highRisk
+                ? "This action permanently modifies a credential. Verify and confirm explicitly."
+                : nil,
+            latencyMs: 228,
+            axMs: 42,
+            llmMs: 186,
+            modelName: "Qwen3.5-2B-Distil"
+        )
+        pendingApproval = demoApproval
+        beamMode = highRisk ? .alert : .active
+        buddyState = .working
+        presentPlanPreview(
+            from: demoApproval,
+            explicitSteps: highRisk
+                ? [
+                    "Verify explicit user approval for deleting \"Delete Production Key\"",
+                    "Complete 2FA confirmation gate before dispatching AXPress",
+                    "Record immutable audit trace locally in chDB"
+                ]
+                : [
+                    "Focus \"File\" menu in Preview via local Accessibility",
+                    "Select \"Export as PDF…\" locally (0 bytes uploaded)",
+                    "Save cleanly to your current Documents folder"
+                ]
+        )
+        syncNotchActivity()
     }
 
     func handleNotchEvent(_ event: NotchDockStateMachine.Event) {
@@ -324,7 +474,7 @@ final class PlovAppState {
             isApprovalExecuting = false
             lastErrorMessage = nil
             commandAnswer = nil
-            pendingApproval = PendingApproval(
+            let approval = PendingApproval(
                 actionId: actionId,
                 action: event.action ?? "click",
                 targetLabel: event.targetLabel ?? "",
@@ -341,6 +491,8 @@ final class PlovAppState {
                 llmMs: event.llmMs,
                 modelName: event.model
             )
+            pendingApproval = approval
+            presentPlanPreview(from: approval)
             syncNotchActivity()
             return
         }
@@ -367,6 +519,8 @@ final class PlovAppState {
         if event.beam == .done || event.beam == .idle || event.action == "cancelled" {
             isApprovalExecuting = false
             pendingApproval = nil
+            _ = planPreviewState.handle(.executionFinished)
+            handleNotchEvent(.planPreviewDismissed)
             if event.beam == .done {
                 let fadeMs = (lowerAction == "teach")
                     ? 2600
@@ -388,6 +542,8 @@ final class PlovAppState {
         speech = nil
         lastDelivery = nil
         pendingApproval = nil
+        _ = planPreviewState.handle(.executionFinished)
+        handleNotchEvent(.planPreviewDismissed)
         commandAnswer = nil
         teachSession = nil
         standaloneAnnotations = []

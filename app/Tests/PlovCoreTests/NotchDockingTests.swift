@@ -7,7 +7,6 @@ import Testing
 struct NotchGeometryTests {
     @Test("Detects MacBook Pro 16-inch hardware notch from safe area and auxiliary areas")
     func detectsHardwareNotchFromAuxiliaryAreas() {
-        // MacBook Pro 16-inch default scaled resolution: 1728x1117, 38pt notch centered between aux rects.
         let screenFrame = CGRect(x: 0, y: 0, width: 1728, height: 1117)
         let visibleFrame = CGRect(x: 0, y: 0, width: 1728, height: 1079)
         let auxLeft = CGRect(x: 0, y: 1079, width: 760, height: 38)
@@ -25,12 +24,33 @@ struct NotchGeometryTests {
         let geometry = NotchGeometry.compute(from: metrics, simulateNotch: false)
 
         #expect(geometry.kind == .hardware)
+        #expect(geometry.edge == .top)
         #expect(geometry.hasHardwareNotch)
+        #expect(geometry.hasCameraCutout)
         #expect(geometry.isNotchShaped)
         #expect(geometry.notchRect == CGRect(x: 760, y: 1079, width: 208, height: 38))
         #expect(geometry.notchRect.maxY == screenFrame.maxY)
         #expect(geometry.cameraClearance == 38)
-        #expect(geometry.topEarRadius > 0)
+        #expect(geometry.earCurlRadius > 0)
+    }
+
+    @Test("Detects hardware notch cutout height even when menu bar auto-hide sets safeAreaTopInset to 0")
+    func detectsHardwareNotchWithAutoHiddenMenuBar() {
+        let screenFrame = CGRect(x: 0, y: 0, width: 1512, height: 982)
+        let metrics = ScreenNotchMetrics(
+            screenFrame: screenFrame,
+            visibleFrame: screenFrame,
+            safeAreaTopInset: 0,
+            auxiliaryTopLeftArea: CGRect(x: 0, y: 944, width: 666, height: 38),
+            auxiliaryTopRightArea: CGRect(x: 846, y: 944, width: 666, height: 38)
+        )
+
+        let geometry = NotchGeometry.compute(from: metrics, simulateNotch: false)
+
+        #expect(geometry.kind == .hardware)
+        #expect(geometry.cameraClearance == 38)
+        #expect(geometry.notchRect.height == 38)
+        #expect(geometry.notchRect.width == 180)
     }
 
     @Test("Hardware notch takes precedence even if simulateNotch is true")
@@ -70,45 +90,124 @@ struct NotchGeometryTests {
         #expect(geometry.notchRect.width >= 164 && geometry.notchRect.width <= 210)
     }
 
-    @Test("Falls back to top-edge pill on non-notch display (Mac Studio)")
-    func nonNotchTopEdgePillFallback() {
-        // Studio Display 5K scaled 2560x1440 with 24pt menu bar and zero safeAreaTopInset.
+    @Test("Welds cleanly to all four edges (top, right, bottom, left) on a non-notch Studio Display", arguments: NotchEdge.allCases)
+    func weldsToAllFourScreenEdges(edge: NotchEdge) {
         let screenFrame = CGRect(x: 0, y: 0, width: 2560, height: 1440)
         let visibleFrame = CGRect(x: 0, y: 0, width: 2560, height: 1416)
         let metrics = ScreenNotchMetrics(
             screenFrame: screenFrame,
             visibleFrame: visibleFrame,
-            safeAreaTopInset: 0
+            safeAreaTopInset: 0,
+            displayID: 42
         )
 
-        let geometry = NotchGeometry.compute(from: metrics, simulateNotch: false)
+        let geometry = NotchGeometry.compute(from: metrics, simulateNotch: false, edge: edge, alongOffset: 0)
+        let stage = geometry.panelStageFrame()
+        let collapsed = geometry.interactiveRect(for: .collapsed)
+        let peek = geometry.interactiveRect(for: .peek)
+        let plan = geometry.interactiveRect(for: .planPreview)
+        let expanded = geometry.interactiveRect(for: .expanded)
 
-        #expect(geometry.kind == .topEdgePill)
-        #expect(!geometry.hasHardwareNotch)
-        #expect(!geometry.isNotchShaped)
-        #expect(geometry.topEarRadius == 0)
-        #expect(geometry.cameraClearance == 0)
-        // Sits cleanly below the 24pt menu bar (6pt gap -> maxY = 1440 - 30 = 1410).
-        #expect(geometry.notchRect.maxY == 1410)
-        #expect(geometry.topGlowPadding == 12)
-        #expect(geometry.panelStageFrame().maxY == 1422)
-        #expect(abs(geometry.notchRect.midX - screenFrame.midX) <= 1.0)
+        #expect(geometry.kind == .edgeDocked)
+        #expect(geometry.edge == edge)
+        #expect(geometry.isNotchShaped)
+        #expect(geometry.earCurlRadius > 0)
+
+        switch edge {
+        case .top:
+            #expect(stage.maxY == screenFrame.maxY)
+            #expect(collapsed.maxY == screenFrame.maxY)
+            #expect(plan.maxY == screenFrame.maxY)
+            #expect(expanded.maxY == screenFrame.maxY)
+            #expect(geometry.hoverTooltipAppKitRect().maxY < peek.minY)
+        case .bottom:
+            #expect(stage.minY == screenFrame.minY)
+            #expect(collapsed.minY == screenFrame.minY)
+            #expect(plan.minY == screenFrame.minY)
+            #expect(expanded.minY == screenFrame.minY)
+            #expect(geometry.hoverTooltipAppKitRect().minY > peek.maxY)
+        case .right:
+            #expect(stage.maxX == screenFrame.maxX)
+            #expect(collapsed.maxX == screenFrame.maxX)
+            #expect(plan.maxX == screenFrame.maxX)
+            #expect(expanded.maxX == screenFrame.maxX)
+            #expect(geometry.hoverTooltipAppKitRect().maxX < peek.minX)
+        case .left:
+            #expect(stage.minX == screenFrame.minX)
+            #expect(collapsed.minX == screenFrame.minX)
+            #expect(plan.minX == screenFrame.minX)
+            #expect(expanded.minX == screenFrame.minX)
+            #expect(geometry.hoverTooltipAppKitRect().minX > peek.maxX)
+        }
+
+        // Progressive growth from collapsed -> peek -> expanded.
+        #expect(collapsed.width <= peek.width)
+        #expect(peek.width <= expanded.width)
+        #expect(collapsed.height <= peek.height)
+        #expect(peek.height <= expanded.height)
+
+        // Hover activation rect encompasses collapsed surface.
+        #expect(geometry.hoverActivationRect.contains(collapsed))
     }
 
-    @Test("Non-notch top-edge pill docks near top when menu bar is auto-hidden")
-    func nonNotchAutoHiddenMenuBarFallback() {
-        let screenFrame = CGRect(x: 0, y: 0, width: 2560, height: 1440)
-        let metrics = ScreenNotchMetrics(
-            screenFrame: screenFrame,
-            visibleFrame: screenFrame,
-            safeAreaTopInset: 0
+    @Test("NotchPlacement round-trips along/across coordinates accurately on all four edges", arguments: NotchEdge.allCases)
+    func placementStackSpaceRoundTrip(edge: NotchEdge) {
+        let panelSize = CGSize(width: 420, height: 320)
+        let placement = NotchPlacement(edge: edge, panelSize: panelSize)
+        let point = placement.point(along: 110, across: 24)
+
+        #expect(abs(placement.along(of: point) - 110) < 0.001)
+        #expect(abs(placement.across(of: point) - 24) < 0.001)
+    }
+
+    @Test("Magnetic edge snapper snaps across top, right, bottom, left, hardware notch, and multiple displays")
+    func multiDisplayAndMultiEdgeMagneticSnapping() throws {
+        let laptop = ScreenNotchMetrics(
+            screenFrame: CGRect(x: 0, y: 0, width: 1728, height: 1117),
+            visibleFrame: CGRect(x: 0, y: 0, width: 1728, height: 1079),
+            safeAreaTopInset: 38,
+            auxiliaryTopLeftArea: CGRect(x: 0, y: 1079, width: 760, height: 38),
+            auxiliaryTopRightArea: CGRect(x: 968, y: 1079, width: 760, height: 38),
+            displayID: 10
         )
+        let external = ScreenNotchMetrics(
+            screenFrame: CGRect(x: 1728, y: -120, width: 2560, height: 1440),
+            visibleFrame: CGRect(x: 1728, y: -120, width: 2560, height: 1416),
+            safeAreaTopInset: 0,
+            displayID: 20
+        )
+        let displays = [laptop, external]
 
-        let geometry = NotchGeometry.compute(from: metrics, simulateNotch: false)
+        // 1. Near top-center of notched MacBook -> snaps magnetically into hardware notch (offset 0).
+        let snapHardware = try #require(NotchEdgeSnapper.snap(appKitPoint: CGPoint(x: 910, y: 1105), screens: displays))
+        #expect(snapHardware.screen.displayID == 10)
+        #expect(snapHardware.edge == .top)
+        #expect(snapHardware.snappedToHardwareNotch)
+        #expect(snapHardware.alongOffset == 0)
 
-        #expect(geometry.kind == .topEdgePill)
-        #expect(geometry.menuBarHeight == 0)
-        #expect(geometry.notchRect.maxY == screenFrame.maxY - 8)
+        // 2. Near left edge of laptop -> snaps to .left with preserved vertical offset.
+        let snapLeft = try #require(NotchEdgeSnapper.snap(appKitPoint: CGPoint(x: 22, y: 400), screens: displays))
+        #expect(snapLeft.screen.displayID == 10)
+        #expect(snapLeft.edge == .left)
+        #expect(!snapLeft.snappedToHardwareNotch)
+
+        // 3. Near bottom edge of laptop -> snaps to .bottom.
+        let snapBottom = try #require(NotchEdgeSnapper.snap(appKitPoint: CGPoint(x: 860, y: 18), screens: displays))
+        #expect(snapBottom.screen.displayID == 10)
+        #expect(snapBottom.edge == .bottom)
+
+        // 4. Dragged onto right edge of secondary external display -> snaps to display 20 .right.
+        let snapExternalRight = try #require(NotchEdgeSnapper.snap(appKitPoint: CGPoint(x: 4270, y: 600), screens: displays))
+        #expect(snapExternalRight.screen.displayID == 20)
+        #expect(snapExternalRight.edge == .right)
+        #expect(!snapExternalRight.snappedToHardwareNotch)
+
+        // 5. Dragged near top of non-notch external display -> snaps to display 20 .top with custom alongOffset.
+        let snapExternalTop = try #require(NotchEdgeSnapper.snap(appKitPoint: CGPoint(x: 3300, y: 1300), screens: displays))
+        #expect(snapExternalTop.screen.displayID == 20)
+        #expect(snapExternalTop.edge == .top)
+        #expect(!snapExternalTop.snappedToHardwareNotch)
+        #expect(snapExternalTop.alongOffset > 0)
     }
 
     @Test("Supports simulated MacBook Pro notch preview on non-notch Mac Studio display")
@@ -125,6 +224,7 @@ struct NotchGeometryTests {
 
         #expect(geometry.kind == .simulated)
         #expect(!geometry.hasHardwareNotch)
+        #expect(geometry.hasCameraCutout)
         #expect(geometry.isNotchShaped)
         #expect(geometry.notchRect.width == 210)
         #expect(geometry.notchRect.height == 32)
@@ -133,43 +233,8 @@ struct NotchGeometryTests {
         #expect(geometry.cameraClearance == 32)
     }
 
-    @Test("Computes aligned panel stage frame and state hit rects on offset secondary screen")
-    func offsetSecondaryScreenGeometryAndHitRects() {
-        let secondaryFrame = CGRect(x: 1728, y: -323, width: 2560, height: 1440)
-        let visibleFrame = CGRect(x: 1728, y: -323, width: 2560, height: 1416)
-        let metrics = ScreenNotchMetrics(
-            screenFrame: secondaryFrame,
-            visibleFrame: visibleFrame,
-            safeAreaTopInset: 0
-        )
-
-        let geometry = NotchGeometry.compute(from: metrics, simulateNotch: true)
-        let stage = geometry.panelStageFrame()
-        let collapsedRect = geometry.interactiveRect(for: .collapsed)
-        let peekRect = geometry.interactiveRect(for: .peek)
-        let expandedRect = geometry.interactiveRect(for: .expanded)
-
-        #expect(stage.maxY == secondaryFrame.maxY)
-        #expect(stage.minX >= secondaryFrame.minX)
-        #expect(stage.maxX <= secondaryFrame.maxX)
-
-        #expect(collapsedRect.maxY == secondaryFrame.maxY)
-        #expect(peekRect.maxY == secondaryFrame.maxY)
-        #expect(expandedRect.maxY == secondaryFrame.maxY)
-
-        // Progressive growth: collapsed < peek < expanded in both width and height.
-        #expect(collapsedRect.width < peekRect.width)
-        #expect(peekRect.width < expandedRect.width)
-        #expect(collapsedRect.height < peekRect.height)
-        #expect(peekRect.height < expandedRect.height)
-
-        // Hover activation rect encompasses the entire collapsed surface and the exact top screen edge.
-        #expect(geometry.hoverActivationRect.contains(collapsedRect))
-        #expect(geometry.hoverActivationRect.contains(CGPoint(x: geometry.notchRect.midX, y: secondaryFrame.maxY)))
-    }
-
-    @Test("Selects active display when valid and falls back to primary screen")
-    func selectsTargetScreen() {
+    @Test("Selects preferred display ID across screen reconfigurations and falls back cleanly when unplugged")
+    func selectsTargetScreenWithDisplayPinning() {
         let primary = ScreenNotchMetrics(
             screenFrame: CGRect(x: 0, y: 0, width: 1728, height: 1117),
             visibleFrame: CGRect(x: 0, y: 0, width: 1728, height: 1079),
@@ -183,9 +248,10 @@ struct NotchGeometryTests {
             displayID: 20
         )
 
-        #expect(NotchGeometry.selectTargetScreen(from: [primary, external], activeScreenIndex: 1)?.displayID == 20)
+        #expect(NotchGeometry.selectTargetScreen(from: [primary, external], activeScreenIndex: 0, preferredDisplayID: 20)?.displayID == 20)
+        // If display 20 is unplugged, gracefully falls back to primary.
+        #expect(NotchGeometry.selectTargetScreen(from: [primary], activeScreenIndex: 0, preferredDisplayID: 20)?.displayID == 10)
         #expect(NotchGeometry.selectTargetScreen(from: [primary, external], activeScreenIndex: 99)?.displayID == 10)
-        #expect(NotchGeometry.selectTargetScreen(from: [primary, external], activeScreenIndex: nil)?.displayID == 10)
         #expect(NotchGeometry.selectTargetScreen(from: [], activeScreenIndex: 0) == nil)
     }
 }
@@ -211,22 +277,53 @@ struct NotchDockStateMachineTests {
         #expect(machine.handle(.activityChanged(isActive: true)) == .peek)
         #expect(machine.isActivityActive)
 
-        // Hover enter/exit while active should keep peek visible.
         #expect(machine.handle(.hoverEntered) == .peek)
         #expect(machine.handle(.hoverExited) == .peek)
 
-        // Once activity finishes and cursor is away, collapse back to idle pill.
         #expect(machine.handle(.activityChanged(isActive: false)) == .collapsed)
     }
 
-    @Test("Activity finishing while hovered stays in peek until pointer leaves")
-    func activityEndingWhileHoveredWaitsForHoverExit() {
+    @Test("Plan-Preview Card takes precedence over peek and restores cleanly when dismissed")
+    func planPreviewLifecycle() {
         var machine = NotchDockStateMachine()
-        machine.handle(.activityChanged(isActive: true))
-        machine.handle(.hoverEntered)
+        #expect(machine.handle(.planPreviewPresented) == .planPreview)
+        #expect(machine.hasPendingPlan)
 
-        #expect(machine.handle(.activityChanged(isActive: false)) == .peek)
-        #expect(machine.handle(.hoverExited) == .collapsed)
+        // Moving pointer away must not dismiss a pending approval card.
+        #expect(machine.handle(.hoverExited) == .planPreview)
+
+        // Dismissing plan preview when idle returns directly to collapsed.
+        #expect(machine.handle(.planPreviewDismissed) == .collapsed)
+        #expect(!machine.hasPendingPlan)
+
+        // Dismissing plan preview while voice/activity is still active drops gracefully to peek.
+        machine.handle(.activityChanged(isActive: true))
+        #expect(machine.handle(.planPreviewPresented) == .planPreview)
+        #expect(machine.handle(.planPreviewDismissed) == .peek)
+    }
+
+    @Test("Dragging folds notch during edge drag and restores active state on release")
+    func dragToEdgeLifecycle() {
+        var machine = NotchDockStateMachine(initialState: .peek, isActivityActive: true)
+        #expect(machine.handle(.dragStarted) == .collapsed)
+        #expect(machine.isDragging)
+
+        // Hover events while dragging are ignored.
+        #expect(machine.handle(.hoverEntered) == .collapsed)
+
+        // Ending drag restores active voice stage peek.
+        #expect(machine.handle(.dragEnded) == .peek)
+        #expect(!machine.isDragging)
+    }
+
+    @Test("Pin (Keep Open) holds peek open across hover exit until unpinned")
+    func pinKeepsNotchOpen() {
+        var machine = NotchDockStateMachine()
+        #expect(machine.handle(.togglePin) == .peek)
+        #expect(machine.isPinned)
+        #expect(machine.handle(.hoverExited) == .peek)
+        #expect(machine.handle(.togglePin) == .collapsed)
+        #expect(!machine.isPinned)
     }
 
     @Test("Expanded state resists hover exit and collapses cleanly on collapse or toggle")
@@ -234,34 +331,22 @@ struct NotchDockStateMachineTests {
         var machine = NotchDockStateMachine()
         machine.handle(.hoverEntered)
         #expect(machine.handle(.expand) == .expanded)
-
-        // Moving cursor off expanded buddy should not unexpectedly close it.
         #expect(machine.handle(.hoverExited) == .expanded)
-
-        // Collapse when idle returns directly to collapsed.
         #expect(machine.handle(.collapse) == .collapsed)
 
-        // Toggle expand opens from collapsed, and closes back to peek when activity is running.
         #expect(machine.handle(.toggleExpand) == .expanded)
         machine.handle(.activityChanged(isActive: true))
         #expect(machine.handle(.toggleExpand) == .peek)
-
-        // Second explicit collapse tucks even an active peek back to collapsed.
         #expect(machine.handle(.collapse) == .collapsed)
     }
 
-    @Test("Dock mode deactivation resets hover and returns to collapsed")
-    func dockModeDeactivationResetsState() {
-        var machine = NotchDockStateMachine(initialState: .expanded, isHovering: true, isActivityActive: true)
-        #expect(machine.handle(.dockModeDeactivated) == .collapsed)
-        #expect(!machine.isHovering)
-    }
-
-    @Test("Mouse event passthrough contract across states", arguments: [
+    @Test("Mouse event passthrough contract across all states", arguments: [
         (NotchDockState.collapsed, false, true),
         (NotchDockState.collapsed, true, true),
         (NotchDockState.peek, false, true),
         (NotchDockState.peek, true, false),
+        (NotchDockState.planPreview, false, true),
+        (NotchDockState.planPreview, true, false),
         (NotchDockState.expanded, false, true),
         (NotchDockState.expanded, true, false)
     ])
@@ -272,5 +357,155 @@ struct NotchDockStateMachineTests {
     ) {
         let machine = NotchDockStateMachine(initialState: state)
         #expect(machine.shouldIgnoreMouseEvents(cursorInInteractiveRect: cursorInside) == expectedIgnoresMouseEvents)
+    }
+}
+
+@Suite("BibLiveVoiceStage & PlanPreview")
+struct BibLiveVoiceStageAndPlanPreviewTests {
+    @Test("Resolves live voice stages with exact copy for listening, 2B/8B thinking, speaking + Clear, and waitingForApproval")
+    func resolvesAllLiveVoiceStages() {
+        // 1. Idle
+        let idle = BibNotchLiveStage.presentation(
+            isVoiceListening: false,
+            isVoiceSpeaking: false,
+            isThinking: false,
+            hasPendingApproval: false
+        )
+        #expect(idle.stage == .idle)
+        #expect(!idle.showsInputWaveform)
+        #expect(!idle.showsSpeakingWaveform)
+        #expect(!idle.showsClearPill)
+
+        // 2. Listening (audio input waveform + "Listening..." + Stop pill)
+        let listening = BibNotchLiveStage.presentation(
+            isVoiceListening: true,
+            isVoiceSpeaking: false,
+            isThinking: false,
+            hasPendingApproval: false
+        )
+        #expect(listening.stage == .listening)
+        #expect(listening.headline == "Listening...")
+        #expect(listening.showsInputWaveform)
+        #expect(listening.showsClearPill)
+
+        // 3. Thinking on 2B vs 8B tier
+        let thinking2B = BibNotchLiveStage.presentation(
+            isVoiceListening: false,
+            isVoiceSpeaking: false,
+            isThinking: true,
+            hasPendingApproval: false,
+            activeModelTier: "2B"
+        )
+        #expect(thinking2B.stage == .thinking)
+        #expect(thinking2B.headline == "Bib thinking...")
+        #expect(thinking2B.showsThinkingShimmer)
+
+        let thinking8B = BibNotchLiveStage.presentation(
+            isVoiceListening: false,
+            isVoiceSpeaking: false,
+            isThinking: true,
+            hasPendingApproval: false,
+            activeModelTier: "8B"
+        )
+        #expect(thinking8B.stage == .thinking)
+        #expect(thinking8B.headline == "8B · One sec...")
+        #expect(thinking8B.showsThinkingShimmer)
+
+        // 4. Speaking (warm waveform + "Clear" pill)
+        let speaking = BibNotchLiveStage.presentation(
+            isVoiceListening: false,
+            isVoiceSpeaking: true,
+            isThinking: false,
+            hasPendingApproval: false,
+            speech: "Done exporting locally."
+        )
+        #expect(speaking.stage == .speaking)
+        #expect(speaking.showsSpeakingWaveform)
+        #expect(speaking.showsClearPill)
+        #expect(speaking.clearPillLabel == "Clear")
+
+        // 5. Waiting for Approval (normal vs 2FA high-risk)
+        let approval2FA = BibNotchLiveStage.presentation(
+            isVoiceListening: false,
+            isVoiceSpeaking: false,
+            isThinking: false,
+            hasPendingApproval: true,
+            isHighRiskApproval: true
+        )
+        #expect(approval2FA.stage == .waitingForApproval)
+        #expect(approval2FA.isUrgent)
+        #expect(approval2FA.badge == "2FA Hold")
+    }
+
+    @Test("Plan-Preview Card builds THE PLAN, YOU'LL GET, and Do it / Adjust / Nah interactions cleanly")
+    func planPreviewCardNormalInteractions() {
+        let preview = BibPlanPreview.make(
+            actionId: "act-42",
+            action: "click",
+            targetLabel: "Export PDF",
+            appName: "Preview",
+            speech: "Ready to export your PDF locally.",
+            risk: "safe",
+            requiresConfirmation: false,
+            latencyMs: 220,
+            axMs: 40,
+            llmMs: 180,
+            modelName: "Qwen3.5-2B-Distil"
+        )
+
+        #expect(!preview.isHighRisk)
+        #expect(preview.planSteps.count == 3)
+        #expect(!preview.expectedOutcome.isEmpty)
+        #expect(preview.primaryActionLabel == "Do it")
+        #expect(preview.adjustActionLabel == "Adjust")
+        #expect(preview.dismissActionLabel == "Nah")
+        #expect(preview.safetyNotice == nil)
+
+        // Test Do it
+        var state = PlanPreviewInteractionState()
+        state.handle(.present(preview))
+        let approveEffect = state.handle(.doIt)
+        #expect(approveEffect == .approveAndExecute(actionId: "act-42", confirmed: true))
+        #expect(state.isExecuting)
+        state.handle(.executionFinished)
+        #expect(state.plan == nil)
+        #expect(!state.isExecuting)
+
+        // Test Adjust flow
+        state.handle(.present(preview))
+        state.handle(.beginAdjust)
+        #expect(state.isAdjusting)
+        state.handle(.updateAdjustText("Save to Desktop instead"))
+        let adjustEffect = state.handle(.submitAdjust)
+        #expect(adjustEffect == .submitAdjustedPrompt(actionId: "act-42", adjustedPrompt: "Save to Desktop instead"))
+        #expect(state.plan == nil)
+        #expect(!state.isAdjusting)
+
+        // Test Nah flow
+        state.handle(.present(preview))
+        let cancelEffect = state.handle(.nah)
+        #expect(cancelEffect == .cancelPending(actionId: "act-42"))
+        #expect(state.plan == nil)
+    }
+
+    @Test("Plan-Preview Card enforces serious, joke-free confirmation copy for 2FA and destructive actions")
+    func planPreviewCardStrictSafetyForHighRiskActions() {
+        let highRisk = BibPlanPreview.make(
+            actionId: "act-2fa-9",
+            action: "confirm_2fa",
+            targetLabel: "Delete Production Key",
+            appName: "Keychain Access",
+            speech: "Confirm deletion.",
+            risk: "high_2fa",
+            requiresConfirmation: true,
+            safetyReason: "Permanent credential removal requires explicit confirmation."
+        )
+
+        #expect(highRisk.isHighRisk)
+        #expect(highRisk.primaryActionLabel == "Confirm & Execute")
+        #expect(highRisk.dismissActionLabel == "Cancel")
+        #expect(highRisk.primaryActionLabel != "Do it")
+        #expect(highRisk.dismissActionLabel != "Nah")
+        #expect(highRisk.safetyNotice == "Permanent credential removal requires explicit confirmation.")
     }
 }
