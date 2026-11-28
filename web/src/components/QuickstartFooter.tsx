@@ -17,7 +17,7 @@ const COMMAND_STEPS: CommandStep[] = [
   {
     step: '1',
     comment: 'Clone repository',
-    command: 'git clone https://github.com/Plov-hack/plov.git && cd plov',
+    command: 'git clone https://github.com/Plov-hack/bib.git && cd bib',
   },
   {
     step: '2',
@@ -56,7 +56,7 @@ export function QuickstartFooter({ reducedMotion }: QuickstartFooterProps) {
       <div className="grid items-start gap-10 lg:grid-cols-[0.9fr_1.1fr]">
         <div>
           <h2 className="font-display text-3xl leading-[1.08] font-semibold tracking-[-0.03em] text-white sm:text-4xl">
-            Run Plov Locally in Three Commands
+            Run Bib Locally in Three Commands
           </h2>
           <p className="mt-3.5 text-base leading-[1.6] text-[#a9b2c4]">
             Built for Apple Silicon Macs (macOS 14.2+, Xcode 15+, Homebrew{' '}
@@ -76,7 +76,7 @@ export function QuickstartFooter({ reducedMotion }: QuickstartFooterProps) {
 
           <div className="mt-7 flex flex-wrap items-center gap-3">
             <a
-              href="https://github.com/Plov-hack/plov"
+              href="https://github.com/Plov-hack/bib"
               target="_blank"
               rel="noopener noreferrer"
               className="pressable inline-flex items-center gap-2.5 rounded-xl bg-white px-5 py-3 text-sm font-semibold text-[#0c0d10] hover:bg-[#e8eef9]"
@@ -170,7 +170,7 @@ export function QuickstartFooter({ reducedMotion }: QuickstartFooterProps) {
       {/* Minimal clean colophon — zero personal contact details */}
       <div className="mt-16 flex flex-col items-start justify-between gap-4 border-t border-white/[0.06] pt-6 text-xs text-[#7f899e] sm:flex-row sm:items-center">
         <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
-          <span className="font-medium text-[#b9c2d4]">Plov</span>
+          <span className="font-medium text-[#b9c2d4]">Bib</span>
           <span>Offline macOS Desktop AI Companion · Big Berlin Hack 2026</span>
         </div>
 
@@ -184,12 +184,12 @@ export function QuickstartFooter({ reducedMotion }: QuickstartFooterProps) {
             Built with Libraries.dev (bot-avatars &amp; border-beam)
           </a>
           <a
-            href="https://github.com/Plov-hack/plov"
+            href="https://github.com/Plov-hack/bib"
             target="_blank"
             rel="noopener noreferrer"
             className="font-mono-tech transition-colors hover:text-white"
           >
-            github.com/Plov-hack/plov
+            github.com/Plov-hack/bib
           </a>
         </div>
       </div>

@@ -6,7 +6,7 @@ export const OUTFIT_STORAGE_KEY = 'plov.buddy.outfit.v2';
 export const OUTFIT_PRESETS: OutfitPreset[] = [
   {
     id: 'plovik-ghost',
-    name: 'Plovik Ghost',
+    name: 'Ghost',
     tagline: 'Ghost · Fluffy Fur · Eyes',
     outfit: {
       type: 'ghost',

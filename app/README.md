@@ -1,4 +1,4 @@
-# `app/` — Plov macOS Desktop Shell (Swift 6 + AppKit + SwiftUI)
+# `app/` — Bib macOS Desktop Shell (Swift 6 + AppKit + SwiftUI)
 
 Clean, zero-Xcode-conflict Swift Package (`macOS 14+`, Swift 6) inspired by [farzaa/clicky](https://github.com/farzaa/clicky) (MIT) and [libraries.dev/beam](https://libraries.dev/beam) (MIT).
 
@@ -34,15 +34,15 @@ swift test
 
 | Action | Shortcut | Behavior |
 |---|---|---|
-| Ask Plovik (Live Loop) | `⌥Space` / `⌥⌘P` | Captures frontmost app PID, opens floating Ask HUD, points Plovik at the AX target, and shows the Approval Card (`↵` to `AXPress`, `⎋` to cancel) |
+| Ask Bib (Live Loop) | `⌥Space` / `⌥⌘P` | Captures frontmost app PID, opens floating Ask HUD, points Bib at the AX target, and shows the Approval Card (`↵` to `AXPress`, `⎋` to cancel) |
 | Toggle Floating Buddy | `⌥⌘B` | Show / hide the floating `BuddyPanel` |
 | Cycle Demo BorderBeam Preview | `⌥⌘D` | Cycles **Ocean (Active)** → **Amber (Base)** → **Crimson (2FA Freeze)** → **Emerald (Complete)** → **Idle** |
 | Open Full HUD in Browser | `⌥⌘H` | Opens `http://127.0.0.1:5173` in your default browser |
 | Reload Buddy Overlay | `⌥⌘R` | Forces a fresh reload of `http://127.0.0.1:5173/?mode=overlay` |
 | Reset Buddy Position | Menu bar | Snaps `BuddyPanel` back to the bottom-right corner |
-| Quit Plov | `⌘Q` | Cleanly closes overlays, WebSocket, and menu bar item |
+| Quit Bib | `⌘Q` | Cleanly closes overlays, WebSocket, and menu bar item |
 
-*(Global shortcuts while another app is focused require macOS Accessibility permission, which Plov already uses for `AXUIElement` capture.)*
+*(Global shortcuts while another app is focused require macOS Accessibility permission, which Bib already uses for `AXUIElement` capture.)*
 
 ---
 

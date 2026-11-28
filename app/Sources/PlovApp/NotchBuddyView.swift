@@ -180,6 +180,7 @@ struct NotchBuddyView: View {
     let onExpand: @MainActor () -> Void
     let onCollapse: @MainActor () -> Void
     let onToggleVoice: @MainActor () -> Void
+    let onTalkMicTapped: @MainActor () -> Void
     let onTogglePauseOrStop: @MainActor () -> Void
     let onAdvanceTeachStep: @MainActor () -> Void
     let onClearAnnotations: @MainActor () -> Void
@@ -434,6 +435,17 @@ struct NotchBuddyView: View {
                     }
 
                     NotchIconButton(
+                        systemName: state.isVoiceListening ? "waveform" : "mic.fill",
+                        tint: state.isVoiceListening
+                            ? Color(red: 0.14, green: 0.72, blue: 1.0)
+                            : Color(red: 0.31, green: 0.56, blue: 1.0),
+                        helpText: state.isVoiceListening
+                            ? "Stop Listening & Send to Bib"
+                            : "Talk to Bib (Click Mic or Hold ⌥Space)",
+                        action: onTalkMicTapped
+                    )
+
+                    NotchIconButton(
                         systemName: state.isVoiceEnabled ? "speaker.wave.2.fill" : "speaker.slash.fill",
                         tint: state.isVoiceEnabled
                             ? (state.isVoiceSpeaking
@@ -456,7 +468,7 @@ struct NotchBuddyView: View {
                     NotchIconButton(
                         systemName: "chevron.down",
                         tint: nil,
-                        helpText: "Expand Plov Buddy",
+                        helpText: "Expand Bib Buddy",
                         action: onExpand
                     )
                 }
@@ -489,6 +501,7 @@ struct NotchBuddyView: View {
                 state: state,
                 bridge: bridge,
                 onToggleVoiceOutput: onToggleVoice,
+                onTalkMicTapped: onTalkMicTapped,
                 onToggleDemo: onToggleDemo,
                 onOpenFullHUD: onOpenFullHUD
             )
@@ -506,7 +519,7 @@ struct NotchBuddyView: View {
                     .fill(connectionDotColor)
                     .frame(width: 6.5, height: 6.5)
 
-                Text(geometry.kind == .simulated ? "Plov · Preview" : "Plov")
+                Text(geometry.kind == .simulated ? "Bib · Preview" : "Bib")
                     .font(.system(size: 11, weight: .semibold, design: .rounded))
                     .foregroundStyle(.white.opacity(0.88))
                     .lineLimit(1)
@@ -558,7 +571,7 @@ struct NotchBuddyView: View {
         HStack(spacing: 8) {
             miniPlovOrb(size: 18)
 
-            Text("Plov")
+            Text("Bib")
                 .font(.system(size: 12.5, weight: .semibold, design: .rounded))
                 .foregroundStyle(.white)
 
@@ -621,6 +634,17 @@ struct NotchBuddyView: View {
                     action: onClearAnnotations
                 )
             }
+
+            NotchIconButton(
+                systemName: state.isVoiceListening ? "waveform" : "mic.fill",
+                tint: state.isVoiceListening
+                    ? Color(red: 0.14, green: 0.72, blue: 1.0)
+                    : Color(red: 0.31, green: 0.56, blue: 1.0),
+                helpText: state.isVoiceListening
+                    ? "Stop Listening & Send to Bib"
+                    : "Talk to Bib (Click Mic or Hold ⌥Space)",
+                action: onTalkMicTapped
+            )
 
             NotchIconButton(
                 systemName: state.isVoiceEnabled ? "speaker.wave.2.fill" : "speaker.slash.fill",
@@ -748,12 +772,15 @@ struct NotchBuddyView: View {
             return state.beamMode.label
         }
         if state.isVoiceListening {
-            return "Listening..."
+            if !state.liveTranscript.isEmpty {
+                return state.liveTranscript
+            }
+            return "Bib listening..."
         }
         if state.isPaused {
-            return "Plov · Paused"
+            return "Bib · Paused"
         }
-        return "Plov · Ready"
+        return "Bib · Ready"
     }
 
     private var liveStatusHeadline: String {
@@ -767,9 +794,9 @@ struct NotchBuddyView: View {
             return "Listening for local command..."
         }
         if state.isPaused {
-            return "Plov paused"
+            return "Bib paused"
         }
-        return "Plov ready · 100% local"
+        return "Bib ready · 100% local"
     }
 
     private var badgeText: String {
@@ -803,7 +830,7 @@ struct NotchBuddyView: View {
         if isActionStoppable {
             return "Stop Active Action"
         }
-        return state.isPaused ? "Resume Plov" : "Pause Plov"
+        return state.isPaused ? "Resume Bib" : "Pause Bib"
     }
 
     private func bottomCornerRadius(for dockState: NotchDockState, isNotchShaped: Bool) -> CGFloat {

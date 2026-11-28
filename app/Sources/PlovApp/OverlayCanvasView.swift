@@ -138,7 +138,7 @@ struct OverlayCanvasView: View {
 
     private var stageStatusPill: some View {
         let palette = BeamPalette.forMode(effectiveBeamMode)
-        let titleText = state.beamMode.isVisible ? state.beamMode.label : "Plovik Listening"
+        let titleText = state.beamMode.isVisible ? state.beamMode.label : "Bib Listening"
 
         return HStack(spacing: 8) {
             Circle()

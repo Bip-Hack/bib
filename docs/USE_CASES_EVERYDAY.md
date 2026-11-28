@@ -1,4 +1,4 @@
-# Plov — Everyday Hands-Free Use Cases
+# Bib — Everyday Hands-Free Use Cases
 
 > **Prepared:** Sat 28 Nov 2026.
 > **Persona:** a modern, tech-savvy person who knows how computers work but wants day-to-day digital chores done. Each use case is a 10–30 click chain across apps and websites: things they know how to do and hate doing. Say it once, keep living.
@@ -63,7 +63,7 @@
 
 ## Why local matters here
 
-Messages, bank, ID documents and inbox are the most private things on any screen. With Plov, the model that sees them runs on the Mac. Websites still need the internet, but no cloud ever receives a recording of the screen.
+Messages, bank, ID documents and inbox are the most private things on any screen. With Bib, the model that sees them runs on the Mac. Websites still need the internet, but no cloud ever receives a recording of the screen.
 
 ## Suggested 2-minute pitch
 
@@ -73,7 +73,7 @@ Messages, bank, ID documents and inbox are the most private things on any screen
 |---|---|
 | 0:00–0:15 | Set up the Sunday-chores story; the shield badge shows local-only thinking |
 | 0:15–0:25 | Say three things in a row: "Return the shoes. Cancel the gym subscription. Plan Friday with the group." |
-| 0:25–1:30 | Plov handles all three while a stopwatch runs: return done, cancellation drafted, invite sent |
+| 0:25–1:30 | Bib handles all three while a stopwatch runs: return done, cancellation drafted, invite sent |
 | 1:30–2:00 | Close: "Twenty minutes of chores, done in 40 seconds while I made coffee." |
 
 **Stage picks:** Bürgeramt hunter or DB refund (a Berlin audience will laugh in recognition), Plan Friday with the group (multi-app, very relatable), subscription killer (privacy plus money).

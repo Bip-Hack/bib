@@ -1,4 +1,4 @@
-# Hi, this is Plov.
+# Hi, this is Bib.
 
 **An offline AI buddy that lives next to your Mac cursor — powered by a distilled on-device model.**
 
@@ -8,25 +8,25 @@ Modeled cleanly after [HeyClicky](https://github.com/farzaa/clicky)'s floating m
 
 > **Scope focus:** macOS Desktop first. Offline iPhone P2P remote (`MultipeerConnectivity`) is deferred to Phase 2 / stretch once the desktop loop and demo are rock-solid.
 >
-> **Build plan ([`docs/BUILD_PLAN.md`](docs/BUILD_PLAN.md)) is the source of truth.** The product is the offline screen helper: Plovik reads the screen through Accessibility, points or acts after approval, and fetches web answers through a nearby device with signal using a sealed ~0.9 KB query. Chess is a showcase skill only, not the Distil training target. Older strategy notes live in [`docs/VERIFIER_AUDIT.md`](docs/VERIFIER_AUDIT.md).
+> **Build plan ([`docs/BUILD_PLAN.md`](docs/BUILD_PLAN.md)) is the source of truth.** The product is the offline screen helper: Bib reads the screen through Accessibility, points or acts after approval, and fetches web answers through a nearby device with signal using a sealed ~0.9 KB query. Chess is a showcase skill only, not the Distil training target. Older strategy notes live in [`docs/VERIFIER_AUDIT.md`](docs/VERIFIER_AUDIT.md).
 >
 > **Open Team Workflow ([`docs/TEAM_WORKFLOW.md`](docs/TEAM_WORKFLOW.md)):** All 5 team members and their coding agents are free to build any creative skill plugin (`skills/*.json`), UI upgrade (`buddy-ui/`), macOS shell feature (`app/`), or backend capability (`engine/`). No Distil training is started yet while we validate the live offline Desktop preview.
 
 ---
 
-## Why Plov?
+## Why Bib?
 
-- **100% Offline, ~10x Faster than Cloud Computer Use:** Cloud GUI agents stream screenshots over the internet and take 2–5 seconds per click. Plov captures cross-app & browser Accessibility trees via [`vercel-labs/agent-desktop`](https://github.com/vercel-labs/agent-desktop) (with automatic native Swift `plov-ax` fallback) in milliseconds and runs a Distil Labs fine-tuned **4B** model (`Qwen3.5-4B` / `Qwen3-4B-Instruct-2507`, with compact `2B`/`1.7B` configs and cached `0.8B` fallback) locally on Apple Silicon Metal.
-- **Ultra-Clean Apple-Grade UI (`libraries.dev/bots` + `libraries.dev/beam` + Liquid Glass + Offline Screen-Draw Teach Mode):** Plovik's default character is the fluffy white furry **Ghost** buddy (`type="ghost"`, `shading="fabric"`, `face="eyes"`) from [`bot-avatars`](https://libraries.dev/bots) (MIT License, Jakub Antalik), enhanced with 60fps cursor/AX-target eye tracking, organic float, point/fly swoops, and mirrored natively in SwiftUI (`PlovGhostBuddyView`) for the MacBook notch and click-through `OverlayWindow` — while keeping Wardrobe presets and F13 3D SVG summon selectable. Paired with a borderless, non-activating `NSPanel` menu bar companion (`LSUIElement=true`), sleek animated [`BorderBeamKit`](https://libraries.dev/beam) (MIT) state edges around the controlled window / target `AXFrame` (Cobalt-Indigo for Distil, Amber for Base A/B, Crimson for 2FA safety freeze, Emerald for complete), a click-through **Offline Teach & Screen-Draw Overlay** (drawing animated curved Bezier arrows, luminous organic rings, soft spotlights, and auto-clamped numbered step badges over real macOS `AXUIElement` rects with click-through step progression and `Esc` dismissal), live **Base vs. Distilled (`⌥⌘M`)** toggle pill, millisecond latency badge, and `NWPathMonitor` offline shield.
+- **100% Offline, ~10x Faster than Cloud Computer Use:** Cloud GUI agents stream screenshots over the internet and take 2–5 seconds per click. Bib captures cross-app & browser Accessibility trees via [`vercel-labs/agent-desktop`](https://github.com/vercel-labs/agent-desktop) (with automatic native Swift `plov-ax` fallback) in milliseconds and runs a Distil Labs fine-tuned **4B** model (`Qwen3.5-4B` / `Qwen3-4B-Instruct-2507`, with compact `2B`/`1.7B` configs and cached `0.8B` fallback) locally on Apple Silicon Metal.
+- **Ultra-Clean Apple-Grade UI (`libraries.dev/bots` + `libraries.dev/beam` + Liquid Glass + Offline Screen-Draw Teach Mode):** Bib's default character is the fluffy white furry **Ghost** buddy (`type="ghost"`, `shading="fabric"`, `face="eyes"`) from [`bot-avatars`](https://libraries.dev/bots) (MIT License, Jakub Antalik), enhanced with 60fps cursor/AX-target eye tracking, organic float, point/fly swoops, and mirrored natively in SwiftUI (`PlovGhostBuddyView`) for the MacBook notch and click-through `OverlayWindow` — while keeping Wardrobe presets and F13 3D SVG summon selectable. Paired with a borderless, non-activating `NSPanel` menu bar companion (`LSUIElement=true`), sleek animated [`BorderBeamKit`](https://libraries.dev/beam) (MIT) state edges around the controlled window / target `AXFrame` (Cobalt-Indigo for Distil, Amber for Base A/B, Crimson for 2FA safety freeze, Emerald for complete), a click-through **Offline Teach & Screen-Draw Overlay** (drawing animated curved Bezier arrows, luminous organic rings, soft spotlights, and auto-clamped numbered step badges over real macOS `AXUIElement` rects with click-through step progression and `Esc` dismissal), live **Base vs. Distilled (`⌥⌘M`)** toggle pill, millisecond latency badge, and `NWPathMonitor` offline shield.
 
-> **UX Inspiration & Attribution:** Plov's floating macOS companion shell and click-through on-screen drawing/teaching overlay UX are inspired by [HeyClicky (`farzaa/clicky`)](https://github.com/farzaa/clicky) (MIT). All Swift, SwiftUI, TypeScript, and Python code in Plov is written 100% from scratch for offline on-device execution over native macOS Accessibility rects.
+> **UX Inspiration & Attribution:** Bib's floating macOS companion shell and click-through on-screen drawing/teaching overlay UX are inspired by [HeyClicky (`farzaa/clicky`)](https://github.com/farzaa/clicky) (MIT). All Swift, SwiftUI, TypeScript, and Python code in Bib is written 100% from scratch for offline on-device execution over native macOS Accessibility rects.
 - **Built for Un-Gameable Measurable Distillation Gains:** Every step is a compact strict JSON decision (`visual_task: false`, `output_is_json: true`), scored with a deterministic local harness (`distil/score_local.py`) on a held-out Contract v2 test set written by different people than the training seeds (covering UI actions, `answer`, `web_search` with zero PII leakage, and destructive 2FA traps). Base vs tuned numbers are published only once measured.
 
 ---
 
 ## Built with Gemini 4 + Firstmate Fleet
 
-Plov is built end-to-end with **Google DeepMind Gemini 4 (Neon + Carbon)** orchestrated through **Firstmate multi-worktree parallel fleets** and **`agy` swarms**:
+Bib is built end-to-end with **Google DeepMind Gemini 4 (Neon + Carbon)** orchestrated through **Firstmate multi-worktree parallel fleets** and **`agy` swarms**:
 
 - **Gemini 4 Neon** drives systems architecture: Swift 6 concurrency, `agent-desktop` + `AXUIElement` drivers, persistent ClickHouse `chDB` telemetry, Vonage 2FA safety invariants, Distil Labs 4B dataset engineering, and PR reviews.
 - **Gemini 4 Carbon** drives visual & interactive craft: the `bot-avatars` / `border-beam` Buddy UI, Outfit Studio, F13 SVG-to-3D summon, and the `web/` showcase landing page.
@@ -81,13 +81,13 @@ Plov is built end-to-end with **Google DeepMind Gemini 4 (Neon + Carbon)** orche
 | [`start-sample.sh`](start-sample.sh) | One-command offline launcher auto-discovering cached 4B GGUF (or 0.8B fallback) and starting `llama-server :8080`, `engine :8765`, and `buddy-ui :5173` |
 | [`distil/`](distil/README.md) | Distil Labs Contract v2 (4B primary `Qwen3.5-4B` + `Qwen3-4B-Instruct-2507`, plus `Qwen3.5-2B` & `Qwen3-1.7B`) dataset schemas, synthetic data configs, validator, LoRA-to-GGUF conversion, held-out benchmarks |
 | [`docs/BUILD_PLAN.md`](docs/BUILD_PLAN.md) | Source-of-truth build plan, Contract v2 architecture, sealed ~0.9 KB web-search relay, and team milestones |
-| [`docs/BUILT_WITH_GEMINI.md`](docs/BUILT_WITH_GEMINI.md) | Engineering showcase: how Plov is built with Gemini 4 (Neon + Carbon) + Firstmate multi-worktree parallel fleets & `agy` swarms |
+| [`docs/BUILT_WITH_GEMINI.md`](docs/BUILT_WITH_GEMINI.md) | Engineering showcase: how Bib is built with Gemini 4 (Neon + Carbon) + Firstmate multi-worktree parallel fleets & `agy` swarms |
 | [`web/`](web/README.md) | Project landing page & live Base-vs-Distil benchmark viewer |
 | [`video/`](video/README.md) | 2-minute submission video script, recording checklist, and assets |
 | [`docs/TEAM_WORKFLOW.md`](docs/TEAM_WORKFLOW.md) | Open 5-person + agent workflow, `skills/*.json` plugin architecture, and `./start-sample.sh` quickstart |
 | [`docs/VERIFIER_AUDIT.md`](docs/VERIFIER_AUDIT.md) | Audited build recommendation (**Option B-Gated**), Top 3 creative picks, UI guardrails, and 4 build-trap fixes |
 | [`docs/CLICKY_ARCHITECTURE.md`](docs/CLICKY_ARCHITECTURE.md) | `farzaa/clicky` audit, fresh adaptation matrix, Liquid Glass HUD & `libraries.dev/beam` SwiftUI/React Border Beam spec |
-| [`docs/CHESS_COACH.md`](docs/CHESS_COACH.md) | Deep-dive plan for **Plov Chess** (Stockfish 19, Distil schema & programmatic eval, 90-sec stage script, 5-person split) |
+| [`docs/CHESS_COACH.md`](docs/CHESS_COACH.md) | Deep-dive plan for **Bib Chess** (Stockfish 19, Distil schema & programmatic eval, 90-sec stage script, 5-person split) |
 | [`docs/CREATIVE_TASKS.md`](docs/CREATIVE_TASKS.md) | 15 creative offline macOS buddy skills (Grandmaster Cursor, ChromaSprite, ShaderSprite, BeatSprite, and 11 more) |
 | [`docs/JUDGING.md`](docs/JUDGING.md) | Big Berlin Hack rules, tracks, side challenges, scoring weights, and deadlines |
 | [`docs/FEASIBILITY.md`](docs/FEASIBILITY.md) | Live-verified Apple M1 Max benchmarks and mandatory technical guardrails |
@@ -148,9 +148,9 @@ Never commit secrets. Copy `.env.example` to `.env` (gitignored) when running on
 
 ## Partner Technology Matrix (Big Berlin Hack)
 
-Competition rule: **minimum 4 partner technologies**. Plov integrates **5 core partners** authentically (plus optional 6th):
+Competition rule: **minimum 4 partner technologies**. Bib integrates **5 core partners** authentically (plus optional 6th):
 
-| Partner | Role in Plov | Track / Side Challenge |
+| Partner | Role in Bib | Track / Side Challenge |
 |---|---|---|
 | **Distil Labs** | Core fine-tuned **4B** (`Qwen3.5-4B` / `Qwen3-4B-Instruct-2507`) & compact `2B`/`1.7B` offline `AX-tree -> JSON action` SLM + held-out eval vs. base | **Going Offline** (€2,500 -> €10,000 Final) |
 | **Gradium** | Hybrid voice: **Realtime Voice API** online + **Phonon 31M (`55 MB` Q4)** offline TTS | **Best use of voice** (€500 + credits) |
@@ -177,7 +177,7 @@ Competition rule: **minimum 4 partner technologies**. Plov integrates **5 core p
 
 ## Open-Source Credits & License Audit
 
-- **Plovik Fluffy Ghost Buddy (`bot-avatars`):** [`https://libraries.dev/bots`](https://libraries.dev/bots) (`bot-avatars` v0.2.2 on npm, [`Jakubantalik/Libraries.dev`](https://github.com/Jakubantalik/Libraries.dev/tree/main/packages/bot-avatars)) — verified **MIT License** (`Copyright (c) 2026 Jakub Antalik`, confirmed in package `LICENSE` and `https://libraries.dev/terms.html` *"The libraries as published on npm are open-source packages released under the MIT License"*). Integrated with credit as Plovik's default fluffy white furry Ghost (`type="ghost"`, `shading="fabric"`, `face="eyes"`) in `buddy-ui/` and `web/`, plus a clean-room native SwiftUI mirror (`PlovGhostBuddyView`) in `app/` for zero-dependency macOS notch and `AXFrame` overlay rendering.
+- **Bib Fluffy Ghost Buddy (`bot-avatars`):** [`https://libraries.dev/bots`](https://libraries.dev/bots) (`bot-avatars` v0.2.2 on npm, [`Jakubantalik/Libraries.dev`](https://github.com/Jakubantalik/Libraries.dev/tree/main/packages/bot-avatars)) — verified **MIT License** (`Copyright (c) 2026 Jakub Antalik`, confirmed in package `LICENSE` and `https://libraries.dev/terms.html` *"The libraries as published on npm are open-source packages released under the MIT License"*). Integrated with credit as Bib's default fluffy white furry Ghost (`type="ghost"`, `shading="fabric"`, `face="eyes"`) in `buddy-ui/` and `web/`, plus a clean-room native SwiftUI mirror (`PlovGhostBuddyView`) in `app/` for zero-dependency macOS notch and `AXFrame` overlay rendering.
 - **Border Beam (`border-beam`):** [`https://libraries.dev/beam`](https://libraries.dev/beam) — **MIT License** (`Copyright (c) 2026 Jakub Antalik`).
 - **Companion Shell Pattern:** Inspired by [`farzaa/clicky`](https://github.com/farzaa/clicky) — **MIT License**.
 

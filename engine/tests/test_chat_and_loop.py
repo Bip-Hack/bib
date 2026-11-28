@@ -102,7 +102,7 @@ def test_plain_chat_hey_returns_real_answer_and_text_not_placeholder(
                 {
                     "action": "answer",
                     "target_id": None,
-                    "text": "Hey! I'm Plov, running locally on your Mac. How can I help?",
+                    "text": "Hey! I'm Bib, running locally on your Mac. How can I help?",
                     "keys": None,
                     "query": None,
                     "risk": "safe",
@@ -148,8 +148,11 @@ def test_plain_chat_hey_returns_real_answer_and_text_not_placeholder(
             assert r1.status_code == 200
             d1 = r1.json()
             assert d1["action"] == "answer"
-            assert d1["text"] == "Hey! I'm Plov, running locally on your Mac. How can I help?"
+            assert d1["text"] == "Hey! I'm Bib, running locally on your Mac. How can I help?"
             assert d1["speech"] == d1["text"]
+            assert server.BASE_SYSTEM_PROMPT.startswith("You are Bib,")
+            assert server.CONVERSATIONAL_SYSTEM_PROMPT.startswith("You are Bib,")
+            assert server._is_plain_greeting("hey bib") is True
             assert d1["speech"] != "Answering locally from screen context."
             assert d1["target_rect"] is None
             assert d1["requires_approval"] is False

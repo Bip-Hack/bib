@@ -296,7 +296,7 @@ struct PlovGhostBuddyView: View {
         }
         .frame(width: size, height: size)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Plovik Ghost buddy, \(posture.rawValue)")
+        .accessibilityLabel("Bib Ghost buddy, \(posture.rawValue)")
     }
 
     @ViewBuilder

@@ -1,4 +1,4 @@
-# Plov — Demo Use Cases for the 2-Minute Pitch
+# Bib — Demo Use Cases for the 2-Minute Pitch
 
 > **Prepared:** Sat 28 Nov 2026. Brainstormed with Gemini 4 Neon (via `agy`, three method prompts: plain, inversion, random-word seeds), then merged and extended.
 > **Scope:** macOS only, fully local and offline, fast computer use. Ideas marked 👁 lean on visual understanding (pixels, images) beyond the AX tree; check feasibility against [`FEASIBILITY.md`](FEASIBILITY.md) before picking them.
@@ -8,8 +8,8 @@
 ## Proof stunts (layer onto any demo)
 
 1. **Wi-Fi off mid-run** — click Wi-Fi off in the menu bar while the cursor is flying; nothing slows down.
-2. **Live sabotage** — someone from the audience moves windows, closes tabs, or throws a popup; Plov recovers.
-3. **Race** — human vs. cloud agent vs. Plov, stopwatch on screen.
+2. **Live sabotage** — someone from the audience moves windows, closes tabs, or throws a popup; Bib recovers.
+3. **Race** — human vs. cloud agent vs. Bib, stopwatch on screen.
 4. **Activity Monitor overlay** — zero network bytes while it works.
 5. **Airplane-mode demo** — the whole pitch runs with airplane mode on.
 6. **Unplugged** — on battery, lid open, nothing connected.

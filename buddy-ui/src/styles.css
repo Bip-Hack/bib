@@ -695,7 +695,8 @@ input {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 12px;
+  min-width: 0;
 }
 
 .buddy-identity {
@@ -703,12 +704,15 @@ input {
   flex-direction: column;
   gap: 2px;
   min-width: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
 }
 
 .buddy-identity__name {
   font-size: 16px;
   font-weight: 660;
   letter-spacing: -0.02em;
+  white-space: nowrap;
 }
 
 .buddy-identity__model {
@@ -717,13 +721,27 @@ input {
   gap: 5px;
   font-size: 11.5px;
   color: var(--text-muted);
+  min-width: 0;
+  max-width: 100%;
+}
+
+.buddy-identity__model svg {
+  flex-shrink: 0;
+}
+
+.buddy-identity__model-text {
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
 }
 
 .buddy-card__controls {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  flex-shrink: 0;
+  flex-wrap: nowrap;
 }
 
 .glass-action-btn {
@@ -740,9 +758,28 @@ input {
   color: var(--text-secondary);
   font-size: 11.5px;
   font-weight: 560;
+  line-height: 1;
+  white-space: nowrap;
+  flex-shrink: 0;
   cursor: pointer;
   transition: color 0.18s var(--ease-spring), background-color 0.18s var(--ease-spring),
     border-color 0.18s var(--ease-spring), transform 0.14s var(--ease-spring);
+}
+
+.glass-action-btn svg {
+  flex-shrink: 0;
+}
+
+.glass-action-btn--icon {
+  width: 31px;
+  padding: 0;
+}
+
+.glass-action-btn__label {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 96px;
 }
 
 .glass-action-btn:active {
@@ -750,7 +787,7 @@ input {
 }
 
 .glass-action-btn--pill {
-  padding: 0 11px;
+  padding: 0 10px;
 }
 
 .glass-action-btn--summon {
@@ -2121,6 +2158,13 @@ input {
   }
 }
 
+@media (max-width: 430px) {
+  .buddy-card__top {
+    flex-wrap: wrap;
+    row-gap: 8px;
+  }
+}
+
 
 /* ============================================================================
    HUD Partner Pill Controls & Overlay Micro-Controls
@@ -2365,9 +2409,56 @@ input {
 @media (prefers-reduced-motion: reduce) {
   .voice-toggle-btn.is-speaking,
   .voice-card-toggle.is-speaking,
-  .voice-compact-toggle.is-speaking {
+  .voice-compact-toggle.is-speaking,
+  .voice-talk-btn.is-listening,
+  .voice-talk-chip.is-listening,
+  .voice-talk-bar-btn.is-listening {
     animation: none;
   }
+}
+
+.voice-talk-btn,
+.voice-talk-chip {
+  color: #d6ecff;
+  background: rgba(56, 148, 255, 0.22);
+  border-color: rgba(92, 178, 255, 0.48);
+}
+
+.voice-talk-btn.is-listening,
+.voice-talk-chip.is-listening,
+.voice-talk-bar-btn.is-listening {
+  color: #ffffff;
+  background: linear-gradient(135deg, rgba(14, 165, 233, 0.85), rgba(59, 130, 246, 0.88));
+  border-color: rgba(125, 211, 252, 0.9);
+  box-shadow: 0 0 14px rgba(56, 189, 248, 0.55);
+  animation: voiceSpeakingGlow 1.05s ease-in-out infinite;
+}
+
+.voice-talk-bar-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  flex-shrink: 0;
+  border-radius: 999px;
+  border: 1px solid rgba(92, 178, 255, 0.42);
+  background: rgba(56, 148, 255, 0.18);
+  color: #d6ecff;
+  cursor: pointer;
+  transition:
+    transform 150ms var(--ease-spring),
+    background-color 180ms ease,
+    border-color 180ms ease;
+}
+
+.voice-talk-bar-btn:hover {
+  background: rgba(56, 148, 255, 0.32);
+  border-color: rgba(125, 211, 252, 0.72);
+}
+
+.voice-talk-bar-btn:active {
+  transform: scale(0.95);
 }
 
 .micro-chdb {

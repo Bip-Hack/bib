@@ -83,6 +83,8 @@ final class PlovAppState {
     var notchStateMachine = NotchDockStateMachine()
     var notchGeometry: NotchGeometry
     var isVoiceListening: Bool = false
+    var liveTranscript: String = ""
+    var voiceErrorMessage: String?
     var isVoiceEnabled: Bool = true
     var voiceMode: String = "auto"
     var voiceProvider: String = "offline_phonon"
@@ -90,6 +92,7 @@ final class PlovAppState {
     var isSpicyMode: Bool = true
     var activeModelTier: String = "2B"
     var isPaused: Bool = false
+    var onVoiceSpeakingDidChange: (@MainActor (Bool) -> Void)?
 
     var spicyStatusPillText: String {
         isSpicyMode ? "Spicy" : "Clean"
@@ -105,9 +108,12 @@ final class PlovAppState {
 
     var voiceStatusPillText: String {
         if !isVoiceEnabled {
-            return "Voice OFF"
+            return "Muted"
         }
-        return isVoiceSpeaking ? "Speaking" : "Voice ON"
+        if isVoiceSpeaking {
+            return "Speaking"
+        }
+        return voiceProvider == "online_gradium" ? "Online Voice" : "Offline Voice"
     }
 
     var onNotchStateDidChange: (@MainActor () -> Void)?
@@ -215,6 +221,7 @@ final class PlovAppState {
         provider: String? = nil,
         speaking: Bool? = nil
     ) {
+        let wasSpeaking = isVoiceSpeaking
         if let enabled {
             isVoiceEnabled = enabled
             if !enabled {
@@ -229,6 +236,9 @@ final class PlovAppState {
         }
         if let speaking {
             isVoiceSpeaking = isVoiceEnabled && speaking
+        }
+        if isVoiceSpeaking != wasSpeaking {
+            onVoiceSpeakingDidChange?(isVoiceSpeaking)
         }
     }
 

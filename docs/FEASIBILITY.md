@@ -68,5 +68,5 @@ The core **Plov** macOS Desktop architecture — batched `AXUIElement` tree capt
 1. **ML / Distil Lead:** Run `distil update && distil auth`, verify `distil credits-balance`, and shallow-clone `ggml-org/llama.cpp` for `convert_lora_to_gguf.py` & `convert_hf_to_gguf.py`.
 2. **macOS / Swift Lead:** Confirm Accessibility permission is ON for Xcode/app; enable `AXEnhancedUserInterface = true` for browsers/Electron; only toggle Screen Recording ON if testing optional visual capture.
 3. **Engine / Voice Lead:** Create one shared Python 3.12 venv (`uv venv --python 3.12`) with `chdb`, `ptts`, and `gradium`; set `GRADIUM_API_KEY` in gitignored `.env`.
-4. **Security / Ops Lead:** Connect `Plov-hack/plov` to **Aikido Security** immediately; configure **Vonage Verify v2** sandbox in `.env`.
+4. **Security / Ops Lead:** Connect `Plov-hack/bib` to **Aikido Security** immediately; configure **Vonage Verify v2** sandbox in `.env`.
 5. **Disk Hygiene:** Keep `>10 GiB` free on local SSDs; never duplicate large venvs or download >1.5 GB model files unnecessarily.

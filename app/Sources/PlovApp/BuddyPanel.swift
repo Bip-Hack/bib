@@ -28,6 +28,7 @@ final class BuddyPanelController {
         webViewBridge: BuddyWebViewBridge? = nil,
         onToggleVoiceOutput: @escaping @MainActor () -> Void,
         onToggleSpicyMode: @escaping @MainActor () -> Void = {},
+        onTalkMicTapped: @escaping @MainActor () -> Void,
         onToggleDemo: @escaping @MainActor () -> Void,
         onAdvanceTeachStep: @escaping @MainActor () -> Void,
         onClearAnnotations: @escaping @MainActor () -> Void,
@@ -58,6 +59,7 @@ final class BuddyPanelController {
             bridge: self.webViewBridge,
             onToggleVoiceOutput: onToggleVoiceOutput,
             onToggleSpicyMode: onToggleSpicyMode,
+            onTalkMicTapped: onTalkMicTapped,
             onToggleDemo: onToggleDemo,
             onAdvanceTeachStep: onAdvanceTeachStep,
             onClearAnnotations: onClearAnnotations,
@@ -378,6 +380,7 @@ struct BuddyContentSurfaceView: View {
     let state: PlovAppState
     let bridge: BuddyWebViewBridge
     let onToggleVoiceOutput: @MainActor () -> Void
+    let onTalkMicTapped: @MainActor () -> Void
     let onToggleDemo: @MainActor () -> Void
     let onOpenFullHUD: @MainActor () -> Void
 
@@ -443,7 +446,7 @@ struct BuddyContentSurfaceView: View {
             .padding(.top, 2)
 
             VStack(spacing: 4) {
-                Text("Plovik Ghost Buddy")
+                Text("Bib")
                     .font(.system(size: 14, weight: .semibold, design: .rounded))
                     .foregroundStyle(.white)
 
@@ -472,6 +475,22 @@ struct BuddyContentSurfaceView: View {
                 .padding(.horizontal, 8)
 
             HStack(spacing: 8) {
+                Button(action: onTalkMicTapped) {
+                    HStack(spacing: 4) {
+                        Image(systemName: state.isVoiceListening ? "waveform" : "mic.fill")
+                            .font(.system(size: 10.5, weight: .bold))
+                        Text(state.isVoiceListening ? "Listening" : "Talk")
+                    }
+                }
+                .buttonStyle(
+                    CompactGlassButtonStyle(
+                        tint: state.isVoiceListening
+                            ? Color(red: 0.14, green: 0.72, blue: 1.0)
+                            : Color(red: 0.31, green: 0.56, blue: 1.0)
+                    )
+                )
+                .help(state.isVoiceListening ? "Stop listening and send to Bib" : "Talk to Bib (or hold ⌥Space)")
+
                 Button(action: onToggleVoiceOutput) {
                     HStack(spacing: 4) {
                         Image(systemName: state.isVoiceEnabled ? "speaker.wave.2.fill" : "speaker.slash.fill")
@@ -486,8 +505,10 @@ struct BuddyContentSurfaceView: View {
                             : Color(red: 1.0, green: 0.35, blue: 0.32)
                     )
                 )
-                .help(state.isVoiceEnabled ? "Mute Plov Voice Output (⌥⌘V)" : "Unmute Plov Voice Output (⌥⌘V)")
+                .help(state.isVoiceEnabled ? "Mute Bib Voice Output (⌥⌘V)" : "Unmute Bib Voice Output (⌥⌘V)")
+            }
 
+            HStack(spacing: 8) {
                 Button("Retry UI") {
                     bridge.reload()
                 }
@@ -542,6 +563,7 @@ private struct BuddyPanelRootView: View {
     let bridge: BuddyWebViewBridge
     let onToggleVoiceOutput: @MainActor () -> Void
     let onToggleSpicyMode: @MainActor () -> Void
+    let onTalkMicTapped: @MainActor () -> Void
     let onToggleDemo: @MainActor () -> Void
     let onAdvanceTeachStep: @MainActor () -> Void
     let onClearAnnotations: @MainActor () -> Void
@@ -556,6 +578,7 @@ private struct BuddyPanelRootView: View {
                     state: state,
                     bridge: bridge,
                     onToggleVoiceOutput: onToggleVoiceOutput,
+                    onTalkMicTapped: onTalkMicTapped,
                     onToggleDemo: onToggleDemo,
                     onOpenFullHUD: onOpenFullHUD
                 )
@@ -631,6 +654,51 @@ private struct BuddyPanelRootView: View {
                     state.isSpicyMode
                         ? "Bib Spicy mode ON — click for Jury-Safe Clean mode (⌥⌘S)"
                         : "Bib Clean mode (Jury-Safe) — click for Spicy mode (⌥⌘S)"
+                )
+
+                Button(action: onTalkMicTapped) {
+                    HStack(spacing: 4) {
+                        Image(systemName: state.isVoiceListening ? "waveform" : "mic.fill")
+                            .font(.system(size: 9.5, weight: .bold))
+                        Text(state.isVoiceListening ? "Listening" : "Talk")
+                            .font(.system(size: 9.5, weight: .bold, design: .rounded))
+                    }
+                    .foregroundStyle(
+                        state.isVoiceListening
+                            ? Color.white
+                            : Color(red: 0.78, green: 0.92, blue: 1.0)
+                    )
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
+                    .background(
+                        Capsule(style: .continuous)
+                            .fill(
+                                state.isVoiceListening
+                                    ? Color(red: 0.08, green: 0.56, blue: 0.94).opacity(0.92)
+                                    : Color(red: 0.16, green: 0.34, blue: 0.62).opacity(0.76)
+                            )
+                            .overlay(
+                                Capsule(style: .continuous)
+                                    .strokeBorder(
+                                        state.isVoiceListening
+                                            ? Color(red: 0.54, green: 0.90, blue: 1.0).opacity(0.95)
+                                            : Color(red: 0.45, green: 0.75, blue: 1.0).opacity(0.55),
+                                        lineWidth: 0.8
+                                    )
+                            )
+                    )
+                    .shadow(
+                        color: state.isVoiceListening
+                            ? Color(red: 0.14, green: 0.72, blue: 1.0).opacity(0.7)
+                            : .clear,
+                        radius: 6
+                    )
+                }
+                .buttonStyle(.plain)
+                .help(
+                    state.isVoiceListening
+                        ? "Stop listening & send to Bib (or release ⌥Space)"
+                        : "Talk to Bib (Click Mic or Hold ⌥Space)"
                 )
 
                 Button(action: onToggleVoiceOutput) {

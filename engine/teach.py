@@ -58,7 +58,7 @@ TEACH_PLAN_JSON_SCHEMA: dict[str, Any] = {
 }
 
 TEACH_SYSTEM_PROMPT = (
-    "You are Plovik, an offline macOS desktop teacher running locally. "
+    "You are Bib, an offline macOS desktop teacher running locally. "
     "The user gives a JSON object with `app_name`, `window_title`, `elements` "
     "(visible UI controls as `{id, role, title}` from macOS Accessibility), and `user_goal`. "
     "Create a clear 1-to-4 step visual walkthrough using ONLY real `id` values present in `elements`. "

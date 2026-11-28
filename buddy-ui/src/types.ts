@@ -86,6 +86,9 @@ export interface PlovWsEvent {
   spicy?: boolean;
   persona_name?: string;
   persona_mode?: 'spicy' | 'clean' | 'safety' | string;
+  listening?: boolean;
+  transcript?: string;
+  first_audio_ms?: number;
 }
 
 export interface PlovCommandResponse {
