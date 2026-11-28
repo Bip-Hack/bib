@@ -7,8 +7,8 @@ base:
   llm_num_parallel_requests: 8
 tuning:
   num_train_epochs: 3
-  per_device_train_batch_size: 4
-  gradient_accumulation_steps: 4
+  per_device_train_batch_size: 2
+  gradient_accumulation_steps: 8
   learning_rate: 0.0002
 evaluation:
   llm_as_a_judge_model_name: zai.glm-5.3-low-thinking

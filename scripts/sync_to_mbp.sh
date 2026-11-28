@@ -453,18 +453,18 @@ sync_remote_model_to_target() {
     if [[ "${DRY_RUN}" -eq 1 ]]; then
       dry_flag="-n -i"
     fi
-    remote_exec "mkdir -p $(printf '%q' "${target_models_dir}/${model_name}") && rsync -az ${dry_flag} -e 'ssh -o ConnectTimeout=5 -o BatchMode=yes' $(printf '%q' "${src_host}:${src_path}/") $(printf '%q' "${target_models_dir}/${model_name}/")"
+    remote_exec "mkdir -p $(printf '%q' "${target_models_dir}/${model_name}") && rsync -az --exclude='merged-hf/' ${dry_flag} -e 'ssh -o ConnectTimeout=5 -o BatchMode=yes' $(printf '%q' "${src_host}:${src_path}/") $(printf '%q' "${target_models_dir}/${model_name}/")"
   else
     local stage_dir="${BIP_ROOT}/models/${model_name}"
     log_info "2-hop rsync ${src_host}:${src_path}/ -> local ${stage_dir}/ -> ${TARGET_HOST}:${target_models_dir}/${model_name}/"
     if [[ "${DRY_RUN}" -eq 1 ]]; then
-      rsync -az -n -i -e "${RSYNC_SSH}" "${src_host}:${src_path}/" "${stage_dir}/"
+      rsync -az --exclude='merged-hf/' -n -i -e "${RSYNC_SSH}" "${src_host}:${src_path}/" "${stage_dir}/"
       log_info "[dry-run] Would then push ${stage_dir}/ -> ${TARGET_HOST}:${target_models_dir}/${model_name}/"
     else
       mkdir -p "${stage_dir}"
-      rsync -az -e "${RSYNC_SSH}" "${src_host}:${src_path}/" "${stage_dir}/"
+      rsync -az --exclude='merged-hf/' -e "${RSYNC_SSH}" "${src_host}:${src_path}/" "${stage_dir}/"
       remote_exec "mkdir -p $(printf '%q' "${target_models_dir}/${model_name}")"
-      rsync -az -e "${RSYNC_SSH}" "${stage_dir}/" "${TARGET_HOST}:${target_models_dir}/${model_name}/"
+      rsync -az --exclude='merged-hf/' -e "${RSYNC_SSH}" "${stage_dir}/" "${TARGET_HOST}:${target_models_dir}/${model_name}/"
     fi
   fi
 }
