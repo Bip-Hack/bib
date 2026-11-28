@@ -199,7 +199,11 @@ def test_chat_and_action_responses_dispatch_tts_and_runtime_toggle_updates_healt
     monkeypatch.setattr(server, "voice_daemon", daemon)
     monkeypatch.setattr(server, "twofa_gate", Vonage2FAGate())
     monkeypatch.setattr(server, "ax_adapter", _StubAXAdapter())
+    async def _fake_local_answer(_client: Any, _prompt: str, _ax: Any, _skill: Any = None, **_kw: Any) -> tuple[str, float]:
+        return "Hey! Bib is listening locally on your Mac.", 90.0
+
     monkeypatch.setattr(server, "query_local_llm", _fake_llm)
+    monkeypatch.setattr(server, "generate_local_answer", _fake_local_answer)
     monkeypatch.setattr(server, "run_ax_command", _fake_status)
     server.pending_actions.clear()
 

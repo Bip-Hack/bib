@@ -1,0 +1,185 @@
+"""Fast deterministic turn-intent classifier for Bib voice and typed turns.
+
+Push-to-talk turns arrive as plain transcripts. Before this module every voice turn was
+pure chat, so "open Downloads" or "empty the trash" by voice never reached the action
+pipeline or the safety gate. `classify_turn` decides in well under a millisecond whether a
+transcript is chat, a UI action, a teach request, an approval reply, an undo, or a vague
+command that needs a clarifying question, so the voice path can hand actions to the same
+grounded, 2FA-gated command pipeline the Command HUD uses.
+
+Precision over recall: anything that is not clearly an imperative UI request stays chat.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from typing import Literal
+
+TurnKind = Literal["chat", "action", "teach", "approve", "reject", "undo", "clarify"]
+
+# Whisper and Apple STT regularly hear the wake name "Bib" as one of these.
+_WAKE_NAME_RE = re.compile(
+    r"^\s*(?:(?:hey|hi|hallo|ok|okay|yo)[\s,]+)?(?:bib|big|bip|bibb|bibi|bob|pip|beep|bieb)\b[\s,.!?:]*",
+    re.IGNORECASE,
+)
+_GREETING_ONLY_RE = re.compile(
+    r"^\s*(?:hey|hi|hello|hallo|servus|moin|yo|sup|heya)[\s,.!?]*(?:bib|big|bip|bob|pip|beep|there|buddy)?[\s,.!?]*$",
+    re.IGNORECASE,
+)
+
+_APPROVE_WORDS = (
+    r"yes|yeah|yep|yup|sure|ok|okay|do it|go|go ahead|go for it|confirm|confirmed|approve|approved|"
+    r"press it|click it now|send it|ja|jawohl|mach|mach das|mach es|los|passt|genau|please|bitte|bib|thanks|now"
+)
+_REJECT_WORDS = (
+    r"no|nope|nah|cancel|cancel that|cancel it|stop|abort|never ?mind|forget it|don'?t|wait|nein|stopp|"
+    r"abbrechen|lass|lass es|please|bitte|bib|thanks|that|it"
+)
+# Whole utterance must consist only of approval (or rejection) words, so "yes, and also delete X"
+# never counts as a bare approval.
+_APPROVE_RE = re.compile(r"^\s*(?:(?:" + _APPROVE_WORDS + r")(?:[\s,.!]+|$))+$", re.IGNORECASE)
+_REJECT_RE = re.compile(r"^\s*(?:(?:" + _REJECT_WORDS + r")(?:[\s,.!]+|$))+$", re.IGNORECASE)
+_APPROVE_LEAD_RE = re.compile(r"^\s*(?:yes|yeah|yep|yup|sure|ok|okay|do it|go|confirm|approve|ja|mach|los)\b", re.IGNORECASE)
+_REJECT_LEAD_RE = re.compile(r"^\s*(?:no|nope|nah|cancel|stop|abort|never ?mind|forget it|don'?t|nein|stopp|abbrechen)\b", re.IGNORECASE)
+_UNDO_RE = re.compile(
+    r"^\s*(?:please\s+)?(?:undo|revert|take (?:that|it) back|go back one step|rückgängig|mach (?:das|es) rückgängig)"
+    r"(?:\s+(?:that|it|this|the last (?:thing|step|action)|please|bitte))*[\s.!]*$",
+    re.IGNORECASE,
+)
+
+_TEACH_RE = re.compile(
+    r"\b(?:how (?:do|can|would|should) i|how to|show me how|teach me|walk me through|guide me|"
+    r"what are the steps|step by step|wie kann ich|wie mache ich|zeig mir wie|erklär mir wie)\b",
+    re.IGNORECASE,
+)
+
+# Imperative UI verbs at the start of the (wake-name stripped) transcript.
+_ACTION_START_RE = re.compile(
+    r"^\s*(?:(?:please|can you|could you|would you|kannst du|bitte)\s+)?"
+    r"(?:click|double[\s-]?click|press|tap|hit|open|launch|close|focus|select|choose|pick|toggle|enable|"
+    r"disable|turn (?:on|off)|switch (?:on|off|to)|scroll|type|write|enter|fill in|search(?: for)?|find|go to|"
+    r"navigate to|show me|point (?:at|to)|highlight|where(?:'s| is| are| can i find| do i)|create|make a new|add|"
+    r"start|delete|remove|erase|empty|trash|wipe|format|reset|quit|kill|send|pay|buy|transfer|move|rename|"
+    r"copy|paste|save|export|share|bookmark|mute|unmute|klick|klicke|öffne|oeffne|schließe|schliesse|"
+    r"tippe|schreib|suche|zeig mir|wo ist|lösche|loesche|erstelle|leere|beende|sende)\b",
+    re.IGNORECASE,
+)
+
+# Objects that only point at something without naming it.
+_VAGUE_OBJECT_RE = re.compile(
+    r"^\s*(?:(?:please|can you|could you)\s+)?"
+    r"(?:click|press|tap|hit|open|close|select|delete|remove|do|klick|öffne|drück)\s+"
+    r"(?:on\s+)?(?:it|this|that|this one|that one|that thing|this thing|the thing|there|here|"
+    r"the button|a button|something|das|dies|den da|das da|hier|da)\s*[.!?]*$",
+    re.IGNORECASE,
+)
+
+# Requests that obviously read the screen but are conversational (summaries, explanations).
+_SCREEN_QUESTION_RE = re.compile(
+    r"\b(?:what(?:'s| is) (?:this|on my screen|on screen)|summari[sz]e|explain this|read this|"
+    r"what does this (?:say|mean|window want)|was steht hier)\b",
+    re.IGNORECASE,
+)
+
+
+@dataclass(frozen=True)
+class TurnIntent:
+    kind: TurnKind
+    prompt: str
+    reason: str
+
+
+def strip_wake_name(transcript: str) -> str:
+    """Remove a leading wake name ("Hey Bib,", and common STT mishears like "Hey big")."""
+    text = (transcript or "").strip()
+    if _GREETING_ONLY_RE.match(text):
+        return text
+    stripped = _WAKE_NAME_RE.sub("", text, count=1).strip()
+    return stripped or text
+
+
+def normalize_greeting(transcript: str) -> str:
+    """Map a misheard greeting ("Hey big.") back to "Hey Bib" so persona replies stay on-name."""
+    text = (transcript or "").strip()
+    if _GREETING_ONLY_RE.match(text):
+        return re.sub(r"\b(?:big|bip|bob|pip|beep)\b", "Bib", text, flags=re.IGNORECASE)
+    return text
+
+
+def is_vague_reference(prompt: str) -> bool:
+    return bool(_VAGUE_OBJECT_RE.match(prompt or ""))
+
+
+def classify_turn(transcript: str, *, has_pending_action: bool = False) -> TurnIntent:
+    """Classify one user turn. Deterministic and cheap enough to run on every keystroke."""
+    raw = normalize_greeting(transcript)
+    prompt = strip_wake_name(raw)
+    if not prompt:
+        return TurnIntent("chat", raw, "empty")
+
+    if _GREETING_ONLY_RE.match(prompt):
+        return TurnIntent("chat", prompt, "greeting")
+
+    if has_pending_action:
+        if _APPROVE_RE.match(prompt) and _APPROVE_LEAD_RE.match(prompt):
+            return TurnIntent("approve", prompt, "pending_action_approved")
+        if _REJECT_RE.match(prompt) and _REJECT_LEAD_RE.match(prompt):
+            return TurnIntent("reject", prompt, "pending_action_rejected")
+
+    if _UNDO_RE.match(prompt):
+        return TurnIntent("undo", prompt, "undo_request")
+
+    if is_vague_reference(prompt):
+        return TurnIntent("clarify", prompt, "vague_reference")
+
+    if _TEACH_RE.search(prompt):
+        return TurnIntent("teach", prompt, "teach_request")
+
+    if _SCREEN_QUESTION_RE.search(prompt):
+        return TurnIntent("chat", prompt, "screen_question")
+
+    if _ACTION_START_RE.match(prompt):
+        return TurnIntent("action", prompt, "imperative_ui_verb")
+
+    return TurnIntent("chat", prompt, "conversation")
+
+
+_SCREEN_REFERENCE_RE = re.compile(
+    r"\b(?:roast|judge|rate)\b|\b(?:my|this|the|meine?n?|dieser?)\s+(?:desktop|screen|tabs?|window|files|downloads|"
+    r"folder|setup|mess|bildschirm|schreibtisch|fenster|ordner)\b",
+    re.IGNORECASE,
+)
+
+_GERMAN_MARKERS_RE = re.compile(
+    r"\b(?:ich|du|der|die|das|ist|nicht|und|mir|mein|meine|wie|was|wer|warum|bitte|einen|eine|erzähl|"
+    r"mach|zeig|kannst|hast|bist|heute|gibt|schon|noch)\b|[äöüß]",
+    re.IGNORECASE,
+)
+
+
+def needs_screen_context(prompt: str) -> bool:
+    """Chat turns that reference the user's own screen ("roast my desktop") get a cheap AX snapshot."""
+    return bool(_SCREEN_REFERENCE_RE.search(prompt or ""))
+
+
+def detect_language(prompt: str) -> str:
+    """Return "de" or "en". Small models follow the screen's language unless told explicitly."""
+    text = prompt or ""
+    german_hits = len(_GERMAN_MARKERS_RE.findall(text))
+    words = max(1, len(text.split()))
+    return "de" if german_hits >= 2 or (german_hits >= 1 and words <= 4) else "en"
+
+
+_QUESTION_START_RE = re.compile(
+    r"^\s*(?:who|what|when|why|how|which|whose|whom|are you|is it|is there|do you|did you|can you tell|"
+    r"could you tell|would you|tell me|explain|describe|define|should i|wer|was|wann|warum|wieso|wie|welche[rs]?|"
+    r"bist du|kannst du mir sagen|erklär|erzähl)\b",
+    re.IGNORECASE,
+)
+
+
+def is_conversational_question(prompt: str) -> bool:
+    """A chat turn phrased as a question ("are you smarter than siri") needs no UI decision call."""
+    text = strip_wake_name(prompt)
+    return bool(_QUESTION_START_RE.match(text)) and not _ACTION_START_RE.match(text) and not _TEACH_RE.search(text)
