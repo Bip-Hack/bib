@@ -20,12 +20,11 @@ jobs:
         with:
           fetch-depth: 0
 
+      # gitleaks-action needs a paid license on organization repos, so run the free CLI image instead.
       - name: Scan working tree for leaked secrets (Gitleaks)
-        uses: gitleaks/gitleaks-action@v2
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        with:
-          args: dir . --no-banner --redact
+        run: |
+          docker run --rm -v "${{ github.workspace }}:/repo" zricethezav/gitleaks:v8.18.4 \
+            dir /repo --no-banner --redact
 
       - name: Check Python source for hardcoded secrets and unsafe 0.0.0.0 binds
         run: |
@@ -57,16 +56,23 @@ jobs:
   aikido-local-scanner:
     name: Aikido Local Scanner (runs when AIKIDO_API_KEY secret is set)
     runs-on: ubuntu-latest
-    if: ${{ secrets.AIKIDO_API_KEY != '' }}
+    # `secrets` is not allowed in a job-level `if`, which made GitHub reject the whole workflow file.
+    # Expose it as env and gate the steps instead.
+    env:
+      AIKIDO_API_KEY: ${{ secrets.AIKIDO_API_KEY }}
     steps:
+      - name: Skip when AIKIDO_API_KEY is not configured
+        if: ${{ env.AIKIDO_API_KEY == '' }}
+        run: echo "AIKIDO_API_KEY secret not set; skipping the Aikido local scanner."
+
       - name: Checkout repository
+        if: ${{ env.AIKIDO_API_KEY != '' }}
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
 
       - name: Run Aikido Local Scanner
-        env:
-          AIKIDO_API_KEY: ${{ secrets.AIKIDO_API_KEY }}
+        if: ${{ env.AIKIDO_API_KEY != '' }}
         run: |
           docker run --rm \
             -v "${{ github.workspace }}:/workspace" \
