@@ -55,6 +55,7 @@ try:
         decide_initial_route,
         is_low_confidence_2b_output,
     )
+    from .gemini_answer import GeminiAnswerClient
     from .tavily_search import TavilyResearchClient, is_factual_research_question
     from .teach import (
         MAX_TEACH_STEPS,
@@ -98,6 +99,7 @@ except ImportError:
         decide_initial_route,
         is_low_confidence_2b_output,
     )
+    from gemini_answer import GeminiAnswerClient
     from tavily_search import TavilyResearchClient, is_factual_research_question
     from teach import (
         MAX_TEACH_STEPS,
@@ -1246,6 +1248,7 @@ telemetry_store = TelemetryStore()
 voice_daemon = HybridVoiceDaemon(on_speaking_change=_schedule_voice_state_broadcast)
 twofa_gate = Vonage2FAGate()
 tavily_client = TavilyResearchClient()
+gemini_client = GeminiAnswerClient()
 ax_adapter = AgentDesktopAdapter(plov_ax_bin=AX_BIN_PATH, fallback_runner=_plov_ax_fallback_runner)
 persona_state = PersonaState()
 model_router = ModelRouter(fast_url=LLAMA_BASE_URL)
@@ -1852,6 +1855,20 @@ async def run_command_endpoint(req: CommandRequest) -> Any:
             sources = list(tavily_res.get("sources") or [])
             clean_query = str(tavily_res.get("query") or req.prompt)
             pii_redacted = list(tavily_res.get("pii_redacted") or [])
+            # Gemini writes the spoken answer from the Tavily sources; on any failure Tavily's answer stays.
+            research_label, research_model, research_reason = (
+                "Online · Tavily",
+                "Tavily Online Research",
+                "online_research_tavily",
+            )
+            gemini_res = await gemini_client.answer(clean_query, sources, client=http_client)
+            bytes_sent += int(gemini_res.get("bytes_sent_cloud") or 0)
+            if gemini_res.get("ok"):
+                answer_text = str(gemini_res["answer"])
+                research_label = "Online · Tavily + Gemini"
+                research_model = f"Gemini {gemini_res['model']} (grounded on Tavily)"
+                research_reason = "online_research_tavily_gemini"
+            total_ms = round((time.perf_counter() - total_start) * 1000.0, 2)
             try:
                 telemetry_store.log_action(
                     app_name="Online Research",
@@ -1903,7 +1920,7 @@ async def run_command_endpoint(req: CommandRequest) -> Any:
                 "requires_confirmation": False,
                 "safety_reason": None,
                 "source_mode": "online",
-                "source_label": "Online · Tavily",
+                "source_label": research_label,
                 "online_search": True,
                 "search_provider": "tavily",
                 "search_sources": sources,
@@ -1912,10 +1929,10 @@ async def run_command_endpoint(req: CommandRequest) -> Any:
                 "skill": "online-research",
                 "app": "Online Research",
                 "elements_seen": 0,
-                "model": "Tavily Online Research",
+                "model": research_model,
                 "active_tier": FAST_TIER,
                 "routed_tier": FAST_TIER,
-                "routing_reason": "online_research_tavily",
+                "routing_reason": research_reason,
                 "spicy_mode": effective_spicy,
                 "persona_name": BIB_NAME,
                 "persona_mode": "spicy" if effective_spicy else "clean",
@@ -2351,6 +2368,12 @@ async def run_command_endpoint(req: CommandRequest) -> Any:
                 bytes_sent_cloud = int(tavily_res.get("bytes_sent_cloud") or 0)
                 pii_redacted = list(tavily_res.get("pii_redacted") or [])
                 llm_ms = round(llm_ms + float(tavily_res.get("latency_ms") or 0.0), 2)
+                gemini_res = await gemini_client.answer(search_query, search_sources, client=http_client)
+                bytes_sent_cloud += int(gemini_res.get("bytes_sent_cloud") or 0)
+                llm_ms = round(llm_ms + float(gemini_res.get("latency_ms") or 0.0), 2)
+                if gemini_res.get("ok"):
+                    text_to_type = str(gemini_res["answer"])
+                    source_label = "Online · Tavily + Gemini"
 
     # If Contract v2 routed to `answer` (or offline `web_search` fallback) with empty/truncated text,
     # generate a crisp, complete reply locally via llama-server using Bib's prompt-only persona.
@@ -2951,7 +2974,7 @@ async def get_memory(recent_limit: int = 10) -> dict[str, Any]:
 
 @app.get("/api/research/status")
 async def get_research_status() -> dict[str, Any]:
-    return tavily_client.get_status()
+    return {**tavily_client.get_status(), "gemini": gemini_client.get_status()}
 
 
 @app.post("/api/research/mode")

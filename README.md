@@ -73,6 +73,9 @@ flowchart TD
 - **Voice that starts before the answer is finished.**
   Replies are spoken by **Gradium Phonon** running in-process, sentence by sentence while the model is still streaming.
   Talking over Bib cuts its voice off instantly (barge-in).
+- **Online Research (opt-in).**
+  Off by default. When you turn it on, factual questions go to Tavily for sources, and Gemini turns those sources into a two-sentence spoken answer.
+  If the network or a key is missing, Bib quietly answers locally, and every egress byte is logged in chDB.
 
 The full component-by-component walkthrough, with request sequence diagrams, every endpoint and every environment variable, is in [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
 
@@ -126,6 +129,12 @@ If no trained model is configured yet, the Bib side runs the base model and is l
 Every action, latency breakdown and safety event lands in an embedded **ClickHouse chDB** database inside the engine process.
 Ask "how much time did Bib save me today?" or "which apps do I need help with most?" and Bib answers with a local SQL query instead of a model guess ([`engine/telemetry.py`](engine/telemetry.py)).
 
+### Online answers, grounded by Gemini
+
+Turn on Online Research and ask a factual question.
+Bib sends a PII-scrubbed query to Tavily, then Gemini writes a two-sentence answer from those sources only, and Bib speaks it with the label `Online · Tavily + Gemini` ([`engine/gemini_answer.py`](engine/gemini_answer.py)).
+Gemini never sees your screen, a 429 switches it off for the session, and with Wi-Fi off Bib answers locally.
+
 ---
 
 ## Results
@@ -164,7 +173,8 @@ See [`distil/README.md`](distil/README.md) for the base-vs-tuned comparison mode
 | **Gradium** | **Phonon** is Bib's offline voice, loaded in-process and streamed sentence by sentence. With a `GRADIUM_API_KEY`, Bib can switch to **Gradium Realtime** TTS over WebSocket, and uses Gradium ASR as a fallback when local transcription fails. | Phonon is the default. | [`engine/voice.py`](engine/voice.py) |
 | **Vonage** | **Verify v2** is the circuit breaker for high-risk actions: Bib freezes, sends a one-time code by SMS, and the action only proceeds after the code checks out. | Falls back to a local one-time code, so the gate still holds without a network. | [`engine/vonage_2fa.py`](engine/vonage_2fa.py) |
 | **ClickHouse** | **chDB** is embedded in the engine process: actions, latency breakdowns, security events and training traces land in local MergeTree tables and power Bib's memory answers and the stats popover. | Fully local and in-process. Cloud sync is opt-in. | [`engine/telemetry.py`](engine/telemetry.py) |
-| **Tavily** | Opt-in **Online Research** for factual and current-info questions. Queries are scrubbed of emails, phone numbers, IBANs, card numbers, keys and local paths, capped at 12 words, measured in bytes, and every answer is labeled **ONLINE · TAVILY** with its sources. | Off by default. With Wi-Fi off Bib answers from the local model. | [`engine/tavily_search.py`](engine/tavily_search.py) |
+| **Tavily** | Opt-in **Online Research** for factual and current-info questions. Queries are scrubbed of emails, phone numbers, IBANs, card numbers, keys and local paths, capped at 12 words, measured in bytes, and every answer is labeled **ONLINE · TAVILY** with its sources (**ONLINE · TAVILY + GEMINI** when Gemini wrote it). | Off by default. With Wi-Fi off Bib answers from the local model. | [`engine/tavily_search.py`](engine/tavily_search.py) |
+| **Google Gemini** | In Online Research, Gemini writes the short answer Bib speaks, grounded only on the Tavily sources. It sees the scrubbed query and public snippets, never the screen. Model from `GEMINI_MODEL` (default `gemini-4-neon`, fallbacks on 503); a 429 switches it off for the session. Gemini also generated and verified the Distil training data. | Never called offline or with Online Research off. | [`engine/gemini_answer.py`](engine/gemini_answer.py), [`docs/notes/BUILT_WITH_GEMINI.md`](docs/notes/BUILT_WITH_GEMINI.md) |
 | **Aikido** | Repository policy plus a CI workflow for secret scanning, loopback-bind checks, dependency audit and the Aikido scanner once a key is set. | Not part of the runtime. | [`.aikido`](.aikido), [`docs/aikido.md`](docs/aikido.md) |
 
 Details, endpoints and test commands for every integration: [`docs/partners.md`](docs/partners.md).

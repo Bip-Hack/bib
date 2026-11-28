@@ -722,6 +722,8 @@ def test_server_tavily_opt_in_and_chdb_memory_command(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("TAVILY_API_KEY", "tvly-test-server-key")
+    # Keep this test on the Tavily-only label and never reach the paid Gemini API from a dev .env.
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
 
     test_store = TelemetryStore(db_dir=tmp_path / "server_tavily_chdb", database="plov_test_tavily")
     test_tavily = TavilyResearchClient(online_enabled=False)
