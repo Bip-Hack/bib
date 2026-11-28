@@ -40,7 +40,7 @@ flowchart TD
     L5 --> HW
 
     HW --> PR["GitHub Issues & Pull Request Review Pipeline\npytest · swift test · validate_dataset.py · Originality Audit"]
-    PR --> MAIN["Plov-hack/plov (main)"]
+    PR --> MAIN["Plov-hack/bib (main)"]
 ```
 
 ---

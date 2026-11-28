@@ -60,7 +60,7 @@ export function Navbar() {
           </div>
 
           <a
-            href="https://github.com/Plov-hack/plov"
+            href="https://github.com/Plov-hack/bib"
             target="_blank"
             rel="noopener noreferrer"
             className="pressable inline-flex items-center gap-2 rounded-xl bg-white/[0.08] px-3 py-1.5 text-[13px] font-medium text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.1)] hover:bg-white/[0.13]"
