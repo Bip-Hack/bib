@@ -17,6 +17,34 @@ export type ModelCompareMode = 'distil' | 'base';
 /** Gradium hybrid voice pipeline mode (`Offline Phonon` vs `Online Realtime`). */
 export type VoiceMode = 'offline' | 'online';
 
+export interface AppUsageStat {
+  appName: string;
+  actions: number;
+  actionsToday: number;
+  avgMs: number;
+  successRate: number;
+  sharePct: number;
+  topAction: string;
+}
+
+export interface RecentActionItem {
+  ts: string;
+  appName: string;
+  prompt: string;
+  action: string;
+  totalMs: number;
+  success: boolean;
+  bytesSentCloud: number;
+  online: boolean;
+}
+
+export interface ResearchSource {
+  title: string;
+  url: string;
+  domain: string;
+  snippet?: string;
+}
+
 export interface ClickHouseStats {
   p50Ms: number;
   cloudMs: number;
@@ -24,6 +52,15 @@ export interface ClickHouseStats {
   cloudBytes: number;
   blockedHighRisk: number;
   totalQueries: number;
+  actionsToday: number;
+  secondsSavedToday: number;
+  minutesSavedToday: number;
+  savedSummary: string;
+  onlineActions: number;
+  offlineActions: number;
+  topApps: AppUsageStat[];
+  recentActions: RecentActionItem[];
+  engine: string;
   liveFromEngine: boolean;
 }
 
@@ -89,6 +126,16 @@ export interface PlovWsEvent {
   listening?: boolean;
   transcript?: string;
   first_audio_ms?: number;
+  source_mode?: 'offline' | 'online' | string;
+  source_label?: string;
+  online_search?: boolean;
+  search_provider?: string | null;
+  search_sources?: ResearchSource[];
+  bytes_sent_cloud?: number;
+  pii_redacted?: string[];
+  online_research_enabled?: boolean;
+  tavily_configured?: boolean;
+  research_ready?: boolean;
 }
 
 export interface PlovCommandResponse {
@@ -123,6 +170,13 @@ export interface PlovCommandResponse {
   needs_confirmation?: boolean;
   requires_confirmation?: boolean;
   beam?: EngineBeamState;
+  source_mode?: 'offline' | 'online' | string;
+  source_label?: string;
+  online_search?: boolean;
+  search_provider?: string | null;
+  search_sources?: ResearchSource[];
+  bytes_sent_cloud?: number;
+  pii_redacted?: string[];
 }
 
 export interface PendingApproval {

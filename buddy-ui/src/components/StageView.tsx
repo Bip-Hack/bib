@@ -6,6 +6,7 @@ import {
   Cpu,
   Database,
   Flame,
+  Globe,
   Mic,
   Moon,
   Plane,
@@ -155,17 +156,28 @@ export function StageView({
       {/* Top Apple-style Floating Stage HUD Pill */}
       <header className="top-hud">
         <div className="hud-pill">
-          <div
-            className="offline-badge"
+          <button
+            type="button"
+            className={`offline-badge offline-badge--btn ${
+              engine.onlineResearchEnabled ? 'is-research-on' : ''
+            }`}
+            onClick={() => void engine.toggleOnlineResearch()}
+            aria-pressed={engine.onlineResearchEnabled}
             title={
-              engine.connected
-                ? 'Connected to local engine at 127.0.0.1:8765'
-                : 'Standalone preview simulation — zero external network traffic'
+              engine.onlineResearchEnabled
+                ? engine.tavilyConfigured
+                  ? 'Online Research (Tavily) ON for factual questions — click to return to strict Offline default'
+                  : 'Online Research toggled ON (set TAVILY_API_KEY in local .env to query Tavily) — click to return to strict Offline default'
+                : 'Offline by default (0 bytes cloud). Click to opt into Online Research (Tavily) for factual questions'
             }
           >
-            <Plane size={13} />
-            <span>OFFLINE · 0 BYTES</span>
-          </div>
+            {engine.onlineResearchEnabled ? <Globe size={13} /> : <Plane size={13} />}
+            <span>
+              {engine.onlineResearchEnabled
+                ? 'ONLINE RESEARCH · TAVILY'
+                : 'OFFLINE · 0 BYTES'}
+            </span>
+          </button>
 
           <span className="hud-divider" aria-hidden="true" />
 
@@ -207,13 +219,17 @@ export function StageView({
                 setOutfitOpen(false);
               }}
               aria-expanded={statsOpen}
-              title="ClickHouse chDB live telemetry: p50 latency vs 3,000 ms cloud baseline"
+              title={`ClickHouse chDB memory & telemetry: ${engine.stats.savedSummary} · ${engine.stats.p50Ms} ms p50 vs 3,000 ms cloud`}
             >
               <span className="latency-dot" />
               <Database size={11.5} />
-              <span>{displayMs} ms</span>
+              <span>
+                {engine.stats.actionsToday > 0 && engine.stats.secondsSavedToday >= 60
+                  ? `${engine.stats.minutesSavedToday}m saved`
+                  : `${displayMs} ms`}
+              </span>
               <span className="stats-pill-btn__speedup">
-                {engine.stats.speedupX.toFixed(1)}×
+                {engine.stats.speedupX > 0 ? `${engine.stats.speedupX.toFixed(1)}×` : 'chDB'}
               </span>
             </button>
 
@@ -221,6 +237,7 @@ export function StageView({
               open={statsOpen}
               stats={engine.stats}
               onClose={() => setStatsOpen(false)}
+              onAskMemory={() => void engine.sendCommand('How much time did Bib save me today?')}
             />
           </div>
 
@@ -319,6 +336,10 @@ export function StageView({
             approving={engine.submitting}
             onApprovePending={() => void engine.approvePendingAction()}
             onCancelPending={() => void engine.cancelPendingAction()}
+            sourceMode={engine.sourceMode}
+            sourceLabel={engine.sourceLabel}
+            searchSources={engine.searchSources}
+            cloudBytes={engine.lastCloudBytes}
           />
 
           {/* Active Buddy Card wrapped in BorderBeam */}

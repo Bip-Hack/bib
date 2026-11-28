@@ -1,0 +1,88 @@
+# Bib Partner Integrations
+
+Every partner technology in **Bib** plays a concrete, user-visible role in the desktop product — never a dead stub or checkbox. **Offline execution on Apple Silicon is always the default** (`127.0.0.1`, 0 bytes egress); online partner features opt in cleanly and degrade gracefully when Wi-Fi is off.
+
+## Summary Matrix
+
+| Partner | Real Role in Bib | Default / Offline Behavior | Online Behavior | Key Code & Endpoints |
+|---|---|---|---|---|
+| **Distil Labs** | Fine-tuned on-device `AX tree → 6-key JSON` decision SLM + reproducible held-out eval vs. base model | 100% offline via local Metal `llama-server` (`:8080`) + strict JSON schema grammar | Distil CLI synthgen / training / eval (human-gated) | [`distil/`](../distil/README.md), [`engine/server.py`](../engine/server.py) (`prune_elements_contract_v2`, `DECISION_JSON_SCHEMA`, `GET /api/traces/export`) |
+| **ClickHouse (`chDB`)** | Embedded local SQL action memory, time-saved analytics, top-apps insights, latency telemetry, 2FA audit log, and Distil trace store | 100% offline in-process `chdb` (`MergeTree`) in `engine/` (~2–5 ms queries) | Optional batch sync to ClickHouse Cloud (`POST /api/stats/sync`) | [`engine/telemetry.py`](../engine/telemetry.py), `GET /api/stats`, `GET /api/memory`, [`ClickHouseStatsPopover.tsx`](../buddy-ui/src/components/ClickHouseStatsPopover.tsx) |
+| **Gradium** | Hybrid voice output & push-to-talk speech loop | 100% offline local **Phonon 31M** (`ptts`, `gradium/phonon-31m-en`) with sentence-chunked streaming playback | Optional Gradium Realtime WS TTS & ASR (`GRADIUM_API_KEY`), auto-falls back to Phonon | [`engine/voice.py`](../engine/voice.py), `POST /api/voice/stream-turn`, `/api/voice/speak`, `/api/voice/mode`, `/api/voice/toggle` |
+| **Vonage** | Verify v2 2FA safety circuit-breaker for high-risk / destructive desktop actions | Offline Airplane Mode 6-digit sandbox gate (still blocks mutation until verified) | Live Vonage Verify v2 SMS OTP (`POST https://api.nexmo.com/v2/verify`) via `VONAGE_API_KEY` + `VONAGE_API_SECRET` | [`engine/vonage_2fa.py`](../engine/vonage_2fa.py), `POST /api/2fa/start`, `POST /api/2fa/verify`, [`Vonage2FAModal.tsx`](../buddy-ui/src/components/Vonage2FAModal.tsx) |
+| **Tavily** | Opt-in **Online Research Mode** for factual / current-info questions with PII scrubbing and source citations | **Offline stays default** (`online_research_enabled = false`, 0 bytes sent); falls back cleanly to local Qwen if Wi-Fi drops | Searches `POST https://api.tavily.com/search` (`TAVILY_API_KEY`), labels answer unmistakably as **`ONLINE · TAVILY`** with clickable sources & byte counter | [`engine/tavily_search.py`](../engine/tavily_search.py), `GET /api/research/status`, `POST /api/research/mode`, `POST /api/research/search`, [`SpeechBubble.tsx`](../buddy-ui/src/components/SpeechBubble.tsx) |
+| **Aikido Security** | Continuous repo SAST / SCA / secret hygiene & PR gating | `.aikido` repo policy + local secret/loopback/dependency pre-scans verified clean | Aikido GitHub App PR gating + CI `aikido-local-scanner` job when `AIKIDO_API_KEY` is set + free `@aikidosec/safe-chain` | [`.aikido`](../.aikido), [`.github/workflows/aikido-security.yml`](../.github/workflows/aikido-security.yml), [`docs/aikido.md`](aikido.md) |
+
+---
+
+## 1. Distil Labs — On-Device Decision SLM & Eval Harness
+
+- **What it does:** Trains and evaluates Bib's compact local decision model (`visual_task: false`, `output_is_json: true`) that maps a pruned macOS Accessibility tree (`<= 60` elements, no coordinates, `AXSecureTextField` redacted) + user goal into a strict 6-key JSON action (`action`, `target_id`, `text`, `keys`, `query`, `risk`).
+- **Shared frozen contract:** [`engine/server.py`](../engine/server.py) (`prune_elements_contract_v2`, `serialize_screen_contract_v2`, `DECISION_JSON_SCHEMA`) enforces the exact same input order (`Screen → Question`) and output grammar validated by [`distil/validate_dataset.py`](../distil/validate_dataset.py) and scored by [`distil/score_local.py`](../distil/score_local.py).
+- **Parallel student configs:** [`distil/config.yaml`](../distil/config.yaml) (`Qwen3.5-4B`), [`distil/config-qwen3-4b.yaml`](../distil/config-qwen3-4b.yaml) (`Qwen3-4B-Instruct-2507`), [`distil/config-qwen35-2b.yaml`](../distil/config-qwen35-2b.yaml), and [`distil/config-qwen3-1.7b.yaml`](../distil/config-qwen3-1.7b.yaml) — paired with `distil/seeds.jsonl` and held-out `distil/test.jsonl`.
+- **Live trace flywheel:** Every desktop command logs a clean training trace into ClickHouse `chDB` (`distil_traces`), exportable anytime as Distil-compatible chat JSONL via `GET /api/traces/export`.
+
+---
+
+## 2. ClickHouse (`chDB`) — Local Action Memory & Analytics
+
+- **What it does:** Runs ClickHouse **`chDB`** in-process inside the persistent Python 3.12 engine (`engine/.plov_chdb`) across three `MergeTree` tables:
+  - `plov.agent_actions` — every action, app name, prompt, AX/LLM/total latency, model mode, backend, success flag, and exact `bytes_sent_cloud`.
+  - `plov.security_events` — every destructive action hold and Vonage 2FA challenge/approval/denial.
+  - `plov.distil_traces` — approved/unapproved AX-tree decision traces for Distil JSONL export.
+- **User-facing memory & analytics (visible in the UI and queryable by Bib):**
+  - **Time Saved Today:** ClickHouse SQL computes `actions_today`, `seconds_saved_today`, `minutes_saved_today`, and a natural headline such as *"Bib saved you 2.4 min today"*.
+  - **Apps You Need Help With:** SQL `GROUP BY app_name` with `topK(1)(action)` ranks the macOS apps where the user leans on Bib most (e.g., Figma, Safari, Finder, Terminal), with proportional bars in the UI.
+  - **Recent Action Memory:** Ordered live feed of recent actions with app pill, prompt, latency (`ms`), and an `ONLINE` pill whenever cloud egress (`bytes_sent_cloud > 0`) occurred.
+  - **Bib Self-Memory Q&A (100% offline):** Asking Bib *"How much time did Bib save me today?"*, *"Which apps do I need help with most?"*, or *"Show my recent actions"* runs a direct local `chDB` SQL query (`TelemetryStore.answer_memory_question`) in ~2 ms with zero LLM hallucination and 0 cloud bytes.
+  - **UI surfaces:** Both the Stage HUD popover ([`ClickHouseStatsPopover.tsx`](../buddy-ui/src/components/ClickHouseStatsPopover.tsx)) and the compact floating overlay memory drawer ([`OverlayView.tsx`](../buddy-ui/src/components/OverlayView.tsx)) pull live SQL results from `GET /api/stats` and `GET /api/memory`.
+- **Optional Cloud sync:** `POST /api/stats/sync` pushes recent batches to ClickHouse Cloud when `CLICKHOUSE_URL` and `CLICKHOUSE_PASSWORD` are configured in `.env`, and cleanly no-ops offline.
+
+---
+
+## 3. Gradium — Hybrid Voice (Offline Phonon + Online Realtime)
+
+- **What it does:** Gives Bib a fast, natural voice that works completely offline by default.
+- **Offline default (Airplane Mode):** Preloads **Gradium Phonon 31M** (`ptts`, `gradium/phonon-31m-en`, Apache 2.0) in [`engine/voice.py`](../engine/voice.py). During streaming voice turns (`POST /api/voice/stream-turn`), `SentenceChunker` splits incoming local Qwen tokens on sentence/clause boundaries and pipelines `StreamingSpeechSession` playback via `afplay` with instant barge-in cancellation (`POST /api/voice/stop`).
+- **Online Realtime upgrade:** When `GRADIUM_API_KEY` is configured and Online Voice is selected, connects over WebSocket to `wss://api.gradium.ai/api/speech/tts` (and `.../asr`), falling back automatically to offline Phonon if the network drops.
+
+---
+
+## 4. Vonage — Verify v2 2FA Circuit-Breaker
+
+- **What it does:** Intercepts destructive or external macOS requests (`delete`, `empty trash`, `rm -rf`, `wire`, `transfer`, `force push`, `cmd+q`, or model-emitted `confirm_2fa` / `high_2fa`) **before** any `agent-desktop` or `plov-ax` mutation can fire.
+- **Live mode:** [`engine/vonage_2fa.py`](../engine/vonage_2fa.py) calls Vonage Verify v2 (`POST https://api.nexmo.com/v2/verify` and `POST .../verify/{request_id}`) using `VONAGE_API_KEY`, `VONAGE_API_SECRET`, and `VONAGE_TEST_NUMBER` from `.env`, sending a real 6-digit SMS OTP branded `"Bib"`.
+- **Offline sandbox fallback:** When offline or unconfigured, switches cleanly to a local 6-digit sandbox PIN so the Crimson `BorderBeam` freeze, [`Vonage2FAModal.tsx`](../buddy-ui/src/components/Vonage2FAModal.tsx), and ClickHouse `security_events` audit trail work reliably in Airplane Mode.
+
+---
+
+## 5. Tavily — Online-Only Factual Research Mode
+
+- **Offline stays default:** Bib boots with `online_research_enabled = false` (`OFFLINE · 0 BYTES` in the HUD). Zero outbound search calls happen unless the user explicitly enables **Online Research** via the HUD toggle (`POST /api/research/mode`) or passes `online_research: true` on `POST /api/command`.
+- **When it triggers:** With Online Research ON and `TAVILY_API_KEY` present in local `.env` (never committed), Bib routes factual / current-info questions (e.g., *"What is the population of Berlin?"*, *"Latest Python release"*, or local model `action: "web_search"`) to [`engine/tavily_search.py`](../engine/tavily_search.py) (`POST https://api.tavily.com/search`, `search_depth: "basic"`, `include_answer: true`, `max_results: 4`). Desktop UI commands and destructive requests never bypass local AX or Vonage 2FA.
+- **Privacy & honesty:**
+  - `scrub_query_pii()` strips emails, phone numbers, IBANs, credit card sequences, API keys, and local file paths before any query leaves the Mac, and caps queries to 12 words.
+  - Exact UTF-8 request payload bytes are measured and recorded in ClickHouse `chDB` (`bytes_sent_cloud`), so the egress counter stays `0 B` offline and reflects honest bytes when Tavily is used.
+  - Every Tavily answer is clearly labeled **`ONLINE · TAVILY`** (with byte count and clickable source links) in [`SpeechBubble.tsx`](../buddy-ui/src/components/SpeechBubble.tsx) and tagged `ONLINE` in the ClickHouse recent-actions feed.
+  - If Wi-Fi is off or Tavily is unreachable, Bib falls back silently to local Qwen without crashing.
+
+---
+
+## 6. Aikido Security — Continuous Code & Secret Hygiene
+
+- **What it does:** Protects the repository against leaked partner API keys, unsafe network binds, and vulnerable dependencies.
+- **In-repo setup:**
+  - [`.aikido`](../.aikido) excludes only local build/venv/model caches while keeping all Python, TypeScript, and Swift source code scanned.
+  - [`.github/workflows/aikido-security.yml`](../.github/workflows/aikido-security.yml) runs automated secret scanning, loopback/bind checks, npm audit, and (once `AIKIDO_API_KEY` is added) `aikidosecurity/local-scanner`.
+  - [`docs/aikido.md`](aikido.md) documents the 2-minute free Developer plan setup, Docker CLI scan command, free no-token `@aikidosec/safe-chain` install shield, and local pre-scan results (0 real secrets in HEAD, 0 unsafe `0.0.0.0` binds, 0 prod npm vulnerabilities in `buddy-ui/`).
+
+---
+
+## Verification & Tests
+
+Run all automated partner unit and FastAPI integration tests locally (no external API keys required):
+
+```bash
+engine/.venv/bin/pytest -v engine/tests/test_partners.py
+(cd buddy-ui && npm run typecheck && npm run build && npm test)
+```

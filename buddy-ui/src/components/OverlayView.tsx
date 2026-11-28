@@ -4,6 +4,7 @@ import {
   ArrowUp,
   Database,
   Flame,
+  Globe,
   Mic,
   Plane,
   Radio,
@@ -39,6 +40,7 @@ export function OverlayView({
 }: OverlayViewProps) {
   const [promptOpen, setPromptOpen] = useState(false);
   const [outfitOpen, setOutfitOpen] = useState(false);
+  const [memoryOpen, setMemoryOpen] = useState(false);
   const [studioTab, setStudioTab] = useState<PopoverTab>('f13');
   const [draft, setDraft] = useState('');
 
@@ -58,6 +60,7 @@ export function OverlayView({
     if (engine.pendingConfirmation) {
       setPromptOpen(false);
       setOutfitOpen(false);
+      setMemoryOpen(false);
     }
   }, [engine.pendingConfirmation]);
 
@@ -96,6 +99,10 @@ export function OverlayView({
             approving={engine.submitting}
             onApprovePending={() => void engine.approvePendingAction()}
             onCancelPending={() => void engine.cancelPendingAction()}
+            sourceMode={engine.sourceMode}
+            sourceLabel={engine.sourceLabel}
+            searchSources={engine.searchSources}
+            cloudBytes={engine.lastCloudBytes}
             compact
           />
         )}
@@ -128,17 +135,40 @@ export function OverlayView({
 
               <div className="overlay-pod__right">
                 <div className="overlay-status-row">
-                  <span className="micro-offline">
-                    <Plane size={10} />
-                    <span>0 BYTES</span>
-                  </span>
-                  <span
-                    className="micro-chdb tabular-nums"
-                    title={`ClickHouse chDB · ${engine.stats.p50Ms} ms vs ${engine.stats.cloudMs.toLocaleString()} ms cloud`}
+                  <button
+                    type="button"
+                    className={`micro-offline micro-offline--btn ${
+                      engine.onlineResearchEnabled ? 'is-online-research' : ''
+                    }`}
+                    onClick={() => void engine.toggleOnlineResearch()}
+                    title={
+                      engine.onlineResearchEnabled
+                        ? 'Online Research (Tavily) ON — click for strict Offline default'
+                        : 'Offline default (0 bytes) — click to enable Tavily Online Research'
+                    }
+                  >
+                    {engine.onlineResearchEnabled ? <Globe size={10} /> : <Plane size={10} />}
+                    <span>{engine.onlineResearchEnabled ? 'TAVILY ON' : '0 BYTES'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className={`micro-chdb micro-chdb--btn tabular-nums ${
+                      memoryOpen ? 'is-active' : ''
+                    }`}
+                    onClick={() => {
+                      setMemoryOpen((v) => !v);
+                      setPromptOpen(false);
+                      setOutfitOpen(false);
+                    }}
+                    title={`ClickHouse chDB · ${engine.stats.savedSummary}`}
                   >
                     <Database size={9.5} />
-                    <span>{engine.stats.speedupX.toFixed(0)}× chDB</span>
-                  </span>
+                    <span>
+                      {engine.stats.actionsToday > 0 && engine.stats.secondsSavedToday >= 60
+                        ? `${engine.stats.minutesSavedToday}m`
+                        : `${engine.stats.speedupX.toFixed(0)}× chDB`}
+                    </span>
+                  </button>
                   <span className={`micro-latency micro-latency--${latencyTone} tabular-nums`}>
                     {displayMs} ms
                   </span>
@@ -290,6 +320,41 @@ export function OverlayView({
               </div>
             </div>
           </BorderBeam>
+
+          {memoryOpen && (
+            <div className="overlay-memory-card" role="region" aria-label="Bib local ClickHouse memory">
+              <div className="overlay-memory-card__top">
+                <span className="overlay-memory-card__title">
+                  <Database size={11} />
+                  <span>{engine.stats.savedSummary}</span>
+                </span>
+                <span className="overlay-memory-card__meta tabular-nums">
+                  {engine.stats.actionsToday} today
+                </span>
+              </div>
+              {engine.stats.topApps.length > 0 && (
+                <div className="overlay-memory-card__apps">
+                  {engine.stats.topApps.slice(0, 3).map((app) => (
+                    <span key={app.appName} className="overlay-memory-chip">
+                      {app.appName} · {app.actions}×
+                    </span>
+                  ))}
+                </div>
+              )}
+              {engine.stats.recentActions.length > 0 && (
+                <div className="overlay-memory-card__recent">
+                  {engine.stats.recentActions.slice(0, 2).map((item, idx) => (
+                    <div key={`${item.ts}-${idx}`} className="overlay-memory-row">
+                      <span className="overlay-memory-row__app">{item.appName}</span>
+                      <span className="overlay-memory-row__prompt">
+                        {item.prompt || item.action}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
 
           {promptOpen && (
             <form className="overlay-input-bar" onSubmit={handleSubmit}>
