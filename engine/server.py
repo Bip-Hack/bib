@@ -29,6 +29,12 @@ from pydantic import BaseModel, Field
 
 try:
     from .agent_desktop import AgentDesktopAdapter
+    from .compare import (
+        CompareManager,
+        CompareRound,
+        CompareSideResult,
+        evaluate_prediction_correctness,
+    )
     from .lasso import (
         format_lasso_prompt_hint,
         format_lasso_voice_context,
@@ -67,6 +73,12 @@ try:
     from .vonage_2fa import TwoFAChannel, Vonage2FAGate
 except ImportError:
     from agent_desktop import AgentDesktopAdapter
+    from compare import (
+        CompareManager,
+        CompareRound,
+        CompareSideResult,
+        evaluate_prediction_correctness,
+    )
     from lasso import (
         format_lasso_prompt_hint,
         format_lasso_voice_context,
@@ -399,6 +411,28 @@ class CommandRequest(BaseModel):
     online_research: bool | None = None
     twofa_request_id: str | None = None
     stream: bool = False
+    compare: bool | None = None
+    expected_target_id: int | None = None
+    expected_target_label: str | None = None
+    expected_action: str | None = None
+
+
+class CompareToggleRequest(BaseModel):
+    enabled: bool | None = None
+    compare_mode: bool | None = None
+
+
+class CompareVerdictRequest(BaseModel):
+    round_id: str | None = None
+    base_correct: bool | None = None
+    bib_correct: bool | None = None
+
+
+class ComparePreviewRequest(BaseModel):
+    prompt: str | None = None
+    pid: int | None = None
+    app: str | None = None
+    use_live_ax: bool = True
 
 
 class ResearchModeRequest(BaseModel):
@@ -1169,6 +1203,45 @@ async def _broadcast_research_state(status: dict[str, Any] | None = None) -> Non
     await hub.broadcast(_build_research_ws_event(status), update_last_event=False)
 
 
+async def _build_compare_ws_event(
+    *,
+    cleared: bool = False,
+    last_round: CompareRound | None = None,
+) -> dict[str, Any]:
+    status = await compare_manager.get_status(
+        http_client,
+        base_model_name=DEFAULT_MODEL_NAME,
+    )
+    payload: dict[str, Any] = {
+        "type": "compare_mode",
+        "compare_mode": bool(status["enabled"]),
+        "trained_available": bool(status["trained_available"]),
+        "trained_ready": bool(status["trained_ready"]),
+        "trained_fallback_to_base": bool(status["trained_fallback_to_base"]),
+        "base_model": status["base_model"],
+        "trained_model": status["trained_model"],
+        "compare_scoreboard": status["scoreboard"],
+        "compare_status": status,
+        "cleared": cleared,
+        "timestamp": _utc_now(),
+    }
+    if last_round is not None:
+        payload["comparison"] = last_round.to_dict()
+    elif not cleared and status.get("last_comparison") is not None:
+        payload["comparison"] = status["last_comparison"]
+    return payload
+
+
+async def _broadcast_compare_state(
+    *,
+    cleared: bool = False,
+    last_round: CompareRound | None = None,
+) -> dict[str, Any]:
+    evt = await _build_compare_ws_event(cleared=cleared, last_round=last_round)
+    await hub.broadcast(evt, update_last_event=False)
+    return evt
+
+
 hub = EventHub()
 skills_registry = SkillRegistry(SKILL_DIRS)
 telemetry_store = TelemetryStore()
@@ -1179,6 +1252,11 @@ gemini_client = GeminiAnswerClient()
 ax_adapter = AgentDesktopAdapter(plov_ax_bin=AX_BIN_PATH, fallback_runner=_plov_ax_fallback_runner)
 persona_state = PersonaState()
 model_router = ModelRouter(fast_url=LLAMA_BASE_URL)
+compare_manager = CompareManager(
+    base_url=LLAMA_BASE_URL,
+    base_model_path_resolver=discover_local_model,
+    repo_root=REPO_ROOT,
+)
 http_client: httpx.AsyncClient | None = None
 pending_actions: dict[str, dict[str, Any]] = {}
 teach_sessions = TeachSessionManager()
@@ -1197,6 +1275,7 @@ def _prune_expired_pending_actions() -> None:
 
 def _shutdown_telemetry() -> None:
     model_router.stop_deep_tier_sync()
+    compare_manager.stop_trained_server_sync()
     telemetry_store.close()
 
 
@@ -1211,6 +1290,7 @@ async def lifespan(_app: FastAPI):
     try:
         yield
     finally:
+        await compare_manager.stop_trained_server()
         await model_router.stop_deep_tier()
         await http_client.aclose()
         http_client = None
@@ -1232,6 +1312,7 @@ app.add_middleware(
         "http://localhost:4173",
         "null",
     ],
+    allow_origin_regex=r"^http://(127\.0\.0\.1|localhost):\d+$",
     allow_credentials=False,
     allow_methods=["GET", "POST", "OPTIONS"],
     allow_headers=["*"],
@@ -1255,6 +1336,10 @@ async def get_health() -> dict[str, Any]:
         fast_model_name=model_info["model_name"],
     )
     p_status = persona_state.get_status()
+    compare_status = await compare_manager.get_status(
+        http_client,
+        base_model_name=model_info["model_name"],
+    )
     return {
         "status": "ok",
         "offline": True,
@@ -1269,6 +1354,12 @@ async def get_health() -> dict[str, Any]:
         "fast_tier": router_status["fast_tier"],
         "deep_tier": router_status["deep_tier"],
         "router": router_status,
+        "compare_mode": compare_status["enabled"],
+        "trained_available": compare_status["trained_available"],
+        "trained_ready": compare_status["trained_ready"],
+        "trained_fallback_to_base": compare_status["trained_fallback_to_base"],
+        "compare_status": compare_status,
+        "compare_scoreboard": compare_status["scoreboard"],
         "persona_name": p_status["persona_name"],
         "spicy_mode": p_status["spicy_mode"],
         "persona_mode": p_status["persona_mode"],
@@ -1920,9 +2011,10 @@ async def run_command_endpoint(req: CommandRequest) -> Any:
     matched_skill = skills_registry.match(effective_prompt, app_name, explicit_skill=req.skill)
 
     # 4. Resolve model tier (2B always warm, 8B lazily loaded with seamless 2B fallback)
-    active_url, effective_tier, fallback_to_2b, fallback_reason = await model_router.resolve_endpoint(
-        http_client, routed_tier
-    )
+    #    Or run Base vs Bib dual comparison on the exact same AX snapshot when Compare Mode is active.
+    run_compare = req.compare if req.compare is not None else compare_manager.enabled
+    comparison_round: CompareRound | None = None
+    trained_fallback_to_base = False
 
     ax_summary = serialize_screen_contract_v2(
         ax_data,
@@ -1930,50 +2022,102 @@ async def run_command_endpoint(req: CommandRequest) -> Any:
         skill_id=matched_skill.id if matched_skill else "general-buddy",
     )
 
-    async def _invoke_decision_llm(target_base_url: str) -> tuple[dict[str, Any], float, str]:
+    async def _invoke_decision_llm(
+        target_base_url: str,
+        *,
+        force_base_url: bool = False,
+    ) -> tuple[dict[str, Any], float, str]:
         call_kwargs: dict[str, Any] = {"ax_data": ax_data}
-        if target_base_url != model_router.fast_url:
+        if force_base_url or target_base_url != model_router.fast_url:
             call_kwargs["base_url"] = target_base_url
         filtered = _filter_supported_kwargs(query_local_llm, call_kwargs)
         return await query_local_llm(
             http_client, effective_prompt, ax_summary, matched_skill, **filtered
         )
 
-    try:
-        decision, llm_ms, model_used = await _invoke_decision_llm(active_url)
-    except HTTPException as exc:
-        if effective_tier == DEEP_TIER:
-            # Seamless fallback to always-warm 2B if 8B returned an HTTP error.
-            effective_tier = FAST_TIER
-            active_url = model_router.fast_url
-            fallback_to_2b = True
-            fallback_reason = fallback_reason or f"8b_http_error:{exc.status_code}"
-            decision, llm_ms, model_used = await _invoke_decision_llm(active_url)
+    def _build_compare_side(
+        *,
+        side: str,
+        label: str,
+        decision_obj: dict[str, Any],
+        side_llm_ms: float,
+        side_model: str,
+        error_text: str | None = None,
+    ) -> CompareSideResult:
+        s_action = str(decision_obj.get("action") or "done")
+        s_target_id = decision_obj.get("target_id")
+        s_target_int = int(s_target_id) if isinstance(s_target_id, int) else None
+        s_el = elements_by_id.get(s_target_int) if s_target_int is not None else None
+        s_rect: dict[str, int] | None = None
+        s_label = ""
+        if s_el is not None:
+            s_rect = {
+                "x": int(s_el["x"]),
+                "y": int(s_el["y"]),
+                "w": int(s_el["w"]),
+                "h": int(s_el["h"]),
+            }
+            s_label = str(s_el.get("title") or s_el.get("name") or "")
+        if error_text:
+            correct, source, reason = False, "auto_ax", f"Inference error: {error_text[:80]}"
         else:
-            await hub.broadcast(
-                {
-                    "type": "error",
-                    "state": "default",
-                    "beam": "alert",
-                    "action": "error",
-                    "target_rect": None,
-                    "latency_ms": round((time.perf_counter() - total_start) * 1000.0, 2),
-                    "speech": "Local model server offline.",
-                    "model": DEFAULT_MODEL_NAME,
-                    "risk": "low",
-                    "error": str(exc.detail),
-                    "timestamp": _utc_now(),
-                }
+            correct, source, reason = evaluate_prediction_correctness(
+                prompt=req.prompt,
+                decision=decision_obj,
+                elements_by_id=elements_by_id,
+                expected_target_id=req.expected_target_id,
+                expected_target_label=req.expected_target_label,
+                expected_action=req.expected_action,
             )
-            raise
-    except Exception as exc:
-        if effective_tier == DEEP_TIER:
-            effective_tier = FAST_TIER
-            active_url = model_router.fast_url
-            fallback_to_2b = True
-            fallback_reason = fallback_reason or f"8b_request_error:{exc}"
-            decision, llm_ms, model_used = await _invoke_decision_llm(active_url)
+        return CompareSideResult(
+            side=side,
+            label=label,
+            model=side_model,
+            action=s_action,
+            target_id=s_target_int,
+            target_label=s_label,
+            target_rect=s_rect,
+            latency_ms=side_llm_ms,
+            correct=correct,
+            verdict_source=source,
+            reason=reason,
+            risk=str(decision_obj.get("risk") or "safe"),
+            text=decision_obj.get("text"),
+            keys=decision_obj.get("keys") or decision_obj.get("hotkey"),
+            query=decision_obj.get("query"),
+            error=error_text,
+        )
+
+    if run_compare:
+        active_url = compare_manager.base_url
+        effective_tier = FAST_TIER
+        trained_url, trained_fallback_to_base, _trained_fb_reason, trained_label = (
+            await compare_manager.ensure_trained_endpoint(http_client)
+        )
+
+        async def _safe_invoke(url: str) -> tuple[dict[str, Any] | None, float, str, str | None]:
+            try:
+                dec, ms, mod = await _invoke_decision_llm(url, force_base_url=True)
+                return dec, ms, mod, None
+            except HTTPException as exc:
+                return None, 0.0, DEFAULT_MODEL_NAME, str(exc.detail)
+            except Exception as exc:
+                return None, 0.0, DEFAULT_MODEL_NAME, str(exc)
+
+        if compare_manager.run_parallel and trained_url != compare_manager.base_url:
+            base_res, bib_res = await asyncio.gather(
+                _safe_invoke(compare_manager.base_url),
+                _safe_invoke(trained_url),
+            )
         else:
+            base_res = await _safe_invoke(compare_manager.base_url)
+            bib_res = await _safe_invoke(trained_url)
+
+        base_dec, base_ms, base_mod, base_err = base_res
+        bib_dec, bib_ms, bib_mod, bib_err = bib_res
+
+        if base_dec is None and bib_dec is None:
+            err_msg = bib_err or base_err or "Local llama-server unavailable"
             await hub.broadcast(
                 {
                     "type": "error",
@@ -1985,63 +2129,164 @@ async def run_command_endpoint(req: CommandRequest) -> Any:
                     "speech": "Could not reach local llama-server.",
                     "model": DEFAULT_MODEL_NAME,
                     "risk": "low",
-                    "error": str(exc),
+                    "error": err_msg,
                     "timestamp": _utc_now(),
                 }
             )
-            raise HTTPException(status_code=503, detail=f"Local llama-server unavailable: {exc}")
+            raise HTTPException(status_code=503, detail=f"Local llama-server unavailable: {err_msg}")
 
-    # 4b. Low-confidence 2B output check -> escalate automatically to 8B with instant filler line.
-    if effective_tier == FAST_TIER and routed_tier == FAST_TIER and not _is_plain_greeting(req.prompt):
-        low_conf, low_conf_reason = is_low_confidence_2b_output(decision, elements_by_id, req.prompt)
-        if low_conf:
-            escalated_from_2b = True
-            routed_tier = DEEP_TIER
-            routing_reason = f"low_confidence_2b:{low_conf_reason}"
-            filler_speech = persona_state.escalation_filler(
-                spicy_override=effective_spicy,
-                safety_override=pre_safety,
-                reason="low_confidence_2b_escalation",
+        empty_dec: dict[str, Any] = {
+            "action": "done",
+            "target_id": None,
+            "text": None,
+            "keys": None,
+            "query": None,
+            "risk": "safe",
+            "_invalid_json": True,
+        }
+        base_side = _build_compare_side(
+            side="base",
+            label="Base Qwen3.5-2B",
+            decision_obj=base_dec if base_dec is not None else empty_dec,
+            side_llm_ms=base_ms,
+            side_model=base_mod,
+            error_text=base_err,
+        )
+        bib_display_label = "Bib (Base Fallback)" if trained_fallback_to_base else "Bib (Distil)"
+        bib_side = _build_compare_side(
+            side="bib",
+            label=bib_display_label,
+            decision_obj=bib_dec if bib_dec is not None else (base_dec or empty_dec),
+            side_llm_ms=bib_ms if bib_dec is not None else base_ms,
+            side_model=(
+                trained_label
+                if (not trained_fallback_to_base and trained_label and bib_mod == DEFAULT_MODEL_NAME)
+                else bib_mod
+            ),
+            error_text=bib_err,
+        )
+        comparison_round = compare_manager.record_round(
+            CompareRound(
+                round_id=f"cmp_{uuid.uuid4().hex[:8]}",
+                prompt=req.prompt,
+                app=app_name,
+                trained_fallback_to_base=trained_fallback_to_base,
+                base=base_side,
+                bib=bib_side,
             )
-            await hub.broadcast(
-                {
-                    "type": "status",
-                    "state": "working",
-                    "beam": "active",
-                    "action": "escalating_8b",
-                    "target_rect": None,
-                    "latency_ms": round((time.perf_counter() - total_start) * 1000.0, 2),
-                    "speech": filler_speech,
-                    "filler_speech": filler_speech,
-                    "routed_tier": DEEP_TIER,
-                    "active_tier": DEEP_TIER,
-                    "routing_reason": routing_reason,
-                    "model": model_used,
-                    "risk": "low",
-                    "prompt": req.prompt,
-                    "timestamp": _utc_now(),
-                }
-            )
-            if should_speak and filler_speech:
-                voice_daemon.speak_nonblocking(filler_speech, play=True)
+        )
+        decision = bib_dec if bib_dec is not None else (base_dec or empty_dec)
+        llm_ms = round(bib_side.latency_ms, 2)
+        model_used = bib_side.model
+        active_url = trained_url
+    else:
+        active_url, effective_tier, fallback_to_2b, fallback_reason = await model_router.resolve_endpoint(
+            http_client, routed_tier
+        )
 
-            deep_url, resolved_tier, fb_used, fb_reason = await model_router.resolve_endpoint(
-                http_client, DEEP_TIER
-            )
-            if resolved_tier == DEEP_TIER:
-                try:
-                    deep_decision, deep_ms, deep_model = await _invoke_decision_llm(deep_url)
-                    decision = deep_decision
-                    llm_ms = round(llm_ms + deep_ms, 2)
-                    model_used = deep_model
-                    effective_tier = DEEP_TIER
-                    active_url = deep_url
-                except Exception as exc:
-                    fallback_to_2b = True
-                    fallback_reason = f"8b_escalation_error:{exc}"
+        try:
+            decision, llm_ms, model_used = await _invoke_decision_llm(active_url)
+        except HTTPException as exc:
+            if effective_tier == DEEP_TIER:
+                # Seamless fallback to always-warm 2B if 8B returned an HTTP error.
+                effective_tier = FAST_TIER
+                active_url = model_router.fast_url
+                fallback_to_2b = True
+                fallback_reason = fallback_reason or f"8b_http_error:{exc.status_code}"
+                decision, llm_ms, model_used = await _invoke_decision_llm(active_url)
             else:
-                fallback_to_2b = fb_used
-                fallback_reason = fb_reason
+                await hub.broadcast(
+                    {
+                        "type": "error",
+                        "state": "default",
+                        "beam": "alert",
+                        "action": "error",
+                        "target_rect": None,
+                        "latency_ms": round((time.perf_counter() - total_start) * 1000.0, 2),
+                        "speech": "Local model server offline.",
+                        "model": DEFAULT_MODEL_NAME,
+                        "risk": "low",
+                        "error": str(exc.detail),
+                        "timestamp": _utc_now(),
+                    }
+                )
+                raise
+        except Exception as exc:
+            if effective_tier == DEEP_TIER:
+                effective_tier = FAST_TIER
+                active_url = model_router.fast_url
+                fallback_to_2b = True
+                fallback_reason = fallback_reason or f"8b_request_error:{exc}"
+                decision, llm_ms, model_used = await _invoke_decision_llm(active_url)
+            else:
+                await hub.broadcast(
+                    {
+                        "type": "error",
+                        "state": "default",
+                        "beam": "alert",
+                        "action": "error",
+                        "target_rect": None,
+                        "latency_ms": round((time.perf_counter() - total_start) * 1000.0, 2),
+                        "speech": "Could not reach local llama-server.",
+                        "model": DEFAULT_MODEL_NAME,
+                        "risk": "low",
+                        "error": str(exc),
+                        "timestamp": _utc_now(),
+                    }
+                )
+                raise HTTPException(status_code=503, detail=f"Local llama-server unavailable: {exc}")
+
+        # 4b. Low-confidence 2B output check -> escalate automatically to 8B with instant filler line.
+        if effective_tier == FAST_TIER and routed_tier == FAST_TIER and not _is_plain_greeting(req.prompt):
+            low_conf, low_conf_reason = is_low_confidence_2b_output(decision, elements_by_id, req.prompt)
+            if low_conf:
+                escalated_from_2b = True
+                routed_tier = DEEP_TIER
+                routing_reason = f"low_confidence_2b:{low_conf_reason}"
+                filler_speech = persona_state.escalation_filler(
+                    spicy_override=effective_spicy,
+                    safety_override=pre_safety,
+                    reason="low_confidence_2b_escalation",
+                )
+                await hub.broadcast(
+                    {
+                        "type": "status",
+                        "state": "working",
+                        "beam": "active",
+                        "action": "escalating_8b",
+                        "target_rect": None,
+                        "latency_ms": round((time.perf_counter() - total_start) * 1000.0, 2),
+                        "speech": filler_speech,
+                        "filler_speech": filler_speech,
+                        "routed_tier": DEEP_TIER,
+                        "active_tier": DEEP_TIER,
+                        "routing_reason": routing_reason,
+                        "model": model_used,
+                        "risk": "low",
+                        "prompt": req.prompt,
+                        "timestamp": _utc_now(),
+                    }
+                )
+                if should_speak and filler_speech:
+                    voice_daemon.speak_nonblocking(filler_speech, play=True)
+
+                deep_url, resolved_tier, fb_used, fb_reason = await model_router.resolve_endpoint(
+                    http_client, DEEP_TIER
+                )
+                if resolved_tier == DEEP_TIER:
+                    try:
+                        deep_decision, deep_ms, deep_model = await _invoke_decision_llm(deep_url)
+                        decision = deep_decision
+                        llm_ms = round(llm_ms + deep_ms, 2)
+                        model_used = deep_model
+                        effective_tier = DEEP_TIER
+                        active_url = deep_url
+                    except Exception as exc:
+                        fallback_to_2b = True
+                        fallback_reason = f"8b_escalation_error:{exc}"
+                else:
+                    fallback_to_2b = fb_used
+                    fallback_reason = fb_reason
 
     model_router.record_tier_usage(effective_tier, routing_reason, fallback_reason)
 
@@ -2450,6 +2695,10 @@ async def run_command_endpoint(req: CommandRequest) -> Any:
             else ("spicy" if effective_spicy else "clean")
         ),
         "mode": req.mode,
+        "compare_mode": bool(compare_manager.enabled or run_compare),
+        "comparison": comparison_round.to_dict() if comparison_round is not None else None,
+        "compare_scoreboard": compare_manager.get_scoreboard(),
+        "trained_fallback_to_base": trained_fallback_to_base,
         "prompt": req.prompt,
         "timestamp": _utc_now(),
     }
@@ -3344,6 +3593,111 @@ async def stream_voice_turn(req: VoiceStreamTurnRequest) -> Any:
 
 
 # ---------------------------------------------------------------------------
+# Base vs Bib Live Compare Mode Endpoints
+# ---------------------------------------------------------------------------
+
+
+@app.get("/api/compare/status")
+async def get_compare_status() -> dict[str, Any]:
+    return await compare_manager.get_status(
+        http_client,
+        base_model_name=DEFAULT_MODEL_NAME,
+    )
+
+
+@app.post("/api/compare/toggle")
+async def toggle_compare_mode(req: CompareToggleRequest | None = None) -> dict[str, Any]:
+    explicit: bool | None = None
+    if req is not None:
+        if req.enabled is not None:
+            explicit = req.enabled
+        elif req.compare_mode is not None:
+            explicit = req.compare_mode
+    enabled = compare_manager.set_enabled(explicit)
+    if enabled and http_client is not None:
+        model_path, lora_path, _ = compare_manager.resolve_trained_artifacts()
+        if (model_path is not None or lora_path is not None) and compare_manager.enable_lazy_spawn:
+            asyncio.create_task(compare_manager.ensure_trained_endpoint(http_client))
+    evt = await _broadcast_compare_state(cleared=not enabled)
+    return {"ok": True, **evt["compare_status"]}
+
+
+@app.post("/api/compare/reset")
+async def reset_compare_scoreboard() -> dict[str, Any]:
+    compare_manager.reset_scoreboard()
+    evt = await _broadcast_compare_state(cleared=True)
+    return {"ok": True, **evt["compare_status"]}
+
+
+@app.post("/api/compare/verdict")
+async def update_compare_verdict(req: CompareVerdictRequest) -> dict[str, Any]:
+    updated = compare_manager.override_verdict(
+        round_id=req.round_id,
+        base_correct=req.base_correct,
+        bib_correct=req.bib_correct,
+    )
+    if updated is None:
+        raise HTTPException(status_code=404, detail="No comparison round found to update.")
+    evt = await _broadcast_compare_state(cleared=False, last_round=updated)
+    return {
+        "ok": True,
+        "comparison": updated.to_dict(),
+        "scoreboard": evt["compare_scoreboard"],
+    }
+
+
+@app.post("/api/compare/preview")
+async def trigger_compare_preview(req: ComparePreviewRequest | None = None) -> dict[str, Any]:
+    """Broadcast a live Base-vs-Bib overlay comparison using real AX frames when available."""
+    body = req or ComparePreviewRequest()
+    compare_manager.set_enabled(True)
+    ax_data: dict[str, Any] | None = None
+    if body.use_live_ax:
+        try:
+            snap = await ax_adapter.snapshot_async(app=body.app, max_nodes=80, pid=body.pid)
+            if snap.get("ok"):
+                ax_data = snap
+        except Exception:
+            ax_data = None
+
+    round_item = compare_manager.build_stage_preview_round(
+        ax_data=ax_data,
+        prompt=body.prompt,
+        base_model_name=DEFAULT_MODEL_NAME,
+    )
+    scoreboard = compare_manager.get_scoreboard()
+    event_payload: dict[str, Any] = {
+        "type": "result",
+        "state": "default",
+        "beam": "active",
+        "action": "compare_preview",
+        "action_id": round_item.round_id,
+        "target_id": round_item.bib.target_id,
+        "target_label": round_item.bib.target_label,
+        "target_rect": round_item.bib.target_rect,
+        "window_rect": None,
+        "latency_ms": round_item.bib.latency_ms,
+        "llm_ms": round_item.bib.latency_ms,
+        "speech": (
+            f"Base missed '{round_item.base.target_label}' ({int(round_item.base.latency_ms)} ms) · "
+            f"Bib hit '{round_item.bib.target_label}' ({int(round_item.bib.latency_ms)} ms)."
+        ),
+        "mood": "happy",
+        "risk": "safe",
+        "app": round_item.app,
+        "model": round_item.bib.model,
+        "compare_mode": True,
+        "comparison": round_item.to_dict(),
+        "compare_scoreboard": scoreboard,
+        "trained_fallback_to_base": round_item.trained_fallback_to_base,
+        "prompt": round_item.prompt,
+        "timestamp": _utc_now(),
+    }
+    await hub.broadcast(event_payload)
+    return {"ok": True, **event_payload}
+
+
+# ---------------------------------------------------------------------------
 # Bib Persona & Spicy Toggle Endpoints (Prompt-Only, Jury-Safe 1-Click Switch)
 # ---------------------------------------------------------------------------
 
@@ -3485,6 +3839,10 @@ async def websocket_endpoint(ws: WebSocket) -> None:
     voice_status = voice_daemon.get_status()
     p_status = persona_state.get_status()
     r_status = tavily_client.get_status()
+    c_status = await compare_manager.get_status(
+        http_client,
+        base_model_name=model_info["model_name"],
+    )
     await hub.connect(
         ws,
         hello_extra={
@@ -3493,6 +3851,10 @@ async def websocket_endpoint(ws: WebSocket) -> None:
             "model_tier": model_info["model_tier"],
             "model_quant": model_info["model_quant"],
             "active_tier": model_router.active_tier,
+            "compare_mode": c_status["enabled"],
+            "trained_available": c_status["trained_available"],
+            "trained_fallback_to_base": c_status["trained_fallback_to_base"],
+            "compare_scoreboard": c_status["scoreboard"],
             "persona_name": p_status["persona_name"],
             "spicy_mode": p_status["spicy_mode"],
             "persona_mode": p_status["persona_mode"],
@@ -3551,6 +3913,17 @@ async def websocket_endpoint(ws: WebSocket) -> None:
                 )
                 r_next = tavily_client.set_online_enabled(next_r)
                 await _broadcast_research_state(r_next)
+            elif msg_type == "compare_toggle":
+                explicit_cmp: bool | None = None
+                if isinstance(msg.get("enabled"), bool):
+                    explicit_cmp = msg["enabled"]
+                elif isinstance(msg.get("compare_mode"), bool):
+                    explicit_cmp = msg["compare_mode"]
+                cmp_enabled = compare_manager.set_enabled(explicit_cmp)
+                await _broadcast_compare_state(cleared=not cmp_enabled)
+            elif msg_type == "compare_reset":
+                compare_manager.reset_scoreboard()
+                await _broadcast_compare_state(cleared=True)
             elif msg_type == "voice_stop":
                 voice_daemon.stop_playback()
                 await _broadcast_voice_state()

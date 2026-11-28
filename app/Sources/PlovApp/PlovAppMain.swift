@@ -26,7 +26,7 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
     private var overlayManager: OverlayWindowManager?
     private var webViewBridge: BuddyWebViewBridge?
     private var buddyPanelController: BuddyPanelController?
-    private var commandHUDController: CommandHUDController?
+    private var glassPanelController: BibGlassPanelController?
     private var notchDockController: NotchDockController?
     private var menuBarController: MenuBarController?
     private var speechInputController: SpeechInputController?
@@ -43,8 +43,17 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
             onOpenCommandHUD: { [weak self] in
                 self?.openAskPlovikHUD()
             },
+            onPresentVoicePanel: { [weak self] in
+                self?.glassPanelController?.presentForVoice()
+            },
+            onDismissVoicePanel: { [weak self] in
+                self?.glassPanelController?.dismiss()
+            },
             onSyncOverlay: { [weak self] in
                 self?.syncStateToWebView()
+            },
+            onVoicePermissionIssue: { [weak self] _ in
+                self?.revealVoicePermissionBanner()
             }
         )
         self.speechInputController = speechInputController
@@ -52,16 +61,19 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
             self?.speechInputController?.notifyPlaybackStateChanged(isSpeaking: isSpeaking)
         }
 
-        let commandHUDController = CommandHUDController(
+        let glassPanelController = BibGlassPanelController(
             state: state,
             onToggleVoiceOutput: { [weak self] in
                 self?.toggleVoiceOutputAndSync()
+            },
+            onToggleCompareMode: { [weak self] in
+                self?.toggleCompareModeAndSync()
             },
             onTalkMicTapped: { [weak self] in
                 self?.speechInputController?.handleMicButtonTap()
             }
         )
-        self.commandHUDController = commandHUDController
+        self.glassPanelController = glassPanelController
 
         let sharedBridge = BuddyWebViewBridge(url: state.buddyOverlayURL)
         self.webViewBridge = sharedBridge
@@ -74,6 +86,9 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
             },
             onToggleSpicyMode: { [weak self] in
                 self?.toggleSpicyModeAndSync()
+            },
+            onToggleCompareMode: { [weak self] in
+                self?.toggleCompareModeAndSync()
             },
             onTalkMicTapped: { [weak self] in
                 self?.speechInputController?.handleMicButtonTap()
@@ -156,6 +171,15 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
             onToggleSpicyMode: { [weak self] in
                 self?.toggleSpicyModeAndSync()
             },
+            onToggleCompareMode: { [weak self] in
+                self?.toggleCompareModeAndSync()
+            },
+            onPreviewCompare: { [weak self] in
+                self?.previewCompareAndSync()
+            },
+            onResetCompareScoreboard: { [weak self] in
+                self?.resetCompareScoreboardAndSync()
+            },
             onToggleBuddy: { [weak self] in
                 self?.toggleBuddyVisibility()
             },
@@ -176,6 +200,9 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
             },
             onPreviewLassoDemo: { [weak self] in
                 self?.startDemoLassoPreviewAndSync()
+            },
+            onPreviewGlassPanel: { [weak self] in
+                self?.glassPanelController?.playDemo()
             },
             onAdvanceTeachStep: { [weak self] in
                 self?.advanceTeachStepAndSync()
@@ -198,13 +225,36 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
 
         installClickThroughTeachMonitor()
 
+        // Plays the offline glass panel preview on launch (design review and recordings).
+        // `BIB_PANEL_ASK="question"` types a question into the panel and asks the real engine;
+        // `|` separates follow-ups, asked one after another.
+        if let ask = ProcessInfo.processInfo.environment["BIB_PANEL_ASK"], !ask.isEmpty {
+            let questions = ask.split(separator: "|").map { $0.trimmingCharacters(in: .whitespaces) }
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .seconds(1.2))
+                for question in questions where !question.isEmpty {
+                    self?.glassPanelController?.typeAndAsk(question)
+                    try? await Task.sleep(for: .seconds(Double(question.count) * 0.06 + 6.5))
+                }
+            }
+        }
+
+        // `BIB_PANEL_DEMO=voice|typed|approval` picks the scenario (`1` means voice).
+        if let demoFlag = ProcessInfo.processInfo.environment["BIB_PANEL_DEMO"], !demoFlag.isEmpty {
+            let kind = BibGlassPanelController.DemoKind(rawValue: demoFlag) ?? .voice
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .seconds(1.2))
+                self?.glassPanelController?.playDemo(kind)
+            }
+        }
+
         let engineClient = PlovEngineClient(
             url: state.engineWebSocketURL,
             onEvent: { [weak self] event in
                 guard let self else { return }
                 self.state.apply(event: event)
                 if self.state.pendingApproval != nil {
-                    self.commandHUDController?.showApprovalCardIfNeeded()
+                    self.glassPanelController?.showApprovalCardIfNeeded()
                 }
             },
             onConnectionChange: { [weak self] connectionState in
@@ -232,7 +282,7 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
         engineClient?.stop()
         speechInputController?.stop()
         menuBarController?.stop()
-        commandHUDController?.stop()
+        glassPanelController?.stop()
         notchDockController?.stop()
         buddyPanelController?.stop()
         overlayManager?.stop()
@@ -279,7 +329,7 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
             pid = state.capturedTargetPID
             appName = state.capturedTargetAppName
         }
-        commandHUDController?.openPrompt(pid: pid, appName: appName)
+        glassPanelController?.openPrompt(pid: pid, appName: appName)
     }
 
     private func applyActivePresentationMode(showIfNeeded: Bool) {
@@ -342,6 +392,19 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
         notchDockController?.toggleExpanded()
     }
 
+    /// Brings the Buddy surface forward so the permission banner is visible no matter where
+    /// the talk request came from (hotkey, menu bar, notch, or floating panel).
+    private func revealVoicePermissionBanner() {
+        state.isBuddyVisible = true
+        switch state.dockMode {
+        case .notch:
+            notchDockController?.show()
+            notchDockController?.expand()
+        case .floating:
+            buddyPanelController?.show()
+        }
+    }
+
     private func resetBuddyPosition() {
         switch state.dockMode {
         case .notch:
@@ -367,6 +430,64 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
                     spicyMode: health.resolvedSpicyMode,
                     activeTier: health.active_tier
                 )
+                self.state.applyCompareStatus(
+                    enabled: health.compare_mode,
+                    trainedAvailable: health.trained_available,
+                    trainedFallbackToBase: health.trained_fallback_to_base,
+                    scoreboard: health.compare_scoreboard
+                )
+            }
+        }
+    }
+
+    private func toggleCompareModeAndSync() {
+        let targetEnabled = !state.isCompareModeEnabled
+        state.applyCompareStatus(enabled: targetEnabled, cleared: !targetEnabled)
+        state.syncNotchActivity()
+        let baseURL = state.engineBaseURL
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            if let updated = await PlovEngineHTTPClient.toggleCompareMode(baseURL: baseURL, enabled: targetEnabled) {
+                self.state.applyCompareStatus(
+                    enabled: updated.resolvedEnabled,
+                    trainedAvailable: updated.trained_available,
+                    trainedFallbackToBase: updated.trained_fallback_to_base,
+                    scoreboard: updated.resolvedScoreboard,
+                    cleared: updated.resolvedEnabled == false
+                )
+                self.state.syncNotchActivity()
+            }
+        }
+    }
+
+    private func previewCompareAndSync() {
+        let baseURL = state.engineBaseURL
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            if let event = await PlovEngineHTTPClient.previewCompare(baseURL: baseURL) {
+                self.state.apply(event: event)
+            } else {
+                self.state.startDemoComparePreview()
+            }
+            self.syncStateToWebView()
+        }
+    }
+
+    private func resetCompareScoreboardAndSync() {
+        state.applyCompareStatus(scoreboard: .empty, cleared: true)
+        state.syncNotchActivity()
+        let baseURL = state.engineBaseURL
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            if let updated = await PlovEngineHTTPClient.resetCompareScoreboard(baseURL: baseURL) {
+                self.state.applyCompareStatus(
+                    enabled: updated.resolvedEnabled,
+                    trainedAvailable: updated.trained_available,
+                    trainedFallbackToBase: updated.trained_fallback_to_base,
+                    scoreboard: updated.resolvedScoreboard ?? .empty,
+                    cleared: true
+                )
+                self.state.syncNotchActivity()
             }
         }
     }

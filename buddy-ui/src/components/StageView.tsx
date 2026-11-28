@@ -6,6 +6,7 @@ import {
   Cpu,
   Database,
   Flame,
+  GitCompareArrows,
   Globe,
   Mic,
   Moon,
@@ -29,9 +30,10 @@ import { DEMO_PROMPTS, OUTFIT_PRESETS } from '../outfits';
 import type { BuddyOutfit } from '../types';
 import type { PlovEngineSnapshot } from '../usePlovEngine';
 import { ClickHouseStatsPopover } from './ClickHouseStatsPopover';
+import { CompareScoreboard } from './CompareScoreboard';
 import { OutfitPopover, type PopoverTab } from './OutfitPopover';
 import { PlovGhostBuddy } from './PlovGhostBuddy';
-import { SpeechBubble } from './SpeechBubble';
+import { GlassAnswerPanel } from './GlassAnswerPanel';
 import { Vonage2FAModal } from './Vonage2FAModal';
 
 interface StageViewProps {
@@ -70,14 +72,17 @@ export function StageView({
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
+      if ((event.metaKey || event.ctrlKey) && !event.altKey && event.key.toLowerCase() === 'k') {
         event.preventDefault();
         inputRef.current?.focus();
+      } else if (event.altKey && (event.metaKey || event.ctrlKey) && event.code === 'KeyC') {
+        event.preventDefault();
+        void engine.toggleCompareEnabled();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, []);
+  }, [engine]);
 
   const handleSubmit = (event: FormEvent) => {
     event.preventDefault();
@@ -181,26 +186,39 @@ export function StageView({
 
           <span className="hud-divider" aria-hidden="true" />
 
-          {/* Distil vs Base Live Compare Segmented Control */}
-          <div className="mode-switch" role="group" aria-label="Model compare mode">
+          {/* Base vs Bib Live Compare Mode Toggle (⌥⌘C) */}
+          <div className="mode-switch" role="group" aria-label="Bib vs Base compare mode">
             <button
               type="button"
               className={`mode-switch__btn ${
-                engine.compareMode === 'distil' ? 'is-active is-distil' : ''
+                !engine.compareEnabled ? 'is-active is-distil' : ''
               }`}
-              onClick={() => engine.setCompareMode('distil')}
+              onClick={() => {
+                engine.setCompareMode('distil');
+                if (engine.compareEnabled) void engine.toggleCompareEnabled(false);
+              }}
+              aria-pressed={!engine.compareEnabled}
+              title="Standard Bib single-model mode"
             >
               <Sparkles size={12} />
-              <span>Distil</span>
+              <span>Bib</span>
             </button>
             <button
               type="button"
               className={`mode-switch__btn ${
-                engine.compareMode === 'base' ? 'is-active is-base' : ''
+                engine.compareEnabled ? 'is-active is-compare' : ''
               }`}
-              onClick={() => engine.setCompareMode('base')}
+              onClick={() => void engine.toggleCompareEnabled(!engine.compareEnabled)}
+              aria-pressed={engine.compareEnabled}
+              title="Run Base Qwen3.5-2B vs Trained Bib side-by-side on every command (⌥⌘C)"
             >
-              <span>Base 0.8B</span>
+              <GitCompareArrows size={12} />
+              <span>Base vs Bib</span>
+              {engine.compareScoreboard.rounds > 0 && (
+                <span className="mode-switch__score tabular-nums">
+                  {engine.compareScoreboard.base_correct}:{engine.compareScoreboard.bib_correct}
+                </span>
+              )}
             </button>
           </div>
 
@@ -325,19 +343,36 @@ export function StageView({
       {/* Main Centered Buddy Sanctuary */}
       <main className="stage-main">
         <div className="buddy-cluster">
-          {/* Live Action Speech Bubble */}
-          <SpeechBubble
-            speech={engine.speech}
-            action={engine.action}
-            beamMode={engine.beamMode}
-            targetRect={engine.targetRect}
-            pendingConfirmation={engine.pendingConfirmation}
+          {/* Apple-Intelligence-style glass answer panel */}
+          <GlassAnswerPanel
+            prompt={engine.lastPrompt}
+            answer={engine.speech}
+            busy={engine.busy}
+            listening={engine.voiceListening}
+            liveTranscript={engine.voiceTranscript}
+            speaking={engine.voiceSpeaking}
+            voiceMuted={engine.voiceMuted}
+            modelLabel={compactModelLabel}
+            latencyMs={engine.latencyMs}
             pendingApproval={engine.pendingApproval}
+            pendingConfirmation={engine.pendingConfirmation}
             approving={engine.submitting}
-            onApprovePending={() => void engine.approvePendingAction()}
-            onCancelPending={() => void engine.cancelPendingAction()}
+            reducedMotion={reducedMotion}
+            avatar={
+              <PlovGhostBuddy
+                outfit={outfit}
+                posture={ghostPosture}
+                size={34}
+                reducedMotion={reducedMotion}
+                ariaLabel={`Bib, ${ghostPosture}`}
+              />
+            }
+            onApprove={() => void engine.approvePendingAction()}
+            onDecline={() => void engine.cancelPendingAction()}
+            onToggleMute={() => void engine.toggleVoiceMute()}
+            onFocusInput={() => inputRef.current?.focus()}
+            action={engine.action}
             sourceMode={engine.sourceMode}
-            sourceLabel={engine.sourceLabel}
             searchSources={engine.searchSources}
             cloudBytes={engine.lastCloudBytes}
           />
@@ -502,6 +537,19 @@ export function StageView({
               onClose={() => setOutfitOpen(false)}
             />
           </div>
+
+          {/* Side-by-Side Base vs Bib Live Comparison & Running Scoreboard */}
+          <CompareScoreboard
+            enabled={engine.compareEnabled}
+            trainedAvailable={engine.trainedAvailable}
+            trainedFallbackToBase={engine.trainedFallbackToBase}
+            comparison={engine.lastComparison}
+            scoreboard={engine.compareScoreboard}
+            submitting={engine.submitting}
+            onRunPreview={() => void engine.runComparePreview()}
+            onReset={() => void engine.resetCompareScoreboard()}
+            onOverrideVerdict={(side, next) => void engine.overrideCompareVerdict(side, next)}
+          />
         </div>
       </main>
 

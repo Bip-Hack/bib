@@ -11,7 +11,7 @@ It adapts the clean menu bar companion pattern of [HeyClicky](https://github.com
 - **Buddy UI (`buddy-ui/`)**: React + Vite + TypeScript UI using `bot-avatars` (with live Outfit Studio) and `border-beam` (state-coded Ocean/Amber/Crimson/Emerald), supporting both `:5173` full preview and `?mode=overlay`.
 - **Local Engine (`engine/` + `start-sample.sh`)**: Persistent Python 3.12 daemon (`127.0.0.1:8765`) + compiled Swift `ax_helper.swift` (`plov-ax`) hosting local Metal `llama-server` (`:8080`, strict JSON schema), open `skills/*.json` plugin loader, embedded `chDB`, hybrid Gradium Voice, and Vonage Verify v2 2FA gating.
 - **Distil Pipeline (`distil/`)**: Distil Labs fine-tuning (`visual_task: false`, `task: question-answering`, `output_is_json: true`), PEFT LoRA -> GGUF / merged GGUF conversion, and reproducible held-out evals comparing Base vs. Distilled models.
-- **Web (`web/`) & Video (`video/`)**: Demo showcase page and 2-minute submission video assets.
+- **Web (`web/`)**: Demo showcase page. The 2-minute submission video plan is in `docs/notes/DEMO_VIDEO.md`.
 
 Phase 2 / stretch only: iPhone `MultipeerConnectivity` remote. Keep Desktop rock-solid first.
 
@@ -76,15 +76,15 @@ Phase 2 / stretch only: iPhone `MultipeerConnectivity` remote. Keep Desktop rock
 
 - [`docs/BUILD_PLAN.md`](docs/BUILD_PLAN.md) — Source of truth: scope, model contract, owners, checkpoints, Gemini rules
 - [`README.md`](README.md) — Overview, architecture, partner matrix, quickstart
-- [`docs/TEAM_WORKFLOW.md`](docs/TEAM_WORKFLOW.md) — Open 5-person + agent workflow, `skills/*.json` plugins, and local preview run steps
-- [`docs/VERIFIER_AUDIT.md`](docs/VERIFIER_AUDIT.md) — Audited build choice (Option B-Gated) and 4 critical build-trap fixes
-- [`docs/CLICKY_ARCHITECTURE.md`](docs/CLICKY_ARCHITECTURE.md) — HeyClicky adaptation blueprint + Liquid Glass & `BorderBeamKit` UI spec
-- [`docs/CHESS_COACH.md`](docs/CHESS_COACH.md) — Plov Chess MVP plan, Stockfish + Distil schema & programmatic eval
-- [`docs/CREATIVE_TASKS.md`](docs/CREATIVE_TASKS.md) — 15 creative offline macOS buddy tasks & shortlist
-- [`docs/JUDGING.md`](docs/JUDGING.md) — Exact Big Berlin Hack rules, tracks, prizes, and deadlines
-- [`docs/FEASIBILITY.md`](docs/FEASIBILITY.md) — Live M1 Max benchmarks and verified pitfalls
-- [`docs/IDEAS_50.md`](docs/IDEAS_50.md) — Researched offline use cases and shortlist
-- [`docs/USE_CASES.md`](docs/USE_CASES.md) — 60 demo use cases for the 2-minute pitch + suggested pitch shape
+- [`docs/notes/TEAM_WORKFLOW.md`](docs/notes/TEAM_WORKFLOW.md) — Open 5-person + agent workflow, `skills/*.json` plugins, and local preview run steps
+- [`docs/notes/VERIFIER_AUDIT.md`](docs/notes/VERIFIER_AUDIT.md) — Audited build choice (Option B-Gated) and 4 critical build-trap fixes
+- [`docs/notes/CLICKY_ARCHITECTURE.md`](docs/notes/CLICKY_ARCHITECTURE.md) — HeyClicky adaptation blueprint + Liquid Glass & `BorderBeamKit` UI spec
+- [`docs/notes/CHESS_COACH.md`](docs/notes/CHESS_COACH.md) — Plov Chess MVP plan, Stockfish + Distil schema & programmatic eval
+- [`docs/notes/CREATIVE_TASKS.md`](docs/notes/CREATIVE_TASKS.md) — 15 creative offline macOS buddy tasks & shortlist
+- [`docs/notes/JUDGING.md`](docs/notes/JUDGING.md) — Exact Big Berlin Hack rules, tracks, prizes, and deadlines
+- [`docs/notes/FEASIBILITY.md`](docs/notes/FEASIBILITY.md) — Live M1 Max benchmarks and verified pitfalls
+- [`docs/notes/IDEAS_50.md`](docs/notes/IDEAS_50.md) — Researched offline use cases and shortlist
+- [`docs/notes/USE_CASES.md`](docs/notes/USE_CASES.md) — 60 demo use cases for the 2-minute pitch + suggested pitch shape
 
 ## Keeping This File Current
 

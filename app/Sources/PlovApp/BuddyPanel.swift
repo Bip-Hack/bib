@@ -28,6 +28,7 @@ final class BuddyPanelController {
         webViewBridge: BuddyWebViewBridge? = nil,
         onToggleVoiceOutput: @escaping @MainActor () -> Void,
         onToggleSpicyMode: @escaping @MainActor () -> Void = {},
+        onToggleCompareMode: @escaping @MainActor () -> Void = {},
         onTalkMicTapped: @escaping @MainActor () -> Void,
         onToggleDemo: @escaping @MainActor () -> Void,
         onAdvanceTeachStep: @escaping @MainActor () -> Void,
@@ -59,6 +60,7 @@ final class BuddyPanelController {
             bridge: self.webViewBridge,
             onToggleVoiceOutput: onToggleVoiceOutput,
             onToggleSpicyMode: onToggleSpicyMode,
+            onToggleCompareMode: onToggleCompareMode,
             onTalkMicTapped: onTalkMicTapped,
             onToggleDemo: onToggleDemo,
             onAdvanceTeachStep: onAdvanceTeachStep,
@@ -414,7 +416,19 @@ struct BuddyContentSurfaceView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .overlay(alignment: .bottom) {
+            if let issue = state.voicePermissionIssue {
+                VoicePermissionBanner(state: state, issue: issue)
+                    .padding(10)
+                    .transition(
+                        reduceMotion
+                            ? .opacity
+                            : .move(edge: .bottom).combined(with: .opacity)
+                    )
+            }
+        }
         .animation(reduceMotion ? PlovMotion.reducedFade : PlovMotion.glassSettle, value: isWebReady)
+        .animation(reduceMotion ? PlovMotion.reducedFade : PlovMotion.glassSettle, value: state.voicePermissionIssue)
     }
 
     private var isWebReady: Bool {
@@ -477,8 +491,7 @@ struct BuddyContentSurfaceView: View {
             HStack(spacing: 8) {
                 Button(action: onTalkMicTapped) {
                     HStack(spacing: 4) {
-                        Image(systemName: state.isVoiceListening ? "waveform" : "mic.fill")
-                            .font(.system(size: 10.5, weight: .bold))
+                        MicGlyph(state: state, fontSize: 10.5)
                         Text(state.isVoiceListening ? "Listening" : "Talk")
                     }
                 }
@@ -563,6 +576,7 @@ private struct BuddyPanelRootView: View {
     let bridge: BuddyWebViewBridge
     let onToggleVoiceOutput: @MainActor () -> Void
     let onToggleSpicyMode: @MainActor () -> Void
+    let onToggleCompareMode: @MainActor () -> Void
     let onTalkMicTapped: @MainActor () -> Void
     let onToggleDemo: @MainActor () -> Void
     let onAdvanceTeachStep: @MainActor () -> Void
@@ -617,6 +631,41 @@ private struct BuddyPanelRootView: View {
 
                 Spacer()
 
+                Button(action: onToggleCompareMode) {
+                    HStack(spacing: 3.5) {
+                        Image(systemName: "arrow.left.arrow.right")
+                            .font(.system(size: 8.5, weight: .bold))
+                        Text(state.isCompareModeEnabled ? "A/B ON" : "A/B")
+                            .font(.system(size: 9.5, weight: .bold, design: .rounded))
+                    }
+                    .foregroundStyle(
+                        state.isCompareModeEnabled
+                            ? Color(red: 0.77, green: 0.96, blue: 1.0)
+                            : Color(white: 0.80)
+                    )
+                    .padding(.horizontal, 6.5)
+                    .padding(.vertical, 3)
+                    .background(
+                        Capsule(style: .continuous)
+                            .fill(
+                                state.isCompareModeEnabled
+                                    ? Color(red: 0.12, green: 0.48, blue: 0.66).opacity(0.84)
+                                    : Color.black.opacity(0.50)
+                            )
+                            .overlay(
+                                Capsule(style: .continuous)
+                                    .strokeBorder(
+                                        state.isCompareModeEnabled
+                                            ? Color(red: 0.22, green: 0.85, blue: 0.96).opacity(0.75)
+                                            : Color.white.opacity(0.18),
+                                        lineWidth: 0.8
+                                    )
+                            )
+                    )
+                }
+                .buttonStyle(.plain)
+                .help("Toggle Base vs Bib Compare Mode (⌥⌘C)")
+
                 Button(action: onToggleSpicyMode) {
                     HStack(spacing: 3.5) {
                         Image(systemName: state.isSpicyMode ? "flame.fill" : "shield.fill")
@@ -658,8 +707,11 @@ private struct BuddyPanelRootView: View {
 
                 Button(action: onTalkMicTapped) {
                     HStack(spacing: 4) {
-                        Image(systemName: state.isVoiceListening ? "waveform" : "mic.fill")
-                            .font(.system(size: 9.5, weight: .bold))
+                        MicGlyph(
+                            state: state,
+                            fontSize: 9.5,
+                            color: state.isVoiceListening ? .white : Color(red: 0.78, green: 0.92, blue: 1.0)
+                        )
                         Text(state.isVoiceListening ? "Listening" : "Talk")
                             .font(.system(size: 9.5, weight: .bold, design: .rounded))
                     }

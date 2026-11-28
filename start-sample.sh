@@ -17,6 +17,10 @@ MODEL_PATH="${PLOV_MODEL_PATH:-}"
 MODEL_8B_PATH="${PLOV_8B_MODEL_PATH:-}"
 MODEL_8B_PORT="${PLOV_8B_PORT:-8081}"
 MODEL_8B_IDLE_UNLOAD_SEC="${PLOV_8B_IDLE_UNLOAD_SEC:-300}"
+TRAINED_MODEL_PATH="${BIB_TRAINED_MODEL_PATH:-${PLOV_TRAINED_MODEL_PATH:-}}"
+TRAINED_LORA_PATH="${BIB_TRAINED_LORA_PATH:-${PLOV_TRAINED_LORA_PATH:-}}"
+TRAINED_PORT="${BIB_TRAINED_PORT:-${PLOV_TRAINED_PORT:-8082}}"
+COMPARE_MODE="${BIB_COMPARE_MODE:-0}"
 SPICY_MODE="${PLOV_SPICY_MODE:-1}"
 AX_BACKEND="${PLOV_AX_BACKEND:-plov-ax}"
 VOICE_ENABLED="${PLOV_VOICE_ENABLED:-1}"
@@ -43,9 +47,12 @@ for arg in "$@"; do
         --clean)
             SPICY_MODE=0
             ;;
+        --compare)
+            COMPARE_MODE=1
+            ;;
         -h|--help)
             cat <<'EOF'
-Usage: ./start-sample.sh [--no-app] [--no-ui] [--download-2b] [--download-8b] [--clean]
+Usage: ./start-sample.sh [--no-app] [--no-ui] [--download-2b] [--download-8b] [--clean] [--compare]
 
 Starts the 100% local Bib Mac prototype stack on 127.0.0.1:
   1. llama-server (:8080) with always-warm fast Qwen3.5-2B GGUF + JSON-schema grammar
@@ -53,7 +60,7 @@ Starts the 100% local Bib Mac prototype stack on 127.0.0.1:
   3. plov-ax native macOS AX capture + AXPress helper
   4. Bib FastAPI + WebSocket engine (:8765) with Bib persona (Spicy ON by default)
   5. buddy-ui (:5173, unless --no-ui)
-  6. PlovApp native macOS overlay + hotkey (Option+Space / Option+Cmd+P) + Approval Card (unless --no-app)
+  6. Bib.app native macOS overlay + hotkey (Option+Space / Option+Cmd+P) + Approval Card (unless --no-app)
 
 Environment overrides:
   PLOV_MODEL_PATH          Explicit 2B GGUF file path
@@ -231,6 +238,10 @@ PLOV_MODEL_NAME="$(basename "$MODEL_PATH" .gguf)" \
 PLOV_8B_MODEL_PATH="$MODEL_8B_PATH" \
 PLOV_8B_PORT="$MODEL_8B_PORT" \
 PLOV_8B_IDLE_UNLOAD_SEC="$MODEL_8B_IDLE_UNLOAD_SEC" \
+BIB_TRAINED_MODEL_PATH="$TRAINED_MODEL_PATH" \
+BIB_TRAINED_LORA_PATH="$TRAINED_LORA_PATH" \
+BIB_TRAINED_PORT="$TRAINED_PORT" \
+BIB_COMPARE_MODE="$COMPARE_MODE" \
 PLOV_SPICY_MODE="$SPICY_MODE" \
 PLOV_AX_BACKEND="$AX_BACKEND" \
 PLOV_VOICE_ENABLED="$VOICE_ENABLED" \
@@ -260,23 +271,38 @@ if [[ "$LAUNCH_UI" == "1" && -f "$BUDDY_UI_DIR/package.json" ]]; then
     fi
 fi
 
-# 7. Build & launch native macOS PlovApp shell (hotkey -> AX capture -> point -> approval card -> AXPress)
+# 7. Build, bundle & launch native Bib.app (hotkey -> AX capture -> point -> approval card -> AXPress)
+# Launched through LaunchServices (`open`) as a signed bundle so macOS shows Bib's own
+# Microphone + Speech Recognition prompts instead of silently denying a terminal child.
 APP_STARTED=false
+APP_BUNDLE="$APP_DIR/.build/Bib.app"
 if [[ "$LAUNCH_APP" == "1" && -f "$APP_DIR/Package.swift" ]]; then
-    echo "[plov] Building native macOS PlovApp..."
-    if (cd "$APP_DIR" && swift build --product PlovApp >/tmp/plov-app-build.log 2>&1); then
-        APP_BIN="$(cd "$APP_DIR" && swift build --show-bin-path)/PlovApp"
-        if [[ -x "$APP_BIN" ]]; then
-            echo "[plov] Starting native PlovApp (menu bar + Option+Space hotkey + Approval Card)..."
-            PLOV_ENGINE_URL="http://127.0.0.1:$ENGINE_PORT" \
-            PLOV_WS_URL="ws://127.0.0.1:$ENGINE_PORT/ws" \
-            PLOV_UI_BASE_URL="http://127.0.0.1:$UI_PORT" \
-            "$APP_BIN" >/tmp/plov-app.log 2>&1 &
-            PIDS+=("$!")
+    echo "[plov] Building and signing native Bib.app..."
+    if PLOV_APP_BUNDLE_PATH="$APP_BUNDLE" "$APP_DIR/make-bundle.sh" >/tmp/plov-app-build.log 2>&1; then
+        APP_EXECUTABLE="$APP_BUNDLE/Contents/MacOS/$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APP_BUNDLE/Contents/Info.plist")"
+        # Quit a Bib.app left over from an earlier run of this checkout (never other checkouts).
+        pkill -f "^$APP_EXECUTABLE" 2>/dev/null || true
+        echo "[plov] Starting Bib.app (menu bar + Option+Space hotkey + Approval Card)..."
+        : >/tmp/plov-app.log
+        open -n "$APP_BUNDLE" \
+            --env "PLOV_ENGINE_URL=http://127.0.0.1:$ENGINE_PORT" \
+            --env "PLOV_WS_URL=ws://127.0.0.1:$ENGINE_PORT/ws" \
+            --env "PLOV_UI_BASE_URL=http://127.0.0.1:$UI_PORT" \
+            --stdout /tmp/plov-app.log \
+            --stderr /tmp/plov-app.log
+        for _ in {1..40}; do
+            APP_PID="$(pgrep -nf "^$APP_EXECUTABLE" || true)"
+            [[ -n "$APP_PID" ]] && break
+            sleep 0.25
+        done
+        if [[ -n "${APP_PID:-}" ]]; then
+            PIDS+=("$APP_PID")
             APP_STARTED=true
+        else
+            echo "[plov] WARNING: Bib.app did not start (see /tmp/plov-app.log); engine and UI remain active."
         fi
     else
-        echo "[plov] WARNING: PlovApp build failed (see /tmp/plov-app-build.log); engine and UI remain active."
+        echo "[plov] WARNING: Bib.app build failed (see /tmp/plov-app-build.log); engine and UI remain active."
     fi
 fi
 
@@ -300,12 +326,12 @@ echo "  Buddy UI (Preview):  http://127.0.0.1:$UI_PORT"
 echo "  Buddy UI (Overlay):  http://127.0.0.1:$UI_PORT/?mode=overlay"
 fi
 if [[ "$APP_STARTED" == "true" ]]; then
-echo "  macOS Shell:         Bib running in Menu Bar (PlovApp · Info.plist embedded for Mic + On-Device STT)"
+echo "  macOS Shell:         Bib.app running in Menu Bar (signed bundle: macOS asks for Mic + Speech on first talk)"
 echo "  Voice Push-to-Talk:  Hold Option+Space (>=220ms) or click Mic -> on-device STT -> Bib Phonon"
 echo "  Live Command HUD:    Tap Option+Space (or Option+Cmd+P)"
 echo "                       -> AX capture -> Bib points -> Approval Card -> AXPress"
 else
-echo "  macOS Shell:         not launched (run without --no-app or: (cd \"$APP_DIR\" && swift run PlovApp))"
+echo "  macOS Shell:         not launched (run without --no-app or: \"$APP_DIR/make-bundle.sh\" && open \"$APP_BUNDLE\")"
 fi
 echo ""
 echo "  Press Ctrl+C to stop all services cleanly."

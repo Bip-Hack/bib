@@ -6,7 +6,7 @@ import PlovCore
 @preconcurrency import Speech
 
 /// Thread-safe accumulator for 16 kHz mono PCM16 audio used by the local `whisper-cli` fallback.
-private final class WhisperPCMBuffer: Sendable {
+final class WhisperPCMBuffer: Sendable {
     private let storage = OSAllocatedUnfairLock(initialState: [Int16]())
 
     func append(buffer: AVAudioPCMBuffer) {
@@ -75,6 +75,29 @@ private final class WhisperPCMBuffer: Sendable {
     }
 }
 
+/// Live microphone level shared between the realtime audio tap (writer) and the
+/// listening meter (reader). A lock instead of `@MainActor` state keeps the tap from
+/// hopping to the main thread ~40 times per second just to animate bars.
+final class VoiceInputLevel: Sendable {
+    private let storage = OSAllocatedUnfairLock(initialState: Float(0))
+
+    /// Normalized 0...1 loudness of the most recent buffer.
+    var current: Float {
+        storage.withLock { $0 }
+    }
+
+    /// Maps buffer RMS onto a perceptual 0...1 scale (-50 dBFS -> 0, -10 dBFS -> 1).
+    func update(rms: Float) {
+        let decibels = 20 * log10f(max(rms, 0.000_01))
+        let normalized = min(1, max(0, (decibels + 50) / 40))
+        storage.withLock { $0 = normalized }
+    }
+
+    func reset() {
+        storage.withLock { $0 = 0 }
+    }
+}
+
 /// On-device streaming Push-to-Talk & Click-to-Talk controller for Bib.
 ///
 /// - Hold `Option+Space` (>= 220ms) or click the Mic button to speak.
@@ -84,12 +107,25 @@ private final class WhisperPCMBuffer: Sendable {
 ///   endpointing and graceful offline fallback to local `whisper-cli`.
 /// - Submits the finalized transcript directly to `POST /api/voice/stream-turn`
 ///   so Bib responds on the very first sentence (<1s end-of-speech -> first audio).
+///
+/// Concurrency: AVFoundation and Speech invoke their callbacks on private realtime or
+/// background queues. A closure written inline in this `@MainActor` class inherits
+/// MainActor isolation, and the Swift 6 runtime traps (`_dispatch_assert_queue_fail`)
+/// the moment such a closure runs off the main thread. Every callback handed to those
+/// frameworks is therefore built in a `nonisolated static` helper that only touches
+/// `Sendable` state and hops back with `Task { @MainActor in ... }`.
 @MainActor
 final class SpeechInputController {
     private let logger = Logger(subsystem: "dev.plov.app", category: "SpeechInput")
     private let state: PlovAppState
     private let onOpenCommandHUD: @MainActor () -> Void
+    private let onPresentVoicePanel: @MainActor () -> Void
+    private let onDismissVoicePanel: @MainActor () -> Void
+    /// Whether the glass panel was already open when this voice turn started, so an empty
+    /// turn returns to the previous state instead of closing a panel the user opened.
+    private var panelWasOpenBeforeVoice: Bool = false
     private let onSyncOverlay: @MainActor () -> Void
+    private let onVoicePermissionIssue: @MainActor (VoicePermissionIssue) -> Void
 
     private var stateMachine = PushToTalkStateMachine(holdThresholdMs: 220)
     private var holdTimerTask: Task<Void, Never>?
@@ -118,15 +154,29 @@ final class SpeechInputController {
 
     private let silenceEndpointMs: Int = 750
     private let releaseFinalizationCapMs: Int = 140
+    private nonisolated static let speechActivityRMSThreshold: Float = 0.015
+    private static let permissionPromptMessage = "Allow Bib to use the microphone"
+    private static let listeningMessage = "Bib is listening..."
 
     init(
         state: PlovAppState,
         onOpenCommandHUD: @escaping @MainActor () -> Void,
-        onSyncOverlay: @escaping @MainActor () -> Void
+        onPresentVoicePanel: @escaping @MainActor () -> Void,
+        onDismissVoicePanel: @escaping @MainActor () -> Void,
+        onSyncOverlay: @escaping @MainActor () -> Void,
+        onVoicePermissionIssue: @escaping @MainActor (VoicePermissionIssue) -> Void
     ) {
         self.state = state
         self.onOpenCommandHUD = onOpenCommandHUD
+        self.onPresentVoicePanel = onPresentVoicePanel
+        self.onDismissVoicePanel = onDismissVoicePanel
         self.onSyncOverlay = onSyncOverlay
+        self.onVoicePermissionIssue = onVoicePermissionIssue
+    }
+
+    /// `true` when launched as `Bib.app` through LaunchServices, so TCC prompts are attributed to Bib.
+    static var isRunningFromAppBundle: Bool {
+        Bundle.main.bundleURL.pathExtension == "app"
     }
 
     // MARK: - Hotkey & Mic Entry Points
@@ -365,6 +415,19 @@ final class SpeechInputController {
                 onSyncOverlay()
             }
         }
+        settleEmptyVoicePanelTurn()
+    }
+
+    /// Removes the "Listening…" bubble when a turn ends without words, and closes the panel
+    /// again if it was opened only for this voice turn.
+    private func settleEmptyVoicePanelTurn() {
+        if stateMachine.phase.isListening { return }
+        if case .finalizing = stateMachine.phase { return }
+        let session = state.panelSession
+        session.discardEmptyLiveUserTurn()
+        if !session.hasTurns && !session.isAwaitingAnswer && state.isGlassPanelOpen && !panelWasOpenBeforeVoice {
+            onDismissVoicePanel()
+        }
     }
 
     private func triggerBargeInStop() {
@@ -389,28 +452,49 @@ final class SpeechInputController {
         state.liveTranscript = ""
         state.isVoiceListening = true
         state.isPaused = false
-        state.speech = "Bib is listening..."
+        state.speech = Self.listeningMessage
         state.actionLabel = source == .hotkeyHold ? "Hold ⌥Space · Listening" : "Listening"
         state.syncNotchActivity()
         onSyncOverlay()
+
+        BibAudioLevelMeter.shared.reset()
+        panelWasOpenBeforeVoice = state.isGlassPanelOpen
+        onPresentVoicePanel()
+        state.panelSession.setUserText("", live: true)
 
         Task { @MainActor [weak self] in
             guard let self, self.activeSessionID == sessionID else { return }
             let permission = await self.resolveAndRequestPermissions()
             guard self.activeSessionID == sessionID, self.stateMachine.phase.isListening else {
+                // Released while the macOS prompt was up: drop the stale prompt hint.
+                if self.state.speech == Self.permissionPromptMessage {
+                    self.state.speech = nil
+                    self.onSyncOverlay()
+                }
                 return
             }
 
-            if !permission.canStartCapture {
-                let message = permission.guidanceMessage
-                    ?? "Microphone permission is required to talk to Bib."
+            if let issue = permission.blockingIssue {
+                let message = issue.title
+                self.logger.notice(
+                    "Voice capture blocked by \(issue.rawValue, privacy: .public) permission (mic=\(permission.microphone.rawValue, privacy: .public), speech=\(permission.speechRecognition.rawValue, privacy: .public), appBundle=\(Self.isRunningFromAppBundle, privacy: .public))"
+                )
                 self.state.voiceErrorMessage = message
+                self.state.voicePermissionIssue = issue
                 self.state.speech = message
+                self.state.panelSession.discardEmptyLiveUserTurn()
+                self.state.panelSession.fail(message)
                 let denyEffects = self.stateMachine.handle(.permissionDenied(message: message))
                 self.apply(effects: denyEffects)
+                self.onVoicePermissionIssue(issue)
                 return
             }
 
+            self.state.voicePermissionIssue = nil
+            if self.state.speech != Self.listeningMessage {
+                self.state.speech = Self.listeningMessage
+                self.onSyncOverlay()
+            }
             self.activeBackend = permission.effectiveBackend
             self.startAudioCapture(sessionID: sessionID, backend: permission.effectiveBackend)
         }
@@ -419,6 +503,9 @@ final class SpeechInputController {
     private func resolveAndRequestPermissions() async -> SpeechPermissionState {
         var micStatus = Self.currentMicrophoneStatus()
         if micStatus == .notDetermined {
+            // First talk ever: the macOS prompt is now on screen, say so instead of "listening".
+            state.speech = Self.permissionPromptMessage
+            onSyncOverlay()
             let granted = await AVCaptureDevice.requestAccess(for: .audio)
             micStatus = granted ? .authorized : .denied
         }
@@ -485,15 +572,16 @@ final class SpeechInputController {
             self.recognitionRequest = request
             self.audioEngine = engine
 
-            inputNode.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in
-                request.append(buffer)
-                let rms = Self.computeRMS(buffer: buffer)
-                if rms > 0.015 {
-                    Task { @MainActor [weak self] in
-                        self?.noteAudioActivity(sessionID: sessionID)
-                    }
-                }
-            }
+            inputNode.installTap(
+                onBus: 0,
+                bufferSize: 1024,
+                format: format,
+                block: Self.makeRecognitionTapBlock(
+                    request: request,
+                    level: state.voiceInputLevel,
+                    onSpeechActivity: Self.makeSpeechActivityForwarder(controller: self, sessionID: sessionID)
+                )
+            )
 
             do {
                 engine.prepare()
@@ -507,19 +595,10 @@ final class SpeechInputController {
                 return
             }
 
-            recognitionTask = recognizer.recognitionTask(with: request) { [weak self] result, error in
-                let transcript = result?.bestTranscription.formattedString
-                let isFinal = result?.isFinal ?? false
-                let errorMessage = error?.localizedDescription
-                Task { @MainActor [weak self] in
-                    self?.handleRecognitionUpdate(
-                        sessionID: sessionID,
-                        transcript: transcript,
-                        isFinal: isFinal,
-                        errorMessage: errorMessage
-                    )
-                }
-            }
+            recognitionTask = recognizer.recognitionTask(
+                with: request,
+                resultHandler: Self.makeRecognitionResultHandler(controller: self, sessionID: sessionID)
+            )
 
             logger.info(
                 "Started Apple streaming STT (onDevice=\(recognizer.supportsOnDeviceRecognition, privacy: .public), source=\(self.activeSource.rawValue, privacy: .public))"
@@ -542,16 +621,16 @@ final class SpeechInputController {
         sessionID: UUID
     ) {
         self.audioEngine = engine
-        let pcmSink = whisperPCMBuffer
-        inputNode.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in
-            pcmSink.append(buffer: buffer)
-            let rms = Self.computeRMS(buffer: buffer)
-            if rms > 0.015 {
-                Task { @MainActor [weak self] in
-                    self?.noteAudioActivity(sessionID: sessionID)
-                }
-            }
-        }
+        inputNode.installTap(
+            onBus: 0,
+            bufferSize: 1024,
+            format: format,
+            block: Self.makeWhisperTapBlock(
+                pcmSink: whisperPCMBuffer,
+                level: state.voiceInputLevel,
+                onSpeechActivity: Self.makeSpeechActivityForwarder(controller: self, sessionID: sessionID)
+            )
+        )
 
         do {
             engine.prepare()
@@ -587,6 +666,7 @@ final class SpeechInputController {
             didHearSpeechActivity = true
             state.liveTranscript = latestTranscript
             state.speech = latestTranscript
+            state.panelSession.setUserText(latestTranscript, live: true)
             _ = stateMachine.handle(.partialTranscript(latestTranscript))
             onSyncOverlay()
 
@@ -662,6 +742,7 @@ final class SpeechInputController {
                     : text
                 self.latestTranscript = resolved
                 self.state.liveTranscript = resolved
+                self.state.panelSession.setUserText(resolved, live: true)
                 let effects = self.stateMachine.handle(.finalTranscriptReady(resolved))
                 self.apply(effects: effects)
             }
@@ -692,6 +773,7 @@ final class SpeechInputController {
             engine.stop()
         }
         audioEngine = nil
+        state.voiceInputLevel.reset()
     }
 
     private func teardownAudioCapture() {
@@ -728,6 +810,8 @@ final class SpeechInputController {
         state.speech = "“\(cleaned)”"
         state.syncNotchActivity()
         onSyncOverlay()
+        state.panelSession.setUserText(cleaned, live: false)
+        state.panelSession.beginAwaitingAnswer()
 
         streamTurnTask = Task { @MainActor [weak self] in
             guard let self else { return }
@@ -758,6 +842,7 @@ final class SpeechInputController {
                     case "delta":
                         if let text = chunk.text, !text.isEmpty {
                             self.state.speech = text
+                            self.state.panelSession.setBibText(text)
                             self.onSyncOverlay()
                         }
                     case "audio_started":
@@ -775,7 +860,9 @@ final class SpeechInputController {
                         }
                         if let text = chunk.text, !text.isEmpty {
                             self.state.speech = text
+                            self.state.panelSession.setBibText(text)
                         }
+                        self.state.panelSession.finishBibTurn()
                         if let firstAudioMs = chunk.first_audio_ms ?? chunk.total_llm_ms {
                             self.state.latencyMs = Int(firstAudioMs.rounded())
                         }
@@ -786,6 +873,7 @@ final class SpeechInputController {
                         self.state.beamMode = .alert
                         self.state.voiceErrorMessage = chunk.error ?? "Voice stream error."
                         self.state.speech = self.state.voiceErrorMessage
+                        self.state.panelSession.fail(self.state.voiceErrorMessage ?? "Voice stream error.")
                         self.onSyncOverlay()
                     default:
                         break
@@ -798,8 +886,78 @@ final class SpeechInputController {
                 self.state.beamMode = .alert
                 self.state.voiceErrorMessage = error.localizedDescription
                 self.state.speech = "Voice stream unavailable: \(error.localizedDescription)"
+                self.state.panelSession.fail("I couldn't reach my local voice loop. \(error.localizedDescription)")
                 self.onSyncOverlay()
                 self.logger.error("Streaming voice turn failed: \(error.localizedDescription, privacy: .public)")
+            }
+        }
+    }
+
+    // MARK: - Realtime Callback Builders
+    //
+    // Closures built inside these `nonisolated` helpers carry no actor isolation, so the
+    // Swift 6 runtime never asserts the main queue when AVFoundation runs them on its
+    // realtime audio thread or Speech runs them on its result queue.
+
+    private nonisolated static func makeSpeechActivityForwarder(
+        controller: SpeechInputController,
+        sessionID: UUID
+    ) -> @Sendable () -> Void {
+        { [weak controller] in
+            Task { @MainActor [weak controller] in
+                controller?.noteAudioActivity(sessionID: sessionID)
+            }
+        }
+    }
+
+    private nonisolated static func makeRecognitionTapBlock(
+        request: SFSpeechAudioBufferRecognitionRequest,
+        level: VoiceInputLevel,
+        onSpeechActivity: @escaping @Sendable () -> Void
+    ) -> AVAudioNodeTapBlock {
+        { buffer, _ in
+            request.append(buffer)
+            let rms = computeRMS(buffer: buffer)
+            level.update(rms: rms)
+            BibAudioLevelMeter.shared.push(rms: rms)
+            if rms > speechActivityRMSThreshold {
+                onSpeechActivity()
+            }
+        }
+    }
+
+    private nonisolated static func makeWhisperTapBlock(
+        pcmSink: WhisperPCMBuffer,
+        level: VoiceInputLevel,
+        onSpeechActivity: @escaping @Sendable () -> Void
+    ) -> AVAudioNodeTapBlock {
+        { buffer, _ in
+            pcmSink.append(buffer: buffer)
+            let rms = computeRMS(buffer: buffer)
+            level.update(rms: rms)
+            BibAudioLevelMeter.shared.push(rms: rms)
+            if rms > speechActivityRMSThreshold {
+                onSpeechActivity()
+            }
+        }
+    }
+
+    private nonisolated static func makeRecognitionResultHandler(
+        controller: SpeechInputController,
+        sessionID: UUID
+    ) -> @Sendable (SFSpeechRecognitionResult?, Error?) -> Void {
+        { [weak controller] result, error in
+            // Extract Sendable values here; the recognizer result object never crosses actors.
+            let transcript = result?.bestTranscription.formattedString
+            let isFinal = result?.isFinal ?? false
+            let errorMessage = error?.localizedDescription
+            Task { @MainActor [weak controller] in
+                controller?.handleRecognitionUpdate(
+                    sessionID: sessionID,
+                    transcript: transcript,
+                    isFinal: isFinal,
+                    errorMessage: errorMessage
+                )
             }
         }
     }
@@ -837,7 +995,9 @@ final class SpeechInputController {
         }
     }
 
-    private static func requestSpeechAuthorization() async -> SpeechPermissionStatus {
+    /// `requestAuthorization` calls back on an arbitrary background queue, so this helper and its
+    /// callback must stay nonisolated (a MainActor-inherited closure traps there).
+    private nonisolated static func requestSpeechAuthorization() async -> SpeechPermissionStatus {
         await withCheckedContinuation { continuation in
             SFSpeechRecognizer.requestAuthorization { status in
                 let mapped: SpeechPermissionStatus = switch status {
@@ -852,7 +1012,7 @@ final class SpeechInputController {
         }
     }
 
-    private static func computeRMS(buffer: AVAudioPCMBuffer) -> Float {
+    private nonisolated static func computeRMS(buffer: AVAudioPCMBuffer) -> Float {
         guard let data = buffer.floatChannelData else { return 0 }
         let count = Int(buffer.frameLength)
         guard count > 0 else { return 0 }
@@ -864,7 +1024,7 @@ final class SpeechInputController {
         return sqrtf(sum / Float(count))
     }
 
-    private static func discoverWhisperCLI() -> (binary: String, model: String)? {
+    private nonisolated static func discoverWhisperCLI() -> (binary: String, model: String)? {
         let env = ProcessInfo.processInfo.environment
         let binaryCandidates = [
             env["PLOV_WHISPER_BIN"],
@@ -895,7 +1055,7 @@ final class SpeechInputController {
         return (binary, model)
     }
 
-    private static func transcribeWithLocalWhisper(wavData: Data) async -> String {
+    private nonisolated static func transcribeWithLocalWhisper(wavData: Data) async -> String {
         guard let resolved = discoverWhisperCLI() else { return "" }
         let tmpURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("bib-ptt-\(UUID().uuidString).wav")

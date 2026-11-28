@@ -86,6 +86,67 @@ export interface TargetRect {
   height?: number;
 }
 
+export interface CompareSideResult {
+  side: 'base' | 'bib';
+  label: string;
+  model: string;
+  action: string;
+  target_id?: number | null;
+  target_label: string;
+  target_rect?: TargetRect | null;
+  latency_ms: number;
+  correct: boolean;
+  verdict_source?: string;
+  reason?: string;
+  risk?: string;
+  text?: string | null;
+  keys?: string | null;
+  query?: string | null;
+  error?: string | null;
+}
+
+export interface CompareResult {
+  round_id: string;
+  prompt: string;
+  app?: string;
+  trained_fallback_to_base?: boolean;
+  preview?: boolean;
+  base: CompareSideResult;
+  bib: CompareSideResult;
+  timestamp?: string;
+}
+
+export interface CompareScoreboard {
+  rounds: number;
+  base_correct: number;
+  base_incorrect: number;
+  bib_correct: number;
+  bib_incorrect: number;
+  base_accuracy_pct: number;
+  bib_accuracy_pct: number;
+  base_avg_ms: number;
+  bib_avg_ms: number;
+  bib_wins: number;
+  base_wins: number;
+  ties: number;
+  recent?: CompareResult[];
+}
+
+export interface CompareStatus {
+  enabled: boolean;
+  base_url?: string;
+  trained_url?: string;
+  base_model?: string;
+  trained_model?: string;
+  trained_available: boolean;
+  trained_ready?: boolean;
+  trained_fallback_to_base: boolean;
+  trained_source?: string;
+  fallback_reason?: string | null;
+  scoreboard: CompareScoreboard;
+  last_comparison?: CompareResult | null;
+}
+
 export interface PlovWsEvent {
   type?: string;
   state?: BotAvatarState;
@@ -136,6 +197,13 @@ export interface PlovWsEvent {
   online_research_enabled?: boolean;
   tavily_configured?: boolean;
   research_ready?: boolean;
+  compare_mode?: boolean;
+  trained_available?: boolean;
+  trained_fallback_to_base?: boolean;
+  comparison?: CompareResult | null;
+  compare_scoreboard?: CompareScoreboard | null;
+  compare_status?: CompareStatus | null;
+  cleared?: boolean;
 }
 
 export interface PlovCommandResponse {
@@ -177,6 +245,10 @@ export interface PlovCommandResponse {
   search_sources?: ResearchSource[];
   bytes_sent_cloud?: number;
   pii_redacted?: string[];
+  compare_mode?: boolean;
+  comparison?: CompareResult | null;
+  compare_scoreboard?: CompareScoreboard | null;
+  trained_fallback_to_base?: boolean;
 }
 
 export interface PendingApproval {
