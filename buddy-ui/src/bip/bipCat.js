@@ -41,7 +41,8 @@ uniform float energy;
 void main() {
   vec4 fur=texture2D(coat,vec2((plate.x-144.)/992.,(1139.-plate.y)/944.));
   vec3 col=fur.rgb;
-  if(plate.y>457. && plate.y<691. && plate.x>363. && plate.x<902.) {
+  // Evaluated everywhere (no bounding box): a box cut the eye glow off in straight lines.
+  {
     bool right=plate.x>626.;
     vec2 p=plate-vec2(right?754.:502.,right?561.:557.)-gaze.xy;
     p.y -= .014*p.x;

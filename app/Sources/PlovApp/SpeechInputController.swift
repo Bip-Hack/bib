@@ -157,8 +157,8 @@ final class SpeechInputController {
     private let silenceEndpointMs: Int = 750
     private let releaseFinalizationCapMs: Int = 140
     private nonisolated static let speechActivityRMSThreshold: Float = 0.015
-    private static let permissionPromptMessage = "Allow Bib to use the microphone"
-    private static let listeningMessage = "Bib is listening..."
+    private static let permissionPromptMessage = "Allow BIP to use the microphone"
+    private static let listeningMessage = "BIP is listening..."
 
     init(
         state: PlovAppState,
@@ -829,7 +829,7 @@ final class SpeechInputController {
         state.liveTranscript = cleaned
         state.buddyState = .working
         state.beamMode = .active
-        state.actionLabel = lassoRect != nil ? "Bib · Matching Circled Region" : "Bib · Speaking"
+        state.actionLabel = lassoRect != nil ? "BIP · Matching Circled Region" : "BIP · Speaking"
         state.speech = "“\(cleaned)”"
         state.syncNotchActivity()
         onSyncOverlay()
@@ -873,7 +873,7 @@ final class SpeechInputController {
                         _ = self.stateMachine.handle(.playbackStarted)
                         if let firstAudioMs = chunk.first_audio_ms {
                             self.state.latencyMs = Int(firstAudioMs.rounded())
-                            self.logger.info("Bib voice first audio in \(firstAudioMs, privacy: .public) ms")
+                            self.logger.info("BIP voice first audio in \(firstAudioMs, privacy: .public) ms")
                         }
                     case "done":
                         self.state.buddyState = .default

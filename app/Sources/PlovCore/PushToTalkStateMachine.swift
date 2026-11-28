@@ -131,7 +131,7 @@ public enum VoicePermissionIssue: String, Sendable, Equatable {
 
     public var title: String {
         switch self {
-        case .microphone: "Bib can't hear you yet"
+        case .microphone: "BIP can't hear you yet"
         case .speechRecognition: "Speech Recognition is off"
         }
     }
@@ -144,9 +144,9 @@ public enum VoicePermissionIssue: String, Sendable, Equatable {
         }
         switch self {
         case .microphone:
-            return "Turn on Bib in Privacy & Security > Microphone, then tap the mic again."
+            return "Turn on BIP in Privacy & Security > Microphone, then tap the mic again."
         case .speechRecognition:
-            return "Turn on Bib in Privacy & Security > Speech Recognition so Bib can transcribe on-device."
+            return "Turn on BIP in Privacy & Security > Speech Recognition so BIP can transcribe on-device."
         }
     }
 }

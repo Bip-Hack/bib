@@ -11,9 +11,9 @@
     <key>CFBundleInfoDictionaryVersion</key>
     <string>6.0</string>
     <key>CFBundleName</key>
-    <string>Bib</string>
+    <string>BIP</string>
     <key>CFBundleDisplayName</key>
-    <string>Bib</string>
+    <string>BIP</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
@@ -23,8 +23,8 @@
     <key>LSUIElement</key>
     <true/>
     <key>NSMicrophoneUsageDescription</key>
-    <string>Bib uses your microphone for 100% offline push-to-talk voice conversations on your Mac.</string>
+    <string>BIP uses your microphone for 100% offline push-to-talk voice conversations on your Mac.</string>
     <key>NSSpeechRecognitionUsageDescription</key>
-    <string>Bib uses Apple on-device speech recognition to transcribe your voice locally with zero audio uploaded to the cloud.</string>
+    <string>BIP uses Apple on-device speech recognition to transcribe your voice locally with zero audio uploaded to the cloud.</string>
 </dict>
 </plist>

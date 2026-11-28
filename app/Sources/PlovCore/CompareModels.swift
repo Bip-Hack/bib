@@ -61,7 +61,7 @@ public struct CompareSideResult: Sendable, Equatable, Codable {
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         self.side = try container.decodeIfPresent(String.self, forKey: .side) ?? "base"
-        self.label = try container.decodeIfPresent(String.self, forKey: .label) ?? (self.side == "bib" ? "Bib (Distil)" : "Base Qwen3.5-2B")
+        self.label = try container.decodeIfPresent(String.self, forKey: .label) ?? (self.side == "bib" ? "BIP (Distil)" : "Base Qwen3.5-2B")
         self.model = try container.decodeIfPresent(String.self, forKey: .model) ?? ""
         self.action = try container.decodeIfPresent(String.self, forKey: .action) ?? "point"
         self.targetId = try container.decodeIfPresent(Int.self, forKey: .targetId)

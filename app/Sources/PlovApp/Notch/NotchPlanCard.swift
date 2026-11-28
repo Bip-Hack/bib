@@ -3,7 +3,7 @@ import SwiftUI
 
 /// The plan-preview approval card docked at the notch (after HeyClicky's
 /// "THE PLAN / YOU'LL GET / Do it · Adjust · Nah" card), drawn in Bib's own
-/// black-notch style with its tail welded to the notch body.
+/// black-notch style with its tail welded to the notch body (BIP: one light, crimson when serious).
 struct NotchPlanCard: View {
     let plan: PlanPreview
     let direction: NotchCardDirection
@@ -13,12 +13,12 @@ struct NotchPlanCard: View {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.notchRendersSettled) private var rendersSettled
+    @Environment(\.bipEyeTheme) private var theme
     @State private var revealed = false
 
+    /// One light: BIP's eye color, or crimson when the step is serious.
     private var accent: Color {
-        plan.isSerious
-            ? Color(red: 1.0, green: 0.36, blue: 0.36)
-            : Color(red: 1.0, green: 0.79, blue: 0.38)
+        plan.isSerious ? BipInk.danger : theme.glow
     }
 
     var body: some View {
@@ -27,11 +27,13 @@ struct NotchPlanCard: View {
             shape.fill(Color.black)
             shape.stroke(
                 LinearGradient(
-                    colors: [.white.opacity(0.16), .white.opacity(0.05)],
+                    colors: plan.isSerious
+                        ? [BipInk.danger.opacity(0.9), BipInk.danger.opacity(0.5)]
+                        : [.white.opacity(0.15), .white.opacity(0.05)],
                     startPoint: .top,
                     endPoint: .bottom
                 ),
-                lineWidth: 0.75
+                lineWidth: plan.isSerious ? 1 : 0.75
             )
             content
                 .padding(.horizontal, 16)
@@ -48,18 +50,17 @@ struct NotchPlanCard: View {
             HStack(spacing: 6) {
                 Image(systemName: plan.isSerious ? "lock.shield.fill" : "sparkle")
                     .font(.system(size: 10, weight: .bold))
-                Text(plan.isSerious ? "CONFIRM FIRST" : "THE PLAN")
-                    .font(.system(size: 10.5, weight: .bold, design: .rounded))
-                    .tracking(1.3)
+                Text(plan.isSerious ? "Confirm first" : "The plan")
+                    .font(.system(size: 11.5, weight: .semibold))
                 Spacer(minLength: 8)
                 Text("On this Mac")
-                    .font(.system(size: 9.5, weight: .semibold, design: .rounded))
-                    .foregroundStyle(.white.opacity(0.5))
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(BipInk.mute)
             }
             .foregroundStyle(accent)
 
             Text(plan.headline)
-                .font(.system(size: 14.5, weight: .semibold, design: .rounded))
+                .font(.system(size: 14.5, weight: .semibold))
                 .foregroundStyle(.white)
                 .lineLimit(2)
                 .fixedSize(horizontal: false, vertical: true)
@@ -77,22 +78,21 @@ struct NotchPlanCard: View {
             .padding(.top, 10)
 
             Rectangle()
-                .fill(.white.opacity(0.08))
-                .frame(height: 0.75)
+                .fill(BipInk.line)
+                .frame(height: 0.5)
                 .padding(.vertical, 10)
 
             VStack(alignment: .leading, spacing: 2) {
-                Text("YOU'LL GET")
-                    .font(.system(size: 9.5, weight: .bold, design: .rounded))
-                    .tracking(1.2)
-                    .foregroundStyle(accent.opacity(0.85))
+                Text("You'll get")
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(BipInk.mute)
                 Text(plan.outcome)
-                    .font(.system(size: 13, weight: .semibold, design: .rounded))
+                    .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(.white.opacity(0.95))
                     .lineLimit(1)
                 Text(errorMessage ?? plan.outcomeDetail)
-                    .font(.system(size: 10.5, weight: .medium, design: .rounded))
-                    .foregroundStyle(errorMessage == nil ? .white.opacity(0.5) : Color(red: 1, green: 0.5, blue: 0.5))
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(errorMessage == nil ? BipInk.mute : BipInk.danger)
                     .lineLimit(1)
             }
             .opacity(isRevealed(3) ? 1 : 0)
@@ -110,11 +110,11 @@ struct NotchPlanCard: View {
                         }
                         Text(plan.approveLabel)
                     }
-                    .font(.system(size: 12.5, weight: .semibold, design: .rounded))
-                    .foregroundStyle(plan.isSerious ? Color.white : Color.black)
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(plan.isSerious ? Color.white : theme.onAccent)
                     .padding(.horizontal, 16)
                     .frame(height: 30)
-                    .background(Capsule(style: .continuous).fill(plan.isSerious ? accent : Color.white))
+                    .background(Capsule(style: .continuous).fill(plan.isSerious ? BipInk.danger : theme.accent))
                     .contentShape(Capsule())
                 }
                 .buttonStyle(NotchPressStyle())
@@ -123,12 +123,12 @@ struct NotchPlanCard: View {
 
                 Button(action: actions.onAdjust) {
                     Text(plan.adjustLabel)
-                        .font(.system(size: 12.5, weight: .semibold, design: .rounded))
-                        .foregroundStyle(.white.opacity(0.9))
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(BipInk.bone.opacity(0.9))
                         .padding(.horizontal, 14)
                         .frame(height: 30)
-                        .background(Capsule(style: .continuous).fill(.white.opacity(0.06)))
-                        .overlay(Capsule(style: .continuous).strokeBorder(.white.opacity(0.22), lineWidth: 0.75))
+                        .background(Capsule(style: .continuous).fill(BipInk.ink2))
+                        .overlay(Capsule(style: .continuous).strokeBorder(BipInk.lineStrong, lineWidth: 0.5))
                         .contentShape(Capsule())
                 }
                 .buttonStyle(NotchPressStyle())
@@ -136,8 +136,8 @@ struct NotchPlanCard: View {
 
                 Button(action: actions.onDecline) {
                     Text(plan.declineLabel)
-                        .font(.system(size: 12.5, weight: .medium, design: .rounded))
-                        .foregroundStyle(.white.opacity(0.55))
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(BipInk.mute)
                         .padding(.horizontal, 8)
                         .frame(height: 30)
                         .contentShape(Rectangle())
@@ -148,8 +148,8 @@ struct NotchPlanCard: View {
                 Spacer(minLength: 0)
 
                 Text("↵ · esc")
-                    .font(.system(size: 9.5, weight: .medium, design: .rounded))
-                    .foregroundStyle(.white.opacity(0.32))
+                    .font(.system(size: 9.5, weight: .medium))
+                    .foregroundStyle(BipInk.faint)
             }
             .opacity(isRevealed(4) ? 1 : 0)
             .animation(rowAnimation(4), value: revealed)
@@ -160,14 +160,14 @@ struct NotchPlanCard: View {
     private func stepRow(number: Int, text: String) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             Text("\(number)")
-                .font(.system(size: 10.5, weight: .bold, design: .rounded))
+                .font(.system(size: 10.5, weight: .bold))
                 .foregroundStyle(accent)
                 .frame(width: 18, height: 18)
                 .background(Circle().fill(accent.opacity(0.16)))
                 .alignmentGuide(.firstTextBaseline) { dimensions in dimensions[.bottom] - 5 }
             Text(text)
-                .font(.system(size: 12.5, weight: .regular, design: .rounded))
-                .foregroundStyle(.white.opacity(0.86))
+                .font(.system(size: 12.5, weight: .regular))
+                .foregroundStyle(BipInk.bone.opacity(0.9))
                 .lineLimit(1)
                 .truncationMode(.middle)
         }

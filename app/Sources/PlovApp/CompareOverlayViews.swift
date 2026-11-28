@@ -1,7 +1,7 @@
 import PlovCore
 import SwiftUI
 
-/// Renders Base (grey ghost marker) and Bib (luminous boreal aurora glow) predicted targets
+/// Renders Base (grey dashed marker) and BIP (eye-color light) predicted targets
 /// side-by-side on the transparent click-through macOS overlay, plus the running scoreboard HUD.
 struct CompareOverlayLayerView: View {
     let comparison: CompareResult
@@ -97,9 +97,7 @@ private struct BaseGhostTargetMarkerView: View {
             max(150, screenSize.width - 150)
         )
         let slateStroke = Color(red: 0.72, green: 0.76, blue: 0.83)
-        let verdictColor = side.correct
-            ? Color(red: 0.56, green: 0.88, blue: 0.68)
-            : Color(red: 1.0, green: 0.42, blue: 0.40)
+        let verdictColor = side.correct ? BipInk.ok : BipInk.danger
 
         ZStack(alignment: .topLeading) {
             // Subtle smoked grey ghost outline + dashed border
@@ -129,12 +127,9 @@ private struct BaseGhostTargetMarkerView: View {
 
             // Base Ghost Pill: BASE | ✗ / ✓ | Target | Latency
             HStack(spacing: 6) {
-                Text("BASE")
-                    .font(.system(size: 9.5, weight: .heavy, design: .monospaced))
-                    .foregroundStyle(Color(white: 0.84))
-                    .padding(.horizontal, 5.5)
-                    .padding(.vertical, 2)
-                    .background(Color.white.opacity(0.11), in: Capsule())
+                Text("Base")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(BipInk.mute)
 
                 Image(systemName: side.correct ? "checkmark.circle.fill" : "xmark.circle.fill")
                     .font(.system(size: 11.5, weight: .bold))
@@ -142,27 +137,23 @@ private struct BaseGhostTargetMarkerView: View {
 
                 if !side.targetLabel.isEmpty {
                     Text(side.targetLabel)
-                        .font(.system(size: 11.5, weight: .semibold, design: .rounded))
-                        .foregroundStyle(Color(white: 0.88))
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(BipInk.bone.opacity(0.8))
                         .lineLimit(1)
                 }
 
                 Text("\(side.latencyMs) ms")
-                    .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
-                    .monospacedDigit()
-                    .foregroundStyle(Color(white: 0.68))
+                    .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                    .foregroundStyle(BipInk.mute)
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 5)
+            .padding(.horizontal, 12)
+            .frame(height: 28)
             .background(
                 Capsule(style: .continuous)
-                    .fill(Color(red: 0.08, green: 0.09, blue: 0.12).opacity(0.88))
+                    .fill(BipInk.ink0)
                     .overlay(
                         Capsule(style: .continuous)
-                            .strokeBorder(
-                                slateStroke.opacity(0.45),
-                                style: StrokeStyle(lineWidth: 1.0, dash: [4, 3])
-                            )
+                            .strokeBorder(BipInk.lineStrong, style: StrokeStyle(lineWidth: 0.75, dash: [4, 3]))
                     )
             )
             .shadow(color: .black.opacity(0.42), radius: 10, y: 4)
@@ -171,7 +162,7 @@ private struct BaseGhostTargetMarkerView: View {
     }
 }
 
-/// Luminous Bib Boreal Aurora marker + gliding Ghost buddy for Bib's trained model prediction.
+/// BIP's marker: a frame of eye-color light (crimson when wrong) plus BIP itself pointing at it.
 private struct BibGlowTargetMarkerView: View {
     let rect: CGRect
     let screenSize: CGSize
@@ -181,10 +172,10 @@ private struct BibGlowTargetMarkerView: View {
     let horizontalShift: CGFloat
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.bipEyeTheme) private var theme
 
     var body: some View {
-        let beamMode: BeamMode = side.correct ? .active : .alert
-        let palette = BeamPalette.forMode(beamMode)
+        let light: Color = side.correct ? theme.glow : BipInk.danger
         let expanded = rect.insetBy(dx: -6, dy: -6)
         let showBelow = preferBottomBadge
             ? (expanded.maxY + 56 <= screenSize.height)
@@ -196,9 +187,7 @@ private struct BibGlowTargetMarkerView: View {
             max(expanded.midX + horizontalShift, 165),
             max(165, screenSize.width - 165)
         )
-        let verdictColor = side.correct
-            ? Color(red: 0.28, green: 0.94, blue: 0.56)
-            : Color(red: 1.0, green: 0.36, blue: 0.34)
+        let verdictColor = side.correct ? BipInk.ok : BipInk.danger
         let speedupText: String? = {
             guard side.latencyMs > 0, baseLatencyMs > side.latencyMs else { return nil }
             let ratio = Double(baseLatencyMs) / Double(side.latencyMs)
@@ -207,23 +196,21 @@ private struct BibGlowTargetMarkerView: View {
         }()
 
         ZStack(alignment: .topLeading) {
-            // Luminous Bib Boreal Aurora frame
-            BorderBeamView(
-                mode: beamMode,
-                cornerRadius: 12,
-                strokeWidth: 2.5,
-                glowWidth: 8,
-                glowBlur: 11,
-                inwardWashOpacity: 0.16
-            )
-            .frame(width: expanded.width, height: expanded.height)
-            .background(
+            // A still frame of BIP's light (no animated beam: quieter and cheaper on the GPU).
+            ZStack {
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(palette.secondary.opacity(0.11))
-            )
+                    .stroke(light, lineWidth: 6)
+                    .blur(radius: 8)
+                    .opacity(0.45)
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(light.opacity(0.07))
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .stroke(light.opacity(0.95), lineWidth: 1.5)
+            }
+            .frame(width: expanded.width, height: expanded.height)
             .position(x: expanded.midX, y: expanded.midY)
 
-            // Gliding Bib Ghost buddy pointing directly at Bib's target
+            // BIP pointing directly at its target
             let buddyAnchor = CGPoint(
                 x: min(screenSize.width - 34, expanded.maxX + 26),
                 y: min(screenSize.height - 26, expanded.maxY + 14)
@@ -243,21 +230,15 @@ private struct BibGlowTargetMarkerView: View {
             )
             .position(x: buddyAnchor.x, y: buddyAnchor.y)
 
-            // Bib Aurora Pill: BIB | ✓ / ✗ | Target | Latency | Speedup
+            // BIP pill: BIP | verdict | Target | Latency | Speedup
             HStack(spacing: 6) {
-                Text("BIB")
-                    .font(.system(size: 9.5, weight: .heavy, design: .monospaced))
-                    .foregroundStyle(Color(red: 0.04, green: 0.10, blue: 0.14))
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(
-                        LinearGradient(
-                            colors: [palette.highlight, palette.secondary],
-                            startPoint: .leading,
-                            endPoint: .trailing
-                        ),
-                        in: Capsule()
-                    )
+                Text("BIP")
+                    .font(.system(size: 10.5, weight: .bold))
+                    .tracking(0.6)
+                    .foregroundStyle(theme.onAccent)
+                    .padding(.horizontal, 7)
+                    .frame(height: 18)
+                    .background(theme.accent, in: Capsule())
 
                 Image(systemName: side.correct ? "checkmark.circle.fill" : "xmark.circle.fill")
                     .font(.system(size: 12, weight: .bold))
@@ -265,165 +246,130 @@ private struct BibGlowTargetMarkerView: View {
 
                 if !side.targetLabel.isEmpty {
                     Text(side.targetLabel)
-                        .font(.system(size: 12, weight: .bold, design: .rounded))
-                        .foregroundStyle(.white)
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(BipInk.bone)
                         .lineLimit(1)
                 }
 
                 Text("\(side.latencyMs) ms")
-                    .font(.system(size: 10.5, weight: .bold, design: .monospaced))
-                    .monospacedDigit()
-                    .foregroundStyle(palette.highlight)
+                    .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                    .foregroundStyle(BipInk.bone.opacity(0.75))
 
                 if let speedupText {
                     Text(speedupText)
-                        .font(.system(size: 9.5, weight: .heavy, design: .monospaced))
-                        .foregroundStyle(Color(red: 0.54, green: 0.96, blue: 0.65))
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 1.5)
-                        .background(Color(red: 0.13, green: 0.77, blue: 0.37).opacity(0.24), in: Capsule())
+                        .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(BipInk.ok)
                 }
             }
-            .padding(.horizontal, 11)
-            .padding(.vertical, 5.5)
+            .padding(.leading, 6)
+            .padding(.trailing, 12)
+            .frame(height: 30)
             .background(
                 Capsule(style: .continuous)
-                    .fill(PlovGlass.obsidianTint.opacity(0.92))
+                    .fill(BipInk.ink0)
                     .overlay(
                         Capsule(style: .continuous)
-                            .strokeBorder(
-                                PlovGlass.specularStroke(accent: palette.secondary, opacity: 1.0),
-                                lineWidth: 1.15
-                            )
+                            .strokeBorder(Color.white.opacity(0.14), lineWidth: 0.75)
                     )
             )
-            .shadow(color: .black.opacity(0.46), radius: 14, y: 5)
-            .shadow(color: palette.secondary.opacity(0.28), radius: 14, y: 2)
+            .shadow(color: .black.opacity(0.45), radius: 12, y: 5)
             .position(x: badgeX, y: badgeY)
         }
     }
 }
 
-/// Compact floating Liquid Obsidian scoreboard shown at top-center while Base vs Bib Compare Mode is active.
+/// Quiet black scoreboard at top-center while Base vs BIP compare mode is on.
 struct CompareScoreboardHUDView: View {
     let comparison: CompareResult?
     let scoreboard: CompareScoreboard
     let trainedAvailable: Bool
 
+    @Environment(\.bipEyeTheme) private var theme
+
     var body: some View {
-        let aurora = BeamPalette.forMode(.active)
         let fallbackActive = !trainedAvailable || (comparison?.trainedFallbackToBase ?? false)
 
-        VStack(spacing: 5) {
-            HStack(spacing: 10) {
-                HStack(spacing: 5) {
-                    Image(systemName: "arrow.left.arrow.right.circle.fill")
-                        .font(.system(size: 12, weight: .bold))
-                        .foregroundStyle(aurora.secondary)
-                    Text("BASE vs BIB")
-                        .font(.system(size: 11, weight: .heavy, design: .rounded))
-                        .foregroundStyle(.white)
-                }
+        VStack(spacing: 6) {
+            HStack(spacing: 12) {
+                Text("Base vs BIP")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(BipInk.bone)
 
-                Text(fallbackActive ? "FALLBACK" : "TRAINED")
-                    .font(.system(size: 9, weight: .heavy, design: .monospaced))
-                    .foregroundStyle(
-                        fallbackActive
-                            ? Color(red: 1.0, green: 0.85, blue: 0.45)
-                            : Color(red: 0.56, green: 0.97, blue: 0.68)
-                    )
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(
-                        (fallbackActive
-                            ? Color(red: 0.96, green: 0.62, blue: 0.04)
-                            : Color(red: 0.13, green: 0.77, blue: 0.37)
-                        ).opacity(0.20),
-                        in: Capsule()
-                    )
+                Text(fallbackActive ? "Fallback" : "Trained")
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(fallbackActive ? BipInk.think : BipInk.mute)
+                    .padding(.horizontal, 7)
+                    .frame(height: 18)
+                    .background(BipInk.ink3, in: Capsule())
 
                 Rectangle()
-                    .fill(.white.opacity(0.16))
-                    .frame(width: 1, height: 13)
+                    .fill(BipInk.lineStrong)
+                    .frame(width: 0.5, height: 14)
 
                 // Base running tally
-                HStack(spacing: 4) {
+                HStack(spacing: 5) {
                     Circle()
-                        .stroke(Color(white: 0.72), style: StrokeStyle(lineWidth: 1.4, dash: [2, 2]))
+                        .stroke(BipInk.mute, style: StrokeStyle(lineWidth: 1, dash: [2, 2]))
                         .frame(width: 7, height: 7)
                     Text("Base \(scoreboard.baseCorrect)/\(scoreboard.rounds)")
-                        .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
-                        .monospacedDigit()
-                        .foregroundStyle(Color(white: 0.78))
+                        .font(.system(size: 11.5, weight: .medium, design: .monospaced))
+                        .foregroundStyle(BipInk.mute)
                     if scoreboard.baseAvgMs > 0 {
-                        Text("\(scoreboard.baseAvgMs)ms")
-                            .font(.system(size: 10.5, weight: .medium, design: .monospaced))
-                            .monospacedDigit()
-                            .foregroundStyle(Color(white: 0.58))
+                        Text("\(scoreboard.baseAvgMs) ms")
+                            .font(.system(size: 10.5, design: .monospaced))
+                            .foregroundStyle(BipInk.faint)
                     }
                 }
 
-                // Bib running tally
-                HStack(spacing: 4) {
+                // BIP running tally: the one light
+                HStack(spacing: 5) {
                     Circle()
-                        .fill(aurora.secondary)
+                        .fill(theme.glow)
                         .frame(width: 7, height: 7)
-                        .shadow(color: aurora.secondary.opacity(0.85), radius: 4)
-                    Text("Bib \(scoreboard.bibCorrect)/\(scoreboard.rounds)")
-                        .font(.system(size: 11.5, weight: .bold, design: .monospaced))
-                        .monospacedDigit()
-                        .foregroundStyle(aurora.highlight)
+                        .shadow(color: theme.glow.opacity(0.8), radius: 3)
+                    Text("BIP \(scoreboard.bibCorrect)/\(scoreboard.rounds)")
+                        .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(BipInk.bone)
                     if scoreboard.bibAvgMs > 0 {
-                        Text("\(scoreboard.bibAvgMs)ms")
-                            .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
-                            .monospacedDigit()
-                            .foregroundStyle(aurora.secondary)
+                        Text("\(scoreboard.bibAvgMs) ms")
+                            .font(.system(size: 10.5, design: .monospaced))
+                            .foregroundStyle(BipInk.mute)
                     }
                 }
 
                 if scoreboard.bibWins > 0 {
-                    Text("Bib +\(scoreboard.bibWins)")
-                        .font(.system(size: 10, weight: .heavy, design: .monospaced))
-                        .monospacedDigit()
-                        .foregroundStyle(Color(red: 0.56, green: 0.98, blue: 0.68))
-                        .padding(.horizontal, 6.5)
-                        .padding(.vertical, 2)
-                        .background(Color(red: 0.13, green: 0.77, blue: 0.37).opacity(0.24), in: Capsule())
+                    Text("BIP +\(scoreboard.bibWins)")
+                        .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(BipInk.ok)
                 }
             }
 
             if let comparison {
                 HStack(spacing: 8) {
-                    Text("Base \(comparison.base.correct ? "✓" : "✗") \(comparison.base.targetLabel.isEmpty ? comparison.base.action : comparison.base.targetLabel) (\(comparison.base.latencyMs)ms)")
-                        .foregroundStyle(
-                            comparison.base.correct
-                                ? Color(white: 0.78)
-                                : Color(red: 1.0, green: 0.62, blue: 0.60)
-                        )
+                    Text("Base \(comparison.base.correct ? "✓" : "✗") \(comparison.base.targetLabel.isEmpty ? comparison.base.action : comparison.base.targetLabel) (\(comparison.base.latencyMs) ms)")
+                        .foregroundStyle(comparison.base.correct ? BipInk.mute : BipInk.danger.opacity(0.9))
                     Text("·")
-                        .foregroundStyle(.white.opacity(0.35))
-                    Text("Bib \(comparison.bib.correct ? "✓" : "✗") \(comparison.bib.targetLabel.isEmpty ? comparison.bib.action : comparison.bib.targetLabel) (\(comparison.bib.latencyMs)ms)")
-                        .foregroundStyle(
-                            comparison.bib.correct
-                                ? Color(red: 0.62, green: 0.98, blue: 0.76)
-                                : Color(red: 1.0, green: 0.62, blue: 0.60)
-                        )
+                        .foregroundStyle(BipInk.faint)
+                    Text("BIP \(comparison.bib.correct ? "✓" : "✗") \(comparison.bib.targetLabel.isEmpty ? comparison.bib.action : comparison.bib.targetLabel) (\(comparison.bib.latencyMs) ms)")
+                        .foregroundStyle(comparison.bib.correct ? BipInk.bone : BipInk.danger.opacity(0.9))
                 }
-                .font(.system(size: 10.5, weight: .medium, design: .rounded))
+                .font(.system(size: 11))
                 .lineLimit(1)
             }
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 8)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 9)
         .background(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .fill(PlovGlass.obsidianTint.opacity(0.88))
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .fill(BipInk.ink0)
                 .overlay(
-                    RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .strokeBorder(PlovGlass.specularStroke(accent: aurora.secondary, opacity: 0.95), lineWidth: 1)
+                    RoundedRectangle(cornerRadius: 18, style: .continuous)
+                        .strokeBorder(
+                            LinearGradient(colors: [Color.white.opacity(0.15), Color.white.opacity(0.05)], startPoint: .top, endPoint: .bottom),
+                            lineWidth: 0.75
+                        )
                 )
         )
-        .shadow(color: .black.opacity(0.46), radius: 18, y: 7)
-        .shadow(color: aurora.primary.opacity(0.18), radius: 18, y: 2)
+        .shadow(color: .black.opacity(0.45), radius: 16, y: 7)
     }
 }

@@ -164,7 +164,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         if let button = item.button {
             button.image = makePlovStatusIcon()
             button.image?.isTemplate = true
-            button.toolTip = "Bib Local AI Buddy"
+            button.toolTip = "BIP Local AI Buddy"
         }
 
         menu.delegate = self
@@ -176,7 +176,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     private func buildMenuItems() {
         menu.removeAllItems()
 
-        let summary = NSMenuItem(title: "Bib · Starting...", action: nil, keyEquivalent: "")
+        let summary = NSMenuItem(title: "BIP · Starting...", action: nil, keyEquivalent: "")
         summary.isEnabled = false
         menu.addItem(summary)
         statusSummaryItem = summary
@@ -184,7 +184,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         menu.addItem(.separator())
 
         let askPlovik = NSMenuItem(
-            title: "Ask Bib... (Tap ⌥Space / ⌥⌘P)",
+            title: "Ask BIP... (Tap ⌥Space / ⌥⌘P)",
             action: #selector(handleAskPlovik),
             keyEquivalent: "p"
         )
@@ -193,7 +193,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         menu.addItem(askPlovik)
 
         let talkToBib = NSMenuItem(
-            title: "Talk to Bib (Hold ⌥Space)",
+            title: "Talk to BIP (Hold ⌥Space)",
             action: #selector(handleTalkMicTapped),
             keyEquivalent: ""
         )
@@ -212,7 +212,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         toggleVoiceItem = toggleVoice
 
         let toggleSpicy = NSMenuItem(
-            title: "Bib Tone: Spicy (1-Click Clean)",
+            title: "BIP Tone: Spicy (1-Click Clean)",
             action: #selector(handleToggleSpicyMode),
             keyEquivalent: "s"
         )
@@ -222,7 +222,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         toggleSpicyItem = toggleSpicy
 
         let toggleCompare = NSMenuItem(
-            title: "Compare Mode: Base vs Bib (⌥⌘C)",
+            title: "Compare Mode: Base vs BIP (⌥⌘C)",
             action: #selector(handleToggleCompareMode),
             keyEquivalent: "c"
         )
@@ -232,7 +232,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         toggleCompareItem = toggleCompare
 
         let previewCompare = NSMenuItem(
-            title: "Preview Base vs Bib Overlay",
+            title: "Preview Base vs BIP Overlay",
             action: #selector(handlePreviewCompare),
             keyEquivalent: ""
         )
@@ -259,7 +259,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         toggleBuddyItem = toggleBuddy
 
         let toggleNotchExpand = NSMenuItem(
-            title: "Open Bib's Notch",
+            title: "Open BIP's Notch",
             action: #selector(handleToggleNotchExpand),
             keyEquivalent: "n"
         )
@@ -410,7 +410,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         menu.addItem(.separator())
 
         let quitItem = NSMenuItem(
-            title: "Quit Bib",
+            title: "Quit BIP",
             action: #selector(handleQuit),
             keyEquivalent: "q"
         )
@@ -430,8 +430,8 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         statusSummaryItem?.title = "\(state.connectionState.rawValue) · \(state.activeModelTier)\(cloudPart) · \(tonePart) · \(voicePart)\(latencyPart)"
 
         talkToBibItem?.title = state.isVoiceListening
-            ? "Stop Listening & Send to Bib"
-            : "Talk to Bib (Hold ⌥Space)"
+            ? "Stop Listening & Send to BIP"
+            : "Talk to BIP (Hold ⌥Space)"
         talkToBibItem?.state = state.isVoiceListening ? .on : .off
 
         if state.isVoiceEnabled {
@@ -444,28 +444,28 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         }
 
         if state.isSpicyMode {
-            toggleSpicyItem?.title = "Bib Tone: Spicy (Click for Jury-Safe Clean)"
+            toggleSpicyItem?.title = "BIP Tone: Spicy (Click for Jury-Safe Clean)"
             toggleSpicyItem?.state = .on
         } else {
-            toggleSpicyItem?.title = "Bib Tone: Clean (Jury-Safe)"
+            toggleSpicyItem?.title = "BIP Tone: Clean (Jury-Safe)"
             toggleSpicyItem?.state = .off
         }
 
         let sb = state.compareScoreboard
-        let scoreSuffix = sb.rounds > 0 ? " · Base \(sb.baseCorrect)/\(sb.rounds) vs Bib \(sb.bibCorrect)/\(sb.rounds)" : ""
+        let scoreSuffix = sb.rounds > 0 ? " · Base \(sb.baseCorrect)/\(sb.rounds) vs BIP \(sb.bibCorrect)/\(sb.rounds)" : ""
         toggleCompareItem?.title = state.isCompareModeEnabled
-            ? "Compare Mode: Base vs Bib ON\(scoreSuffix)"
-            : "Compare Mode: Base vs Bib (⌥⌘C)"
+            ? "Compare Mode: Base vs BIP ON\(scoreSuffix)"
+            : "Compare Mode: Base vs BIP (⌥⌘C)"
         toggleCompareItem?.state = state.isCompareModeEnabled ? .on : .off
         resetCompareItem?.isHidden = sb.rounds == 0
 
-        let buddyKindLabel = state.dockMode == .notch ? "Bib's Notch" : "Floating Bib"
+        let buddyKindLabel = state.dockMode == .notch ? "BIP's Notch" : "Floating BIP"
         toggleBuddyItem?.title = state.isBuddyVisible ? "Hide \(buddyKindLabel)" : "Show \(buddyKindLabel)"
 
         toggleNotchExpandItem?.isHidden = state.dockMode != .notch || !state.isBuddyVisible
         toggleNotchExpandItem?.title = state.notchState == .expanded
-            ? "Fold Bib's Notch"
-            : "Open Bib's Notch"
+            ? "Fold BIP's Notch"
+            : "Open BIP's Notch"
 
         dockInNotchItem?.title = state.hasHardwareNotch ? "Dock in Notch" : "Dock on Screen Edge"
         dockInNotchItem?.state = state.dockMode == .notch ? .on : .off
@@ -495,38 +495,28 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     }
 
     /// Draws a clean Clicky-inspired tilted pointer silhouette as an 18pt template icon.
+    /// BIP's identity at menu bar size: a black pill with two capsule eyes cut out of it.
     private func makePlovStatusIcon() -> NSImage {
-        let size: CGFloat = 18
-        let image = NSImage(size: NSSize(width: size, height: size), flipped: false) { _ in
-            let triangleSize = size * 0.68
-            let centerX = size * 0.50
-            let centerY = size * 0.50
-            let height = triangleSize * sqrt(3.0) / 2.0
-
-            let top = CGPoint(x: centerX, y: centerY + height / 1.5)
-            let bottomLeft = CGPoint(x: centerX - triangleSize / 2, y: centerY - height / 3)
-            let bottomRight = CGPoint(x: centerX + triangleSize / 2, y: centerY - height / 3)
-
-            let angle = 35.0 * .pi / 180.0
-            func rotate(_ point: CGPoint) -> CGPoint {
-                let dx = point.x - centerX
-                let dy = point.y - centerY
-                let cosA = CGFloat(cos(angle))
-                let sinA = CGFloat(sin(angle))
-                return CGPoint(
-                    x: centerX + cosA * dx - sinA * dy,
-                    y: centerY + sinA * dx + cosA * dy
+        let size = NSSize(width: 22, height: 18)
+        let image = NSImage(size: size, flipped: false) { _ in
+            let pillRect = NSRect(x: 1.5, y: 3.5, width: 19, height: 11)
+            let body = NSBezierPath(roundedRect: pillRect, xRadius: 5.5, yRadius: 5.5)
+            let eyeWidth: CGFloat = 2.4
+            let eyeHeight: CGFloat = 5.4
+            let gap: CGFloat = 2.8
+            let eyeY = pillRect.midY - eyeHeight / 2
+            for eyeX in [pillRect.midX - gap / 2 - eyeWidth, pillRect.midX + gap / 2] {
+                body.append(
+                    NSBezierPath(
+                        roundedRect: NSRect(x: eyeX, y: eyeY, width: eyeWidth, height: eyeHeight),
+                        xRadius: eyeWidth / 2,
+                        yRadius: eyeWidth / 2
+                    )
                 )
             }
-
-            let path = NSBezierPath()
-            path.move(to: rotate(top))
-            path.line(to: rotate(bottomLeft))
-            path.line(to: rotate(bottomRight))
-            path.close()
-
+            body.windingRule = .evenOdd
             NSColor.black.setFill()
-            path.fill()
+            body.fill()
             return true
         }
         image.isTemplate = true

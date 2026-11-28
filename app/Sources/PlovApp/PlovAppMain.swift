@@ -6,6 +6,12 @@ import PlovCore
 struct PlovAppMain {
     @MainActor
     static func main() {
+        // `PlovApp --bip-snapshots <dir>` renders every notch/panel state to PNGs offscreen and
+        // exits without creating any window, status item, or engine connection.
+        if BipSnapshotRunner.runIfRequested() {
+            return
+        }
+
         let app = NSApplication.shared
         // LSUIElement-equivalent menu bar posture (no Dock icon) for SwiftPM `swift run`.
         app.setActivationPolicy(.accessory)
@@ -158,6 +164,12 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
                 },
                 onOpenSettings: { [weak self] in
                     self?.openSettings()
+                },
+                onToggleSpicyMode: { [weak self] in
+                    self?.toggleSpicyModeAndSync()
+                },
+                onToggleCompareMode: { [weak self] in
+                    self?.toggleCompareModeAndSync()
                 }
             )
         )
