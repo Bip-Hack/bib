@@ -172,14 +172,14 @@ struct LassoOverlayView: View {
 
     private var statusPillText: String? {
         if let matched = session.matchedLabel, !matched.isEmpty {
-            return "Bib · \(matched)"
+            return "BIP · \(matched)"
         }
         if session.phase == .drawing {
             let trimmed = liveTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
             if !trimmed.isEmpty {
                 return "“\(trimmed)”"
             }
-            return "Lasso · Speak to ask Bib"
+            return "Lasso · Speak to ask BIP"
         }
         return "Matching circled region..."
     }

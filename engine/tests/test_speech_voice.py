@@ -249,12 +249,6 @@ def test_decision_templates_lead_with_the_action() -> None:
     assert server.render_decision_template("answer", "")[0] == "Answering locally from screen context."
 
 
-def test_executed_speech_is_past_tense() -> None:
-    assert "Search" in server.render_executed_speech("click", "Search")
-    assert server.render_executed_speech("point", "Share") is None
-    assert "Command Shift N" in normalize_for_speech(server.render_executed_speech("hotkey", "", keys="cmd+shift+n"))
-
-
 # ---------------------------------------------------------------------------
 # Teach narration and memory answers
 # ---------------------------------------------------------------------------

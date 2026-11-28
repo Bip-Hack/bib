@@ -95,6 +95,15 @@ final class PlovAppState {
     var voicePermissionIssue: VoicePermissionIssue?
     /// Lock-backed live mic level written by the audio tap; read by the listening meter.
     let voiceInputLevel = VoiceInputLevel()
+    /// Lock-backed live mic level for offline Whisper dictation.
+    let dictationInputLevel = VoiceInputLevel()
+    var dictationSettings: DictationSettings = .default
+    var dictationPhase: DictationPhase = .idle
+    var dictationModelStatus: DictationModelStatus = .notDownloaded(variant: .largeV3TurboQ5_0)
+    var isDictationRecording: Bool = false
+    var lastDictationLatencyMs: Int?
+    /// Exposed settings/model/history hook for external settings screens and `bib-settings-cloud`.
+    var dictationSettingsHook: (any DictationSettingsHook)?
     var isVoiceEnabled: Bool = true
     var voiceMode: String = "auto"
     var voiceProvider: String = "offline_phonon"
@@ -107,7 +116,38 @@ final class PlovAppState {
     var activeComparison: CompareResult?
     var compareScoreboard: CompareScoreboard = .empty
     var isPaused: Bool = false
+    var lastSourceMode: String = "local"
+    var lastSourceLabel: String?
+    var lastAnswerWasOnline: Bool = false
+    var lastCloudFallback: Bool = false
+    var cloudHandoffStatus: BibCloudHandoffStatus = .disabled
+    var networkIsOnline: Bool = true
+    /// Color of BIP's eye light ("pick BIP's eye color"), persisted across launches.
+    var eyeTheme: BipEyeTheme = BipEyeTheme.load() {
+        didSet {
+            if persistsPreferences { eyeTheme.save() }
+        }
+    }
+    /// Offscreen snapshot rendering flips this off so it never touches the user's saved choices.
+    var persistsPreferences: Bool = true
     var onVoiceSpeakingDidChange: (@MainActor (Bool) -> Void)?
+    var onCloudHandoffEvent: (@MainActor (String) -> Void)?
+
+    /// The single eye state the notch, panel and buddies render right now.
+    var bipMood: BipMood {
+        BipMood.resolve(
+            buddyState: buddyState,
+            beamMode: beamMode,
+            isVoiceListening: isVoiceListening,
+            isVoiceSpeaking: isVoiceSpeaking,
+            isPaused: isPaused,
+            isSubmitting: isCommandSubmitting || isApprovalExecuting,
+            action: actionLabel,
+            hasTarget: targetRect != nil,
+            hasPendingApproval: pendingApproval != nil,
+            approvalRequiresConfirmation: pendingApproval?.requiresConfirmation ?? false
+        )
+    }
 
     var spicyStatusPillText: String {
         isSpicyMode ? "Spicy" : "Clean"
@@ -342,7 +382,7 @@ final class PlovAppState {
             ),
             bib: CompareSideResult(
                 side: "bib",
-                label: "Bib (Distil)",
+                label: "BIP (Distil)",
                 model: "Bib-Qwen3.5-2B-Distil",
                 action: "point",
                 targetId: 12,
@@ -375,8 +415,8 @@ final class PlovAppState {
         beamMode = .active
         buddyState = .default
         targetRect = bibRect
-        actionLabel = "Base vs Bib"
-        speech = "Base missed 'Cancel' (342 ms) · Bib hit 'Export PNG' (184 ms)."
+        actionLabel = "Base vs BIP"
+        speech = "Base missed 'Cancel' (342 ms) · BIP hit 'Export PNG' (184 ms)."
         latencyMs = 184
         modelName = "Bib-Qwen3.5-2B-Distil"
         syncNotchActivity()
@@ -431,6 +471,24 @@ final class PlovAppState {
             return
         }
 
+        if let handoff = event.handoffStatus, !handoff.isEmpty {
+            cloudHandoffStatus = BibCloudHandoffStatus(rawWireValue: handoff)
+            onCloudHandoffEvent?(handoff)
+        }
+
+        if event.eventType == "cloud_handoff" || event.eventType == "settings_updated" || event.eventType == "memory_cleared" {
+            if let fallback = event.cloudFallback {
+                lastCloudFallback = fallback
+            }
+            if let srcMode = event.sourceMode {
+                lastSourceMode = srcMode
+            }
+            if let srcLabel = event.sourceLabel {
+                lastSourceLabel = srcLabel
+            }
+            return
+        }
+
         // User-to-AI Spatial Lasso matched an AX element: lock onto it and fly Bib directly there.
         if event.eventType == "lasso_matched" || event.action == "lasso_matched" {
             if let matchedLabel = event.lassoMatchedLabel ?? event.targetLabel, !matchedLabel.isEmpty {
@@ -472,6 +530,19 @@ final class PlovAppState {
         latencyMs = (event.latencyMs ?? 0) > 0 ? event.latencyMs : nil
         modelName = event.model
         lastDelivery = event.delivery
+        if let srcMode = event.sourceMode {
+            lastSourceMode = srcMode
+        }
+        if let srcLabel = event.sourceLabel {
+            lastSourceLabel = srcLabel
+        }
+        if event.eventType == "result" || event.action == "answer" || event.action == "web_search" {
+            let isOnline = event.cloudUsed == true
+                || event.sourceMode == "online"
+                || (event.bytesSentCloud ?? 0) > 0
+            lastAnswerWasOnline = isOnline
+            lastCloudFallback = event.cloudFallback ?? false
+        }
 
         if event.state == .working {
             commandAnswer = nil

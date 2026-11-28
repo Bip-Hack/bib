@@ -55,34 +55,6 @@ LINES: dict[str, dict[str, tuple[str, ...]]] = {
             "Waiting on your okay to press {label}.",
         ),
     },
-    "pressed": {
-        SPICY: (
-            "Pressed {label}. Clean and quick.",
-            "Hit {label}. Handled.",
-            "{label}, pressed. Next.",
-            "Clicked {label}. You barely lifted a finger.",
-        ),
-        CLEAN: (
-            "Pressed {label}.",
-            "Clicked {label} for you.",
-            "Hit {label}. All set.",
-            "{label} is pressed. Done.",
-        ),
-    },
-    "pressed_nolabel": {
-        SPICY: (
-            "Done. Faster than reaching for the mouse.",
-            "Pressed it. Clean hit.",
-            "Handled. On to the next.",
-            "Clicked it. You're welcome.",
-        ),
-        CLEAN: (
-            "Done. Pressed it for you.",
-            "Clicked it. All set.",
-            "Handled that click.",
-            "Pressed. Ready for what's next.",
-        ),
-    },
     "type_ready": {
         SPICY: (
             "Got {snippet} lined up for {label}. Say go.",
@@ -109,18 +81,6 @@ LINES: dict[str, dict[str, tuple[str, ...]]] = {
             "Got {label} lined up for typing. Say when.",
         ),
     },
-    "typed": {
-        SPICY: (
-            "Typed it into {label}. Done.",
-            "{label} is filled in.",
-            "Text's in {label}. Next.",
-        ),
-        CLEAN: (
-            "Typed it into {label}.",
-            "Entered the text in {label}.",
-            "{label} is filled in.",
-        ),
-    },
     "hotkey_ready": {
         SPICY: (
             "Ready to fire {keys}. Give me the nod.",
@@ -133,18 +93,6 @@ LINES: dict[str, dict[str, tuple[str, ...]]] = {
             "Waiting on your okay for {keys}.",
         ),
     },
-    "hotkey_sent": {
-        SPICY: (
-            "Sent {keys}. Done.",
-            "{keys}, fired.",
-            "Pressed {keys}. Faster than the menu.",
-        ),
-        CLEAN: (
-            "Sent {keys}.",
-            "Pressed {keys} for you.",
-            "{keys} is done.",
-        ),
-    },
     "scroll_ready": {
         SPICY: (
             "Ready to scroll {direction} on {label}. Say go.",
@@ -155,18 +103,6 @@ LINES: dict[str, dict[str, tuple[str, ...]]] = {
             "Ready to scroll {direction} on {label}. Approve when ready.",
             "About to scroll {direction} on {label}. Say when.",
             "Waiting on your okay to scroll {direction} on {label}.",
-        ),
-    },
-    "scrolled": {
-        SPICY: (
-            "Scrolled {direction}. Keep reading.",
-            "Moved {direction} on {label}.",
-            "{label}, scrolled {direction}.",
-        ),
-        CLEAN: (
-            "Scrolled {direction}.",
-            "Scrolled {direction} on {label}.",
-            "Moved {direction} on {label}.",
         ),
     },
     "needs_web": {
@@ -205,66 +141,26 @@ LINES: dict[str, dict[str, tuple[str, ...]]] = {
             "All set here. Just ask.",
         ),
     },
-    # --- Fillers while the bigger local model spins up ------------------------------
+    # --- Fillers while the bigger local model plans (keep under ~1.5 s of audio) -----
     "filler_teach_mode": {
-        SPICY: (
-            "Pulling up the big brain to map these steps.",
-            "Switching gears to lay out the steps.",
-            "Warming up the big model to walk you through this.",
-        ),
-        CLEAN: (
-            "Mapping out the steps with the larger model.",
-            "Switching to the larger model to build your guide.",
-            "Putting the steps in order. One second.",
-        ),
+        SPICY: ("Hold on, sketching it out for you.", "Mapping the steps. One sec.", "Sketching the plan. Hang tight."),
+        CLEAN: ("One sec, mapping out the steps.", "Planning the steps now.", "Putting the steps in order."),
     },
     "filler_multi_step_task": {
-        SPICY: (
-            "Multiple moves here. Calling in the bigger brain.",
-            "More than one click. Switching to the heavy model.",
-            "Chaining a few steps. Give me a second.",
-        ),
-        CLEAN: (
-            "Several steps here. Switching to the larger model.",
-            "Planning out the sequence. One moment.",
-            "This takes a few steps. Working through it now.",
-        ),
+        SPICY: ("Okay, that's a combo move. Thinking.", "Combo move. Give me a sec.", "A few steps here. Thinking."),
+        CLEAN: ("Give me a second, thinking through the steps.", "A few steps. One moment.", "Working through the steps."),
     },
     "filler_complex_goal": {
-        SPICY: (
-            "Tricky one. Bringing out the big model.",
-            "Not a quick guess. Switching to the heavy brain.",
-            "Worth real horsepower. Give me a second.",
-        ),
-        CLEAN: (
-            "Complex request. Switching to the larger model.",
-            "Taking a closer look with the larger model.",
-            "This needs deeper thinking. One second.",
-        ),
+        SPICY: ("A real question. Give me a sec.", "Tricky one. Thinking.", "Worth a real think. One sec."),
+        CLEAN: ("Good question. One second.", "Thinking that through now.", "Taking a closer look."),
     },
     "filler_low_confidence_2b_escalation": {
-        SPICY: (
-            "Not guessing. Double-checking with the big brain.",
-            "Close call. Running it past the bigger model.",
-            "Quick second opinion from my smarter half.",
-        ),
-        CLEAN: (
-            "Double-checking that with the larger model.",
-            "Running a quick second check.",
-            "Confirming the details with the larger model.",
-        ),
+        SPICY: ("Hmm, let me double-check that.", "Not guessing. Double-checking.", "Close call. Checking again."),
+        CLEAN: ("One sec, double-checking that.", "Running a quick second check.", "Confirming that now."),
     },
     "filler_default": {
-        SPICY: (
-            "Big brain's on it. One second.",
-            "Switching up a gear. Hang tight.",
-            "Letting the bigger model chew on this.",
-        ),
-        CLEAN: (
-            "Thinking with the larger model. One moment.",
-            "Switching to the larger model.",
-            "Working on that now. One second.",
-        ),
+        SPICY: ("One sec, thinking this through.", "Big brain's on it.", "Hang tight, thinking."),
+        CLEAN: ("One sec, thinking this through.", "Thinking it over.", "Working on that now."),
     },
     "filler_safety": {
         SAFETY: (

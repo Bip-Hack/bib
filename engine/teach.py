@@ -34,9 +34,11 @@ MAX_TEACH_STEPS = 4
 TEACH_PLAN_JSON_SCHEMA: dict[str, Any] = {
     "type": "object",
     "additionalProperties": False,
-    "required": ["goal_summary", "steps"],
+    "required": ["goal_summary", "steps", "tip"],
     "properties": {
         "goal_summary": {"type": "string"},
+        # Spoken follow-up for what happens after the visible steps (next screen, shortcut).
+        "tip": {"type": "string"},
         "steps": {
             "type": "array",
             "minItems": 1,
@@ -65,11 +67,40 @@ TEACH_PLAN_JSON_SCHEMA: dict[str, Any] = {
 TEACH_SYSTEM_PROMPT = (
     "You are Bib, an offline macOS desktop teacher running locally. "
     "The user gives a JSON object with `app_name`, `window_title`, `elements` "
-    "(visible UI controls as `{id, role, title}` from macOS Accessibility), and `user_goal`. "
-    "Create a clear 1-to-4 step visual walkthrough using ONLY real `id` values present in `elements`. "
-    "Never invent IDs or coordinates. Keep each step `label` concise (2-5 words, e.g. 'Export', 'Choose PDF'). "
+    "(visible UI controls as `{id, role, title}` from macOS Accessibility), optional `likely_targets` "
+    "(elements whose titles match the goal, possibly translated: Wallpaper = Hintergrundbild, Documents = Dokumente), "
+    "and `user_goal`. "
+    "Plan a 1-to-4 step visual walkthrough using ONLY real `id` values present in `elements`, in the order the user clicks them. "
+    "Only include controls visible right now. Step 1 must be the control that starts the task (prefer `likely_targets`). "
+    "Never use window close, minimize or zoom buttons unless the goal is about the window itself. "
+    "If the rest of the task happens on a screen that is not visible yet, stop and describe it in `tip` "
+    "(one short sentence, may include a keyboard shortcut like Cmd+Shift+N). "
+    "Keep each step `label` concise (2-5 words) and in the user's language. "
     "Return ONE compact JSON object matching the schema."
 )
+
+_WINDOW_CHROME_TITLES = {
+    "axclosebutton",
+    "axminimizebutton",
+    "axzoombutton",
+    "axfullscreenbutton",
+    "mit dieser taste wird auch das fenster vergrößert",
+}
+_WINDOW_GOAL_RE = re.compile(r"\b(?:close|minimi[sz]e|zoom|full ?screen|window|fenster|schließ)\b", re.IGNORECASE)
+
+
+def filter_teach_elements(elements: list[dict[str, Any]], user_goal: str) -> list[dict[str, Any]]:
+    """Drop window chrome (close/minimize/zoom) that small planners love to pick as "step 1"."""
+    if _WINDOW_GOAL_RE.search(user_goal or ""):
+        return elements
+    out = []
+    for el in elements:
+        title = str(el.get("title") or "").strip().lower()
+        if title in _WINDOW_CHROME_TITLES or title.startswith("mit dieser taste wird auch das fenster"):
+            continue
+        out.append(el)
+    return out
+
 
 _TEACH_INTENT_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"\bhow\s+do\s+i\b", re.IGNORECASE),
@@ -570,10 +601,15 @@ def spoken_goal(goal_summary: str) -> str | None:
 def build_step_narration_sentences(
     steps: list[TeachStep],
     goal_summary: str = "",
+    tip: str = "",
     *,
     spicy: bool = True,
 ) -> list[str]:
-    """One short spoken beat per step for voice-synced drawing, rotated so lines do not repeat."""
+    """One short spoken beat per step for voice-synced drawing, rotated so lines do not repeat.
+
+    An optional planner `tip` (next screen or shortcut) is appended as a final spoken beat so the
+    guide does not stop dead at the edge of what is visible right now.
+    """
     if not steps:
         return []
     total = len(steps)
@@ -589,6 +625,11 @@ def build_step_narration_sentences(
         else:
             key = "teach_middle"
         sentences.append(say(key, spicy=spicy, title=title))
+    cleaned_tip = re.sub(r"\s+", " ", tip or "").strip()
+    if cleaned_tip:
+        if cleaned_tip[-1] not in ".!?":
+            cleaned_tip += "."
+        sentences.append(cleaned_tip[:160])
     return sentences
 
 
@@ -604,6 +645,7 @@ def serialize_teach_prompt(
     pruned_elements: list[dict[str, Any]],
     user_goal: str,
     max_steps: int = MAX_TEACH_STEPS,
+    likely_targets: list[dict[str, Any]] | None = None,
 ) -> str:
     """Serialize screen context in Screen -> Question order using the frozen 60-element pruner."""
     app = ax_data.get("app") or {}
@@ -618,8 +660,10 @@ def serialize_teach_prompt(
         "window_title": window_title,
         "max_steps": max(1, min(int(max_steps), MAX_TEACH_STEPS)),
         "elements": elements,
-        "user_goal": user_goal.strip(),
     }
+    if likely_targets:
+        payload["likely_targets"] = likely_targets
+    payload["user_goal"] = user_goal.strip()
     return json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
 
 

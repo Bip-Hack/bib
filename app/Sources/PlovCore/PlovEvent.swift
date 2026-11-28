@@ -172,6 +172,13 @@ public struct PlovEvent: Sendable, Equatable, Decodable {
     public var comparison: CompareResult?
     public var compareScoreboard: CompareScoreboard?
     public var cleared: Bool?
+    public var sourceMode: String?
+    public var sourceLabel: String?
+    public var cloudUsed: Bool?
+    public var cloudFallback: Bool?
+    public var cloudProvider: String?
+    public var handoffStatus: String?
+    public var bytesSentCloud: Int?
 
     public init(
         eventType: String? = nil,
@@ -222,7 +229,14 @@ public struct PlovEvent: Sendable, Equatable, Decodable {
         trainedFallbackToBase: Bool? = nil,
         comparison: CompareResult? = nil,
         compareScoreboard: CompareScoreboard? = nil,
-        cleared: Bool? = nil
+        cleared: Bool? = nil,
+        sourceMode: String? = nil,
+        sourceLabel: String? = nil,
+        cloudUsed: Bool? = nil,
+        cloudFallback: Bool? = nil,
+        cloudProvider: String? = nil,
+        handoffStatus: String? = nil,
+        bytesSentCloud: Int? = nil
     ) {
         self.eventType = eventType
         self.state = state
@@ -273,6 +287,13 @@ public struct PlovEvent: Sendable, Equatable, Decodable {
         self.comparison = comparison
         self.compareScoreboard = compareScoreboard
         self.cleared = cleared
+        self.sourceMode = sourceMode
+        self.sourceLabel = sourceLabel
+        self.cloudUsed = cloudUsed
+        self.cloudFallback = cloudFallback
+        self.cloudProvider = cloudProvider
+        self.handoffStatus = handoffStatus
+        self.bytesSentCloud = bytesSentCloud
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -327,6 +348,13 @@ public struct PlovEvent: Sendable, Equatable, Decodable {
         case comparison
         case compareScoreboard = "compare_scoreboard"
         case cleared
+        case sourceMode = "source_mode"
+        case sourceLabel = "source_label"
+        case cloudUsed = "cloud_used"
+        case cloudFallback = "cloud_fallback"
+        case cloudProvider = "cloud_provider"
+        case handoffStatus = "handoff_status"
+        case bytesSentCloud = "bytes_sent_cloud"
         case x
         case y
     }
@@ -423,6 +451,13 @@ public struct PlovEvent: Sendable, Equatable, Decodable {
         self.comparison = try? container.decodeIfPresent(CompareResult.self, forKey: .comparison)
         self.compareScoreboard = try? container.decodeIfPresent(CompareScoreboard.self, forKey: .compareScoreboard)
         self.cleared = try container.decodeIfPresent(Bool.self, forKey: .cleared)
+        self.sourceMode = try container.decodeIfPresent(String.self, forKey: .sourceMode)
+        self.sourceLabel = try container.decodeIfPresent(String.self, forKey: .sourceLabel)
+        self.cloudUsed = try container.decodeIfPresent(Bool.self, forKey: .cloudUsed)
+        self.cloudFallback = try container.decodeIfPresent(Bool.self, forKey: .cloudFallback)
+        self.cloudProvider = try container.decodeIfPresent(String.self, forKey: .cloudProvider)
+        self.handoffStatus = try container.decodeIfPresent(String.self, forKey: .handoffStatus)
+        self.bytesSentCloud = Self.decodeOptionalRoundedInt(from: container, forKey: .bytesSentCloud)
 
         self.latencyMs = Self.decodeOptionalRoundedInt(from: container, forKey: .latencyMs)
         self.axMs = Self.decodeOptionalRoundedInt(from: container, forKey: .axMs)

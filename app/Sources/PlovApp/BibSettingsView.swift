@@ -1,0 +1,1641 @@
+import AppKit
+import PlovCore
+import SwiftUI
+
+/// Native SwiftUI Settings window for Bib, modeled on Handy's compact sidebar-and-grouped-rows
+/// clarity and styled in Bib's dark frosted glass design.
+struct BibSettingsView: View {
+    @Bindable var store: BibSettingsStore
+    let appState: PlovAppState
+    @Binding var selectedTab: BibSettingsTab
+    let onOpenFullHUD: @MainActor () -> Void
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    @State private var apiKeyDraft: String = ""
+    @State private var historyFilter: HistoryFilter = .all
+    @State private var showingClearMemoryConfirm: Bool = false
+    @State private var showingResetConfirm: Bool = false
+
+    private enum HistoryFilter: String, CaseIterable {
+        case all = "All"
+        case local = "Local"
+        case online = "Online"
+    }
+
+    var body: some View {
+        ZStack {
+            BibGlassBackground(reduceTransparency: reduceTransparency)
+                .ignoresSafeArea(.all)
+
+            HStack(spacing: 0) {
+                sidebar
+                    .frame(width: 204)
+
+                Rectangle()
+                    .fill(.white.opacity(0.09))
+                    .frame(width: 0.75)
+                    .ignoresSafeArea(.all, edges: .top)
+
+                detailPane
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .ignoresSafeArea(.all, edges: .top)
+        .preferredColorScheme(.dark)
+        .onChange(of: selectedTab) { _, nextTab in
+            if nextTab == .models {
+                Task { await store.refreshModelsStatus() }
+            } else if nextTab == .history {
+                Task { await store.refreshHistory() }
+            } else if nextTab == .voice {
+                store.audioDevices.refresh()
+            }
+        }
+        .task {
+            await store.refreshModelsStatus()
+            await store.refreshHistory()
+        }
+    }
+
+    // MARK: - Left Sidebar (Handy Layout: Header + Nav + Bottom Model Indicator & Version)
+
+    private var sidebar: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            // Top Brand Header (clears macOS traffic lights comfortably)
+            HStack(spacing: 10) {
+                PlovGhostBuddyView(
+                    size: 28,
+                    posture: store.handoffStatus == .offlineFallback ? .idle : .happy,
+                    tracksGlobalCursor: false,
+                    animateContinuously: false
+                )
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Bib")
+                        .font(.system(size: 15, weight: .bold, design: .rounded))
+                        .foregroundStyle(.white.opacity(0.95))
+                    Text("Settings")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.45))
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.top, 44)
+            .padding(.horizontal, 16)
+            .padding(.bottom, 16)
+
+            // Navigation items
+            ScrollView(.vertical, showsIndicators: false) {
+                VStack(spacing: 3) {
+                    ForEach(BibSettingsTab.allCases) { tab in
+                        sidebarButton(for: tab)
+                    }
+                }
+                .padding(.horizontal, 10)
+            }
+
+            Spacer(minLength: 8)
+
+            // Bottom Model & Offline/Online Handoff Indicator (Handy signature)
+            VStack(alignment: .leading, spacing: 8) {
+                Button {
+                    withAnimation(reduceMotion ? BibPanelMotion.reduced : BibPanelMotion.control) {
+                        selectedTab = .models
+                    }
+                } label: {
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(spacing: 6) {
+                            Circle()
+                                .fill(sidebarStatusDotColor)
+                                .frame(width: 7, height: 7)
+                            Text(store.sidebarModelLabel)
+                                .font(.system(size: 11.5, weight: .semibold))
+                                .foregroundStyle(.white.opacity(0.92))
+                                .lineLimit(1)
+                            Spacer(minLength: 4)
+                            Image(systemName: store.networkMonitor.isOnline ? "wifi" : "wifi.slash")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(store.networkMonitor.isOnline ? .white.opacity(0.55) : Color(red: 1.0, green: 0.66, blue: 0.18))
+                        }
+
+                        Text(store.handoffStatus.badgeTitle)
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(.white.opacity(0.50))
+                            .lineLimit(1)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 8)
+                    .background(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .fill(.white.opacity(0.065))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .strokeBorder(.white.opacity(0.10), lineWidth: 0.7)
+                            )
+                    )
+                }
+                .buttonStyle(.plain)
+                .help("Active model & offline/online status — click to open Models")
+
+                HStack {
+                    Text("Bib v0.3.0")
+                        .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                        .foregroundStyle(.white.opacity(0.36))
+                    Spacer(minLength: 0)
+                    Text(appState.connectionState == .connected ? "Engine Live" : "Local Shell")
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(appState.connectionState == .connected ? Color(red: 0.30, green: 0.84, blue: 0.50).opacity(0.85) : .white.opacity(0.36))
+                }
+                .padding(.horizontal, 4)
+            }
+            .padding(.horizontal, 10)
+            .padding(.bottom, 12)
+        }
+        .background(Color.black.opacity(0.22).ignoresSafeArea(.all))
+    }
+
+    private func sidebarButton(for tab: BibSettingsTab) -> some View {
+        let isSelected = selectedTab == tab
+        return Button {
+            withAnimation(reduceMotion ? BibPanelMotion.reduced : BibPanelMotion.control) {
+                selectedTab = tab
+            }
+        } label: {
+            HStack(spacing: 9) {
+                Image(systemName: tab.symbolName)
+                    .font(.system(size: 13, weight: isSelected ? .semibold : .medium))
+                    .foregroundStyle(isSelected ? .white : .white.opacity(0.58))
+                    .frame(width: 18)
+
+                Text(tab.title)
+                    .font(.system(size: 13, weight: isSelected ? .semibold : .medium))
+                    .foregroundStyle(isSelected ? .white : .white.opacity(0.74))
+                    .lineLimit(1)
+
+                Spacer(minLength: 0)
+
+                if tab == .models && store.handoffStatus == .offlineFallback {
+                    Circle()
+                        .fill(Color(red: 1.0, green: 0.66, blue: 0.18))
+                        .frame(width: 6, height: 6)
+                } else if tab == .models && (store.handoffStatus == .cloudOnline || store.handoffStatus == .resumedOnline) {
+                    Circle()
+                        .fill(Color(red: 0.36, green: 0.78, blue: 1.0))
+                        .frame(width: 6, height: 6)
+                }
+            }
+            .padding(.horizontal, 10)
+            .frame(height: 32)
+            .background(
+                RoundedRectangle(cornerRadius: 8.5, style: .continuous)
+                    .fill(isSelected ? .white.opacity(0.14) : .clear)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8.5, style: .continuous)
+                            .strokeBorder(.white.opacity(isSelected ? 0.14 : 0), lineWidth: 0.7)
+                    )
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var sidebarStatusDotColor: Color {
+        switch store.handoffStatus {
+        case .disabled: Color(red: 0.28, green: 0.84, blue: 0.50)
+        case .unconfigured: Color.white.opacity(0.45)
+        case .cloudReady, .cloudOnline, .resumedOnline: Color(red: 0.35, green: 0.78, blue: 1.0)
+        case .offlineFallback: Color(red: 1.0, green: 0.66, blue: 0.18)
+        }
+    }
+
+    // MARK: - Right Content Pane
+
+    private var detailPane: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .center, spacing: 10) {
+                Image(systemName: selectedTab.symbolName)
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.86))
+                Text(selectedTab.title)
+                    .font(.system(size: 18, weight: .semibold, design: .rounded))
+                    .foregroundStyle(.white.opacity(0.96))
+                Spacer(minLength: 0)
+            }
+            .padding(.top, 26)
+            .padding(.horizontal, 22)
+            .padding(.bottom, 14)
+
+            ScrollView(.vertical, showsIndicators: true) {
+                VStack(alignment: .leading, spacing: 18) {
+                    switch selectedTab {
+                    case .general: generalTab
+                    case .voice: voiceTab
+                    case .models: modelsTab
+                    case .personality: personalityTab
+                    case .safety: safetyTab
+                    case .privacyPartners: privacyPartnersTab
+                    case .history: historyTab
+                    case .info: infoTab
+                    }
+                }
+                .padding(.horizontal, 22)
+                .padding(.bottom, 26)
+            }
+        }
+    }
+
+    // MARK: - 1. General Tab
+
+    private var generalTab: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            BibSettingsSectionCard(
+                title: "Shortcuts",
+                subtitle: "Click any shortcut to record a new key combination",
+                trailingHeader: AnyView(
+                    Button("Reset Defaults") {
+                        store.resetHotkeysToDefaults()
+                    }
+                    .buttonStyle(.plain)
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.56))
+                )
+            ) {
+                BibSettingsRow(
+                    title: "Push-to-Talk",
+                    subtitle: "Hold to speak to Bib locally",
+                    symbolName: "mic.fill",
+                    symbolTint: Color(red: 0.40, green: 0.78, blue: 1.0)
+                ) {
+                    BibShortcutRecorderView(combo: $store.settings.pushToTalkHotkey, allowBareEscape: false)
+                }
+
+                BibSettingsDivider()
+
+                BibSettingsRow(
+                    title: "Command HUD",
+                    subtitle: "Open Bib's glass ask bar anywhere",
+                    symbolName: "sparkles",
+                    symbolTint: Color(red: 0.72, green: 0.64, blue: 1.0)
+                ) {
+                    BibShortcutRecorderView(combo: $store.settings.commandHUDHotkey, allowBareEscape: false)
+                }
+
+                BibSettingsDivider()
+
+                BibSettingsRow(
+                    title: "Dictation",
+                    subtitle: "Insert local on-device speech into focused field",
+                    symbolName: "text.cursor",
+                    symbolTint: Color(red: 0.34, green: 0.84, blue: 0.54)
+                ) {
+                    BibShortcutRecorderView(combo: $store.settings.dictationHotkey, allowBareEscape: false)
+                }
+
+                BibSettingsDivider()
+
+                BibSettingsRow(
+                    title: "Cancel / Clear Overlay",
+                    subtitle: "Stop active speech, lasso, or screen drawings",
+                    symbolName: "xmark.circle",
+                    symbolTint: Color(red: 1.0, green: 0.56, blue: 0.42)
+                ) {
+                    BibShortcutRecorderView(combo: $store.settings.cancelHotkey, allowBareEscape: true)
+                }
+            }
+
+            BibSettingsSectionCard(title: "Behavior") {
+                BibSettingsRow(
+                    title: "Trigger Behavior",
+                    subtitle: store.settings.hotkeyBehavior.subtitle,
+                    symbolName: "hand.tap",
+                    symbolTint: Color(red: 0.42, green: 0.76, blue: 1.0)
+                ) {
+                    Picker("", selection: $store.settings.hotkeyBehavior) {
+                        ForEach(BibHotkeyBehavior.allCases, id: \.self) { mode in
+                            Text(mode.title).tag(mode)
+                        }
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.segmented)
+                    .frame(width: 196)
+                }
+
+                BibSettingsDivider()
+
+                BibSettingsToggleRow(
+                    title: "Launch at Login",
+                    subtitle: store.launchAtLoginNotice ?? "Start Bib automatically in the menu bar when you sign in",
+                    symbolName: "power",
+                    symbolTint: Color(red: 0.34, green: 0.84, blue: 0.54),
+                    isOn: Binding(
+                        get: { store.settings.launchAtLogin },
+                        set: { store.setLaunchAtLogin($0) }
+                    )
+                )
+            }
+
+            BibSettingsSectionCard(
+                title: "Where Bib Lives",
+                subtitle: "Choose how Bib anchors on your Mac desktop"
+            ) {
+                HStack(spacing: 10) {
+                    ForEach(BibPlacement.allCases, id: \.self) { placement in
+                        placementCard(placement)
+                    }
+                }
+                .padding(12)
+            }
+        }
+    }
+
+    private func placementCard(_ placement: BibPlacement) -> some View {
+        let isSelected = store.settings.placement == placement
+        return Button {
+            withAnimation(reduceMotion ? BibPanelMotion.reduced : BibPanelMotion.control) {
+                store.settings.placement = placement
+            }
+        } label: {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Image(systemName: placement.symbolName)
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(isSelected ? .white : .white.opacity(0.62))
+                    Spacer(minLength: 0)
+                    Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                        .font(.system(size: 13))
+                        .foregroundStyle(isSelected ? Color(red: 0.42, green: 0.78, blue: 1.0) : .white.opacity(0.24))
+                }
+                Text(placement.title)
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.94))
+                Text(placement.subtitle)
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.white.opacity(0.48))
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(11)
+            .frame(maxWidth: .infinity, minHeight: 82, alignment: .topLeading)
+            .background(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(isSelected ? Color(red: 0.28, green: 0.62, blue: 1.0).opacity(0.18) : .white.opacity(0.04))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .strokeBorder(
+                                isSelected ? Color(red: 0.45, green: 0.78, blue: 1.0).opacity(0.75) : .white.opacity(0.10),
+                                lineWidth: isSelected ? 1.1 : 0.8
+                            )
+                    )
+            )
+        }
+        .buttonStyle(.plain)
+    }
+
+    // MARK: - 2. Voice Tab
+
+    private var voiceTab: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            BibSettingsSectionCard(
+                title: "Language",
+                subtitle: "Voice recognition and replies stay 100% local on Apple Silicon"
+            ) {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(spacing: 12) {
+                        Image(systemName: "globe")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(Color(red: 0.42, green: 0.78, blue: 1.0))
+                            .frame(width: 24, height: 24)
+                            .background(
+                                RoundedRectangle(cornerRadius: 6.5, style: .continuous)
+                                    .fill(Color(red: 0.42, green: 0.78, blue: 1.0).opacity(0.14))
+                            )
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Spoken Language")
+                                .font(.system(size: 13, weight: .medium))
+                                .foregroundStyle(.white.opacity(0.94))
+                            Text("Used for on-device Speech / Whisper STT and Bib replies")
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(.white.opacity(0.48))
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    BibLanguageChipsView(selected: $store.settings.language)
+                        .padding(.leading, 36)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 12)
+            }
+
+            BibSettingsSectionCard(
+                title: "Audio Devices",
+                trailingHeader: AnyView(
+                    Button {
+                        store.audioDevices.refresh()
+                    } label: {
+                        Label("Refresh", systemImage: "arrow.clockwise")
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(.white.opacity(0.58))
+                    }
+                    .buttonStyle(.plain)
+                )
+            ) {
+                BibSettingsRow(
+                    title: "Microphone",
+                    subtitle: "Input used for Push-to-Talk and Dictation",
+                    symbolName: "mic",
+                    symbolTint: Color(red: 0.34, green: 0.84, blue: 0.54)
+                ) {
+                    Picker("", selection: $store.settings.micDeviceUID) {
+                        Text("System Default").tag("system_default")
+                        ForEach(store.audioDevices.inputDevices) { device in
+                            Text(device.isDefault ? "\(device.name) (Default)" : device.name)
+                                .tag(device.uid)
+                        }
+                    }
+                    .labelsHidden()
+                    .frame(width: 210)
+                }
+
+                BibSettingsDivider()
+
+                BibSettingsToggleRow(
+                    title: "Speak Replies",
+                    subtitle: "Read Bib's replies aloud via local Phonon (or Gradium online)",
+                    symbolName: "speaker.wave.2.fill",
+                    symbolTint: Color(red: 0.34, green: 0.84, blue: 0.54),
+                    isOn: $store.settings.speakReplies
+                )
+
+                BibSettingsDivider()
+
+                BibSettingsRow(
+                    title: "Output Device",
+                    subtitle: "Speaker or headphones for Bib's voice playback",
+                    symbolName: "hifispeaker",
+                    symbolTint: Color(red: 0.62, green: 0.74, blue: 1.0)
+                ) {
+                    Picker("", selection: $store.settings.outputDeviceUID) {
+                        Text("System Default").tag("system_default")
+                        ForEach(store.audioDevices.outputDevices) { device in
+                            Text(device.isDefault ? "\(device.name) (Default)" : device.name)
+                                .tag(device.uid)
+                        }
+                    }
+                    .labelsHidden()
+                    .frame(width: 210)
+                }
+
+                BibSettingsDivider()
+
+                BibSettingsRow(
+                    title: "Voice Volume",
+                    subtitle: "Playback gain for local Phonon TTS",
+                    symbolName: "speaker.wave.3",
+                    symbolTint: Color(red: 0.74, green: 0.68, blue: 1.0)
+                ) {
+                    HStack(spacing: 8) {
+                        Image(systemName: "speaker.fill")
+                            .font(.system(size: 10))
+                            .foregroundStyle(.white.opacity(0.45))
+                        Slider(value: $store.settings.voiceVolume, in: 0...1, step: 0.05)
+                            .frame(width: 132)
+                            .tint(.white)
+                        Text(verbatim: "\(Int((store.settings.voiceVolume * 100).rounded()))%")
+                            .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(.white.opacity(0.76))
+                            .frame(width: 38, alignment: .trailing)
+                    }
+                }
+
+                BibSettingsDivider()
+
+                BibSettingsToggleRow(
+                    title: "Mute During Recording",
+                    subtitle: "Silence playback automatically while the microphone is listening",
+                    symbolName: "speaker.slash",
+                    symbolTint: Color(red: 1.0, green: 0.64, blue: 0.24),
+                    isOn: $store.settings.muteDuringRecording
+                )
+            }
+
+            dictationVoiceSection
+        }
+    }
+
+    private var dictationVoiceSection: some View {
+        let dictation = appState.dictationSettings
+        let hook = appState.dictationSettingsHook
+        return BibSettingsSectionCard(
+            title: "Local Whisper Dictation",
+            subtitle: "Offline speech-to-text directly into any focused app · zero LLM unless you say \"Hey Bib\""
+        ) {
+            BibSettingsToggleRow(
+                title: "Enable Local Dictation",
+                subtitle: "Hold \(dictation.hotkey.shortBadge) or \(store.settings.dictationHotkey.displayString) to dictate locally",
+                symbolName: "waveform.and.mic",
+                symbolTint: Color(red: 0.42, green: 0.78, blue: 1.0),
+                isOn: Binding(
+                    get: { appState.dictationSettings.isEnabled },
+                    set: { enabled in hook?.updateSettings { $0.isEnabled = enabled } }
+                )
+            )
+
+            if dictation.isEnabled {
+                BibSettingsDivider()
+
+                BibSettingsRow(
+                    title: "Dictation Hotkey Preset",
+                    subtitle: "Modifier-only keys keep working even during macOS Secure Input",
+                    symbolName: "keyboard",
+                    symbolTint: Color(red: 0.62, green: 0.74, blue: 1.0)
+                ) {
+                    Picker("", selection: Binding(
+                        get: { appState.dictationSettings.hotkey },
+                        set: { value in hook?.updateSettings { $0.hotkey = value } }
+                    )) {
+                        ForEach(DictationHotkey.allCases) { option in
+                            Text(option.shortBadge).tag(option)
+                        }
+                    }
+                    .labelsHidden()
+                    .frame(width: 170)
+                }
+
+                BibSettingsDivider()
+
+                BibSettingsRow(
+                    title: "Trigger Mode",
+                    subtitle: "Push-to-talk hold, toggle, or hold-or-tap hybrid",
+                    symbolName: "hand.tap",
+                    symbolTint: Color(red: 0.34, green: 0.84, blue: 0.54)
+                ) {
+                    Picker("", selection: Binding(
+                        get: { appState.dictationSettings.activationMode },
+                        set: { value in hook?.updateSettings { $0.activationMode = value } }
+                    )) {
+                        ForEach(DictationActivationMode.allCases) { mode in
+                            Text(mode.displayName).tag(mode)
+                        }
+                    }
+                    .labelsHidden()
+                    .frame(width: 210)
+                }
+
+                BibSettingsDivider()
+
+                BibSettingsRow(
+                    title: "Dictation Language",
+                    subtitle: "Auto-detect or lock Whisper to DE, EN, or TR",
+                    symbolName: "character.bubble",
+                    symbolTint: Color(red: 0.42, green: 0.78, blue: 1.0)
+                ) {
+                    Picker("", selection: Binding(
+                        get: { appState.dictationSettings.language },
+                        set: { value in hook?.updateSettings { $0.language = value } }
+                    )) {
+                        ForEach(DictationLanguage.allCases) { lang in
+                            Text(lang.displayName).tag(lang)
+                        }
+                    }
+                    .labelsHidden()
+                    .frame(width: 170)
+                }
+
+                BibSettingsDivider()
+
+                BibSettingsRow(
+                    title: "Insert Method",
+                    subtitle: "Receipt-sequenced Cmd+V preserves your clipboard automatically",
+                    symbolName: "doc.on.clipboard",
+                    symbolTint: Color(red: 0.74, green: 0.68, blue: 1.0)
+                ) {
+                    Picker("", selection: Binding(
+                        get: { appState.dictationSettings.pasteMethod },
+                        set: { value in hook?.updateSettings { $0.pasteMethod = value } }
+                    )) {
+                        ForEach(DictationPasteMethod.allCases) { method in
+                            Text(method.displayName).tag(method)
+                        }
+                    }
+                    .labelsHidden()
+                    .frame(width: 230)
+                }
+
+                BibSettingsDivider()
+
+                BibSettingsToggleRow(
+                    title: "Restore Previous Clipboard",
+                    subtitle: "Restores your original clipboard once the focused app reads the paste",
+                    symbolName: "arrow.uturn.backward.circle",
+                    symbolTint: Color(red: 0.34, green: 0.84, blue: 0.54),
+                    isOn: Binding(
+                        get: { appState.dictationSettings.clipboardHandling == .restorePrevious },
+                        set: { restore in
+                            hook?.updateSettings {
+                                $0.clipboardHandling = restore ? .restorePrevious : .keepTranscript
+                            }
+                        }
+                    )
+                )
+
+                BibSettingsDivider()
+
+                BibSettingsToggleRow(
+                    title: "Voice Activity Detection (VAD)",
+                    subtitle: "Trims leading/trailing silence and skips Whisper on noise-only clips",
+                    symbolName: "waveform.path.ecg",
+                    symbolTint: Color(red: 0.42, green: 0.78, blue: 1.0),
+                    isOn: Binding(
+                        get: { appState.dictationSettings.vadEnabled },
+                        set: { enabled in hook?.updateSettings { $0.vadEnabled = enabled } }
+                    )
+                )
+
+                BibSettingsDivider()
+
+                BibSettingsToggleRow(
+                    title: "Route \"Hey Bib, ...\" to Bib Agent",
+                    subtitle: "Starts Bib only when you say the wake phrase; everything else pastes directly",
+                    symbolName: "sparkles",
+                    symbolTint: Color(red: 0.98, green: 0.78, blue: 0.32),
+                    isOn: Binding(
+                        get: { appState.dictationSettings.bibWakeWordRoutingEnabled },
+                        set: { enabled in hook?.updateSettings { $0.bibWakeWordRoutingEnabled = enabled } }
+                    )
+                )
+            }
+        }
+    }
+
+    // MARK: - 3. Models Tab (Local Tiers + Whisper + Optional Cloud Brain & Handoff Story)
+
+    private var modelsTab: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            // Live Offline / Online Handoff Banner (the demo story!)
+            BibCloudHandoffBannerView(
+                status: store.handoffStatus,
+                isNetworkOnline: store.networkMonitor.isOnline,
+                interfaceLabel: store.networkMonitor.interfaceLabel,
+                providerLabel: store.settings.effectiveCloudModelLabel,
+                fallbackCount: store.cloudFallbackCount,
+                cloudAnswersCount: store.cloudAnswersCount
+            )
+
+            BibSettingsSectionCard(
+                title: "Local Models (Default · 100% Offline)",
+                subtitle: "Private tasks, fast computer use, and voice always run on your Mac",
+                trailingHeader: AnyView(
+                    Button {
+                        Task { await store.refreshModelsStatus() }
+                    } label: {
+                        HStack(spacing: 4) {
+                            if store.isRefreshingModels {
+                                ProgressView().controlSize(.mini)
+                            } else {
+                                Image(systemName: "arrow.clockwise")
+                            }
+                            Text("Check Disk")
+                        }
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.58))
+                    }
+                    .buttonStyle(.plain)
+                )
+            ) {
+                let llmTiers: [(BibLocalModelTier, BibLocalModelInfo?)] = BibLocalModelTier.allCases.map { tier in
+                    (tier, store.localModels.first(where: { $0.id == tier.rawValue }))
+                }
+                ForEach(Array(llmTiers.enumerated()), id: \.element.0.id) { idx, entry in
+                    localTierRow(tier: entry.0, info: entry.1)
+                    if idx < llmTiers.count - 1 {
+                        BibSettingsDivider()
+                    }
+                }
+
+                BibSettingsDivider()
+
+                // Whisper large-v3-turbo live model manager row wired to DictationSettingsHook
+                let whisperInfo = store.localModels.first(where: { $0.id == "whisper_large_v3_turbo" })
+                let dictationHook = appState.dictationSettingsHook
+                let modelStatus = appState.dictationModelStatus
+                let selectedVariant = appState.dictationSettings.modelVariant
+                VStack(alignment: .leading, spacing: 8) {
+                    BibSettingsRow(
+                        title: "Whisper large-v3-turbo",
+                        subtitle: dictationModelRowSubtitle(status: modelStatus, fallbackInfo: whisperInfo),
+                        symbolName: "waveform.badge.mic",
+                        symbolTint: Color(red: 0.42, green: 0.78, blue: 1.0)
+                    ) {
+                        HStack(spacing: 8) {
+                            Text(String(format: "%.0f MB", Double(selectedVariant.expectedBytes) / (1024 * 1024)))
+                                .font(.system(size: 11, design: .monospaced))
+                                .foregroundStyle(.white.opacity(0.45))
+                                .fixedSize()
+                            if case .downloading(_, let progress, _, _) = modelStatus {
+                                BibStatusPill(
+                                    text: "\(Int((progress * 100).rounded()))%",
+                                    tint: Color(red: 0.36, green: 0.78, blue: 1.0)
+                                )
+                                .fixedSize()
+                            } else if modelStatus.isReady {
+                                BibStatusPill(
+                                    text: "Ready",
+                                    tint: Color(red: 0.30, green: 0.84, blue: 0.52)
+                                )
+                                .fixedSize()
+                            } else {
+                                BibStatusPill(
+                                    text: whisperInfo?.statusBadge ?? "Not Downloaded",
+                                    tint: whisperBadgeTint(info: whisperInfo)
+                                )
+                                .fixedSize()
+                            }
+                        }
+                    }
+
+                    HStack(spacing: 8) {
+                        Picker("Quantization", selection: Binding(
+                            get: { appState.dictationSettings.modelVariant },
+                            set: { variant in dictationHook?.updateSettings { $0.modelVariant = variant } }
+                        )) {
+                            ForEach(WhisperModelVariant.allCases) { variant in
+                                Text(variant.shortLabel).tag(variant)
+                            }
+                        }
+                        .labelsHidden()
+                        .frame(width: 132)
+
+                        Spacer(minLength: 0)
+
+                        if case .downloading = modelStatus {
+                            Button("Cancel") {
+                                dictationHook?.cancelModelDownload()
+                            }
+                            .buttonStyle(BibSettingsSmallButtonStyle(isPrimary: false))
+                        } else if modelStatus.isReady {
+                            Button("Unload GPU") {
+                                Task { await dictationHook?.unloadWhisperEngine() }
+                            }
+                            .buttonStyle(BibSettingsSmallButtonStyle(isPrimary: false))
+                        } else {
+                            Button("Download \(selectedVariant.shortLabel)") {
+                                Task { _ = try? await dictationHook?.ensureSelectedModelDownloaded() }
+                            }
+                            .buttonStyle(BibSettingsSmallButtonStyle(isPrimary: true))
+                            .disabled(store.settings.offlineOnly)
+                        }
+                    }
+                    .padding(.leading, 50)
+                    .padding(.trailing, 14)
+                    .padding(.bottom, 10)
+
+                    if case .downloading(_, let progress, let received, let total) = modelStatus {
+                        HStack(spacing: 8) {
+                            ProgressView(value: progress)
+                                .progressViewStyle(.linear)
+                                .tint(Color(red: 0.36, green: 0.78, blue: 1.0))
+                            Text(verbatim: "\(received / (1024 * 1024)) / \(max(1, total / (1024 * 1024))) MB")
+                                .font(.system(size: 10.5, design: .monospaced))
+                                .foregroundStyle(.white.opacity(0.62))
+                                .fixedSize()
+                        }
+                        .padding(.leading, 50)
+                        .padding(.trailing, 14)
+                        .padding(.bottom, 10)
+                    }
+                }
+            }
+
+            BibSettingsSectionCard(
+                title: "Optional Cloud Brain (Off by Default)",
+                subtitle: "Connect Claude Opus 5.5 or Gemini for deep reasoning. Auto-falls back to local offline and resumes on Wi-Fi."
+            ) {
+                BibSettingsToggleRow(
+                    title: "Enable Cloud Brain",
+                    subtitle: store.settings.offlineOnly
+                        ? "Locked while Offline-Only Mode is enabled in Privacy & Partners"
+                        : "Only used for long reasoning or explicit cloud asks — answers show an 'Online' badge",
+                    symbolName: "cloud.fill",
+                    symbolTint: Color(red: 0.36, green: 0.78, blue: 1.0),
+                    isOn: $store.settings.cloudBrainEnabled,
+                    isDisabled: store.settings.offlineOnly
+                )
+
+                if store.settings.cloudBrainEnabled && !store.settings.offlineOnly {
+                    BibSettingsDivider()
+
+                    BibSettingsRow(
+                        title: "Cloud Provider",
+                        subtitle: "Anthropic Claude Opus 5.5 or Google Gemini",
+                        symbolName: "server.rack",
+                        symbolTint: Color(red: 0.72, green: 0.64, blue: 1.0)
+                    ) {
+                        Picker("", selection: Binding(
+                            get: { store.settings.cloudProvider },
+                            set: { store.selectCloudProvider($0) }
+                        )) {
+                            ForEach(BibCloudProvider.allCases) { provider in
+                                Text(provider.displayName).tag(provider)
+                            }
+                        }
+                        .labelsHidden()
+                        .pickerStyle(.segmented)
+                        .frame(width: 210)
+                    }
+
+                    BibSettingsDivider()
+
+                    BibSettingsRow(
+                        title: "Cloud Model",
+                        subtitle: "Used only when online and eligible",
+                        symbolName: "sparkles",
+                        symbolTint: Color(red: 0.36, green: 0.78, blue: 1.0)
+                    ) {
+                        Picker("", selection: $store.settings.cloudModel) {
+                            ForEach(store.settings.cloudProvider.availableModels, id: \.id) { item in
+                                Text(item.label).tag(item.id)
+                            }
+                        }
+                        .labelsHidden()
+                        .frame(width: 210)
+                    }
+
+                    BibSettingsDivider()
+
+                    // macOS Keychain API key row
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(spacing: 8) {
+                            Image(systemName: "key.fill")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(Color(red: 0.98, green: 0.78, blue: 0.32))
+                            Text("\(store.settings.cloudProvider.displayName) API Key")
+                                .font(.system(size: 13, weight: .medium))
+                                .foregroundStyle(.white.opacity(0.94))
+                            Spacer(minLength: 0)
+                            BibStatusPill(
+                                text: store.hasActiveProviderKey ? "In macOS Keychain" : "Not Set",
+                                tint: store.hasActiveProviderKey
+                                    ? Color(red: 0.30, green: 0.84, blue: 0.52)
+                                    : Color.white.opacity(0.50)
+                            )
+                        }
+
+                        HStack(spacing: 8) {
+                            SecureField(
+                                store.hasActiveProviderKey
+                                    ? "Key saved in Keychain (paste new key to replace)"
+                                    : (store.settings.cloudProvider == .anthropic ? "sk-ant-..." : "AQ..."),
+                                text: $apiKeyDraft
+                            )
+                            .textFieldStyle(.plain)
+                            .font(.system(size: 12, design: .monospaced))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 10)
+                            .frame(height: 28)
+                            .background(
+                                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                    .fill(.black.opacity(0.28))
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                            .strokeBorder(.white.opacity(0.14), lineWidth: 0.8)
+                                    )
+                            )
+
+                            Button("Save") {
+                                store.saveAPIKey(apiKeyDraft, for: store.settings.cloudProvider)
+                                apiKeyDraft = ""
+                            }
+                            .buttonStyle(BibSettingsSmallButtonStyle(isPrimary: true))
+                            .disabled(apiKeyDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+
+                            if store.hasActiveProviderKey {
+                                Button("Remove") {
+                                    store.deleteAPIKey(for: store.settings.cloudProvider)
+                                    apiKeyDraft = ""
+                                }
+                                .buttonStyle(BibSettingsSmallButtonStyle(isPrimary: false))
+
+                                Button {
+                                    store.testCloudConnection()
+                                } label: {
+                                    if store.isTestingCloud {
+                                        ProgressView().controlSize(.mini)
+                                    } else {
+                                        Text("Test")
+                                    }
+                                }
+                                .buttonStyle(BibSettingsSmallButtonStyle(isPrimary: false))
+                                .disabled(store.isTestingCloud)
+                            }
+                        }
+
+                        HStack(spacing: 5) {
+                            Image(systemName: "lock.shield.fill")
+                                .font(.system(size: 10))
+                                .foregroundStyle(.white.opacity(0.42))
+                            Text("Stored exclusively in macOS Keychain — never saved to UserDefaults or disk.")
+                                .font(.system(size: 11))
+                                .foregroundStyle(.white.opacity(0.46))
+                        }
+
+                        if let msg = store.cloudTestMessage {
+                            Text(msg)
+                                .font(.system(size: 11.5, weight: .medium))
+                                .foregroundStyle(
+                                    store.cloudTestSucceeded == true
+                                        ? Color(red: 0.34, green: 0.86, blue: 0.56)
+                                        : (store.cloudTestSucceeded == false
+                                            ? Color(red: 1.0, green: 0.68, blue: 0.24)
+                                            : .white.opacity(0.65))
+                                )
+                        }
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 11)
+
+                    BibSettingsDivider()
+
+                    BibSettingsRow(
+                        title: "Cloud Routing",
+                        subtitle: "Voice & fast computer-use actions always remain local",
+                        symbolName: "arrow.triangle.branch",
+                        symbolTint: Color(red: 0.42, green: 0.78, blue: 1.0)
+                    ) {
+                        Picker("", selection: $store.settings.cloudRoutingMode) {
+                            ForEach(BibCloudRoutingMode.allCases, id: \.self) { mode in
+                                Text(mode.title).tag(mode)
+                            }
+                        }
+                        .labelsHidden()
+                        .frame(width: 220)
+                    }
+
+                    BibSettingsDivider()
+
+                    BibSettingsToggleRow(
+                        title: "Allow Screen Context to Cloud",
+                        subtitle: "OFF by default. Never sends screen or Accessibility data to cloud unless you explicitly enable this.",
+                        symbolName: "rectangle.dashed.badge.record",
+                        symbolTint: Color(red: 1.0, green: 0.56, blue: 0.32),
+                        isOn: $store.settings.allowScreenContextToCloud
+                    )
+
+                    BibSettingsDivider()
+
+                    // Source label preview
+                    BibSettingsRow(
+                        title: "Answer Badges",
+                        subtitle: "Every cloud reply clearly displays an Online label"
+                    ) {
+                        HStack(spacing: 6) {
+                            HStack(spacing: 4) {
+                                Image(systemName: "lock.fill").font(.system(size: 8.5, weight: .bold))
+                                Text("On this Mac").font(.system(size: 10.5, weight: .semibold))
+                            }
+                            .foregroundStyle(.white.opacity(0.62))
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(Capsule().fill(.white.opacity(0.08)))
+
+                            HStack(spacing: 4) {
+                                Image(systemName: "cloud.fill").font(.system(size: 8.5, weight: .bold))
+                                Text("Online · \(store.settings.effectiveCloudModelLabel)")
+                                    .font(.system(size: 10.5, weight: .semibold))
+                            }
+                            .foregroundStyle(Color(red: 0.62, green: 0.86, blue: 1.0))
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(Capsule().fill(Color(red: 0.28, green: 0.62, blue: 1.0).opacity(0.20)))
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func localTierRow(tier: BibLocalModelTier, info: BibLocalModelInfo?) -> some View {
+        let isSelected = store.settings.localModelTier == tier
+        return Button {
+            withAnimation(reduceMotion ? BibPanelMotion.reduced : BibPanelMotion.control) {
+                store.settings.localModelTier = tier
+            }
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(isSelected ? Color(red: 0.34, green: 0.84, blue: 0.54) : .white.opacity(0.26))
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(tier.title)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.94))
+                    Text(info?.file_name ?? tier.subtitle)
+                        .font(.system(size: 11))
+                        .foregroundStyle(.white.opacity(0.46))
+                }
+
+                Spacer(minLength: 8)
+
+                if let info {
+                    Text(info.formattedSize)
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(.white.opacity(0.44))
+                }
+
+                BibStatusPill(
+                    text: info?.statusBadge ?? "Local",
+                    tint: (info?.downloaded == true || info?.loaded == true)
+                        ? Color(red: 0.32, green: 0.84, blue: 0.52)
+                        : .white.opacity(0.45)
+                )
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func dictationModelRowSubtitle(
+        status: DictationModelStatus,
+        fallbackInfo: BibLocalModelInfo?
+    ) -> String {
+        switch status {
+        case .ready(let variant, let path):
+            return "\(variant.shortLabel) ready · \(URL(fileURLWithPath: path).lastPathComponent)"
+        case .downloading(let variant, let progress, _, _):
+            return "Downloading \(variant.shortLabel) from ggerganov/whisper.cpp (\(Int((progress * 100).rounded()))%)…"
+        case .notDownloaded(let variant):
+            return store.settings.offlineOnly
+                ? "Offline-Only Mode active · \(variant.filename) not cached locally"
+                : "\(variant.filename) downloads automatically on first dictation"
+        case .error(let msg):
+            return msg
+        }
+    }
+
+    private func whisperSubtitle(info: BibLocalModelInfo?) -> String {
+        guard let info else {
+            return "Multilingual local speech-to-text (DE / EN / TR)"
+        }
+        switch info.download_state {
+        case "downloaded", "ready":
+            return "Cached locally: \(info.file_name) (offline STT ready)"
+        case "fallback_cached":
+            return "Using cached \(info.file_name) · download large-v3-turbo for highest multilingual accuracy"
+        default:
+            return "Not cached yet · Apple on-device Speech handles offline STT automatically"
+        }
+    }
+
+    private func whisperBadgeTint(info: BibLocalModelInfo?) -> Color {
+        switch info?.download_state {
+        case "downloaded", "ready": Color(red: 0.32, green: 0.84, blue: 0.52)
+        case "fallback_cached": Color(red: 1.0, green: 0.68, blue: 0.24)
+        default: .white.opacity(0.48)
+        }
+    }
+
+    // MARK: - 4. Personality Tab
+
+    private var personalityTab: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            BibSettingsSectionCard(
+                title: "Bib Voice & Attitude",
+                subtitle: "100% prompt-driven — safety & 2FA flows automatically drop all jokes"
+            ) {
+                BibSettingsToggleRow(
+                    title: "Spicy Mode",
+                    subtitle: store.settings.spicyMode
+                        ? "Cocky-genius sidekick with playful teasing & dry sarcasm"
+                        : "Jury-Safe Clean mode: sharp wit with zero profanity",
+                    symbolName: "flame.fill",
+                    symbolTint: store.settings.spicyMode
+                        ? Color(red: 1.0, green: 0.48, blue: 0.28)
+                        : Color(red: 0.42, green: 0.78, blue: 1.0),
+                    isOn: $store.settings.spicyMode
+                )
+
+                BibSettingsDivider()
+
+                BibSettingsRow(
+                    title: "Roast Level",
+                    subtitle: "How hard Bib teases messy desktops and chaotic tabs",
+                    symbolName: "gauge.with.needle.fill",
+                    symbolTint: Color(red: 1.0, green: 0.62, blue: 0.24)
+                ) {
+                    Picker("", selection: $store.settings.roastLevel) {
+                        ForEach(BibRoastLevel.allCases) { level in
+                            Text(level.title).tag(level)
+                        }
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.segmented)
+                    .frame(width: 230)
+                    .disabled(!store.settings.spicyMode)
+                }
+                .opacity(store.settings.spicyMode ? 1 : 0.48)
+            }
+
+            // Live sample quote card
+            BibSettingsSectionCard(title: "Preview") {
+                HStack(alignment: .top, spacing: 12) {
+                    PlovGhostBuddyView(
+                        size: 32,
+                        posture: store.settings.spicyMode ? .happy : .idle,
+                        tracksGlobalCursor: false,
+                        animateContinuously: false
+                    )
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(store.settings.spicyMode ? "Bib · \(store.settings.roastLevel.title)" : "Bib · Jury-Safe Clean")
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(.white.opacity(0.55))
+                        Text(
+                            store.settings.spicyMode
+                                ? store.settings.roastLevel.sampleLine
+                                : "\"Export is right there on the toolbar — 160 ms, zero cloud bytes.\""
+                        )
+                        .font(.system(size: 13.5, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.92))
+                        .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer(minLength: 0)
+                }
+                .padding(14)
+            }
+        }
+    }
+
+    // MARK: - 5. Safety Tab
+
+    private var safetyTab: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            BibSettingsSectionCard(
+                title: "Action Guardrails",
+                subtitle: "Bib points first and never executes destructive actions without confirmation"
+            ) {
+                BibSettingsRow(
+                    title: "Action Approval",
+                    subtitle: store.settings.approvalPolicy.subtitle,
+                    symbolName: "checkmark.shield.fill",
+                    symbolTint: Color(red: 0.34, green: 0.84, blue: 0.54)
+                ) {
+                    Picker("", selection: $store.settings.approvalPolicy) {
+                        ForEach(BibApprovalPolicy.allCases, id: \.self) { policy in
+                            Text(policy.title).tag(policy)
+                        }
+                    }
+                    .labelsHidden()
+                    .frame(width: 186)
+                }
+
+                BibSettingsDivider()
+
+                BibSettingsRow(
+                    title: "Vonage 2FA Phone",
+                    subtitle: "Optional SMS number for high-risk 2FA when online (local PIN offline)",
+                    symbolName: "phone.badge.checkmark",
+                    symbolTint: Color(red: 0.64, green: 0.72, blue: 1.0)
+                ) {
+                    TextField("+49...", text: $store.settings.vonagePhone)
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 12.5, design: .monospaced))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 10)
+                        .frame(width: 176, height: 28)
+                        .background(
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .fill(.black.opacity(0.28))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                        .strokeBorder(.white.opacity(0.14), lineWidth: 0.8)
+                                )
+                        )
+                }
+
+                BibSettingsDivider()
+
+                BibSettingsToggleRow(
+                    title: "Dry-Run Mode",
+                    subtitle: "Highlight targets and preview actions visually without clicking or typing",
+                    symbolName: "eye.fill",
+                    symbolTint: Color(red: 1.0, green: 0.68, blue: 0.24),
+                    isOn: $store.settings.dryRun
+                )
+            }
+        }
+    }
+
+    // MARK: - 6. Privacy & Partners Tab
+
+    private var privacyPartnersTab: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            BibSettingsSectionCard(
+                title: "Network & Data Controls",
+                subtitle: "Local offline processing is always the default"
+            ) {
+                BibSettingsToggleRow(
+                    title: "Offline-Only Mode",
+                    subtitle: "Hard kill switch: blocks Cloud Brain, Tavily, online voice, and cloud sync (0 bytes egress)",
+                    symbolName: "airplane",
+                    symbolTint: store.settings.offlineOnly
+                        ? Color(red: 0.30, green: 0.86, blue: 0.54)
+                        : Color(red: 0.42, green: 0.78, blue: 1.0),
+                    isOn: $store.settings.offlineOnly
+                )
+
+                BibSettingsDivider()
+
+                BibSettingsToggleRow(
+                    title: "Tavily Web Research",
+                    subtitle: store.settings.offlineOnly
+                        ? "Disabled while Offline-Only Mode is active"
+                        : "Opt-in PII-scrubbed factual search when online",
+                    symbolName: "magnifyingglass.circle.fill",
+                    symbolTint: Color(red: 0.38, green: 0.76, blue: 1.0),
+                    isOn: $store.settings.tavilyEnabled,
+                    isDisabled: store.settings.offlineOnly
+                )
+
+                BibSettingsDivider()
+
+                BibSettingsToggleRow(
+                    title: "ClickHouse Action Memory (chDB)",
+                    subtitle: "Store local action traces & time-saved analytics on this Mac (\(store.memoryTotalActions) entries)",
+                    symbolName: "cylinder.split.1x2.fill",
+                    symbolTint: Color(red: 0.98, green: 0.78, blue: 0.28),
+                    isOn: $store.settings.clickhouseMemoryEnabled
+                )
+
+                BibSettingsDivider()
+
+                BibSettingsRow(
+                    title: "Clear Local Memory",
+                    subtitle: store.memoryActionNotice ?? "Erase stored actions and Distil traces from embedded \(store.memoryEngineLabel)",
+                    symbolName: "trash",
+                    symbolTint: Color(red: 1.0, green: 0.44, blue: 0.42)
+                ) {
+                    Button {
+                        showingClearMemoryConfirm = true
+                    } label: {
+                        if store.isClearingMemory {
+                            ProgressView().controlSize(.mini)
+                        } else {
+                            Text("Clear Memory")
+                        }
+                    }
+                    .buttonStyle(BibSettingsSmallButtonStyle(isPrimary: false, tint: Color(red: 1.0, green: 0.48, blue: 0.45)))
+                    .disabled(store.isClearingMemory)
+                    .confirmationDialog(
+                        "Clear local ClickHouse memory?",
+                        isPresented: $showingClearMemoryConfirm,
+                        titleVisibility: .visible
+                    ) {
+                        Button("Clear All Actions", role: .destructive) {
+                            store.clearClickHouseMemory()
+                        }
+                        Button("Cancel", role: .cancel) {}
+                    } message: {
+                        Text("This removes all saved action history and local traces from chDB.")
+                    }
+                }
+            }
+
+            BibSettingsSectionCard(title: "Integrated Partners") {
+                LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
+                    partnerChip(name: "Distil Labs", role: "Local 2B Decision SLM", local: true)
+                    partnerChip(name: "ClickHouse chDB", role: "Embedded Action Memory", local: true)
+                    partnerChip(name: "Gradium Voice", role: "Phonon Offline / Realtime", local: true)
+                    partnerChip(name: "Tavily", role: "Opt-In Web Search", local: false)
+                    partnerChip(name: "Vonage Verify", role: "2FA Safety Gate", local: false)
+                    partnerChip(name: "Anthropic / Gemini", role: "Optional Cloud Brain", local: false)
+                }
+                .padding(12)
+            }
+        }
+    }
+
+    private func partnerChip(name: String, role: String, local: Bool) -> some View {
+        HStack(spacing: 8) {
+            Circle()
+                .fill(local ? Color(red: 0.30, green: 0.84, blue: 0.52) : Color(red: 0.42, green: 0.76, blue: 1.0))
+                .frame(width: 6, height: 6)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(name)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.92))
+                Text(role)
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.white.opacity(0.46))
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .background(
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .fill(.white.opacity(0.04))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .strokeBorder(.white.opacity(0.08), lineWidth: 0.6)
+                )
+        )
+    }
+
+    // MARK: - 7. History Tab
+
+    private var historyTab: some View {
+        let filtered = store.historyItems.filter { item in
+            switch historyFilter {
+            case .all: true
+            case .local: !item.isOnline
+            case .online: item.isOnline
+            }
+        }
+
+        return VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 10) {
+                Picker("", selection: $historyFilter) {
+                    ForEach(HistoryFilter.allCases, id: \.self) { f in
+                        Text(f.rawValue).tag(f)
+                    }
+                }
+                .labelsHidden()
+                .pickerStyle(.segmented)
+                .frame(width: 190)
+
+                Spacer(minLength: 0)
+
+                Text(verbatim: "\(filtered.count) actions")
+                    .font(.system(size: 11.5, weight: .medium, design: .monospaced))
+                    .foregroundStyle(.white.opacity(0.48))
+
+                Button {
+                    Task { await store.refreshHistory() }
+                } label: {
+                    if store.isRefreshingHistory {
+                        ProgressView().controlSize(.mini)
+                    } else {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.system(size: 12, weight: .semibold))
+                    }
+                }
+                .buttonStyle(BibSettingsSmallButtonStyle(isPrimary: false))
+            }
+
+            if filtered.isEmpty {
+                VStack(spacing: 8) {
+                    Image(systemName: "clock.arrow.circlepath")
+                        .font(.system(size: 26))
+                        .foregroundStyle(.white.opacity(0.28))
+                    Text("No recorded actions yet")
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.76))
+                    Text("Ask Bib something with \(store.settings.pushToTalkHotkey.displayString) or \(store.settings.commandHUDHotkey.displayString) — recent actions appear here.")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.white.opacity(0.45))
+                        .multilineTextAlignment(.center)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 42)
+                .background(
+                    RoundedRectangle(cornerRadius: 13, style: .continuous)
+                        .fill(.white.opacity(0.04))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 13, style: .continuous)
+                                .strokeBorder(.white.opacity(0.08), lineWidth: 0.8)
+                        )
+                )
+            } else {
+                BibSettingsSectionCard(title: "Recent Actions") {
+                    ForEach(Array(filtered.enumerated()), id: \.element.id) { idx, item in
+                        historyRow(item)
+                        if idx < filtered.count - 1 {
+                            BibSettingsDivider()
+                        }
+                    }
+                }
+            }
+
+            let dictations = appState.dictationSettingsHook?.history ?? []
+            if !dictations.isEmpty {
+                BibSettingsSectionCard(
+                    title: "Recent Dictations (Whisper)",
+                    trailingHeader: AnyView(
+                        Button("Clear") {
+                            appState.dictationSettingsHook?.clearHistory()
+                        }
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.55))
+                        .buttonStyle(.plain)
+                    )
+                ) {
+                    ForEach(Array(dictations.prefix(10).enumerated()), id: \.element.id) { idx, entry in
+                        HStack(alignment: .center, spacing: 10) {
+                            Image(systemName: entry.routedToBib ? "sparkles" : "waveform")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(Color(red: 0.42, green: 0.78, blue: 1.0))
+                                .frame(width: 18)
+
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(entry.text)
+                                    .font(.system(size: 12.5, weight: .medium))
+                                    .foregroundStyle(.white.opacity(0.92))
+                                    .lineLimit(2)
+                                HStack(spacing: 6) {
+                                    if let appName = entry.targetAppName {
+                                        Text(appName)
+                                            .font(.system(size: 10.5, weight: .medium))
+                                            .foregroundStyle(.white.opacity(0.52))
+                                        Text("·").foregroundStyle(.white.opacity(0.30))
+                                    }
+                                    Text(entry.language.uppercased())
+                                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                                        .foregroundStyle(.white.opacity(0.48))
+                                    Text("·").foregroundStyle(.white.opacity(0.30))
+                                    Text(verbatim: "\(entry.endToEndMs) ms")
+                                        .font(.system(size: 10.5, design: .monospaced))
+                                        .foregroundStyle(.white.opacity(0.46))
+                                }
+                            }
+                            Spacer(minLength: 8)
+                            Button("Copy") {
+                                appState.dictationSettingsHook?.copyHistoryEntry(entry.id)
+                            }
+                            .buttonStyle(BibSettingsSmallButtonStyle(isPrimary: false))
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 9)
+                        if idx < min(10, dictations.count) - 1 {
+                            BibSettingsDivider()
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func historyRow(_ item: BibHistoryItem) -> some View {
+        HStack(alignment: .center, spacing: 10) {
+            Circle()
+                .fill(item.isOnline ? Color(red: 0.36, green: 0.78, blue: 1.0) : Color(red: 0.30, green: 0.84, blue: 0.52))
+                .frame(width: 7, height: 7)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(item.prompt.isEmpty ? item.action : item.prompt)
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.92))
+                    .lineLimit(1)
+
+                HStack(spacing: 6) {
+                    Text(item.app_name)
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.52))
+                    Text("·")
+                        .foregroundStyle(.white.opacity(0.30))
+                    Text(item.action)
+                        .font(.system(size: 10.5, design: .monospaced))
+                        .foregroundStyle(.white.opacity(0.46))
+                    if !item.ts.isEmpty {
+                        Text("·")
+                            .foregroundStyle(.white.opacity(0.30))
+                        Text(String(item.ts.prefix(19)).replacingOccurrences(of: "T", with: " "))
+                            .font(.system(size: 10, design: .monospaced))
+                            .foregroundStyle(.white.opacity(0.36))
+                    }
+                }
+            }
+
+            Spacer(minLength: 8)
+
+            VStack(alignment: .trailing, spacing: 3) {
+                BibStatusPill(
+                    text: item.isOnline ? "Online" : "Local",
+                    tint: item.isOnline
+                        ? Color(red: 0.42, green: 0.80, blue: 1.0)
+                        : Color(red: 0.32, green: 0.84, blue: 0.52)
+                )
+                Text(verbatim: "\(Int(item.latency_ms.rounded())) ms · \(item.bytes_sent_cloud) B")
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundStyle(.white.opacity(0.40))
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 9)
+    }
+
+    // MARK: - 8. Info Tab
+
+    private var infoTab: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            BibSettingsSectionCard(title: "About Bib") {
+                HStack(spacing: 14) {
+                    PlovGhostBuddyView(size: 46, posture: .happy, tracksGlobalCursor: false, animateContinuously: false)
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(spacing: 8) {
+                            Text("Bib")
+                                .font(.system(size: 17, weight: .bold, design: .rounded))
+                                .foregroundStyle(.white)
+                            BibStatusPill(text: "v0.3.0", tint: .white.opacity(0.75))
+                        }
+                        Text("Offline-first macOS notch AI cursor buddy running locally on Apple Silicon, with optional Cloud Brain handoff.")
+                            .font(.system(size: 12))
+                            .foregroundStyle(.white.opacity(0.58))
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer(minLength: 0)
+                }
+                .padding(14)
+
+                BibSettingsDivider()
+
+                BibSettingsRow(title: "Engine Status", subtitle: appState.engineBaseURL.absoluteString) {
+                    BibStatusPill(
+                        text: appState.connectionState.rawValue,
+                        tint: appState.connectionState == .connected
+                            ? Color(red: 0.32, green: 0.84, blue: 0.52)
+                            : Color(red: 1.0, green: 0.66, blue: 0.22)
+                    )
+                }
+
+                BibSettingsDivider()
+
+                BibSettingsRow(title: "Quick Actions") {
+                    HStack(spacing: 8) {
+                        Button("Open Full HUD") {
+                            onOpenFullHUD()
+                        }
+                        .buttonStyle(BibSettingsSmallButtonStyle(isPrimary: false))
+
+                        Button("Reset Settings") {
+                            showingResetConfirm = true
+                        }
+                        .buttonStyle(BibSettingsSmallButtonStyle(isPrimary: false, tint: Color(red: 1.0, green: 0.52, blue: 0.48)))
+                        .confirmationDialog(
+                            "Reset all Bib settings to defaults?",
+                            isPresented: $showingResetConfirm,
+                            titleVisibility: .visible
+                        ) {
+                            Button("Reset Settings", role: .destructive) {
+                                store.resetAllSettings()
+                            }
+                            Button("Cancel", role: .cancel) {}
+                        } message: {
+                            Text("API keys in macOS Keychain are not removed.")
+                        }
+                    }
+                }
+            }
+
+            BibSettingsSectionCard(
+                title: "Open-Source Licenses & Credits",
+                subtitle: "Full license texts live in THIRD_PARTY_NOTICES.md"
+            ) {
+                licenseRow(name: "codenotch", license: "MIT", detail: "MacBook notch window architecture and edge placement")
+                BibSettingsDivider()
+                licenseRow(name: "clicky", license: "MIT", detail: "Menu bar companion shell & click-through overlay pattern")
+                BibSettingsDivider()
+                licenseRow(name: "bot-avatars & border-beam", license: "MIT", detail: "Ghost avatar & state-coded border beam aesthetics")
+                BibSettingsDivider()
+                licenseRow(name: "Handy", license: "MIT", detail: "Compact desktop settings layout inspiration")
+                BibSettingsDivider()
+                licenseRow(name: "Qwen3 / Qwen3.5 & Gradium Phonon", license: "Apache-2.0", detail: "Local on-device language and speech synthesis models")
+            }
+        }
+    }
+
+    private func licenseRow(name: String, license: String, detail: String) -> some View {
+        BibSettingsRow(title: name, subtitle: detail) {
+            BibStatusPill(text: license, tint: .white.opacity(0.64))
+        }
+    }
+}
+
+// MARK: - Small Glass Button Style
+
+private struct BibSettingsSmallButtonStyle: ButtonStyle {
+    var isPrimary: Bool
+    var tint: Color = .white
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.system(size: 11.5, weight: .semibold))
+            .foregroundStyle(isPrimary ? Color.black.opacity(0.90) : tint.opacity(0.90))
+            .padding(.horizontal, 11)
+            .frame(height: 28)
+            .background(
+                RoundedRectangle(cornerRadius: 7.5, style: .continuous)
+                    .fill(
+                        isPrimary
+                            ? Color.white.opacity(configuration.isPressed ? 0.78 : 0.94)
+                            : tint.opacity(configuration.isPressed ? 0.22 : 0.12)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 7.5, style: .continuous)
+                            .strokeBorder(tint.opacity(isPrimary ? 0 : 0.18), lineWidth: 0.7)
+                    )
+            )
+            .scaleEffect(configuration.isPressed ? 0.96 : 1)
+    }
+}

@@ -155,7 +155,7 @@ struct OverlayCanvasView: View {
                 }
             }
 
-            // Rank #1: Flying Bib cursor buddy along quadratic Bezier arc + Boreal Aurora glow trail,
+            // Rank #1: Flying BIP cursor buddy along quadratic Bezier arc + Boreal Aurora glow trail,
             // seamlessly shared across single-target pointing, lasso match, and progressive Teach Mode.
             if let flightTarget = flyingTargetLocalRect,
                (state.beamMode.isVisible || state.hasActiveAnnotations) {
@@ -188,11 +188,13 @@ struct OverlayCanvasView: View {
                 BibActivationGlowView(
                     activationCount: state.panelSession.activationCount,
                     panelRect: panelRect,
-                    screenSize: screenFrame.size
+                    screenSize: screenFrame.size,
+                    theme: state.eyeTheme
                 )
             }
         }
         .frame(width: screenFrame.width, height: screenFrame.height)
+        .environment(\.bipEyeTheme, state.eyeTheme)
         .animation(reduceMotion ? PlovMotion.reducedFade : PlovMotion.glassSettle, value: state.beamMode)
         .animation(reduceMotion ? PlovMotion.reducedFade : PlovMotion.glassSettle, value: state.isVoiceListening)
         .animation(reduceMotion ? PlovMotion.reducedFade : PlovMotion.glassSettle, value: state.teachSession?.activeStepIndex)
@@ -250,7 +252,7 @@ struct OverlayCanvasView: View {
 
     private var stageStatusPill: some View {
         let palette = BeamPalette.forMode(effectiveBeamMode)
-        let titleText = state.beamMode.isVisible ? state.beamMode.label : "Bib Listening"
+        let titleText = state.beamMode.isVisible ? state.beamMode.label : "BIP Listening"
 
         return HStack(spacing: 8) {
             Circle()

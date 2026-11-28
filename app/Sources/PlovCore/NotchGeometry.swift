@@ -192,7 +192,7 @@ public enum BibNotchActivity: String, Sendable, Equatable, CaseIterable {
 
     public var label: String {
         switch self {
-        case .idle: "Bib"
+        case .idle: "BIP"
         case .listening: "Listening"
         case .thinking: "Thinking"
         case .speaking: "Speaking"

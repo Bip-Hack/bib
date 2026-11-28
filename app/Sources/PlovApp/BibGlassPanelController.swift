@@ -123,7 +123,7 @@ final class BibGlassPanelController {
 
     // MARK: - Presentation
 
-    /// Opens the type-to-Bib bar (quick tap of ⌥Space, menu "Ask Bib").
+    /// Opens the type-to-Bib bar (quick tap of ⌥Space, menu "Ask BIP").
     func openPrompt(pid: Int32?, appName: String?) {
         state.capturedTargetPID = pid
         state.capturedTargetAppName = appName
