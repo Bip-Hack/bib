@@ -1770,7 +1770,6 @@ class BipDaemon:
                 if call.name == "open_app":
                     opened_app = str(call.arguments.get("app", "")).strip()
                     if opened_app:
-                        self._context.front_app = opened_app
                         self._record_recent_app(opened_app)
                         if opened_app.lower() == "spotify":
                             just_opened_spotify = True
@@ -2818,12 +2817,16 @@ async def _run_daemon_forever(
         async def _on_audio_status(state: str, rms: float) -> None:
             await daemon._emit_status(state, audio_rms=rms)
 
+        def _on_audio_log(msg: str) -> None:
+            log_fn(msg)
+            daemon.trace.record("audio", {"message": msg})
+
         audio_controller = LiveAudioController(
             wake_engine=daemon.wake_engine,
             stt=stt,
             on_transcript=_on_audio_transcript,
             on_status=_on_audio_status,
-            on_log=log_fn,
+            on_log=_on_audio_log,
             voice_out=daemon.voice_out,
             get_prompt_hints=daemon.get_stt_prompt_hints,
             vad_fn=vad_fn,

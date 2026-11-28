@@ -9,7 +9,7 @@ public struct BipStackInfo: Sendable, Equatable {
     public var voiceID: String
 
     public init(
-        defaultModel: String = "distil-qwen35-2b-q4",
+        defaultModel: String = "distil-qwen35-2b-q8",
         voiceName: String = "Playful Best Friend",
         voiceID: String = "CUBXfiuKCI89YAL4"
     ) {

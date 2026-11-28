@@ -3262,7 +3262,7 @@ class TestWave3HMultiTurnSpotifyMusicWakeAndIPC:
                     assert ev1["state"] == "listening"
                     assert ptt_events == ["triggered"]
                     assert ctrl.state == LiveAudioController.STATE_CAPTURING
-                    assert "[ptt] Triggered via IPC (Opt+Space)" in logs
+                    assert "[ptt] Triggered via IPC (Opt+B / Ctrl+Opt+Space / Menu Bar)" in logs
 
                     # Return controller to IDLE_WAKE, then trigger Opt+Space a 2nd time cleanly!
                     ctrl._enter_idle_wake()
@@ -3678,6 +3678,93 @@ class TestWave3LAutoConnectivityAndHeyBeep:
                 assert cards_miss and cards_miss[-1]["source"] == "local"
             finally:
                 await client.close()
+                await daemon.stop()
+                telemetry.close()
+
+
+class TestLiveTraceAndMultiStepPolish:
+    async def test_trace_recorder_captures_full_turn_and_speaking_say_field(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            sock = pathlib.Path(td) / "ui.sock"
+            trace_file = pathlib.Path(td) / "live_traces.jsonl"
+            telemetry = TelemetryStore(db_path=pathlib.Path(td) / "telemetry.db")
+
+            class _FakeVoiceOut:
+                offline = True
+
+                async def speak(self, text: str, *, offline: bool = True) -> Any:
+                    return type("SpeakRes", (), {"ttfb_ms": 1.2, "text": text, "offline": offline})()
+
+            class _FakeBrain:
+                def generate_tool_calls(self, cmd: str, wid: Any, **kwargs: Any) -> GenerationResult:
+                    return GenerationResult(
+                        tool_calls=[
+                            ParsedToolCall(name="open_app", arguments={"app": "Spotify"}),
+                            ParsedToolCall(name="media_control", arguments={"action": "play"}),
+                        ],
+                        raw_output="<tool_call><function=open_app><parameter=app>Spotify</parameter></function></tool_call>",
+                        llm_ms=42.5,
+                    )
+
+            native_calls: list[tuple[str, dict[str, Any]]] = []
+            spotify_cmds: list[tuple[str, ...]] = []
+
+            async def _fake_exec(tool: str, args: dict[str, Any]) -> dict[str, Any]:
+                native_calls.append((tool, dict(args)))
+                return {"ok": True, "detail": f"executed:{tool}", "bytes_uploaded": 0}
+
+            async def _fake_spotify(cmd: tuple[str, ...]) -> tuple[int, str, str]:
+                spotify_cmds.append(cmd)
+                return (0, "", "")
+
+            daemon = BipDaemon(
+                socket_path=sock,
+                telemetry=telemetry,
+                brain=_FakeBrain(),  # type: ignore[arg-type]
+                voice_out=_FakeVoiceOut(),  # type: ignore[arg-type]
+                tool_executor=_fake_exec,
+                spotify_command_runner=_fake_spotify,
+                is_spotify_running_fn=lambda: False,
+                trace_log_path=trace_file,
+                model_label="distil-iter3-qwen35-2b-q8",
+                offline=True,
+            )
+            await daemon.start()
+            reader, writer = await asyncio.open_unix_connection(str(sock))
+            await asyncio.sleep(0.05)
+            try:
+                res = await daemon.run_text_turn("open Spotify and play music")
+                assert res["status"] == "ok"
+                assert native_calls == [("open_app", {"app": "Spotify"})]
+                assert len(spotify_cmds) == 1
+
+                evs: list[dict[str, Any]] = []
+                for _ in range(20):
+                    raw_line = await asyncio.wait_for(reader.readline(), timeout=2.0)
+                    if not raw_line:
+                        break
+                    ev = json.loads(raw_line.decode("utf-8"))
+                    evs.append(ev)
+                    if ev.get("type") == "latency":
+                        break
+                speaking_evs = [e for e in evs if e.get("type") == "status" and e.get("state") == "speaking"]
+                assert speaking_evs and speaking_evs[-1].get("say")
+
+                assert trace_file.is_file()
+                rows = [json.loads(line) for line in trace_file.read_text(encoding="utf-8").splitlines() if line.strip()]
+                turn_rows = [r for r in rows if r.get("event_type") == "turn"]
+                assert len(turn_rows) == 1
+                tr = turn_rows[0]
+                assert tr["utterance_raw"] == "open Spotify and play music"
+                assert tr["model"]["label"] == "distil-iter3-qwen35-2b-q8"
+                assert len(tr["steps"]) == 2
+                assert tr["steps"][0]["tool"] == "open_app"
+                assert tr["steps"][1]["tool"] == "media_control"
+                assert tr["steps"][1]["detail"] == "spotify:play"
+                assert tr["spoken_ack"]
+            finally:
+                writer.close()
+                await writer.wait_closed()
                 await daemon.stop()
                 telemetry.close()
 

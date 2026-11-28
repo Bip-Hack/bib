@@ -1,16 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Idempotent local installer & BipDevSign signer for standalone Spotlight-launchable /Applications/Bip.app.
+# Idempotent Spotlight-ready installer for /Applications/Bip.app.
 #
-# Builds & bundles:
-#   1. Release BipNative   (swift/Package.swift)
-#   2. Release BipOverlay  (overlay/Package.swift)
-#   3. Release BipLauncher (scripts/BipLauncher.swift -> CFBundleExecutable)
-#
-# Preserves CFBundleIdentifier=dev.plovhack.bip, LSUIElement=true, and all 8 TCC usage description keys,
-# signs inside-out with stable Keychain certificate BipDevSign (matching sign_and_bundle.sh), and
-# refreshes Spotlight & LaunchServices so Cmd+Space -> "Bip" -> Enter launches Bip standalone!
+# Builds Release `BipNative` + Release `BipOverlay`, stages the bundle in /tmp
+# with complete Info.plist (CFBundleIdentifier=dev.plovhack.bip, LSUIElement=true,
+# BipProjectRoot, all 6 TCC usage descriptions), signs with stable `BipDevSign`,
+# verifies strictly, and ONLY THEN swaps /Applications/Bip.app so an existing
+# TCC-granted bundle is NEVER clobbered if signing fails (e.g., over SSH).
 
 export PATH="/opt/homebrew/bin:${HOME}/.local/bin:${PATH}"
 
@@ -18,157 +15,85 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BIP_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 SWIFT_DIR="${BIP_ROOT}/swift"
 OVERLAY_DIR="${BIP_ROOT}/overlay"
-LAUNCHER_SRC="${BIP_ROOT}/scripts/BipLauncher.swift"
 
 APP_DEST="/Applications/Bip.app"
 CERT_NAME="BipDevSign"
-DRY_RUN=0
-SKIP_SIGN=0
-
-usage() {
-  cat <<'USAGE'
-Bip Standalone /Applications/Bip.app Installer
-
-Usage:
-  ./scripts/install_bip_app.sh [options]
-
-Options:
-  --dest <path>     Target .app bundle path (default: /Applications/Bip.app)
-  --cert <name>     Keychain code-signing identity (default: BipDevSign)
-  --dry-run         Print planned build, bundle, signing, and Spotlight steps without mutating disk
-  --skip-sign       Build and assemble bundle without codesign/mdimport/lsregister (safe for SSH staging tests)
-  -h, --help        Show this help message
-USAGE
-}
+BUILD_CONFIG="release"
+ALLOW_ADHOC=0
+SKIP_OVERLAY=0
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --dest)
-      if [[ $# -lt 2 ]]; then
-        echo "ERROR: --dest requires a path argument" >&2
-        exit 2
-      fi
       APP_DEST="$2"
       shift 2
       ;;
-    --dest=*)
-      APP_DEST="${1#--dest=}"
-      shift
-      ;;
     --cert)
-      if [[ $# -lt 2 ]]; then
-        echo "ERROR: --cert requires a certificate name" >&2
-        exit 2
-      fi
       CERT_NAME="$2"
       shift 2
       ;;
-    --cert=*)
-      CERT_NAME="${1#--cert=}"
+    --debug)
+      BUILD_CONFIG="debug"
       shift
       ;;
-    --dry-run)
-      DRY_RUN=1
+    --skip-overlay)
+      SKIP_OVERLAY=1
       shift
       ;;
-    --skip-sign)
-      SKIP_SIGN=1
+    --allow-adhoc)
+      ALLOW_ADHOC=1
       shift
       ;;
     -h|--help)
-      usage
+      cat <<'USAGE'
+Usage: install_bip_app.sh [--dest /Applications/Bip.app] [--cert BipDevSign] [--debug] [--skip-overlay] [--allow-adhoc]
+
+Builds BipNative + BipOverlay (release), stages /Applications/Bip.app with Spotlight
+launch support + all 6 TCC usage keys, signs with BipDevSign, and atomically installs.
+If codesign fails (for example over SSH when login keychain blocks non-GUI signing),
+leaves any existing signed /Applications/Bip.app untouched.
+USAGE
       exit 0
       ;;
     *)
       echo "Unknown option: $1" >&2
-      usage >&2
       exit 2
       ;;
   esac
 done
 
-if [[ ! -f "${LAUNCHER_SRC}" ]]; then
-  echo "ERROR: BipLauncher source missing at ${LAUNCHER_SRC}" >&2
+echo "[1/5] Building BipNative (${BUILD_CONFIG})..."
+(cd "${SWIFT_DIR}" && swift build -c "${BUILD_CONFIG}" --product BipNative)
+BIN_PATH="$(cd "${SWIFT_DIR}" && swift build -c "${BUILD_CONFIG}" --show-bin-path)/BipNative"
+if [[ ! -x "${BIN_PATH}" ]]; then
+  echo "ERROR: Built BipNative binary not found at ${BIN_PATH}" >&2
   exit 1
 fi
 
-if [[ "${DRY_RUN}" -eq 1 ]]; then
-  echo "=== Bip Standalone App Installer (DRY RUN) ==="
-  echo "  Repo root:       ${BIP_ROOT}"
-  echo "  Destination:     ${APP_DEST}"
-  echo "  Signing cert:    ${CERT_NAME} (skip_sign=${SKIP_SIGN})"
-  echo "  [1/6] Build Release BipNative   (${SWIFT_DIR})"
-  echo "  [2/6] Build Release BipOverlay  (${OVERLAY_DIR})"
-  echo "  [3/6] Compile Release BipLauncher (${LAUNCHER_SRC} via swiftc -O)"
-  echo "  [4/6] Assemble ${APP_DEST}:"
-  echo "        - Contents/MacOS/BipLauncher (CFBundleExecutable)"
-  echo "        - Contents/MacOS/BipNative"
-  echo "        - Contents/MacOS/BipOverlay"
-  echo "        - Contents/Resources/bip_root.txt (${BIP_ROOT})"
-  echo "        - Contents/Info.plist (CFBundleIdentifier=dev.plovhack.bip, LSUIElement=true, 8 TCC keys)"
-  if [[ "${SKIP_SIGN}" -eq 1 ]]; then
-    echo "  [5/6] Signing skipped (--skip-sign)"
-    echo "  [6/6] Spotlight & LaunchServices registration skipped (--skip-sign)"
-  else
-    echo "  [5/6] Code-sign inside-out (BipNative, BipOverlay, BipLauncher, ${APP_DEST}) with '${CERT_NAME}' + verify --deep --strict"
-    echo "  [6/6] Refresh Spotlight (mdimport) & LaunchServices (lsregister -f)"
-  fi
-  echo "=== Dry run complete (no files modified) ==="
-  exit 0
+if [[ "${SKIP_OVERLAY}" -eq 0 ]]; then
+  echo "[2/5] Building BipOverlay (${BUILD_CONFIG})..."
+  (cd "${OVERLAY_DIR}" && swift build -c "${BUILD_CONFIG}" --product BipOverlay)
+else
+  echo "[2/5] Skipping BipOverlay build (--skip-overlay)"
 fi
 
-# 1. Build Release BipNative
-echo "[1/6] Building Release BipNative..."
-(cd "${SWIFT_DIR}" && swift build -c release --product BipNative)
-NATIVE_BIN="${SWIFT_DIR}/.build/release/BipNative"
-if [[ ! -x "${NATIVE_BIN}" ]]; then
-  NATIVE_BIN="$(cd "${SWIFT_DIR}" && swift build -c release --show-bin-path)/BipNative"
-fi
-if [[ ! -x "${NATIVE_BIN}" ]]; then
-  echo "ERROR: Built BipNative binary not found at ${NATIVE_BIN}" >&2
-  exit 1
-fi
+STAGING_DIR="$(mktemp -d /tmp/bip_app_staging.XXXXXX)"
+cleanup_staging() {
+  rm -rf "${STAGING_DIR}"
+}
+trap cleanup_staging EXIT
 
-# 2. Build Release BipOverlay
-echo "[2/6] Building Release BipOverlay..."
-(cd "${OVERLAY_DIR}" && swift build -c release --product BipOverlay)
-OVERLAY_BIN="${OVERLAY_DIR}/.build/release/BipOverlay"
-if [[ ! -x "${OVERLAY_BIN}" ]]; then
-  OVERLAY_BIN="$(cd "${OVERLAY_DIR}" && swift build -c release --show-bin-path)/BipOverlay"
-fi
-if [[ ! -x "${OVERLAY_BIN}" ]]; then
-  echo "ERROR: Built BipOverlay binary not found at ${OVERLAY_BIN}" >&2
-  exit 1
-fi
-
-# 3. Compile Release BipLauncher
-echo "[3/6] Compiling Release BipLauncher (${LAUNCHER_SRC})..."
-STAGE_TMP="$(mktemp -d /tmp/bip_launcher_build.XXXXXX)"
-trap 'rm -rf "${STAGE_TMP}"' EXIT
-LAUNCHER_BIN="${STAGE_TMP}/BipLauncher"
-swiftc -O "${LAUNCHER_SRC}" -o "${LAUNCHER_BIN}"
-if [[ ! -x "${LAUNCHER_BIN}" ]]; then
-  echo "ERROR: Compiled BipLauncher binary missing at ${LAUNCHER_BIN}" >&2
-  exit 1
-fi
-
-# 4. Assemble Bip.app bundle cleanly
-echo "[4/6] Assembling ${APP_DEST}..."
-CONTENTS_DIR="${APP_DEST}/Contents"
+STAGED_APP="${STAGING_DIR}/Bip.app"
+CONTENTS_DIR="${STAGED_APP}/Contents"
 MACOS_DIR="${CONTENTS_DIR}/MacOS"
 RESOURCES_DIR="${CONTENTS_DIR}/Resources"
 
-rm -rf "${APP_DEST}"
+echo "[3/5] Staging Spotlight bundle at ${STAGED_APP} (BipProjectRoot=${BIP_ROOT})..."
 mkdir -p "${MACOS_DIR}" "${RESOURCES_DIR}"
+cp "${BIN_PATH}" "${MACOS_DIR}/BipNative"
+chmod 0755 "${MACOS_DIR}/BipNative"
 
-cp "${LAUNCHER_BIN}" "${MACOS_DIR}/BipLauncher"
-cp "${NATIVE_BIN}" "${MACOS_DIR}/BipNative"
-cp "${OVERLAY_BIN}" "${MACOS_DIR}/BipOverlay"
-chmod 0755 "${MACOS_DIR}/BipLauncher" "${MACOS_DIR}/BipNative" "${MACOS_DIR}/BipOverlay"
-
-printf '%s\n' "${BIP_ROOT}" > "${RESOURCES_DIR}/bip_root.txt"
-
-cat > "${CONTENTS_DIR}/Info.plist" <<'PLIST'
+cat > "${CONTENTS_DIR}/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -178,7 +103,7 @@ cat > "${CONTENTS_DIR}/Info.plist" <<'PLIST'
     <key>CFBundleDisplayName</key>
     <string>Bip</string>
     <key>CFBundleExecutable</key>
-    <string>BipLauncher</string>
+    <string>BipNative</string>
     <key>CFBundleIdentifier</key>
     <string>dev.plovhack.bip</string>
     <key>CFBundleInfoDictionaryVersion</key>
@@ -190,7 +115,9 @@ cat > "${CONTENTS_DIR}/Info.plist" <<'PLIST'
     <key>CFBundleShortVersionString</key>
     <string>1.0.0</string>
     <key>CFBundleVersion</key>
-    <string>1</string>
+    <string>2</string>
+    <key>BipProjectRoot</key>
+    <string>${BIP_ROOT}</string>
     <key>LSMinimumSystemVersion</key>
     <string>15.0</string>
     <key>LSUIElement</key>
@@ -217,42 +144,47 @@ cat > "${CONTENTS_DIR}/Info.plist" <<'PLIST'
 </plist>
 PLIST
 
-# 5. Inside-out Code Signing with stable BipDevSign identity
-if [[ "${SKIP_SIGN}" -eq 1 ]]; then
-  echo "[5/6] Skipping code signing (--skip-sign)."
-  echo "[6/6] Skipping Spotlight / LaunchServices registration (--skip-sign)."
-  echo ""
-  echo "Staged unsigned test bundle at ${APP_DEST} (CFBundleExecutable=BipLauncher, CFBundleIdentifier=dev.plovhack.bip)."
-  exit 0
-fi
-
-echo "[5/6] Signing ${APP_DEST} inside-out with '${CERT_NAME}'..."
-if ! security find-identity -v -p codesigning | grep -Fq "\"${CERT_NAME}\""; then
-  cat >&2 <<EOF
-ERROR: Stable Keychain code-signing certificate '${CERT_NAME}' was not found.
-Refusing to sign ad-hoc because ad-hoc signatures invalidate macOS TCC grants.
-Ensure '${CERT_NAME}' exists in login keychain and run this script locally on the Mac (not over SSH).
-EOF
+echo "[4/5] Code-signing staged bundle with '${CERT_NAME}'..."
+SIGN_OK=0
+if security find-identity -v -p codesigning 2>/dev/null | grep -Fq "\"${CERT_NAME}\""; then
+  if codesign --force --deep --options runtime --timestamp=none --sign "${CERT_NAME}" "${STAGED_APP}" 2>&1 \
+    && codesign --verify --deep --strict --verbose=1 "${STAGED_APP}" 2>&1; then
+    SIGN_OK=1
+  else
+    echo "WARNING: codesign with '${CERT_NAME}' failed (expected over non-GUI SSH when login keychain rejects signing)." >&2
+    echo "Existing ${APP_DEST} was NOT modified." >&2
+    echo "Run locally on the MacBook Pro:" >&2
+    echo "  ${BIP_ROOT}/scripts/install_bip_app.sh" >&2
+    exit 1
+  fi
+elif [[ "${ALLOW_ADHOC}" -eq 1 ]]; then
+  codesign --force --deep --sign - "${STAGED_APP}"
+  codesign --verify --deep --strict "${STAGED_APP}"
+  SIGN_OK=1
+else
+  echo "ERROR: Stable certificate '${CERT_NAME}' not found. Existing ${APP_DEST} was NOT modified." >&2
   exit 1
 fi
 
-codesign --force --options runtime --timestamp=none --sign "${CERT_NAME}" "${MACOS_DIR}/BipNative"
-codesign --force --options runtime --timestamp=none --sign "${CERT_NAME}" "${MACOS_DIR}/BipOverlay"
-codesign --force --options runtime --timestamp=none --sign "${CERT_NAME}" "${MACOS_DIR}/BipLauncher"
-codesign --force --deep --options runtime --timestamp=none --sign "${CERT_NAME}" "${APP_DEST}"
-codesign --verify --deep --strict --verbose=2 "${APP_DEST}"
-
-# 6. Refresh Spotlight & LaunchServices registration
-echo "[6/6] Refreshing Spotlight and LaunchServices for ${APP_DEST}..."
-mdimport "${APP_DEST}" >/dev/null 2>&1 || true
-LSREGISTER="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
-if [[ -x "${LSREGISTER}" ]]; then
-  "${LSREGISTER}" -f "${APP_DEST}" >/dev/null 2>&1 || true
+if [[ "${SIGN_OK}" -eq 1 ]]; then
+  echo "[5/5] Installing signed bundle to ${APP_DEST}..."
+  BACKUP_APP=""
+  if [[ -d "${APP_DEST}" ]]; then
+    BACKUP_APP="${STAGING_DIR}/Bip.app.prev"
+    mv "${APP_DEST}" "${BACKUP_APP}"
+  fi
+  if mv "${STAGED_APP}" "${APP_DEST}"; then
+    rm -rf "${BACKUP_APP}"
+    LSREG="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
+    if [[ -x "${LSREG}" ]]; then
+      "${LSREG}" -f "${APP_DEST}" >/dev/null 2>&1 || true
+    fi
+    echo "SUCCESS: Spotlight-ready ${APP_DEST} installed & verified (Cmd+Space -> Bip -> Enter)."
+  else
+    if [[ -n "${BACKUP_APP}" && -d "${BACKUP_APP}" ]]; then
+      mv "${BACKUP_APP}" "${APP_DEST}" || true
+    fi
+    echo "ERROR: Failed to move staged app to ${APP_DEST}; previous bundle restored." >&2
+    exit 1
+  fi
 fi
-
-echo ""
-echo "============================================================================"
-echo "SUCCESS: Installed & signed ${APP_DEST} (${CERT_NAME}, dev.plovhack.bip)"
-echo "  Logs: ~/Library/Logs/Bip/{launcher,native,daemon,overlay}.log"
-echo "  Press Cmd+Space -> type \"Bip\" -> Enter!"
-echo "============================================================================"

@@ -38,8 +38,8 @@ final class MenuBarViewModelTests: XCTestCase {
         XCTAssertNil(model.latencyBadge, "no latency badge before the first measured turn")
         XCTAssertNil(model.latencyDetail)
 
-        XCTAssertEqual(model.modelName, "Distil Qwen3.5 2B Q4")
-        XCTAssertEqual(model.modelID, "distil-qwen35-2b-q4")
+        XCTAssertEqual(model.modelName, "Distil Qwen3.5 2B Q8")
+        XCTAssertEqual(model.modelID, "distil-qwen35-2b-q8")
         XCTAssertEqual(model.voiceName, "Playful Best Friend")
         XCTAssertEqual(model.voiceID, "CUBXfiuKCI89YAL4")
 
