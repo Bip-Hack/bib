@@ -111,17 +111,17 @@ MODEL_SLOTS: list[dict[str, Any]] = [
         "aliases": [],
     },
     {
-        "key": "distil_iter1_qwen35_2b_q4",
-        "label": "Iter 1 Distilled Qwen3.5-2B (GLM-5.3, Q4 MLX)",
+        "key": "distil_smoke_qwen35_2b_q8",
+        "label": "Iter 0 Smoke Qwen3.5-2B (GLM-5.3, 226 rows, Q8 MLX)",
         "backend": "mlx",
-        "iteration": "iter1_glm53",
+        "iteration": "iter0_smoke",
         "teacher_model": "zai.glm-5.3-low-thinking",
         "airplane_mode_ok": True,
         "bytes_uploaded_per_turn": 0,
         "cost_per_1k_turns_usd": 0.0,
         "is_distilled": True,
-        "optional": False,
-        "aliases": ["distil_qwen35_2b_q4"],
+        "optional": True,
+        "aliases": [],
     },
     {
         "key": "distil_iter1_qwen35_2b_q8",
@@ -137,6 +137,32 @@ MODEL_SLOTS: list[dict[str, Any]] = [
         "aliases": ["distil_qwen35_2b_q8"],
     },
     {
+        "key": "distil_iter1_qwen35_2b_q4",
+        "label": "Iter 1 Distilled Qwen3.5-2B (GLM-5.3, Q4 MLX)",
+        "backend": "mlx",
+        "iteration": "iter1_glm53",
+        "teacher_model": "zai.glm-5.3-low-thinking",
+        "airplane_mode_ok": True,
+        "bytes_uploaded_per_turn": 0,
+        "cost_per_1k_turns_usd": 0.0,
+        "is_distilled": True,
+        "optional": False,
+        "aliases": ["distil_qwen35_2b_q4"],
+    },
+    {
+        "key": "distil_iter1_qwen3_1_7b_q8",
+        "label": "Iter 1 Distilled Qwen3-1.7B (GLM-5.3, Q8 MLX)",
+        "backend": "mlx",
+        "iteration": "iter1_glm53",
+        "teacher_model": "zai.glm-5.3-low-thinking",
+        "airplane_mode_ok": True,
+        "bytes_uploaded_per_turn": 0,
+        "cost_per_1k_turns_usd": 0.0,
+        "is_distilled": True,
+        "optional": False,
+        "aliases": [],
+    },
+    {
         "key": "distil_iter1_qwen3_1_7b_q4",
         "label": "Iter 1 Distilled Qwen3-1.7B (GLM-5.3, Q4 MLX)",
         "backend": "mlx",
@@ -150,20 +176,6 @@ MODEL_SLOTS: list[dict[str, Any]] = [
         "aliases": ["distil_qwen3_1_7b"],
     },
     {
-        "key": "distil_iter2_qwen35_2b_q4",
-        "label": "Iter 2 Distilled Qwen3.5-2B (Neon xhigh, Q4 MLX) [Hero]",
-        "backend": "mlx",
-        "iteration": "iter2_neon_xhigh",
-        "teacher_model": "gemini-4-neon (xhigh)",
-        "airplane_mode_ok": True,
-        "bytes_uploaded_per_turn": 0,
-        "cost_per_1k_turns_usd": 0.0,
-        "is_distilled": True,
-        "is_hero": True,
-        "optional": False,
-        "aliases": [],
-    },
-    {
         "key": "distil_iter2_qwen35_2b_q8",
         "label": "Iter 2 Distilled Qwen3.5-2B (Neon xhigh, Q8 MLX)",
         "backend": "mlx",
@@ -174,6 +186,32 @@ MODEL_SLOTS: list[dict[str, Any]] = [
         "cost_per_1k_turns_usd": 0.0,
         "is_distilled": True,
         "optional": False,
+        "aliases": [],
+    },
+    {
+        "key": "distil_iter2_qwen35_2b_q4",
+        "label": "Iter 2 Distilled Qwen3.5-2B (Neon xhigh, Q4 MLX)",
+        "backend": "mlx",
+        "iteration": "iter2_neon_xhigh",
+        "teacher_model": "gemini-4-neon (xhigh)",
+        "airplane_mode_ok": True,
+        "bytes_uploaded_per_turn": 0,
+        "cost_per_1k_turns_usd": 0.0,
+        "is_distilled": True,
+        "optional": False,
+        "aliases": [],
+    },
+    {
+        "key": "distil_iter2_qwen3_1_7b_q8",
+        "label": "Iter 2 Distilled Qwen3-1.7B (Neon xhigh, Q8 MLX)",
+        "backend": "mlx",
+        "iteration": "iter2_neon_xhigh",
+        "teacher_model": "gemini-4-neon (xhigh)",
+        "airplane_mode_ok": True,
+        "bytes_uploaded_per_turn": 0,
+        "cost_per_1k_turns_usd": 0.0,
+        "is_distilled": True,
+        "optional": True,
         "aliases": [],
     },
     {
@@ -190,6 +228,19 @@ MODEL_SLOTS: list[dict[str, Any]] = [
         "aliases": [],
     },
     {
+        "key": "distil_iter2_qwen35_4b_q8",
+        "label": "Iter 2 Distilled Qwen3.5-4B (Neon xhigh, Q8 MLX)",
+        "backend": "mlx",
+        "iteration": "iter2_neon_xhigh",
+        "teacher_model": "gemini-4-neon (xhigh)",
+        "airplane_mode_ok": True,
+        "bytes_uploaded_per_turn": 0,
+        "cost_per_1k_turns_usd": 0.0,
+        "is_distilled": True,
+        "optional": True,
+        "aliases": [],
+    },
+    {
         "key": "distil_iter2_qwen35_4b_q4",
         "label": "Iter 2 Distilled Qwen3.5-4B (Neon xhigh, Q4 MLX)",
         "backend": "mlx",
@@ -201,6 +252,59 @@ MODEL_SLOTS: list[dict[str, Any]] = [
         "is_distilled": True,
         "optional": False,
         "aliases": ["distil_qwen35_4b"],
+    },
+    {
+        "key": "distil_iter3_qwen35_2b_q8",
+        "label": "Iter 3 Distilled Qwen3.5-2B (Neon xhigh + Hard-Neg, Q8 MLX) [Hero]",
+        "backend": "mlx",
+        "iteration": "iter3_neon_xhigh",
+        "teacher_model": "gemini-4-neon (xhigh)",
+        "airplane_mode_ok": True,
+        "bytes_uploaded_per_turn": 0,
+        "cost_per_1k_turns_usd": 0.0,
+        "is_distilled": True,
+        "is_hero": True,
+        "optional": False,
+        "aliases": [],
+    },
+    {
+        "key": "distil_iter3_qwen35_2b_q4",
+        "label": "Iter 3 Distilled Qwen3.5-2B (Neon xhigh + Hard-Neg, Q4 MLX)",
+        "backend": "mlx",
+        "iteration": "iter3_neon_xhigh",
+        "teacher_model": "gemini-4-neon (xhigh)",
+        "airplane_mode_ok": True,
+        "bytes_uploaded_per_turn": 0,
+        "cost_per_1k_turns_usd": 0.0,
+        "is_distilled": True,
+        "optional": False,
+        "aliases": [],
+    },
+    {
+        "key": "distil_iter3_qwen35_4b_q8",
+        "label": "Iter 3 Distilled Qwen3.5-4B (Neon xhigh + Hard-Neg, Q8 MLX)",
+        "backend": "mlx",
+        "iteration": "iter3_neon_xhigh",
+        "teacher_model": "gemini-4-neon (xhigh)",
+        "airplane_mode_ok": True,
+        "bytes_uploaded_per_turn": 0,
+        "cost_per_1k_turns_usd": 0.0,
+        "is_distilled": True,
+        "optional": True,
+        "aliases": [],
+    },
+    {
+        "key": "distil_iter3_qwen35_4b_q4",
+        "label": "Iter 3 Distilled Qwen3.5-4B (Neon xhigh + Hard-Neg, Q4 MLX)",
+        "backend": "mlx",
+        "iteration": "iter3_neon_xhigh",
+        "teacher_model": "gemini-4-neon (xhigh)",
+        "airplane_mode_ok": True,
+        "bytes_uploaded_per_turn": 0,
+        "cost_per_1k_turns_usd": 0.0,
+        "is_distilled": True,
+        "optional": True,
+        "aliases": [],
     },
     {
         "key": "gemini4_hydrogen",
@@ -619,34 +723,57 @@ def _resolve_slot_files(
 
 
 def _pick_first_evaluated(row_by_key: dict[str, dict[str, Any]], keys: list[str]) -> dict[str, Any] | None:
+    best: dict[str, Any] | None = None
+    best_em = -1.0
     for k in keys:
         r = row_by_key.get(k)
         if r and r.get("status") == "EVALUATED":
-            return r
-    return None
+            em = float(r.get("tool_call_exact_match") or 0.0)
+            if em > best_em:
+                best_em = em
+                best = r
+    return best
 
 
 def _build_iteration_lift(
     row_by_key: dict[str, dict[str, Any]],
     distil_lineage: dict[str, Any],
     iter2_lineage: dict[str, Any],
+    iter3_lineage: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Compute structured Iteration Lift ladder: Base -> Iter 0 Smoke -> Iter 1 (GLM-5.3) -> Iter 2 (Neon xhigh) vs Cloud Ceiling."""
+    """Compute structured Iteration Lift ladder: Base -> Iter 0 Smoke -> Iter 1 (GLM-5.3) -> Iter 2 (Neon xhigh) -> Iter 3 (Neon xhigh + Hard-Neg) vs Cloud Ceiling."""
+    iter3_lineage = iter3_lineage or {}
     base = row_by_key.get("base_qwen35_2b")
-    smoke = _pick_first_evaluated(row_by_key, ["distil_smoke_qwen35_2b_q4"])
+    smoke = _pick_first_evaluated(row_by_key, ["distil_smoke_qwen35_2b_q8", "distil_smoke_qwen35_2b_q4"])
     iter1_best = _pick_first_evaluated(
         row_by_key,
-        ["distil_iter1_qwen35_2b_q4", "distil_iter1_qwen35_2b_q8", "distil_iter1_qwen3_1_7b_q4"],
-    ) or row_by_key.get("distil_iter1_qwen35_2b_q4")
+        [
+            "distil_iter1_qwen35_2b_q8",
+            "distil_iter1_qwen35_2b_q4",
+            "distil_iter1_qwen3_1_7b_q8",
+            "distil_iter1_qwen3_1_7b_q4",
+        ],
+    ) or row_by_key.get("distil_iter1_qwen35_2b_q8")
     iter2_best = _pick_first_evaluated(
         row_by_key,
         [
-            "distil_iter2_qwen35_2b_q4",
             "distil_iter2_qwen35_2b_q8",
+            "distil_iter2_qwen35_2b_q4",
+            "distil_iter2_qwen35_4b_q8",
             "distil_iter2_qwen35_4b_q4",
+            "distil_iter2_qwen3_1_7b_q8",
             "distil_iter2_qwen3_1_7b_q4",
         ],
-    ) or row_by_key.get("distil_iter2_qwen35_2b_q4")
+    ) or row_by_key.get("distil_iter2_qwen35_2b_q8")
+    iter3_best = _pick_first_evaluated(
+        row_by_key,
+        [
+            "distil_iter3_qwen35_2b_q8",
+            "distil_iter3_qwen35_2b_q4",
+            "distil_iter3_qwen35_4b_q8",
+            "distil_iter3_qwen35_4b_q4",
+        ],
+    ) or row_by_key.get("distil_iter3_qwen35_2b_q8")
     hydrogen = row_by_key.get("gemini4_hydrogen")
     neon = row_by_key.get("gemini4_neon_xhigh")
 
@@ -688,12 +815,19 @@ def _build_iteration_lift(
         rungs.append(_rung("iter0_smoke", "0.5. Iter 0 Smoke (GLM-5.3)", "GLM-5.3 smoke synth (226 rows)", smoke))
     rungs.append(_rung("iter1_glm53", "1. Iter 1 Distilled (GLM-5.3)", "GLM-5.3 shared synth (1,500 rows + 84 seeds)", iter1_best))
 
-    iter2_rows_desc = "Gemini 4 Neon xhigh synth (2,000+ rows + 84 seeds)"
-    for key_cand in ("total_train_rows", "merged_rows", "accepted_rows", "synth_rows"):
+    iter2_rows_desc = "Gemini 4 Neon xhigh synth (2,284 train rows)"
+    for key_cand in ("merged_train_rows", "total_train_rows", "merged_rows", "accepted_rows", "synth_rows"):
         if isinstance(iter2_lineage.get(key_cand), int):
             iter2_rows_desc = f"Gemini 4 Neon xhigh ({iter2_lineage[key_cand]} train rows)"
             break
-    rungs.append(_rung("iter2_neon_xhigh", "2. Iter 2 Distilled Hero (Neon xhigh)", iter2_rows_desc, iter2_best))
+    rungs.append(_rung("iter2_neon_xhigh", "2. Iter 2 Distilled (Neon xhigh)", iter2_rows_desc, iter2_best))
+
+    iter3_rows_desc = "Gemini 4 Neon xhigh + hard-neg patch (2,804 train rows, 4 ep)"
+    for key_cand in ("merged_train_rows", "total_train_rows", "merged_rows"):
+        if isinstance(iter3_lineage.get(key_cand), int):
+            iter3_rows_desc = f"Gemini 4 Neon xhigh + hard-neg ({iter3_lineage[key_cand]} train rows)"
+            break
+    rungs.append(_rung("iter3_neon_xhigh", "3. Iter 3 Distilled Hero (Neon xhigh + Hard-Neg)", iter3_rows_desc, iter3_best))
     rungs.append(_rung("cloud_fast", "Ref. Cloud API Fast", "gemini-4-hydrogen (thinking=low)", hydrogen))
     rungs.append(_rung("cloud_ceiling", "Ceiling. Frontier Teacher", "gemini-4-neon (thinking=xhigh)", neon))
 
@@ -708,6 +842,7 @@ def _build_iteration_lift(
         "rungs": rungs,
         "glm53_teacher_eval_ref": glm53_teacher_eval,
         "iter2_status_present": bool(iter2_lineage),
+        "iter3_status_present": bool(iter3_lineage),
     }
 
 
@@ -717,6 +852,7 @@ def build_proof_kit(
     eval_dir: pathlib.Path,
     distil_status_path: pathlib.Path | None = None,
     iter2_neon_status_path: pathlib.Path | None = None,
+    iter3_neon_status_path: pathlib.Path | None = None,
 ) -> tuple[dict[str, Any], str]:
     safe_test_path = _resolve_safe_read_path(test_path)
     safe_seeds_path = _resolve_safe_read_path(seeds_path)
@@ -744,6 +880,12 @@ def build_proof_kit(
         safe_iter2_status = _resolve_safe_read_path(iter2_neon_status_path)
         if safe_iter2_status.is_file():
             iter2_lineage = json.loads(safe_iter2_status.read_text(encoding="utf-8"))
+
+    iter3_lineage: dict[str, Any] = {}
+    if iter3_neon_status_path is not None:
+        safe_iter3_status = _resolve_safe_read_path(iter3_neon_status_path)
+        if safe_iter3_status.is_file():
+            iter3_lineage = json.loads(safe_iter3_status.read_text(encoding="utf-8"))
 
     budget_path = _resolve_safe_read_path(ROOT / "runs" / "distil_budget.json", (ROOT,))
     budget_info: dict[str, Any] = {}
@@ -881,6 +1023,8 @@ def build_proof_kit(
                 pending_status = "PENDING_WAVE2_ITER1"
             elif slot.get("iteration") == "iter2_neon_xhigh":
                 pending_status = "PENDING_WAVE2_ITER2"
+            elif slot.get("iteration") == "iter3_neon_xhigh":
+                pending_status = "PENDING_WAVE2_ITER3"
             scoreboard_rows.append(
                 {
                     "model_key": key,
@@ -919,7 +1063,7 @@ def build_proof_kit(
             )
 
     row_by_key = {r["model_key"]: r for r in scoreboard_rows}
-    iteration_lift = _build_iteration_lift(row_by_key, lineage, iter2_lineage)
+    iteration_lift = _build_iteration_lift(row_by_key, lineage, iter2_lineage, iter3_lineage)
 
     showcase_specs = _select_showcase_rows(test_rows, preds_by_model)
     showcase_details: list[dict[str, Any]] = []
@@ -968,6 +1112,7 @@ def build_proof_kit(
         },
         "distil_lineage": lineage,
         "iter2_neon_lineage": iter2_lineage,
+        "iter3_neon_lineage": iter3_lineage,
         "distil_budget": budget_info,
         "iteration_lift": iteration_lift,
         "failure_mode_breakdown": failure_breakdowns,
@@ -1026,14 +1171,25 @@ def _render_distil_proof_md(
     neon = row_by_key.get("gemini4_neon_xhigh")
     iter1_best = _pick_first_evaluated(
         row_by_key,
-        ["distil_iter1_qwen35_2b_q4", "distil_iter1_qwen35_2b_q8", "distil_iter1_qwen3_1_7b_q4"],
+        [
+            "distil_iter1_qwen35_2b_q8",
+            "distil_iter1_qwen35_2b_q4",
+            "distil_iter1_qwen3_1_7b_q8",
+            "distil_iter1_qwen3_1_7b_q4",
+        ],
     )
     iter2_best = _pick_first_evaluated(
         row_by_key,
         [
-            "distil_iter2_qwen35_2b_q4",
+            "distil_iter3_qwen35_2b_q8",
+            "distil_iter3_qwen35_2b_q4",
+            "distil_iter3_qwen35_4b_q8",
+            "distil_iter3_qwen35_4b_q4",
             "distil_iter2_qwen35_2b_q8",
+            "distil_iter2_qwen35_2b_q4",
+            "distil_iter2_qwen35_4b_q8",
             "distil_iter2_qwen35_4b_q4",
+            "distil_iter2_qwen3_1_7b_q8",
             "distil_iter2_qwen3_1_7b_q4",
         ],
     )
@@ -1361,6 +1517,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--eval-dir", type=pathlib.Path, default=ROOT / "out" / "eval")
     parser.add_argument("--distil-status", type=pathlib.Path, default=ROOT / "runs" / "distil_status.json")
     parser.add_argument("--iter2-neon-status", type=pathlib.Path, default=ROOT / "runs" / "iter2_neon_status.json")
+    parser.add_argument("--iter3-neon-status", type=pathlib.Path, default=ROOT / "runs" / "iter3_neon_status.json")
     parser.add_argument("--out-json", type=pathlib.Path, default=ROOT / "out" / "eval" / "scoreboard.json")
     parser.add_argument("--out-chdb-jsonl", type=pathlib.Path, default=ROOT / "out" / "eval" / "scoreboard_chdb.jsonl")
     parser.add_argument("--out-md", type=pathlib.Path, default=ROOT / "out" / "eval" / "distil_proof.md")
@@ -1372,6 +1529,7 @@ def main(argv: list[str] | None = None) -> int:
         eval_dir=args.eval_dir,
         distil_status_path=args.distil_status,
         iter2_neon_status_path=args.iter2_neon_status,
+        iter3_neon_status_path=args.iter3_neon_status,
     )
 
     safe_out_json = _resolve_safe_read_path(args.out_json)

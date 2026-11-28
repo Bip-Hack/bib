@@ -337,9 +337,9 @@ def score(p: pathlib.Path) -> tuple[int, int, int, int, float]:
     else:
         size_rank = 0
 
-    if "q4" in rel or "4bit" in rel:
+    if "q8" in rel or "8bit" in rel:
         quant_rank = 2
-    elif "q8" in rel or "8bit" in rel:
+    elif "q4" in rel or "4bit" in rel:
         quant_rank = 1
     else:
         quant_rank = 0
