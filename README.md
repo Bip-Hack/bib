@@ -79,7 +79,7 @@ Bib is built end-to-end with **Google DeepMind Gemini 4 (Neon + Carbon)** orches
 | [`buddy-ui/`](buddy-ui/README.md) | React + Vite + TypeScript UI (`bot-avatars` with Outfit Studio + `border-beam` HUD + `?mode=overlay` transparent mode) |
 | [`engine/`](engine/README.md) | Local Python 3.12 daemon (`vercel-labs/agent-desktop` + `plov-ax` hybrid AX driver, 4B-first `llama-server` bridge, Crimson 2FA safety guard, `chDB` telemetry, Gradium hybrid voice, WS `:8765`, `engine/skills/` plugin loader) |
 | [`start-sample.sh`](start-sample.sh) | One-command offline launcher auto-discovering cached 4B GGUF (or 0.8B fallback) and starting `llama-server :8080`, `engine :8765`, and `buddy-ui :5173` |
-| [`distil/`](distil/README.md) | Distil Labs Contract v2 (4B primary `Qwen3.5-4B` + `Qwen3-4B-Instruct-2507`, plus `Qwen3.5-2B` & `Qwen3-1.7B`) dataset schemas, synthetic data configs, validator, LoRA-to-GGUF conversion, held-out benchmarks |
+| [`distil/`](distil/README.md) | Distil Labs Contract v2 dataset bundle ([`distil/data/`](distil/data/): 287 verified seeds + 100 held-out test rows w/ 25 risky traps), real AX capture, two-pass Gemini pipeline, Andrys Boyko training runbook, and held-out eval ([`BENCHMARK_TABLE.md`](distil/results/BENCHMARK_TABLE.md)) |
 | [`docs/BUILD_PLAN.md`](docs/BUILD_PLAN.md) | Source-of-truth build plan, Contract v2 architecture, sealed ~0.9 KB web-search relay, and team milestones |
 | [`docs/BUILT_WITH_GEMINI.md`](docs/BUILT_WITH_GEMINI.md) | Engineering showcase: how Bib is built with Gemini 4 (Neon + Carbon) + Firstmate multi-worktree parallel fleets & `agy` swarms |
 | [`web/`](web/README.md) | Project landing page & live Base-vs-Distil benchmark viewer |
