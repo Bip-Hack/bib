@@ -8,6 +8,7 @@ import SwiftUI
 struct OverlayCanvasView: View {
     let screenFrame: CGRect
     let primaryScreenHeight: CGFloat
+    let topSafeInset: CGFloat
     let isPrimaryScreen: Bool
     let state: PlovAppState
 
@@ -29,7 +30,7 @@ struct OverlayCanvasView: View {
                 perimeterOrWindowBeam
                     .transition(.opacity)
 
-                if let targetLocalRect = mappedTargetRect {
+                if !state.hasActiveAnnotations, let targetLocalRect = mappedTargetRect {
                     TargetAXHighlightView(
                         rect: targetLocalRect,
                         screenSize: screenFrame.size,
@@ -45,10 +46,32 @@ struct OverlayCanvasView: View {
                     )
                 }
 
-                if isPrimaryScreen && !(state.dockMode == .notch && state.isBuddyVisible) {
+                if !state.hasActiveAnnotations && isPrimaryScreen && !(state.dockMode == .notch && state.isBuddyVisible) {
                     stageStatusPill
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                        .padding(.top, 38)
+                        .padding(.top, max(38, topSafeInset + 10))
+                        .transition(
+                            reduceMotion
+                                ? .opacity
+                                : .opacity.combined(with: .scale(scale: 0.96, anchor: .top))
+                        )
+                }
+            }
+
+            if state.hasActiveAnnotations {
+                TeachOverlayLayerView(
+                    annotations: state.activeAnnotations,
+                    screenFrame: screenFrame,
+                    primaryScreenHeight: primaryScreenHeight,
+                    topSafeInset: topSafeInset,
+                    isPrimaryScreen: isPrimaryScreen
+                )
+                .transition(.opacity)
+
+                if isPrimaryScreen, let session = state.teachSession {
+                    TeachProgressBannerView(session: session)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                        .padding(.top, max(44, topSafeInset + 14))
                         .transition(
                             reduceMotion
                                 ? .opacity
@@ -61,6 +84,8 @@ struct OverlayCanvasView: View {
         .animation(reduceMotion ? PlovMotion.reducedFade : PlovMotion.glassSettle, value: state.beamMode)
         .animation(reduceMotion ? PlovMotion.reducedFade : PlovMotion.glassSettle, value: state.isVoiceListening)
         .animation(reduceMotion ? PlovMotion.reducedFade : PlovMotion.targetSnap, value: state.targetRect)
+        .animation(reduceMotion ? PlovMotion.reducedFade : PlovMotion.glassSettle, value: state.teachSession?.activeStepIndex)
+        .animation(reduceMotion ? PlovMotion.reducedFade : PlovMotion.reducedFade, value: state.hasActiveAnnotations)
         .allowsHitTesting(false)
     }
 

@@ -248,6 +248,10 @@ export function StageView({
             beamMode={engine.beamMode}
             targetRect={engine.targetRect}
             pendingConfirmation={engine.pendingConfirmation}
+            pendingApproval={engine.pendingApproval}
+            approving={engine.submitting}
+            onApprovePending={() => void engine.approvePendingAction()}
+            onCancelPending={() => void engine.cancelPendingAction()}
           />
 
           {/* Active Buddy Card wrapped in BorderBeam */}
@@ -389,7 +393,7 @@ export function StageView({
           <button
             type="submit"
             className="send-btn"
-            disabled={!draft.trim() || engine.busy}
+            disabled={!draft.trim() || engine.submitting}
             aria-label="Run local command"
           >
             <ArrowUp size={16} />
@@ -405,7 +409,7 @@ export function StageView({
               className={`demo-pill ${
                 demo.category === 'safety' ? 'demo-pill--safety' : ''
               }`}
-              disabled={engine.busy}
+              disabled={engine.submitting}
               onClick={() => void engine.sendCommand(demo.prompt)}
             >
               {demo.label}

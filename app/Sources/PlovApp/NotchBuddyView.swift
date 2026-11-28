@@ -181,6 +181,8 @@ struct NotchBuddyView: View {
     let onCollapse: @MainActor () -> Void
     let onToggleVoice: @MainActor () -> Void
     let onTogglePauseOrStop: @MainActor () -> Void
+    let onAdvanceTeachStep: @MainActor () -> Void
+    let onClearAnnotations: @MainActor () -> Void
     let onToggleDemo: @MainActor () -> Void
     let onOpenFullHUD: @MainActor () -> Void
     let onSwitchToFloating: @MainActor () -> Void
@@ -403,8 +405,26 @@ struct NotchBuddyView: View {
                 }
                 .buttonStyle(.plain)
 
-                // Quick controls: Voice/Mic, Pause/Stop, Expand.
+                // Quick controls: Teach Next/Clear, Voice/Mic, Pause/Stop, Expand.
                 HStack(spacing: 6) {
+                    if let teach = state.teachSession, !teach.isCompleted {
+                        NotchIconButton(
+                            systemName: "forward.frame.fill",
+                            tint: BeamPalette.forMode(.active).primary,
+                            helpText: "Complete Current Step & Advance",
+                            action: onAdvanceTeachStep
+                        )
+                    }
+
+                    if state.hasActiveAnnotations {
+                        NotchIconButton(
+                            systemName: "xmark",
+                            tint: BeamPalette.forMode(.alert).primary,
+                            helpText: "Clear Overlay Drawings (Esc)",
+                            action: onClearAnnotations
+                        )
+                    }
+
                     NotchIconButton(
                         systemName: state.isVoiceListening ? "mic.fill" : "mic",
                         tint: state.isVoiceListening ? BeamPalette.forMode(.active).primary : nil,
@@ -568,6 +588,24 @@ struct NotchBuddyView: View {
             }
 
             Spacer(minLength: 4)
+
+            if let teach = state.teachSession, !teach.isCompleted {
+                NotchIconButton(
+                    systemName: "forward.frame.fill",
+                    tint: BeamPalette.forMode(.active).primary,
+                    helpText: "Next Teach Step",
+                    action: onAdvanceTeachStep
+                )
+            }
+
+            if state.hasActiveAnnotations {
+                NotchIconButton(
+                    systemName: "xmark",
+                    tint: BeamPalette.forMode(.alert).primary,
+                    helpText: "Clear Overlay Drawings (Esc)",
+                    action: onClearAnnotations
+                )
+            }
 
             NotchIconButton(
                 systemName: state.isVoiceListening ? "mic.fill" : "mic",
