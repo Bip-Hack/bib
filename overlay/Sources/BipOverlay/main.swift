@@ -8,6 +8,10 @@ final class OverlayAppDelegate: NSObject, NSApplicationDelegate {
     private let config: LaunchConfig
     private var panel: NonActivatingOverlayPanel?
     private var viewModel: OverlayViewModel?
+    private var mascotPanel: MascotDockPanel?
+    private var pointerTracker: MascotPointerTracker?
+    private var menuBar: MenuBarController?
+    private let mascotLayout = MascotDockLayout()
     private let hotkeyManager = GlobalHotkeyManager()
     private var screenObserver: NSObjectProtocol?
     private var sigIntSource: DispatchSourceSignal?
@@ -36,7 +40,36 @@ final class OverlayAppDelegate: NSObject, NSApplicationDelegate {
         overlayPanel.orderFrontRegardless()
         self.panel = overlayPanel
 
-        // Register global ⌥⌘L "Lights Out" curtain toggle without stealing focus.
+        // Corner mascot: its own click-through panel pinned bottom-right, below the cursor overlay.
+        let tracker = MascotPointerTracker(screenFrame: frame)
+        let dockPanel = MascotDockPanel(frame: NSRect(origin: frame.origin, size: mascotLayout.panelSize))
+        dockPanel.contentView = NSHostingView(
+            rootView: MascotDockView(
+                viewModel: vm,
+                layout: mascotLayout,
+                rendererID: config.mascotRendererID,
+                pointerTracker: tracker
+            )
+        )
+        self.pointerTracker = tracker
+        self.mascotPanel = dockPanel
+        pinMascot(to: screen, geometry: geometry)
+        dockPanel.orderFrontRegardless()
+
+        // Menu bar item + native menu: the home of all persistent status (privacy, model, latency, feed).
+        if config.menuBarEnabled {
+            self.menuBar = MenuBarController(
+                viewModel: vm,
+                actions: MenuBarActions(
+                    openDashboard: { [weak self] in self?.openDashboard() },
+                    runDemoPreview: { [weak vm] in vm?.runDemoPreview() },
+                    quit: { NSApp.terminate(nil) }
+                )
+            )
+        }
+
+        // Global ⌥⌘L "Lights Out": one hotkey for the cursor overlay's curtain and the corner mascot,
+        // registered without stealing focus.
         _ = hotkeyManager.registerLightsOutHotkey { [weak vm] in
             vm?.toggleLightsOut()
         }
@@ -58,6 +91,8 @@ final class OverlayAppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         hotkeyManager.unregister()
+        menuBar?.tearDown()
+        menuBar = nil
         viewModel?.stop()
         if let screenObserver {
             NotificationCenter.default.removeObserver(screenObserver)
@@ -72,6 +107,33 @@ final class OverlayAppDelegate: NSObject, NSApplicationDelegate {
             panel?.orderFrontRegardless()
         }
         viewModel?.updateScreen(geometry)
+        pinMascot(to: screen, geometry: geometry)
+        mascotPanel?.orderFrontRegardless()
+    }
+
+    private func pinMascot(to screen: NSScreen?, geometry: ScreenGeometry) {
+        guard let screen, let mascotPanel else { return }
+        pointerTracker?.screenFrame = screen.frame
+        let eyeOrigin = mascotPanel.pin(to: screen, geometry: geometry, layout: mascotLayout)
+        viewModel?.updateMascotDock(
+            eyeOrigin: eyeOrigin,
+            safeInsets: MascotSafeInsets.fromAppKit(screenFrame: screen.frame, visibleFrame: screen.visibleFrame)
+        )
+    }
+
+    /// Opens the local, zero-CDN `out/stage_dashboard.html` in the default browser.
+    private func openDashboard() {
+        let path = DashboardLocator.resolve(
+            executablePath: Bundle.main.executablePath ?? CommandLine.arguments[0],
+            currentDirectory: FileManager.default.currentDirectoryPath,
+            environment: ProcessInfo.processInfo.environment,
+            fileExists: { FileManager.default.fileExists(atPath: $0) }
+        )
+        guard let path else {
+            NSSound.beep()
+            return
+        }
+        NSWorkspace.shared.open(URL(fileURLWithPath: path))
     }
 
     private func installSignalHandlers() {
@@ -96,10 +158,20 @@ final class OverlayAppDelegate: NSObject, NSApplicationDelegate {
 
 // MARK: - Entry Point
 
-let launchConfig = LaunchConfig.parse(arguments: CommandLine.arguments)
+let launchConfig = LaunchConfig.parse(
+    arguments: CommandLine.arguments,
+    environment: ProcessInfo.processInfo.environment
+)
 if launchConfig.showHelp {
     print(LaunchConfig.usageText)
     exit(0)
+}
+
+if let snapshotDirectory = launchConfig.snapshotDirectory {
+    let status = MainActor.assumeIsolated {
+        SnapshotExporter.export(to: snapshotDirectory, rendererID: launchConfig.mascotRendererID)
+    }
+    exit(status)
 }
 
 MainActor.assumeIsolated {

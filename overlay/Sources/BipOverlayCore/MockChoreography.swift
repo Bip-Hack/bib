@@ -14,7 +14,9 @@ public struct MockChoreographyStep: Sendable, Equatable {
     }
 }
 
-/// Generates the full 7-beat (~18s) `--mock` self-test visual choreography scaled cleanly to any screen.
+/// Generates the full 7-beat (~20s) `--mock` self-test visual choreography scaled cleanly to any screen.
+/// One pass shows every cursor effect, the Crimson Lock Shield and all six mascot states
+/// (`listening -> thinking -> acting -> speaking -> blocked -> idle`).
 public struct MockChoreography: Sendable {
     public init() {}
 
@@ -45,10 +47,30 @@ public struct MockChoreography: Sendable {
         let dragTo = axPoint(fx: 0.66, fy: 0.38)
 
         return [
-            // MARK: Beat 1 — Non-rect burst (Offline, 0 B cloud)
+            // MARK: Beat 1 — "Hey Bip": listening -> thinking -> non-rect burst (Offline, 0 B cloud) -> speaking
             MockChoreographyStep(
                 beat: 1,
                 delayFromPrevious: 0.0,
+                event: .status(StatusEvent(state: .listening, offline: true, wakeWordEnabled: true, audioRMS: 0.62))
+            ),
+            MockChoreographyStep(
+                beat: 1,
+                delayFromPrevious: 0.45,
+                event: .transcript(TranscriptEvent(
+                    turnId: "mock_t1",
+                    text: "Hey Bip, dark mode, volume twenty-five, five minute timer",
+                    isFinal: true,
+                    sttMs: 142
+                ))
+            ),
+            MockChoreographyStep(
+                beat: 1,
+                delayFromPrevious: 0.70,
+                event: .status(StatusEvent(state: .thinking, offline: true, wakeWordEnabled: true, audioRMS: 0.0))
+            ),
+            MockChoreographyStep(
+                beat: 1,
+                delayFromPrevious: 0.45,
                 event: .status(StatusEvent(state: .acting, offline: true, wakeWordEnabled: true, audioRMS: 0.24))
             ),
             MockChoreographyStep(
@@ -134,11 +156,27 @@ public struct MockChoreography: Sendable {
                     totalPostReleaseMs: 318
                 ))
             ),
+            MockChoreographyStep(
+                beat: 1,
+                delayFromPrevious: 0.30,
+                event: .status(StatusEvent(
+                    state: .speaking,
+                    offline: true,
+                    wakeWordEnabled: true,
+                    audioRMS: 0.0,
+                    say: "Dark mode on, volume at twenty-five, timer's ticking. All local."
+                ))
+            ),
 
             // MARK: Beat 2 — arrange_window(left_half) snap-zone flash
             MockChoreographyStep(
                 beat: 2,
-                delayFromPrevious: 1.05,
+                delayFromPrevious: 1.20,
+                event: .status(StatusEvent(state: .acting, offline: true, wakeWordEnabled: true, audioRMS: 0.0))
+            ),
+            MockChoreographyStep(
+                beat: 2,
+                delayFromPrevious: 0.05,
                 event: .toolEvent(ToolEvent(
                     turnId: "mock_t2",
                     step: 1,
@@ -270,7 +308,12 @@ public struct MockChoreography: Sendable {
             ),
             MockChoreographyStep(
                 beat: 7,
-                delayFromPrevious: 1.75,
+                delayFromPrevious: 0.05,
+                event: .status(StatusEvent(state: .speaking, offline: false, wakeWordEnabled: true, audioRMS: 0.0))
+            ),
+            MockChoreographyStep(
+                beat: 7,
+                delayFromPrevious: 1.70,
                 event: .status(StatusEvent(state: .idle, offline: true, wakeWordEnabled: true, audioRMS: 0.0))
             ),
         ]

@@ -289,16 +289,21 @@ public struct StatusEvent: Sendable, Equatable, Codable {
     public let wakeWordEnabled: Bool
     public let audioRMS: Double
 
+    /// Additive, optional: the exact line Bip speaks (shown verbatim in the mascot's speech bubble).
+    public let say: String?
+
     public init(
         state: AgentState,
         offline: Bool = true,
         wakeWordEnabled: Bool = true,
-        audioRMS: Double = 0.0
+        audioRMS: Double = 0.0,
+        say: String? = nil
     ) {
         self.state = state
         self.offline = offline
         self.wakeWordEnabled = wakeWordEnabled
         self.audioRMS = audioRMS
+        self.say = say
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -306,6 +311,7 @@ public struct StatusEvent: Sendable, Equatable, Codable {
         case offline
         case wakeWordEnabled = "wake_word_enabled"
         case audioRMS = "audio_rms"
+        case say
     }
 
     public init(from decoder: Decoder) throws {
@@ -315,6 +321,7 @@ public struct StatusEvent: Sendable, Equatable, Codable {
         self.offline = try container.decodeIfPresent(Bool.self, forKey: .offline) ?? true
         self.wakeWordEnabled = try container.decodeIfPresent(Bool.self, forKey: .wakeWordEnabled) ?? true
         self.audioRMS = try container.decodeIfPresent(Double.self, forKey: .audioRMS) ?? 0.0
+        self.say = try? container.decodeIfPresent(String.self, forKey: .say)
     }
 }
 

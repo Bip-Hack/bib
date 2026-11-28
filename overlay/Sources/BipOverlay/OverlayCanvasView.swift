@@ -7,6 +7,8 @@ struct OverlayCanvasView: View {
     var body: some View {
         let engine = viewModel.engine
         let now = viewModel.now
+        let presentation = viewModel.presentation
+        let safeInsets = viewModel.safeInsets
 
         ZStack {
             // Layer 1: Global ⌥⌘L "Lights Out" pitch-black blackout curtain
@@ -35,23 +37,44 @@ struct OverlayCanvasView: View {
                 .transition(.opacity.combined(with: .scale(scale: 0.75)))
             }
 
-            // Layer 4: Floating Answer Card toast + Persistent Compact HUD Pill (bottom-center)
-            VStack(spacing: 10) {
-                Spacer()
+            // Layer 4: nothing persistent floats over bottom-center app input bars. Status lives in the
+            // menu bar menu; live feedback rides the corner mascot's speech bubble.
+            if viewModel.hudPillEnabled {
+                // Legacy layout (`--hud-pill`): answer toast stacked on the bottom-center HUD pill.
+                VStack(spacing: 10) {
+                    Spacer()
 
-                if let card = engine.answerCard {
-                    AnswerCardToastView(card: card)
-                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                    if let card = engine.answerCard {
+                        AnswerCardToastView(card: card)
+                            .transition(.move(edge: .bottom).combined(with: .opacity))
+                    }
+
+                    HUDPillView(engine: engine, now: now)
                 }
+                .padding(.bottom, 26)
+                .padding(.horizontal, 24)
+                .animation(.spring(response: 0.32, dampingFraction: 0.82), value: engine.answerCard != nil)
+            } else {
+                // The bubble carries answers; the toast only steps in when the bubble cannot
+                // (mascot or bubbles off, Lights Out) and then docks in the bottom-right corner.
+                VStack(alignment: .trailing, spacing: 0) {
+                    Spacer()
 
-                HUDPillView(engine: engine, now: now)
+                    if presentation.answerToastVisible, let card = engine.answerCard {
+                        AnswerCardToastView(card: card)
+                            .transition(.move(edge: .trailing).combined(with: .opacity))
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .trailing)
+                .padding(.bottom, 18 + safeInsets.bottom)
+                .padding(.trailing, 18 + safeInsets.right)
+                .animation(.spring(response: 0.32, dampingFraction: 0.82), value: engine.answerCard != nil)
             }
-            .padding(.bottom, 26)
-            .padding(.horizontal, 24)
-            .animation(.spring(response: 0.32, dampingFraction: 0.82), value: engine.answerCard != nil)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color.clear)
+        .opacity(presentation.overlayVisible ? 1.0 : 0.0)
+        .animation(.easeInOut(duration: 0.2), value: presentation.overlayVisible)
         .allowsHitTesting(false)
     }
 

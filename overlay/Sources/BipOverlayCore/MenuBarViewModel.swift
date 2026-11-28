@@ -1,0 +1,454 @@
+import Foundation
+
+// MARK: - Static Stack Facts Shown in the Menu
+
+public struct BipStackInfo: Sendable, Equatable {
+    /// Shown until the first `latency` event names the model actually running.
+    public var defaultModel: String
+    public var voiceName: String
+    public var voiceID: String
+
+    public init(
+        defaultModel: String = "distil-qwen35-2b-q4",
+        voiceName: String = "Playful Best Friend",
+        voiceID: String = "CUBXfiuKCI89YAL4"
+    ) {
+        self.defaultModel = defaultModel
+        self.voiceName = voiceName
+        self.voiceID = voiceID
+    }
+}
+
+// MARK: - Menu Presentation Model
+
+/// Tints the status line under the title.
+public enum MenuBarStatusTone: String, Sendable, Equatable, CaseIterable {
+    /// Offline and ready.
+    case ready
+    /// Mid-turn: listening, thinking, acting or speaking.
+    case active
+    /// Cloud assist is on.
+    case cloud
+    /// Crimson Lock Shield is up.
+    case blocked
+    /// No core daemon on `ui.sock` yet.
+    case waiting
+    /// Master switch is off.
+    case paused
+}
+
+/// Everything the native Bip menu shows, as plain data (top to bottom).
+public struct MenuBarPresentation: Sendable, Equatable {
+    // Header: name, one status line, master switch
+    public let title: String
+    /// `Ready · Offline · 0 B uploaded`
+    public let subtitle: String
+    public let tone: MenuBarStatusTone
+    public let isActive: Bool
+
+    /// `Offline · 0 B uploaded`
+    public let privacyText: String
+    /// True only while offline with nothing uploaded this session.
+    public let isPrivacyClean: Bool
+
+    // Model line with its latency badge, voice line
+    public let modelName: String
+    /// Raw model id as reported on `ui.sock` (tooltip).
+    public let modelID: String
+    /// Trailing badge on the model line: inference time of the latest turn, e.g. `148 ms`.
+    public let latencyBadge: String?
+    public let latencyDetail: String?
+    public let voiceName: String
+    public let voiceID: String
+
+    // Companion switches
+    public let mascotEnabled: Bool
+    public let speechBubblesEnabled: Bool
+
+    // Feed (newest first, at most four)
+    public let recentActions: [RecentAction]
+}
+
+public struct RecentAction: Sendable, Equatable, Identifiable {
+    public enum Outcome: String, Sendable, Equatable {
+        case running
+        case ok
+        case denied
+        case error
+        case blocked
+
+        public init(toolStatus: String) {
+            switch toolStatus.lowercased() {
+            case "running": self = .running
+            case "denied": self = .denied
+            case "error": self = .error
+            default: self = .ok
+            }
+        }
+    }
+
+    public let id: String
+    public let tool: String
+    public let symbol: String
+    public let label: String
+    public let ms: Int?
+    public let outcome: Outcome
+    public let at: Date
+
+    public init(id: String, tool: String, symbol: String, label: String, ms: Int?, outcome: Outcome, at: Date) {
+        self.id = id
+        self.tool = tool
+        self.symbol = symbol
+        self.label = label
+        self.ms = ms
+        self.outcome = outcome
+        self.at = at
+    }
+
+    /// Exact duration as reported on `ui.sock`.
+    public var msText: String {
+        switch outcome {
+        case .blocked: return "blocked"
+        case .denied: return "denied"
+        default: return ms.map { "\($0) ms" } ?? "…"
+        }
+    }
+}
+
+// MARK: - Pure Menu Bar State & Formatting
+
+/// Everything the Bip menu shows that the choreography engine does not already own:
+/// the three user switches, the recent-actions feed and the upload / model counters.
+/// `presentation` turns it into plain display data. Pure value type: no AppKit, no SwiftUI.
+public struct MenuBarViewModel: Sendable, Equatable {
+    public static let recentActionLimit = 4
+
+    // User switches
+    /// Master switch: off hides every Bip visual (cursor overlay and mascot) while events keep flowing.
+    public var isActive: Bool
+    public var mascotEnabled: Bool
+    public var speechBubblesEnabled: Bool
+
+    // Live telemetry folded from `ui.sock`
+    public private(set) var recentActions: [RecentAction]
+    public private(set) var sessionBytesUploaded: Int
+    public private(set) var latestModel: String?
+    public private(set) var latestModelMs: Int?
+    public private(set) var latestTotalMs: Int?
+
+    public let stack: BipStackInfo
+
+    private var actionSequence: Int
+    private let badgeFormatter = BadgeTextFormatter()
+    private let anchorMapper = SemanticAnchorMapper()
+
+    public init(
+        isActive: Bool = true,
+        mascotEnabled: Bool = true,
+        speechBubblesEnabled: Bool = true,
+        stack: BipStackInfo = BipStackInfo()
+    ) {
+        self.isActive = isActive
+        self.mascotEnabled = mascotEnabled
+        self.speechBubblesEnabled = speechBubblesEnabled
+        self.recentActions = []
+        self.sessionBytesUploaded = 0
+        self.latestModel = nil
+        self.latestModelMs = nil
+        self.latestTotalMs = nil
+        self.stack = stack
+        self.actionSequence = 0
+    }
+
+    // MARK: Event Folding
+
+    public mutating func apply(_ event: IPCEvent, now: Date) {
+        switch event {
+        case let .toolEvent(toolEvent):
+            let tool = toolEvent.tool.lowercased()
+            let key = toolEvent.turnId.isEmpty ? nil : "\(toolEvent.turnId)#\(toolEvent.step)#\(tool)"
+            record(
+                key: key,
+                tool: tool,
+                symbol: anchorMapper.symbolName(forTool: tool, args: toolEvent.args),
+                label: badgeFormatter.badge(for: toolEvent),
+                ms: toolEvent.ms,
+                outcome: RecentAction.Outcome(toolStatus: toolEvent.status),
+                now: now
+            )
+
+        case let .securityAlert(alert):
+            guard alert.blocked else { return }
+            let isInjection = alert.rule.lowercased().contains("injection")
+            record(
+                key: alert.turnId.isEmpty ? nil : "\(alert.turnId)#security#\(alert.rule)",
+                tool: "security_alert",
+                symbol: "lock.shield.fill",
+                label: isInjection ? "Blocked · Prompt Injection" : "Blocked · Security Guard",
+                ms: nil,
+                outcome: .blocked,
+                now: now
+            )
+
+        case let .latency(latency):
+            if !latency.model.isEmpty {
+                latestModel = latency.model
+            }
+            if latency.llmMs > 0 {
+                latestModelMs = latency.llmMs
+            }
+            if latency.totalPostReleaseMs > 0 {
+                latestTotalMs = latency.totalPostReleaseMs
+            }
+            if let bytes = latency.bytesUploaded, bytes > 0 {
+                sessionBytesUploaded += bytes
+            }
+
+        case let .telemetrySnapshot(snapshot):
+            if let bytes = snapshot.bytesUploaded {
+                sessionBytesUploaded = max(sessionBytesUploaded, bytes)
+            }
+
+        case .status, .transcript, .confirmRequest, .timerUpdate, .answerCard:
+            break
+        }
+    }
+
+    private mutating func record(
+        key: String?,
+        tool: String,
+        symbol: String,
+        label: String,
+        ms: Int?,
+        outcome: RecentAction.Outcome,
+        now: Date
+    ) {
+        actionSequence += 1
+        let id = key ?? "seq#\(actionSequence)"
+
+        // `running` -> `ok` for the same step updates its row in place; anything else is a new row on top.
+        if let index = recentActions.firstIndex(where: { $0.id == id }) {
+            if recentActions[index].outcome == .running {
+                recentActions[index] = RecentAction(
+                    id: id, tool: tool, symbol: symbol, label: label, ms: ms, outcome: outcome, at: now
+                )
+                return
+            }
+            recentActions.remove(at: index)
+        }
+        recentActions.insert(
+            RecentAction(id: id, tool: tool, symbol: symbol, label: label, ms: ms, outcome: outcome, at: now),
+            at: 0
+        )
+        if recentActions.count > Self.recentActionLimit {
+            recentActions.removeLast(recentActions.count - Self.recentActionLimit)
+        }
+    }
+
+    // MARK: Visibility Rules
+
+    /// The cursor overlay (glowing cursor, effects, HUD pill, Lights Out curtain) follows the master switch.
+    public var isOverlayVisible: Bool {
+        isActive
+    }
+
+    /// The answer toast only appears when the mascot's speech bubble cannot carry the answer,
+    /// and then it docks bottom-right, never over bottom-center app input bars.
+    public func isAnswerToastVisible(engine: ChoreographyEngine) -> Bool {
+        isActive && !areBubblesVisible(engine: engine)
+    }
+
+    /// The corner mascot goes dark with the `⌥⌘L` Lights Out curtain and comes back when it lifts.
+    public func isMascotVisible(engine: ChoreographyEngine) -> Bool {
+        isActive && mascotEnabled && !engine.lightsOutEnabled
+    }
+
+    public func areBubblesVisible(engine: ChoreographyEngine) -> Bool {
+        isMascotVisible(engine: engine) && speechBubblesEnabled
+    }
+
+    // MARK: Header
+
+    /// Status line under the title: what Bip is doing plus the privacy proof,
+    /// e.g. `Ready · Offline · 0 B uploaded`, `Blocked · Offline · 0 B uploaded`.
+    public func statusSubtitle(engine: ChoreographyEngine, mood: MascotMood) -> String {
+        guard isActive else { return "Paused" }
+        let state: String
+        switch mood {
+        case .blocked: state = "Blocked"
+        case .listening: state = "Listening"
+        case .thinking: state = "Thinking"
+        case .acting: state = "Acting"
+        case .speaking: state = "Speaking"
+        case .idle:
+            switch engine.connectionState {
+            case .connecting, .disconnected:
+                return "Waiting for Bip core"
+            case .connected, .mock:
+                state = "Ready"
+            }
+        }
+        return "\(state) · \(privacyText(engine: engine))"
+    }
+
+    public func statusTone(engine: ChoreographyEngine, mood: MascotMood) -> MenuBarStatusTone {
+        guard isActive else { return .paused }
+        switch mood {
+        case .blocked:
+            return .blocked
+        case .listening, .thinking, .acting, .speaking:
+            return engine.isOffline ? .active : .cloud
+        case .idle:
+            switch engine.connectionState {
+            case .connecting, .disconnected:
+                return .waiting
+            case .connected, .mock:
+                return engine.isOffline ? .ready : .cloud
+            }
+        }
+    }
+
+    // MARK: Privacy & Speed
+
+    /// `Offline · 0 B uploaded` while nothing has left the Mac; never claims `0 B` for an online turn of unknown size.
+    public func privacyText(engine: ChoreographyEngine) -> String {
+        if engine.isOffline {
+            return "Offline · \(Self.formatBytes(sessionBytesUploaded)) uploaded"
+        }
+        if sessionBytesUploaded > 0 {
+            return "Online · \(Self.formatBytes(sessionBytesUploaded)) uploaded"
+        }
+        return "Online · cloud assist"
+    }
+
+    public func activeModel(engine: ChoreographyEngine) -> String {
+        if let latestModel, !latestModel.isEmpty { return latestModel }
+        if let engineModel = engine.latestModel, !engineModel.isEmpty { return engineModel }
+        return stack.defaultModel
+    }
+
+    // MARK: Presentation
+
+    public func presentation(engine: ChoreographyEngine, mood: MascotMood) -> MenuBarPresentation {
+        let modelMs = latestModelMs
+        let turnMs = latestTotalMs ?? engine.latestLatencyMs
+        var latencyParts: [String] = []
+        if let modelMs { latencyParts.append("Model \(modelMs) ms") }
+        if let turnMs { latencyParts.append("Turn \(turnMs) ms") }
+
+        return MenuBarPresentation(
+            title: "Bip",
+            subtitle: statusSubtitle(engine: engine, mood: mood),
+            tone: statusTone(engine: engine, mood: mood),
+            isActive: isActive,
+            privacyText: privacyText(engine: engine),
+            isPrivacyClean: engine.isOffline && sessionBytesUploaded == 0,
+            modelName: Self.displayModelName(activeModel(engine: engine)),
+            modelID: activeModel(engine: engine),
+            latencyBadge: (modelMs ?? turnMs).map { "\($0) ms" },
+            latencyDetail: latencyParts.isEmpty ? nil : latencyParts.joined(separator: " · "),
+            voiceName: stack.voiceName,
+            voiceID: stack.voiceID,
+            mascotEnabled: mascotEnabled,
+            speechBubblesEnabled: speechBubblesEnabled,
+            recentActions: recentActions
+        )
+    }
+
+    // MARK: Formatting Helpers
+
+    public static func formatBytes(_ bytes: Int) -> String {
+        let clamped = max(0, bytes)
+        if clamped < 1024 {
+            return "\(clamped) B"
+        }
+        let units = ["KB", "MB", "GB", "TB"]
+        var value = Double(clamped) / 1024.0
+        var unitIndex = 0
+        while value >= 1024.0, unitIndex < units.count - 1 {
+            value /= 1024.0
+            unitIndex += 1
+        }
+        return String(format: "%.1f %@", value, units[unitIndex])
+    }
+
+    /// Human-readable model name: `distil-qwen35-2b-q8` -> `Distil Qwen3.5 2B Q8`.
+    public static func displayModelName(_ model: String) -> String {
+        let tokens = model
+            .split(whereSeparator: { !($0.isLetter || $0.isNumber || $0 == ".") })
+            .map(String.init)
+        guard !tokens.isEmpty else { return "Local model" }
+
+        let acronyms: Set<String> = ["mlx", "gguf", "slm", "llm", "hf", "bf16", "fp16"]
+        return tokens.map { token -> String in
+            let lower = token.lowercased()
+            if acronyms.contains(lower) {
+                return lower.uppercased()
+            }
+            let letters = lower.prefix(while: \.isLetter)
+            let rest = lower.dropFirst(letters.count)
+            // Family + packed version: `qwen35` -> `Qwen3.5`
+            if letters.count >= 3, rest.count == 2, rest.allSatisfy(\.isNumber) {
+                return letters.capitalized + "\(rest.prefix(1)).\(rest.suffix(1))"
+            }
+            // Size or quantization tags: `2b` -> `2B`, `q8` -> `Q8` (but `phi4` -> `Phi4`)
+            if lower.count <= 4, letters.count <= 1, lower.contains(where: \.isNumber) {
+                return lower.uppercased()
+            }
+            return lower.capitalized
+        }.joined(separator: " ")
+    }
+}
+
+// MARK: - chDB Dashboard Lookup
+
+/// Finds the local, zero-CDN `out/stage_dashboard.html` next to the running binary.
+public enum DashboardLocator {
+    public static let relativePath = "out/stage_dashboard.html"
+
+    public static func candidatePaths(
+        executablePath: String,
+        currentDirectory: String,
+        environment: [String: String]
+    ) -> [String] {
+        var candidates: [String] = []
+
+        func add(_ root: String) {
+            let path = (root as NSString).appendingPathComponent(relativePath)
+            if !candidates.contains(path) {
+                candidates.append(path)
+            }
+        }
+
+        if let root = environment["BIP_ROOT"], !root.isEmpty {
+            add((root as NSString).expandingTildeInPath)
+        }
+
+        // <root>/overlay/.build/<triple>/release/BipOverlay -> walk up to <root>.
+        var directory = ((executablePath as NSString).resolvingSymlinksInPath as NSString).deletingLastPathComponent
+        for _ in 0..<8 where !directory.isEmpty && directory != "/" {
+            add(directory)
+            directory = (directory as NSString).deletingLastPathComponent
+        }
+
+        var working = currentDirectory
+        for _ in 0..<4 where !working.isEmpty && working != "/" {
+            add(working)
+            working = (working as NSString).deletingLastPathComponent
+        }
+        return candidates
+    }
+
+    public static func resolve(
+        executablePath: String,
+        currentDirectory: String,
+        environment: [String: String],
+        fileExists: (String) -> Bool
+    ) -> String? {
+        candidatePaths(
+            executablePath: executablePath,
+            currentDirectory: currentDirectory,
+            environment: environment
+        ).first(where: fileExists)
+    }
+}

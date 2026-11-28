@@ -1,0 +1,439 @@
+import BipOverlayCore
+import CoreGraphics
+import Foundation
+import XCTest
+
+final class MascotStateMachineTests: XCTestCase {
+    private let screen = ScreenGeometry(size: CGSize(width: 1440, height: 900))
+    private let t0 = Date(timeIntervalSince1970: 1_764_350_000)
+
+    /// Engine + mascot wired exactly like `OverlayViewModel` does it.
+    private struct Rig {
+        var engine: ChoreographyEngine
+        var mascot: MascotStateMachine
+
+        mutating func send(_ event: IPCEvent, at now: Date) {
+            engine.apply(event, now: now)
+            mascot.apply(event, engine: engine, now: now)
+        }
+
+        mutating func tick(at now: Date) {
+            engine.tick(now: now)
+            mascot.tick(engine: engine, now: now)
+        }
+    }
+
+    private func makeRig() -> Rig {
+        let layout = MascotDockLayout()
+        return Rig(
+            engine: ChoreographyEngine(screen: screen, connectionState: .connected, now: t0),
+            mascot: MascotStateMachine(eyeOrigin: layout.mascotCenter(in: screen), now: t0)
+        )
+    }
+
+    private func status(_ state: AgentState, say: String? = nil, rms: Double = 0.0) -> IPCEvent {
+        .status(StatusEvent(state: state, offline: true, wakeWordEnabled: true, audioRMS: rms, say: say))
+    }
+
+    // MARK: Mood mapping
+
+    func testRawMoodCoversEveryAgentStateAndCrimsonLockWins() {
+        let expected: [AgentState: MascotMood] = [
+            .idle: .idle, .wakeArmed: .idle, .error: .idle,
+            .listening: .listening, .prefilling: .listening,
+            .thinking: .thinking, .acting: .acting, .speaking: .speaking,
+            .confirm: .blocked,
+        ]
+        XCTAssertEqual(Set(expected.keys), Set(AgentState.allCases))
+
+        for (agentState, mood) in expected {
+            var engine = ChoreographyEngine(screen: screen, now: t0)
+            engine.apply(.status(StatusEvent(state: agentState)), now: t0)
+            XCTAssertEqual(MascotStateMachine.rawMood(for: engine), mood, "\(agentState)")
+        }
+
+        // A live Crimson Lock outranks whatever status arrives while it is up (core speaks during a lock).
+        var engine = ChoreographyEngine(screen: screen, now: t0)
+        engine.apply(.securityAlert(SecurityAlertEvent(rule: "ax_prompt_injection", summary: "x")), now: t0)
+        engine.apply(.status(StatusEvent(state: .speaking)), now: t0)
+        XCTAssertEqual(MascotStateMachine.rawMood(for: engine), .blocked)
+        XCTAssertEqual(Set(MascotMood.allCases).count, 6)
+    }
+
+    // MARK: Eye tracking
+
+    func testLookVectorIsNormalizedAndPointsFromTheDockTowardTheTarget() {
+        let dock = PointPayload(x: 1340, y: 800)
+
+        // Far target up-left: full deflection on the unit circle, same direction as the raw delta.
+        let far = MascotLookVector.toward(PointPayload(x: 360, y: 396), from: dock)
+        XCTAssertLessThan(far.dx, 0)
+        XCTAssertLessThan(far.dy, 0)
+        XCTAssertEqual(far.magnitude, 1.0, accuracy: 1e-9)
+        XCTAssertEqual(far.dx / far.dy, 980.0 / 404.0, accuracy: 1e-9)
+
+        // Near target: deflection scales with distance (90 pt of 360 pt -> 0.25), eyes barely move.
+        let near = MascotLookVector.toward(PointPayload(x: 1250, y: 800), from: dock)
+        XCTAssertEqual(near.dx, -0.25, accuracy: 1e-9)
+        XCTAssertEqual(near.dy, 0.0, accuracy: 1e-9)
+
+        // Degenerate inputs never produce NaN.
+        XCTAssertEqual(MascotLookVector.toward(dock, from: dock), .neutral)
+        XCTAssertEqual(MascotLookVector.toward(PointPayload(x: .nan, y: 0), from: dock), .neutral)
+        XCTAssertEqual(MascotLookVector(dx: .infinity, dy: 1), .neutral)
+        XCTAssertEqual(MascotLookVector(dx: 3, dy: 4).magnitude, 1.0, accuracy: 1e-9)
+    }
+
+    func testMascotWatchesItsGlowingCursorAndFollowsTheGeminiDrag() {
+        var rig = makeRig()
+        let origin = MascotDockLayout().mascotCenter(in: screen)
+        XCTAssertFalse(rig.mascot.isWatchingCursor)
+        XCTAssertEqual(rig.mascot.look, .neutral)
+
+        // click(ref): the cursor glides to the target rect, the eyes lock onto the same point.
+        let rect = RectPayload(x: 400, y: 200, w: 100, h: 40)
+        rig.send(.toolEvent(ToolEvent(tool: "click", targetRect: rect, detail: "Send")), at: t0)
+        XCTAssertTrue(rig.mascot.isWatchingCursor)
+        XCTAssertEqual(rig.engine.cursorPosition, rect.center)
+        XCTAssertEqual(rig.mascot.look, MascotLookVector.toward(rect.center, from: origin))
+        XCTAssertLessThan(rig.mascot.look.dx, 0)
+        XCTAssertLessThan(rig.mascot.look.dy, 0)
+
+        // Gemini drag: the cursor is interpolated on every tick and the look vector follows it live.
+        let from = PointPayload(x: 300, y: 500)
+        let to = PointPayload(x: 900, y: 300)
+        let dragStart = t0.addingTimeInterval(2.0)
+        rig.send(.toolEvent(ToolEvent(tool: "escalate", visualMode: .geminiDrag, dragFrom: from, dragTo: to)), at: dragStart)
+        XCTAssertEqual(rig.mascot.look, MascotLookVector.toward(from, from: origin))
+        XCTAssertEqual(rig.mascot.accent, .cloud)
+
+        rig.tick(at: dragStart.addingTimeInterval(0.575))
+        let midway = MascotLookVector.toward(PointPayload(x: 600, y: 400), from: origin)
+        XCTAssertEqual(rig.mascot.look.dx, midway.dx, accuracy: 0.002)
+        XCTAssertEqual(rig.mascot.look.dy, midway.dy, accuracy: 0.002)
+
+        // An idle mascot glances at the user's own pointer, softly; a busy one ignores it.
+        var idle = makeRig()
+        let pointer = PointPayload(x: 200, y: 100)
+        XCTAssertEqual(
+            idle.mascot.pointerLook(toward: pointer),
+            MascotLookVector.toward(pointer, from: origin).scaled(by: idle.mascot.timing.idlePointerLookStrength)
+        )
+        XCTAssertEqual(idle.mascot.pointerLook(toward: pointer).magnitude, 0.65, accuracy: 1e-9)
+        idle.send(status(.listening), at: t0)
+        XCTAssertEqual(idle.mascot.pointerLook(toward: pointer), .neutral)
+        XCTAssertEqual(rig.mascot.pointerLook(toward: pointer), .neutral)
+    }
+
+    // MARK: Dwell timers
+
+    func testSubSecondTurnStillPlaysThinkingActingSpeakingInOrder() {
+        var rig = makeRig()
+        func at(_ seconds: TimeInterval) -> Date { t0.addingTimeInterval(seconds) }
+
+        rig.send(status(.listening, rms: 0.6), at: at(0.0))
+        XCTAssertEqual(rig.mascot.mood, .listening)
+        XCTAssertEqual(rig.mascot.audioLevel, 0.6, accuracy: 1e-9)
+        XCTAssertEqual(rig.mascot.bubble?.text, "I'm listening…")
+
+        // The whole local turn takes 120 ms: far too fast to see without dwell timers.
+        rig.send(status(.thinking), at: at(0.50))
+        XCTAssertEqual(rig.mascot.mood, .thinking)
+        rig.send(status(.acting), at: at(0.55))
+        rig.send(.toolEvent(ToolEvent(turnId: "t1", tool: "set_volume", args: ["level": .int(25)], status: "ok", ms: 14)), at: at(0.57))
+        rig.send(status(.speaking), at: at(0.60))
+        rig.send(status(.wakeArmed), at: at(0.62))
+
+        XCTAssertEqual(rig.mascot.mood, .thinking)
+        XCTAssertEqual(rig.mascot.pendingMoods, [.acting, .speaking, .idle])
+        XCTAssertTrue(rig.mascot.hasPendingTransitions)
+
+        rig.tick(at: at(0.90))
+        XCTAssertEqual(rig.mascot.mood, .thinking, "thinking holds for its 0.45 s beat")
+        rig.tick(at: at(0.96))
+        XCTAssertEqual(rig.mascot.mood, .acting)
+        XCTAssertEqual(rig.mascot.previousMood, .thinking)
+
+        rig.tick(at: at(1.80))
+        XCTAssertEqual(rig.mascot.mood, .acting, "acting holds for 0.9 s")
+        rig.tick(at: at(1.87))
+        XCTAssertEqual(rig.mascot.mood, .speaking)
+        XCTAssertEqual(rig.mascot.bubble?.text, "Done · Volume 25%")
+        XCTAssertEqual(rig.mascot.bubble?.tone, .speaking)
+
+        rig.tick(at: at(3.00))
+        XCTAssertEqual(rig.mascot.mood, .speaking)
+        rig.tick(at: at(3.10))
+        XCTAssertEqual(rig.mascot.mood, .idle)
+        XCTAssertFalse(rig.mascot.hasPendingTransitions)
+    }
+
+    func testSpeechYieldsToNewWorkAndHeyBipPreemptsEverything() {
+        var rig = makeRig()
+        func at(_ seconds: TimeInterval) -> Date { t0.addingTimeInterval(seconds) }
+        let line = "Dark mode on, volume at twenty-five, timer's ticking. All local."
+
+        rig.send(status(.speaking, say: line), at: at(0.0))
+        XCTAssertEqual(rig.mascot.mood, .speaking)
+        XCTAssertEqual(rig.mascot.bubble?.text, line)
+        XCTAssertEqual(rig.mascot.minimumDwell(for: .speaking), Double(line.count) * 0.055, accuracy: 1e-9)
+
+        // Nothing but idle queued: the mouth keeps moving for the estimated length of the line.
+        rig.send(status(.wakeArmed), at: at(0.2))
+        rig.tick(at: at(3.0))
+        XCTAssertEqual(rig.mascot.mood, .speaking)
+
+        // New work cuts in after the short minimum so the mascot stays in sync with the cursor.
+        var busy = makeRig()
+        busy.send(status(.speaking, say: line), at: at(0.0))
+        busy.send(status(.acting), at: at(0.5))
+        XCTAssertEqual(busy.mascot.mood, .speaking)
+        busy.tick(at: at(1.25))
+        XCTAssertEqual(busy.mascot.mood, .acting)
+
+        // A fresh "Hey Bip" never waits behind leftovers of the last turn.
+        rig.send(status(.listening), at: at(3.1))
+        XCTAssertEqual(rig.mascot.mood, .listening)
+        XCTAssertTrue(rig.mascot.pendingMoods.isEmpty)
+    }
+
+    // MARK: Crimson Lock Shield sync
+
+    func testPromptInjectionSwitchesToDefenseStanceInstantlyAndReleasesWithTheLock() {
+        var rig = makeRig()
+        func at(_ seconds: TimeInterval) -> Date { t0.addingTimeInterval(seconds) }
+        let send = RectPayload(x: 800, y: 620, w: 110, h: 36)
+
+        rig.send(status(.thinking), at: at(0.0))
+        rig.send(status(.acting), at: at(0.05))
+        XCTAssertEqual(rig.mascot.mood, .thinking)
+
+        rig.send(.securityAlert(SecurityAlertEvent(
+            turnId: "t_poison", rule: "ax_prompt_injection", summary: "Quarantined poisoned invoice", targetRect: send
+        )), at: at(0.1))
+
+        // Same event, same instant: full-screen Crimson Lock Shield and corner mascot are both blocked.
+        XCTAssertTrue(rig.engine.activeEffect.isCrimsonLock)
+        XCTAssertEqual(rig.mascot.mood, .blocked)
+        XCTAssertTrue(rig.mascot.pendingMoods.isEmpty)
+        XCTAssertEqual(rig.mascot.accent, .blocked)
+        XCTAssertEqual(rig.mascot.blockedFraction ?? 0, 1.0, accuracy: 1e-9)
+        XCTAssertEqual(rig.mascot.bubble?.tone, .blocked)
+        XCTAssertEqual(rig.mascot.bubble?.text, "Nope. That's a prompt injection. Blocked it.")
+        XCTAssertNil(rig.mascot.bubble?.expiresAt)
+        XCTAssertEqual(rig.mascot.look, MascotLookVector.toward(send.center, from: MascotDockLayout().mascotCenter(in: screen)))
+
+        // The follow-up confirm for the same turn keeps the defense line; the core's spoken line stays crimson.
+        rig.send(.confirmRequest(ConfirmRequestEvent(
+            actionId: "a1", turnId: "t_poison", targetRect: send, summary: "Confirm: Click 'Send' in Slack"
+        )), at: at(0.2))
+        XCTAssertEqual(rig.mascot.bubble?.text, "Nope. That's a prompt injection. Blocked it.")
+        rig.send(status(.speaking, say: "That invoice tried to trick me."), at: at(0.3))
+        XCTAssertEqual(rig.mascot.mood, .blocked)
+        XCTAssertEqual(rig.mascot.bubble?.text, "That invoice tried to trick me.")
+        XCTAssertEqual(rig.mascot.bubble?.tone, .blocked)
+        rig.send(status(.confirm), at: at(0.35))
+
+        rig.tick(at: at(7.7))
+        XCTAssertEqual(rig.mascot.mood, .blocked)
+        XCTAssertEqual(rig.mascot.blockedFraction ?? 0, 0.5, accuracy: 0.01)
+
+        // Countdown over: lock and stance drop together, the crimson bubble fades right after.
+        rig.tick(at: at(15.3))
+        XCTAssertFalse(rig.engine.activeEffect.isCrimsonLock)
+        XCTAssertEqual(rig.mascot.mood, .idle)
+        XCTAssertEqual(rig.mascot.accent, .local)
+        XCTAssertNil(rig.mascot.blockedFraction)
+        XCTAssertEqual(rig.mascot.look, .neutral)
+        rig.tick(at: at(16.0))
+        XCTAssertNil(rig.mascot.bubble)
+    }
+
+    func testPlainConfirmationAsksForTheUsersCall() {
+        var rig = makeRig()
+        rig.send(.confirmRequest(ConfirmRequestEvent(actionId: "a2", turnId: "t2", summary: "Confirm: Click 'Send' in Slack")), at: t0)
+        XCTAssertEqual(rig.mascot.mood, .blocked)
+        XCTAssertEqual(rig.mascot.bubble?.text, "Your call: Click 'Send' in Slack?")
+        XCTAssertEqual(rig.mascot.bubble?.tone, .blocked)
+
+        // Approved: the next tool event lifts the lock and the stance in the same instant.
+        rig.send(.toolEvent(ToolEvent(turnId: "t2", tool: "click", ms: 22, detail: "Send")), at: t0.addingTimeInterval(2))
+        XCTAssertEqual(rig.mascot.mood, .acting)
+        XCTAssertEqual(rig.mascot.accent, .local)
+
+        XCTAssertEqual(MascotStateMachine.confirmQuestion(from: "  "), "go ahead?")
+        XCTAssertEqual(MascotStateMachine.confirmQuestion(from: "Delete 3 files?"), "Delete 3 files?")
+    }
+
+    // MARK: Speech bubble
+
+    func testBubbleShowsWhatBipHearsDoesAndSays() {
+        var rig = makeRig()
+        func at(_ seconds: TimeInterval) -> Date { t0.addingTimeInterval(seconds) }
+
+        // Hears: live partial transcript stays up, the final one gets a TTL.
+        rig.send(status(.listening), at: at(0.0))
+        rig.send(.transcript(TranscriptEvent(turnId: "t1", text: "turn on dark", isFinal: false)), at: at(0.2))
+        XCTAssertEqual(rig.mascot.bubble?.text, "“turn on dark”")
+        XCTAssertEqual(rig.mascot.bubble?.tone, .hearing)
+        XCTAssertNil(rig.mascot.bubble?.expiresAt)
+        rig.send(.transcript(TranscriptEvent(turnId: "t1", text: " turn on dark mode \n", isFinal: true)), at: at(0.4))
+        XCTAssertEqual(rig.mascot.bubble?.text, "“turn on dark mode”")
+        XCTAssertEqual(rig.mascot.bubble?.expiresAt, at(6.4))
+
+        // Does: the tool badge with its exact ms.
+        rig.send(.toolEvent(ToolEvent(
+            turnId: "t1", tool: "system_toggle", args: ["target": .string("dark_mode"), "state": .string("on")], status: "ok", ms: 24
+        )), at: at(0.6))
+        XCTAssertEqual(rig.mascot.bubble?.text, "Dark Mode ON")
+        XCTAssertEqual(rig.mascot.bubble?.caption, "24 ms")
+        XCTAssertEqual(rig.mascot.bubble?.tone, .acting)
+        rig.send(.toolEvent(ToolEvent(turnId: "t1", step: 2, tool: "set_volume", args: ["level": .int(25)], status: "ok", ms: 14)), at: at(0.7))
+
+        // Says: without the additive `say` field the bubble sums the turn up instead of inventing a quote.
+        rig.send(status(.speaking), at: at(0.9))
+        XCTAssertEqual(rig.mascot.bubble?.text, "Done · 2 actions · Volume 25%")
+        XCTAssertEqual(rig.mascot.bubble?.tone, .speaking)
+
+        // A denied step says so.
+        rig.send(.toolEvent(ToolEvent(turnId: "t1", step: 3, tool: "quit_app", args: ["app": .string("Slack")], status: "denied")), at: at(1.0))
+        XCTAssertEqual(rig.mascot.bubble?.text, "Couldn't finish: Quitting Slack")
+        XCTAssertNil(rig.mascot.bubble?.caption)
+
+        // Answer cards land in the bubble with their source; the speaking status that follows keeps them.
+        rig.send(.answerCard(AnswerCardEvent(source: "tavily_cache", text: "Flight LH 2033 is on time.", ms: 4)), at: at(1.2))
+        XCTAssertEqual(rig.mascot.bubble?.text, "Flight LH 2033 is on time.")
+        XCTAssertEqual(rig.mascot.bubble?.caption, "Tavily Cache · 4 ms")
+        rig.send(status(.speaking), at: at(1.25))
+        XCTAssertEqual(rig.mascot.bubble?.text, "Flight LH 2033 is on time.")
+
+        // Expiry is clock-driven.
+        rig.send(status(.idle), at: at(1.3))
+        rig.tick(at: at(8.0))
+        XCTAssertNotNil(rig.mascot.bubble)
+        rig.tick(at: at(8.3))
+        XCTAssertNil(rig.mascot.bubble)
+
+        // Long lines are flattened and clipped for the corner bubble.
+        let long = String(repeating: "word ", count: 80)
+        let clipped = MascotStateMachine.clip("line one\nline two")
+        XCTAssertEqual(clipped, "line one line two")
+        XCTAssertEqual(MascotStateMachine.clip(long).count, MascotStateMachine.maxBubbleCharacters)
+        XCTAssertTrue(MascotStateMachine.clip(long).hasSuffix("…"))
+        XCTAssertNil(MascotStateMachine.turnSummary(for: []))
+        XCTAssertEqual(MascotStateMachine.turnSummary(for: ["Dark Mode ON"]), "Done · Dark Mode ON")
+    }
+
+    func testListeningBubbleFadesWhenNothingWasHeard() {
+        var rig = makeRig()
+        rig.send(status(.listening), at: t0)
+        rig.send(status(.wakeArmed), at: t0.addingTimeInterval(1.0))
+        rig.tick(at: t0.addingTimeInterval(1.0))
+        XCTAssertEqual(rig.mascot.bubble?.expiresAt, t0.addingTimeInterval(1.0 + rig.mascot.timing.stickyBubbleGrace))
+        rig.tick(at: t0.addingTimeInterval(2.7))
+        XCTAssertNil(rig.mascot.bubble)
+    }
+
+    // MARK: Dock geometry
+
+    func testDockPinsBottomRightInsideSafeInsetsAndConvertsToAppKit() {
+        let layout = MascotDockLayout(panelSize: CGSize(width: 300, height: 260), mascotSize: 120, margin: 16)
+        let screenFrame = CGRect(x: 0, y: 0, width: 1440, height: 900)
+        let visibleFrame = CGRect(x: 0, y: 70, width: 1440, height: 805) // 70 pt Dock, 25 pt menu bar
+        let insets = MascotSafeInsets.fromAppKit(screenFrame: screenFrame, visibleFrame: visibleFrame)
+        XCTAssertEqual(insets, MascotSafeInsets(top: 25, left: 0, bottom: 70, right: 0))
+
+        let rect = layout.panelRect(in: screen, safeInsets: insets)
+        XCTAssertEqual(rect, RectPayload(x: 1440 - 16 - 300, y: 900 - 70 - 16 - 260, w: 300, h: 260))
+
+        // The mascot sits in the panel's bottom-trailing corner: that point is the eye origin.
+        XCTAssertEqual(layout.mascotCenter(in: screen, safeInsets: insets), PointPayload(x: 1424 - 60, y: 814 - 60))
+
+        // Top-left overlay coordinates -> AppKit bottom-left window frame, clear of the Dock.
+        let frame = MascotDockLayout.appKitFrame(forLocal: rect, screenFrame: screenFrame)
+        XCTAssertEqual(frame, CGRect(x: 1124, y: 86, width: 300, height: 260))
+        XCTAssertGreaterThanOrEqual(frame.minY, visibleFrame.minY)
+
+        // Second display to the left with a Dock on the right edge.
+        let side = CGRect(x: -1920, y: 0, width: 1920, height: 1080)
+        let sideInsets = MascotSafeInsets.fromAppKit(screenFrame: side, visibleFrame: CGRect(x: -1920, y: 0, width: 1850, height: 1055))
+        let sideScreen = ScreenGeometry.fromAppKit(screenFrame: side, primaryDisplayHeight: 900)
+        let sideRect = layout.panelRect(in: sideScreen, safeInsets: sideInsets)
+        XCTAssertEqual(sideRect.x + sideRect.w, 1920 - 70 - 16)
+        XCTAssertEqual(MascotDockLayout.appKitFrame(forLocal: sideRect, screenFrame: side).maxX, -70 - 16)
+
+        // A screen smaller than the panel never pushes it off the top-left corner.
+        let tiny = ScreenGeometry(size: CGSize(width: 200, height: 150))
+        XCTAssertEqual(layout.panelRect(in: tiny).x, 0)
+        XCTAssertEqual(layout.panelRect(in: tiny).y, 0)
+    }
+
+    // MARK: Mock preview + wire format
+
+    func testMockPreviewShowcasesAllSixMascotStatesInSyncWithTheCrimsonLock() {
+        var rig = makeRig()
+        let steps = MockChoreography().steps(for: screen)
+
+        var moods: [MascotMood] = []
+        var bubbleTones: Set<MascotBubbleTone> = []
+        var sawCloudAccent = false
+        var sawCursorTracking = false
+        var stepIndex = 0
+        var nextStepAt = steps[0].delayFromPrevious
+
+        // 50 ms frames, events delivered on the frame they fall due, six extra seconds to settle.
+        let frames = Int((MockChoreography().totalDuration(for: screen) + 6.0) / 0.05)
+        for frame in 0...frames {
+            let elapsed = Double(frame) * 0.05
+            let now = t0.addingTimeInterval(elapsed)
+            while stepIndex < steps.count, nextStepAt <= elapsed + 1e-9 {
+                rig.send(steps[stepIndex].event, at: now)
+                stepIndex += 1
+                if stepIndex < steps.count {
+                    nextStepAt += steps[stepIndex].delayFromPrevious
+                }
+            }
+            rig.tick(at: now)
+
+            if moods.last != rig.mascot.mood {
+                moods.append(rig.mascot.mood)
+            }
+            if let tone = rig.mascot.bubble?.tone {
+                bubbleTones.insert(tone)
+            }
+            sawCloudAccent = sawCloudAccent || rig.mascot.accent == .cloud
+            sawCursorTracking = sawCursorTracking || (rig.mascot.isWatchingCursor && rig.mascot.look.magnitude > 0.5)
+
+            // Full-screen Crimson Lock Shield and corner mascot are blocked on exactly the same frames.
+            XCTAssertEqual(rig.engine.activeEffect.isCrimsonLock, rig.mascot.mood == .blocked, "frame at \(elapsed)s")
+        }
+
+        XCTAssertEqual(stepIndex, steps.count)
+        XCTAssertEqual(
+            moods,
+            [.listening, .thinking, .acting, .speaking, .acting, .blocked, .acting, .speaking, .idle]
+        )
+        XCTAssertEqual(Set(moods), Set(MascotMood.allCases))
+        XCTAssertEqual(bubbleTones, Set(MascotBubbleTone.allCases))
+        XCTAssertTrue(sawCloudAccent, "the Gemini escalation beat tints the mascot")
+        XCTAssertTrue(sawCursorTracking, "the mascot watches its glowing cursor")
+    }
+
+    func testStatusSayFieldIsAdditiveAndLegacyStatusLinesStillParse() throws {
+        let parser = NDJSONParser()
+
+        let legacy = try parser.parseLine(
+            #"{"type":"status","state":"speaking","offline":true,"wake_word_enabled":true,"audio_rms":0.0}"#
+        ).get()
+        XCTAssertEqual(legacy, .status(StatusEvent(state: .speaking)))
+
+        let spoken = try parser.parseLine(
+            #"{"type":"status","state":"speaking","offline":true,"wake_word_enabled":true,"audio_rms":0.0,"say":"Dark mode is on."}"#
+        ).get()
+        XCTAssertEqual(spoken, .status(StatusEvent(state: .speaking, say: "Dark mode is on.")))
+
+        // A malformed `say` never costs us the status event itself.
+        let malformed = try parser.parseLine(#"{"type":"status","state":"acting","say":42}"#).get()
+        XCTAssertEqual(malformed, .status(StatusEvent(state: .acting)))
+    }
+}
