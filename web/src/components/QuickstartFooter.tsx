@@ -17,7 +17,7 @@ const COMMAND_STEPS: CommandStep[] = [
   {
     step: '1',
     comment: 'Clone repository',
-    command: 'git clone https://github.com/Plov-hack/bib.git && cd bib',
+    command: 'git clone https://github.com/Bip-Hack/bib.git && cd bib',
   },
   {
     step: '2',
@@ -76,7 +76,7 @@ export function QuickstartFooter({ reducedMotion }: QuickstartFooterProps) {
 
           <div className="mt-7 flex flex-wrap items-center gap-3">
             <a
-              href="https://github.com/Plov-hack/bib"
+              href="https://github.com/Bip-Hack/bib"
               target="_blank"
               rel="noopener noreferrer"
               className="pressable inline-flex items-center gap-2.5 rounded-xl bg-white px-5 py-3 text-sm font-semibold text-[#0c0d10] hover:bg-[#e8eef9]"
@@ -184,12 +184,12 @@ export function QuickstartFooter({ reducedMotion }: QuickstartFooterProps) {
             Built with Libraries.dev (bot-avatars &amp; border-beam)
           </a>
           <a
-            href="https://github.com/Plov-hack/bib"
+            href="https://github.com/Bip-Hack/bib"
             target="_blank"
             rel="noopener noreferrer"
             className="font-mono-tech transition-colors hover:text-white"
           >
-            github.com/Plov-hack/bib
+            github.com/Bip-Hack/bib
           </a>
         </div>
       </div>

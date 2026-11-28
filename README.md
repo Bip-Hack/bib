@@ -57,6 +57,7 @@ Built for **Big Berlin Hack 2026**, Distil Labs **"Going Offline"** track.
   Talking over Bib cuts its voice off instantly (barge-in).
 - **Notch.** On a MacBook with a notch, Bib docks into it, peeks out on hover or while it works, and expands on demand; on other displays it falls back to a floating panel.
 - **Drawing.** A click-through overlay draws curved arrows, rings, spotlights and step badges on the exact Accessibility rectangles of the controls it is talking about ([`engine/teach.py`](engine/teach.py)).
+- **Online Research (opt-in).** Off by default. When you turn it on, factual questions go to Tavily for sources, and Gemini turns those sources into a two-sentence spoken answer. If the network or a key is missing, Bib quietly answers locally, and every egress byte is logged in chDB.
 
 ---
 
@@ -96,8 +97,9 @@ See [`distil/README.md`](distil/README.md) for the base-vs-tuned comparison mode
 | **Gradium** | **Phonon** is Bib's offline voice, loaded in-process and streamed sentence by sentence. When a `GRADIUM_API_KEY` is set and the network is up, Bib can switch to the **Gradium Realtime** WebSocket TTS, and uses Gradium ASR as a fallback when local transcription fails. | [`engine/voice.py`](engine/voice.py) |
 | **Vonage** | **Verify v2** is the circuit breaker for high-risk actions: Bib freezes, sends a one-time code by SMS, and only acts after the code checks out. Without a key (or offline) it falls back to a local one-time code so the flow still works on stage. | [`engine/vonage_2fa.py`](engine/vonage_2fa.py) |
 | **ClickHouse** | **chDB** is embedded in the engine process: every action, latency breakdown, security event and training trace lands in local MergeTree tables, powering the live stats popover. Optional batch sync to ClickHouse Cloud when configured. | [`engine/telemetry.py`](engine/telemetry.py) |
-| **Tavily** | Not called in this build. The model already emits a `web_search` decision with a short query and Bib stops there; the online search relay is the next step. | `.env.example` |
-| **Aikido** | No Aikido config is committed in this repo. The code follows the rules a scan checks for: local servers bound to `127.0.0.1`, no secrets in git, keys only in a local `.env`. | [`AGENTS.md`](AGENTS.md) |
+| **Tavily** | Opt-in **Online Research** mode (off by default). For factual questions, or when the model emits `web_search`, Bib sends a PII-scrubbed query of at most 12 words to Tavily and shows the sources. Offline, or with no key, Bib answers locally. | [`engine/tavily_search.py`](engine/tavily_search.py) |
+| **Google Gemini** | In Online Research mode, Gemini writes the short answer Bib speaks, grounded only on the Tavily sources, and the answer is labelled `Online · Tavily + Gemini`. It only sees the scrubbed query and public snippets, never your screen. The model comes from `GEMINI_MODEL` (default `gemini-4-neon`, falling back on 503). On a 429 it turns itself off for the session. Gemini also generated and verified the Distil training data. | [`engine/gemini_answer.py`](engine/gemini_answer.py), [`docs/BUILT_WITH_GEMINI.md`](docs/BUILT_WITH_GEMINI.md) |
+| **Aikido** | [`.aikido`](.aikido) repo policy plus a CI workflow that runs a Gitleaks secret scan, a loopback/hardcoded-key check, an npm audit, and the Aikido local scanner once an `AIKIDO_API_KEY` secret is set. | [`docs/aikido.md`](docs/aikido.md), [`.github/workflows/aikido-security.yml`](.github/workflows/aikido-security.yml) |
 
 ---
 

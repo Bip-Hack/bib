@@ -6,6 +6,36 @@ Instead of treating AI as a single chat window taking turns on one file at a tim
 
 ---
 
+## Gemini in the Running Product
+
+Gemini is not only a build tool: it sits in Bib's live answer path whenever Online Research is on.
+
+```text
+question ──► local safety + intent check ──► Tavily search (PII-scrubbed query, ≤12 words)
+                                                   │ sources
+                                                   ▼
+                       Gemini (GEMINI_MODEL, default gemini-4-neon) writes a ≤2-sentence answer
+                       grounded only on the numbered sources
+                                                   │
+                                                   ▼
+                       Bib speaks it (Gradium) · labelled "Online · Tavily + Gemini" · bytes logged in chDB
+```
+
+| | |
+|---|---|
+| Code | [`engine/gemini_answer.py`](../engine/gemini_answer.py), called from `POST /api/command` in [`engine/server.py`](../engine/server.py) |
+| Model | `GEMINI_MODEL` (default `gemini-4-neon`), with fallbacks from `GEMINI_FALLBACK_MODELS` on `503` |
+| Input | Scrubbed query plus public Tavily snippets only; no screen content, AX tree or files |
+| Output | Plain spoken text, at most 2 sentences, trimmed to 360 characters |
+| Limits | `429` means the spend cap was hit, so Gemini turns off for the session (`GET /api/research/status` → `gemini.spend_cap_hit`); no retry loops |
+| Key handling | `GEMINI_API_KEY` from the local `.env` only, sent as the `x-goog-api-key` header, never logged or put in a URL |
+| Offline | Never called; Bib answers locally with 0 bytes sent |
+| Tests | [`engine/tests/test_gemini_answer.py`](../engine/tests/test_gemini_answer.py) (mocked transport, no paid calls) |
+
+Gemini is also the teacher for Bib's training data: a two-pass Gemini generate-then-verify flow builds the Distil seed and held-out sets (see [`distil/`](../distil/README.md) and the Contract v2 dataset PR).
+
+---
+
 ## Dual-Model Specialization: Gemini 4 Neon + Gemini 4 Carbon
 
 We paired two complementary Gemini 4 variants so every lane ran on the model tuned for its craft:
@@ -40,7 +70,7 @@ flowchart TD
     L5 --> HW
 
     HW --> PR["GitHub Issues & Pull Request Review Pipeline\npytest · swift test · validate_dataset.py · Originality Audit"]
-    PR --> MAIN["Plov-hack/bib (main)"]
+    PR --> MAIN["Bip-Hack/bib (main)"]
 ```
 
 ---

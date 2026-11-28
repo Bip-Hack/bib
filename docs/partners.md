@@ -11,6 +11,7 @@ Every partner technology in **Bib** plays a concrete, user-visible role in the d
 | **Gradium** | Hybrid voice output & push-to-talk speech loop | 100% offline local **Phonon 31M** (`ptts`, `gradium/phonon-31m-en`) with sentence-chunked streaming playback | Optional Gradium Realtime WS TTS & ASR (`GRADIUM_API_KEY`), auto-falls back to Phonon | [`engine/voice.py`](../engine/voice.py), `POST /api/voice/stream-turn`, `/api/voice/speak`, `/api/voice/mode`, `/api/voice/toggle` |
 | **Vonage** | Verify v2 2FA safety circuit-breaker for high-risk / destructive desktop actions | Offline Airplane Mode 6-digit sandbox gate (still blocks mutation until verified) | Live Vonage Verify v2 SMS OTP (`POST https://api.nexmo.com/v2/verify`) via `VONAGE_API_KEY` + `VONAGE_API_SECRET` | [`engine/vonage_2fa.py`](../engine/vonage_2fa.py), `POST /api/2fa/start`, `POST /api/2fa/verify`, [`Vonage2FAModal.tsx`](../buddy-ui/src/components/Vonage2FAModal.tsx) |
 | **Tavily** | Opt-in **Online Research Mode** for factual / current-info questions with PII scrubbing and source citations | **Offline stays default** (`online_research_enabled = false`, 0 bytes sent); falls back cleanly to local Qwen if Wi-Fi drops | Searches `POST https://api.tavily.com/search` (`TAVILY_API_KEY`), labels answer unmistakably as **`ONLINE · TAVILY`** with clickable sources & byte counter | [`engine/tavily_search.py`](../engine/tavily_search.py), `GET /api/research/status`, `POST /api/research/mode`, `POST /api/research/search`, [`SpeechBubble.tsx`](../buddy-ui/src/components/SpeechBubble.tsx) |
+| **Google Gemini** | Writes Bib's spoken answer in Online Research mode, grounded only on the Tavily sources | Never called offline or with Online Research off (0 bytes); Tavily's own answer or local Qwen is used instead | `POST .../v1beta/models/{GEMINI_MODEL}:generateContent` (`x-goog-api-key` header), 503 fallback chain, 429 turns it off for the session, labelled **`ONLINE · TAVILY + GEMINI`** | [`engine/gemini_answer.py`](../engine/gemini_answer.py), `GET /api/research/status` (`gemini` block), [`BUILT_WITH_GEMINI.md`](BUILT_WITH_GEMINI.md) |
 | **Aikido Security** | Continuous repo SAST / SCA / secret hygiene & PR gating | `.aikido` repo policy + local secret/loopback/dependency pre-scans verified clean | Aikido GitHub App PR gating + CI `aikido-local-scanner` job when `AIKIDO_API_KEY` is set + free `@aikidosec/safe-chain` | [`.aikido`](../.aikido), [`.github/workflows/aikido-security.yml`](../.github/workflows/aikido-security.yml), [`docs/aikido.md`](aikido.md) |
 
 ---
@@ -68,7 +69,19 @@ Every partner technology in **Bib** plays a concrete, user-visible role in the d
 
 ---
 
-## 6. Aikido Security — Continuous Code & Secret Hygiene
+## 6. Google Gemini — Grounded Spoken Answers (Online Research)
+
+- **Where it runs:** [`engine/gemini_answer.py`](../engine/gemini_answer.py), called from `POST /api/command` right after a successful Tavily search, both when Bib pre-routes a factual question and when the local model emits `web_search`.
+- **What it does:** turns the Tavily snippets into a short answer (at most two sentences, no markdown or URLs) that Bib speaks through Gradium. If the sources do not answer the question, Gemini says so instead of guessing.
+- **What leaves the Mac:** only the PII-scrubbed query (after `scrub_query_pii()`) and the public Tavily snippets. Screen contents, AX trees and local files are never sent. Request bytes are added to `bytes_sent_cloud` in chDB.
+- **Models and limits:** the model is read from `GEMINI_MODEL` (default `gemini-4-neon`), and on `503` the client tries `GEMINI_FALLBACK_MODELS` in order. On `429` the project spend cap was hit: Gemini answers turn off for the session, `GET /api/research/status` reports `gemini.spend_cap_hit: true`, and Bib keeps using Tavily's answer. There are no retry loops.
+- **Keys:** `GEMINI_API_KEY` comes from the local `.env` only and is sent as the `x-goog-api-key` header, never in a URL or a log. Set `PLOV_GEMINI_ANSWERS=0` to switch Gemini off.
+- **Offline:** with Online Research off (the default) or the network down, Gemini is never called and Bib's answers stay 100% local.
+- **Tests:** [`engine/tests/test_gemini_answer.py`](../engine/tests/test_gemini_answer.py) covers the header-only key, grounded prompt, 503 fallback, 429 shutoff and offline degrade with a mocked transport (no paid calls).
+
+---
+
+## 7. Aikido Security — Continuous Code & Secret Hygiene
 
 - **What it does:** Protects the repository against leaked partner API keys, unsafe network binds, and vulnerable dependencies.
 - **In-repo setup:**

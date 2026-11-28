@@ -112,13 +112,13 @@ export function HeroSection({ reducedMotion }: HeroSectionProps) {
             </a>
 
             <a
-              href="https://github.com/Plov-hack/bib"
+              href="https://github.com/Bip-Hack/bib"
               target="_blank"
               rel="noopener noreferrer"
               className="pressable inline-flex items-center gap-2.5 rounded-xl bg-[#191c25] px-5 py-3 text-sm font-medium text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.1),inset_0_0_0_1px_rgba(255,255,255,0.1)] hover:bg-[#212532]"
             >
               <GitHubMark className="h-4 w-4" />
-              <span>Plov-hack/bib</span>
+              <span>Bip-Hack/bib</span>
             </a>
 
             <a
