@@ -159,7 +159,7 @@ public struct LaunchConfig: Sendable, Equatable {
           -h, --help        Show this help message
 
         Hotkeys (system-wide, from any app):
-          ⌥Space            Listen now (push-to-talk)
+          ⌥B                Listen now (push-to-talk); ⌃⌥Space does the same
           ⌥⌘L               Lights Out curtain
 
         Environment:

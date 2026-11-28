@@ -2,7 +2,7 @@ import BipOverlayCore
 import Carbon
 import Foundation
 
-/// Registers the overlay's global hotkeys (`⌥⌘L` Lights Out, `⌥Space` push-to-talk) via Carbon
+/// Registers the overlay's global hotkeys (`⌥⌘L` Lights Out, `⌥B` and `⌃⌥Space` push-to-talk) via Carbon
 /// `RegisterEventHotKey` without stealing focus or requiring Input Monitoring permissions.
 @MainActor
 final class GlobalHotkeyManager {
@@ -47,12 +47,6 @@ final class GlobalHotkeyManager {
     @discardableResult
     func registerLightsOutHotkey(onTrigger: @escaping @MainActor @Sendable () -> Void) -> Bool {
         register(.lightsOut, onTrigger: onTrigger)
-    }
-
-    /// Registers `⌥Space` globally. Returns true if Carbon registration succeeded.
-    @discardableResult
-    func registerPushToTalkHotkey(onTrigger: @escaping @MainActor @Sendable () -> Void) -> Bool {
-        register(.pushToTalk, onTrigger: onTrigger)
     }
 
     func unregister(_ hotkey: GlobalHotkey) {

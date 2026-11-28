@@ -18,6 +18,9 @@ public final class UISocketClient: Sendable {
     /// UI -> core command that arms utterance capture (push-to-talk), as one NDJSON line without the newline.
     public static let triggerListenLine = #"{"type":"trigger_listen"}"#
 
+    /// UI -> core command asking the core to shut down. Cores that do not know it ignore the line.
+    public static let quitLine = #"{"type":"quit"}"#
+
     /// File descriptor of the open connection (`-1` while disconnected), shared by `events()` and `send`.
     private let connection = OSAllocatedUnfairLock<Int32>(initialState: -1)
 
@@ -89,6 +92,27 @@ public final class UISocketClient: Sendable {
     @discardableResult
     public func sendTriggerListen() -> Bool {
         send(line: Self.triggerListenLine)
+    }
+
+    /// Process id of the core that accepted the open `ui.sock` connection, or `nil` while disconnected.
+    public func corePID() -> pid_t? {
+        connection.withLock { fd in
+            guard fd >= 0 else { return nil }
+            var pid: pid_t = 0
+            var length = socklen_t(MemoryLayout<pid_t>.size)
+            guard getsockopt(fd, SOL_LOCAL, LOCAL_PEERPID, &pid, &length) == 0, pid > 1 else { return nil }
+            return pid
+        }
+    }
+
+    /// "Quit Bip": stops the core on the other end of the socket so the whole stage stack shuts down.
+    /// Sends `{"type":"quit"}` and then SIGINT to the core process, which is what Ctrl+C in its terminal does.
+    /// Returns false when there is no open connection.
+    @discardableResult
+    public func requestCoreShutdown() -> Bool {
+        let sent = send(line: Self.quitLine)
+        guard let pid = corePID(), pid != getpid() else { return sent }
+        return Darwin.kill(pid, SIGINT) == 0 || sent
     }
 
     private func send(line: String) -> Bool {

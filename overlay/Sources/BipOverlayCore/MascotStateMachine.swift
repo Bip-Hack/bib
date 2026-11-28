@@ -232,7 +232,7 @@ public struct MascotStateMachine: Sendable, Equatable {
     public private(set) var accent: MascotAccent
     /// Remaining share of the Crimson Lock countdown (`1 -> 0`), `nil` outside a lock.
     public private(set) var blockedFraction: Double?
-    /// Deadline of the optimistic listening pose shown on `⌥Space` before the core confirms it.
+    /// Deadline of the optimistic listening pose shown on `⌥B` before the core confirms it.
     public private(set) var localListeningUntil: Date?
 
     private var speakingDwell: TimeInterval
@@ -280,7 +280,7 @@ public struct MascotStateMachine: Sendable, Equatable {
         reconcile(engine: engine, now: now)
     }
 
-    /// `⌥Space` / "Listen Now": shows the listening pose at once, before the core confirms it on `ui.sock`.
+    /// `⌥B` / "Listen Now": shows the listening pose at once, before the core confirms it on `ui.sock`.
     /// The core's next `status` event takes over; without one the pose ends after `timing.localListeningTimeout`.
     /// Never overrides a busy or blocked mascot.
     public mutating func beginLocalListening(engine: ChoreographyEngine, now: Date) {
@@ -341,7 +341,7 @@ public struct MascotStateMachine: Sendable, Equatable {
         return minimumDwell(for: mood)
     }
 
-    /// The engine's mood, with the optimistic `⌥Space` listening pose filling in while the engine is idle.
+    /// The engine's mood, with the optimistic `⌥B` listening pose filling in while the engine is idle.
     private func effectiveRawMood(for engine: ChoreographyEngine) -> MascotMood {
         let raw = Self.rawMood(for: engine)
         return raw == .idle && localListeningUntil != nil ? .listening : raw

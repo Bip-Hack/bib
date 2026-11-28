@@ -300,7 +300,7 @@ final class MenuToggleRow: MenuRowView {
     }
 }
 
-/// The primary action: an accent circle, a title and its global shortcut (`Listen Now … ⌥Space`).
+/// The primary action: an accent circle, a title and its global shortcut (`Listen Now … ⌥B`).
 @MainActor
 final class MenuActionRow: MenuRowView {
     private let icon = MenuCircleIcon()

@@ -64,26 +64,27 @@ final class OverlayAppDelegate: NSObject, NSApplicationDelegate {
                     listenNow: { [weak self] in self?.listenNow() },
                     openDashboard: { [weak self] in self?.openDashboard() },
                     runDemoPreview: { [weak vm] in vm?.runDemoPreview() },
-                    quit: { NSApp.terminate(nil) }
+                    quit: { [weak self] in self?.quitBip() }
                 )
             )
         }
 
         // Global ⌥⌘L "Lights Out": one hotkey for the cursor overlay's curtain and the corner mascot,
         // registered without stealing focus.
-        _ = hotkeyManager.registerLightsOutHotkey { [weak vm] in
+        var hotkeyReport: [String] = []
+        let lightsOutRegistered = hotkeyManager.registerLightsOutHotkey { [weak vm] in
             vm?.toggleLightsOut()
         }
+        hotkeyReport.append("\(GlobalHotkey.lightsOut.display) lights out \(lightsOutRegistered ? "ok" : "FAILED")")
 
-        // Global ⌥Space push-to-talk: works from any focused app, no terminal focus needed.
-        let pushToTalkRegistered = hotkeyManager.registerPushToTalkHotkey { [weak self] in
-            self?.listenNow()
+        // Global push-to-talk: ⌥B, with ⌃⌥Space as a second key. Works from any focused app.
+        for hotkey in [GlobalHotkey.pushToTalk, .pushToTalkAlternate] {
+            let registered = hotkeyManager.register(hotkey) { [weak self] in
+                self?.listenNow()
+            }
+            hotkeyReport.append("\(hotkey.display) listen \(registered ? "ok" : "FAILED")")
         }
-        if !pushToTalkRegistered {
-            FileHandle.standardError.write(Data(
-                "BipOverlay: could not register \(GlobalHotkey.pushToTalk.display); use Listen Now in the Bip menu\n".utf8
-            ))
-        }
+        FileHandle.standardError.write(Data("BipOverlay: global hotkeys: \(hotkeyReport.joined(separator: ", "))\n".utf8))
 
         // Keep full-screen panel synced if display resolution or arrangement changes.
         screenObserver = NotificationCenter.default.addObserver(
@@ -132,11 +133,18 @@ final class OverlayAppDelegate: NSObject, NSApplicationDelegate {
         )
     }
 
-    /// `⌥Space` and the menu's Listen Now row: one path, with a beep when no core is there to listen.
+    /// `⌥B` and the menu's Listen Now row: one path, with a beep when no core is there to listen.
     private func listenNow() {
         if viewModel?.triggerListen() != true {
             NSSound.beep()
         }
+    }
+
+    /// "Quit Bip" in the menu: stops the connected core the way Ctrl+C in its terminal does, so the stage
+    /// script tears down the rest of the stack, then exits. SIGINT/SIGTERM to the overlay only quit the overlay.
+    private func quitBip() {
+        viewModel?.requestCoreShutdown()
+        NSApp.terminate(nil)
     }
 
     /// Opens the local, zero-CDN `out/stage_dashboard.html` in the default browser.

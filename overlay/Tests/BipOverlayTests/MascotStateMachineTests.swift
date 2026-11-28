@@ -339,7 +339,7 @@ final class MascotStateMachineTests: XCTestCase {
     func testListenNowShowsTheListeningPoseAtOnceAndYieldsToTheCore() {
         func at(_ seconds: TimeInterval) -> Date { t0.addingTimeInterval(seconds) }
 
-        // ⌥Space: listening pose and bubble before the core has said anything; the engine stays truthful.
+        // ⌥B: listening pose and bubble before the core has said anything; the engine stays truthful.
         var rig = makeRig()
         rig.mascot.beginLocalListening(engine: rig.engine, now: at(0.0))
         XCTAssertEqual(rig.mascot.mood, .listening)

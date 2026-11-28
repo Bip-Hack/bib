@@ -116,7 +116,7 @@ final class OverlayViewModel {
         refreshPresentation()
     }
 
-    /// `⌥Space` / "Listen Now": asks the core over `ui.sock` to start listening and shows the listening
+    /// `⌥B` / "Listen Now": asks the core over `ui.sock` to start listening and shows the listening
     /// pose on the corner mascot at once. Returns false when no core is connected to hear the request.
     @discardableResult
     func triggerListen() -> Bool {
@@ -132,6 +132,12 @@ final class OverlayViewModel {
         }
         refreshPresentation()
         return true
+    }
+
+    /// "Quit Bip": asks the connected core to shut down too. Returns false when no core is connected.
+    @discardableResult
+    func requestCoreShutdown() -> Bool {
+        socketClient?.requestCoreShutdown() ?? false
     }
 
     /// Replays the 7-beat self-test once on top of whatever is live (restarts the loop in `--mock` mode).
