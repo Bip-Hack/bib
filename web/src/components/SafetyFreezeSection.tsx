@@ -227,17 +227,20 @@ export function SafetyFreezeSection({ reducedMotion }: SafetyFreezeSectionProps)
 
                   <div className="hidden sm:block overflow-visible">
                     <BotAvatar
-                      type="clover"
+                      type="ghost"
                       shading="fabric"
-                      face="mouth"
-                      hat={isFrozen ? 'none' : 'crown'}
-                      color={isFrozen ? '#FF453A' : isApproved ? '#30D158' : '#4F7CFF'}
+                      face="eyes"
+                      color={isFrozen ? '#FF6961' : isApproved ? '#8AF4A7' : '#F4F2FA'}
+                      ink="#1E1A33"
+                      furLength={1.15}
+                      furDensity={1.7}
+                      furFuzz={0.95}
                       state={isFrozen ? 'default' : 'working'}
                       paused={isFrozen || reducedMotion}
                       interactive={false}
                       theme="dark"
                       size={44}
-                      aria-label={isFrozen ? 'Plov buddy paused in safety freeze' : 'Plov buddy active'}
+                      aria-label={isFrozen ? 'Plovik Ghost buddy paused in safety freeze' : 'Plovik Ghost buddy active'}
                     />
                   </div>
                 </div>

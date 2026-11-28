@@ -2233,3 +2233,178 @@ input {
     background: rgba(255, 255, 255, 0.1);
   }
 }
+
+
+/* ============================================================================
+   Plovik Fluffy Ghost Buddy Stage, Fur Rim & Posture Motion
+   ============================================================================ */
+
+.plov-ghost-buddy {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  overflow: visible;
+  user-select: none;
+}
+
+.plov-ghost-aura {
+  position: absolute;
+  border-radius: 999px;
+  pointer-events: none;
+  opacity: 0.78;
+  background:
+    radial-gradient(circle at 34% 28%, rgba(210, 226, 255, 0.24) 0%, transparent 56%),
+    radial-gradient(circle at 68% 72%, rgba(255, 236, 212, 0.14) 0%, transparent 58%);
+  filter: blur(14px);
+  transform: scale3d(1, 1, 1);
+  transition:
+    opacity 240ms cubic-bezier(0.23, 1, 0.32, 1),
+    transform 240ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+.plov-ghost-buddy--listening .plov-ghost-aura,
+.plov-ghost-buddy--thinking .plov-ghost-aura {
+  opacity: 0.96;
+  background:
+    radial-gradient(circle at 46% 42%, rgba(79, 209, 255, 0.36) 0%, rgba(79, 124, 255, 0.22) 48%, transparent 72%);
+  transform: scale3d(1.08, 1.08, 1);
+}
+
+.plov-ghost-buddy--point .plov-ghost-aura {
+  opacity: 0.94;
+  background:
+    radial-gradient(circle at 52% 45%, rgba(114, 178, 255, 0.38) 0%, rgba(79, 124, 255, 0.18) 52%, transparent 74%);
+  transform: scale3d(1.06, 1.04, 1);
+}
+
+.plov-ghost-buddy--happy .plov-ghost-aura {
+  opacity: 0.95;
+  background:
+    radial-gradient(circle at 50% 45%, rgba(48, 209, 88, 0.36) 0%, rgba(79, 209, 255, 0.18) 52%, transparent 74%);
+  transform: scale3d(1.1, 1.1, 1);
+}
+
+.plov-ghost-buddy--alert .plov-ghost-aura {
+  opacity: 1;
+  background:
+    radial-gradient(circle at 50% 46%, rgba(255, 69, 58, 0.44) 0%, rgba(255, 159, 10, 0.2) 50%, transparent 74%);
+  animation: plovGhostAlertAura 1.25s cubic-bezier(0.77, 0, 0.175, 1) infinite;
+}
+
+.plov-ghost-buddy--sleeping .plov-ghost-aura {
+  opacity: 0.35;
+  transform: scale3d(0.92, 0.92, 1);
+}
+
+.plov-ghost-carrier {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  overflow: visible;
+  will-change: transform;
+}
+
+.plov-ghost-buddy--idle .plov-ghost-carrier {
+  animation: plovGhostIdleFloat 4.2s cubic-bezier(0.77, 0, 0.175, 1) infinite;
+}
+
+.plov-ghost-buddy--listening .plov-ghost-carrier,
+.plov-ghost-buddy--thinking .plov-ghost-carrier {
+  animation: plovGhostThinkingBob 1.9s cubic-bezier(0.77, 0, 0.175, 1) infinite;
+}
+
+.plov-ghost-buddy--happy .plov-ghost-carrier {
+  animation: plovGhostHappyBounce 520ms cubic-bezier(0.23, 1, 0.32, 1) both;
+}
+
+.plov-ghost-buddy--alert .plov-ghost-carrier {
+  animation: plovGhostAlertPerk 1.25s cubic-bezier(0.77, 0, 0.175, 1) infinite;
+}
+
+.plov-ghost-rig {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  overflow: visible;
+  will-change: transform;
+}
+
+.plov-ghost-fur-halo {
+  position: absolute;
+  pointer-events: none;
+  opacity: 0.68;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .plov-ghost-buddy:hover .plov-ghost-aura {
+    opacity: 0.94;
+  }
+}
+
+@keyframes plovGhostIdleFloat {
+  0%,
+  100% {
+    transform: translate3d(0, 2px, 0) rotate(-1.6deg) scale3d(1.01, 0.99, 1);
+  }
+  50% {
+    transform: translate3d(0, -5px, 0) rotate(1.4deg) scale3d(0.99, 1.015, 1);
+  }
+}
+
+@keyframes plovGhostThinkingBob {
+  0%,
+  100% {
+    transform: translate3d(0, 1px, 0) scale3d(1.02, 0.985, 1);
+  }
+  50% {
+    transform: translate3d(0, -6px, 0) scale3d(0.985, 1.025, 1);
+  }
+}
+
+@keyframes plovGhostHappyBounce {
+  0% {
+    transform: translate3d(0, 2px, 0) scale3d(1.08, 0.92, 1);
+  }
+  42% {
+    transform: translate3d(0, -10px, 0) scale3d(0.95, 1.06, 1);
+  }
+  75% {
+    transform: translate3d(0, 1px, 0) scale3d(1.02, 0.98, 1);
+  }
+  100% {
+    transform: translate3d(0, 0, 0) scale3d(1, 1, 1);
+  }
+}
+
+@keyframes plovGhostAlertPerk {
+  0%,
+  100% {
+    transform: translate3d(0, -1px, 0) scale3d(1.02, 1.03, 1);
+  }
+  50% {
+    transform: translate3d(0, -4px, 0) scale3d(1.045, 1.055, 1);
+  }
+}
+
+@keyframes plovGhostAlertAura {
+  0%,
+  100% {
+    opacity: 0.78;
+    transform: scale3d(1.02, 1.02, 1);
+  }
+  50% {
+    opacity: 1;
+    transform: scale3d(1.14, 1.14, 1);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .plov-ghost-buddy .plov-ghost-carrier,
+  .plov-ghost-buddy .plov-ghost-aura {
+    animation: none !important;
+    transform: none !important;
+  }
+}
