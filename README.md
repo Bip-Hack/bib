@@ -235,6 +235,16 @@ uv pip install --python engine/.venv/bin/python pytest anyio   # once
 npm --prefix buddy-ui test
 ```
 
+**Windows 11**
+
+```powershell
+powershell -ExecutionPolicy Bypass -File windows\start-windows.ps1 -Setup
+```
+
+The same engine runs on Windows with UI Automation instead of the macOS Accessibility helper, a CUDA `llama-server`, local `faster-whisper` speech-to-text and the built-in Windows voice.
+Hold `Ctrl+Alt+Space` to talk.
+Requirements, options and troubleshooting are in [docs/WINDOWS.md](docs/WINDOWS.md).
+
 ---
 
 ## Project structure
@@ -249,6 +259,7 @@ bib/
 │   ├── skills/          Drop-in JSON skill plugins
 │   └── tests/           Engine test suite
 ├── buddy-ui/          React buddy and HUD, rendered inside the app (and in a browser)
+├── windows/           Windows 11 launcher and shell: panel, click-through overlay, push-to-talk
 ├── distil/            Distil Labs configs, seeds, held-out test set, validator, scorer
 ├── web/               Landing page
 ├── docs/              Architecture, partner integrations, build plan and working notes

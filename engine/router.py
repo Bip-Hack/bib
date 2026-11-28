@@ -22,12 +22,28 @@ import asyncio
 import os
 import re
 import shutil
+import socket
+import sys
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Literal
+from urllib.parse import urlsplit
 
 import httpx
+
+
+def _loopback_port_closed(base_url: str) -> bool:
+    """Windows takes ~2 s to refuse a loopback connect to a closed port; a listening
+    loopback port accepts in well under 100 ms, so a short connect answers first."""
+    parts = urlsplit(base_url)
+    if parts.hostname not in ("127.0.0.1", "localhost"):
+        return False
+    try:
+        with socket.create_connection((parts.hostname, parts.port or 80), timeout=0.15):
+            return False
+    except OSError:
+        return True
 
 TierName = Literal["2B", "8B"]
 
@@ -480,6 +496,8 @@ class ModelRouter:
                 return bool(await self._health_checker(client, base_url))
             except Exception:
                 return False
+        if sys.platform == "win32" and await asyncio.to_thread(_loopback_port_closed, base_url):
+            return False
         try:
             resp = await client.get(f"{base_url}/health", timeout=1.2)
             return resp.status_code == 200

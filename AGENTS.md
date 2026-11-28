@@ -11,6 +11,7 @@ It adapts the clean menu bar companion pattern of [HeyClicky](https://github.com
 - **Buddy UI (`buddy-ui/`)**: React + Vite + TypeScript UI using `bot-avatars` (with live Outfit Studio) and `border-beam` (state-coded Ocean/Amber/Crimson/Emerald), supporting both `:5173` full preview and `?mode=overlay`.
 - **Local Engine (`engine/` + `start-sample.sh`)**: Persistent Python 3.12 daemon (`127.0.0.1:8765`) + compiled Swift `ax_helper.swift` (`plov-ax`) hosting local Metal `llama-server` (`:8080`, strict JSON schema), open `skills/*.json` plugin loader, embedded `chDB`, hybrid Gradium Voice, and Vonage Verify v2 2FA gating.
 - **Distil Pipeline (`distil/`)**: Distil Labs fine-tuning (`visual_task: false`, `task: question-answering`, `output_is_json: true`), PEFT LoRA -> GGUF / merged GGUF conversion, and reproducible held-out evals comparing Base vs. Distilled models.
+- **Windows 11 (`windows/`, `engine/ax_windows.py`, `engine/voice_windows.py`)**: `windows/start-windows.ps1` starts a CUDA `llama-server` (`:8080`), the same engine and a pywebview/Tk shell (Ctrl+Alt+Space push-to-talk). `ax_windows.py` serves the exact `plov-ax` CLI contract through UI Automation; Windows-only code stays behind `sys.platform == "win32"` so the macOS path is unchanged. See `docs/WINDOWS.md`.
 - **Web (`web/`)**: Demo showcase page. The 2-minute submission video plan is in `docs/notes/DEMO_VIDEO.md`.
 
 Phase 2 / stretch only: iPhone `MultipeerConnectivity` remote. Keep Desktop rock-solid first.

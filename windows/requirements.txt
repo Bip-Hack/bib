@@ -1,0 +1,13 @@
+# Bib on Windows: engine core (engine/requirements.txt minus chdb and ptts, which have
+# no Windows wheels / need PyTorch) plus the Windows shell, UIA, voice and STT packages.
+fastapi>=0.115.0
+uvicorn>=0.34.0
+httpx>=0.28.0
+websockets>=14.0
+pydantic>=2.10.0
+numpy>=1.26
+uiautomation>=2.0.20
+pywebview>=5.0
+faster-whisper>=1.0
+sounddevice>=0.4.6
+keyboard>=0.13.5
