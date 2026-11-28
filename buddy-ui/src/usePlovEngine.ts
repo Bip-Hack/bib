@@ -62,6 +62,9 @@ export interface PlovEngineSnapshot {
   stats: ClickHouseStats;
   voiceMode: VoiceMode;
   voiceMuted: boolean;
+  voiceSpeaking: boolean;
+  voiceProvider: string;
+  voiceOnlineConfigured: boolean;
   setCompareMode: (mode: ModelCompareMode) => void;
   setDryRun: (next: boolean) => void;
   toggleSleep: () => void;
@@ -85,12 +88,8 @@ const RISKY_KEYWORDS =
   /\b(delete|remove|trash|rm\s|format|send\s+money|wire|transfer|password|sudo|kill|wipe|drop\s+table)\b/i;
 
 function loadInitialVoiceMode(): VoiceMode {
-  try {
-    const raw = window.localStorage.getItem(VOICE_MODE_STORAGE_KEY);
-    return raw === 'online' ? 'online' : 'offline';
-  } catch {
-    return 'offline';
-  }
+  // Always boot into offline Phonon until the engine confirms GRADIUM_API_KEY is configured.
+  return 'offline';
 }
 
 function loadInitialVoiceMuted(): boolean {
@@ -227,6 +226,17 @@ function buildSimulatedResult(
   const isRisky = RISKY_KEYWORDS.test(trimmed) && !confirmed;
   const isBase = compareMode === 'base';
 
+  if (/^\s*(hey|hi|hello|hallo|servus|moin|yo|heya)([\s,!?.]+(plov|plovik|buddy))?[\s,!?.]*$/i.test(trimmed)) {
+    return {
+      action: 'ANSWER',
+      speech: "Hey! I'm Plov, running 100% locally on your Mac. What can I help you with?",
+      latencyMs: isBase ? 310 : 182,
+      risk: 'low',
+      targetRect: { x: 560, y: 380, w: 0, h: 0 },
+      model: isBase ? 'Qwen3.5-2B (Base)' : 'Qwen3.5-2B (Local Metal)',
+    };
+  }
+
   if (isRisky) {
     return {
       action: '2FA_HOLD',
@@ -326,6 +336,9 @@ export function usePlovEngine(): PlovEngineSnapshot {
 
   const [voiceMode, setVoiceMode] = useState<VoiceMode>(() => loadInitialVoiceMode());
   const [voiceMuted, setVoiceMuted] = useState<boolean>(() => loadInitialVoiceMuted());
+  const [voiceSpeaking, setVoiceSpeaking] = useState<boolean>(false);
+  const [voiceProvider, setVoiceProvider] = useState<string>('offline_phonon');
+  const [voiceOnlineConfigured, setVoiceOnlineConfigured] = useState<boolean>(false);
 
   const samplesRef = useRef<number[]>([218, 224, 227, 234, 194]);
   const blockedCountRef = useRef<number>(2);
@@ -404,8 +417,83 @@ export function usePlovEngine(): PlovEngineSnapshot {
     }, delayMs);
   }, []);
 
+  const applyVoiceFields = useCallback(
+    (fields: {
+      voice_enabled?: boolean;
+      enabled?: boolean;
+      voice_mode?: string;
+      mode?: string;
+      voice_provider?: string;
+      active_provider?: string;
+      voice_online_configured?: boolean;
+      online_configured?: boolean;
+      voice_speaking?: boolean;
+      speaking?: boolean;
+    }) => {
+      const enabledVal =
+        typeof fields.voice_enabled === 'boolean'
+          ? fields.voice_enabled
+          : typeof fields.enabled === 'boolean'
+            ? fields.enabled
+            : undefined;
+      if (enabledVal !== undefined) {
+        const nextMuted = !enabledVal;
+        setVoiceMuted(nextMuted);
+        try {
+          window.localStorage.setItem(VOICE_MUTED_STORAGE_KEY, String(nextMuted));
+        } catch {
+          // Ignore storage errors.
+        }
+      }
+      const onlineConfiguredVal =
+        typeof fields.voice_online_configured === 'boolean'
+          ? fields.voice_online_configured
+          : typeof fields.online_configured === 'boolean'
+            ? fields.online_configured
+            : undefined;
+      if (onlineConfiguredVal !== undefined) {
+        setVoiceOnlineConfigured(onlineConfiguredVal);
+      }
+      const rawProvider = fields.voice_provider ?? fields.active_provider;
+      if (typeof rawProvider === 'string' && rawProvider.trim().length > 0) {
+        setVoiceProvider(rawProvider.trim());
+      }
+      const rawMode = fields.voice_mode ?? fields.mode;
+      if (onlineConfiguredVal === false) {
+        setVoiceMode('offline');
+        try {
+          window.localStorage.setItem(VOICE_MODE_STORAGE_KEY, 'offline');
+        } catch {
+          // Ignore storage errors.
+        }
+      } else if (typeof rawMode === 'string' && rawMode.trim().length > 0) {
+        const lower = rawMode.trim().toLowerCase();
+        const uiMode: VoiceMode =
+          (lower === 'online_gradium' || lower === 'online' || rawProvider === 'online_gradium') &&
+          onlineConfiguredVal !== false
+            ? 'online'
+            : 'offline';
+        setVoiceMode(uiMode);
+      }
+      const speakingVal =
+        typeof fields.voice_speaking === 'boolean'
+          ? fields.voice_speaking
+          : typeof fields.speaking === 'boolean'
+            ? fields.speaking
+            : undefined;
+      if (speakingVal !== undefined) {
+        setVoiceSpeaking(speakingVal);
+      }
+    },
+    [],
+  );
+
   const applyEvent = useCallback(
     (event: PlovWsEvent) => {
+      applyVoiceFields(event);
+      if (event.type === 'voice') {
+        return;
+      }
       // Demo preview events animate the beam/avatar visually without locking out user input.
       if (event.demo === true) {
         setSleeping(false);
@@ -508,7 +596,7 @@ export function usePlovEngine(): PlovEngineSnapshot {
         }
       }
     },
-    [recordLocalSample, scheduleIdleSettle],
+    [applyVoiceFields, recordLocalSample, scheduleIdleSettle],
   );
 
   // Poll ClickHouse chDB stats (`GET /api/stats`) with graceful local fallback
@@ -557,14 +645,23 @@ export function usePlovEngine(): PlovEngineSnapshot {
       try {
         const controller = new AbortController();
         const timeout = window.setTimeout(() => controller.abort(), 1400);
-        const res = await fetch(`${ENGINE_HTTP_BASE}/health`, {
+        const res = await fetch(`${ENGINE_HTTP_BASE}/api/health`, {
           signal: controller.signal,
         });
         window.clearTimeout(timeout);
         if (!disposed && res.ok) {
-          const data = (await res.json()) as { model?: string; llama_model?: string };
+          const data = (await res.json()) as {
+            model?: string;
+            llama_model?: string;
+            voice_enabled?: boolean;
+            voice_mode?: string;
+            voice_provider?: string;
+            voice_online_configured?: boolean;
+            voice_speaking?: boolean;
+          };
           const resolvedModel = data.model ?? data.llama_model;
           if (resolvedModel) setModelName(resolvedModel);
+          applyVoiceFields(data);
         }
       } catch {
         // Local engine offline — interactive preview fallback remains active.
@@ -616,6 +713,7 @@ export function usePlovEngine(): PlovEngineSnapshot {
     };
 
     connectWs();
+    void checkHealth();
 
     return () => {
       disposed = true;
@@ -623,13 +721,13 @@ export function usePlovEngine(): PlovEngineSnapshot {
       if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
       socket?.close();
     };
-  }, [applyEvent, clearTimers]);
+  }, [applyEvent, applyVoiceFields, clearTimers]);
 
   const syncVoiceEndpoint = useCallback(async (nextMode: VoiceMode, nextMuted: boolean) => {
     try {
       const controller = new AbortController();
       const timeout = window.setTimeout(() => controller.abort(), 1600);
-      await fetch(`${ENGINE_HTTP_BASE}/api/voice/mode`, {
+      const res = await fetch(`${ENGINE_HTTP_BASE}/api/voice/mode`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -639,12 +737,22 @@ export function usePlovEngine(): PlovEngineSnapshot {
         signal: controller.signal,
       });
       window.clearTimeout(timeout);
+      if (res.ok) {
+        const data = (await res.json()) as Record<string, unknown>;
+        applyVoiceFields(data);
+      }
     } catch {
       // Local fallback keeps Gradium mode responsive when offline.
     }
-  }, []);
+  }, [applyVoiceFields]);
 
   const toggleVoiceMode = useCallback(async () => {
+    if (voiceMode === 'offline' && !voiceOnlineConfigured) {
+      setVoiceMode('offline');
+      setSpeech('Gradium Offline Phonon active (set GRADIUM_API_KEY to enable Online Realtime).');
+      await syncVoiceEndpoint('offline', voiceMuted);
+      return;
+    }
     const nextMode: VoiceMode = voiceMode === 'offline' ? 'online' : 'offline';
     setVoiceMode(nextMode);
     try {
@@ -658,18 +766,39 @@ export function usePlovEngine(): PlovEngineSnapshot {
         : 'Gradium Online Realtime WebSocket active — ultra-low latency stream.',
     );
     await syncVoiceEndpoint(nextMode, voiceMuted);
-  }, [syncVoiceEndpoint, voiceMode, voiceMuted]);
+  }, [syncVoiceEndpoint, voiceMode, voiceMuted, voiceOnlineConfigured]);
 
   const toggleVoiceMute = useCallback(async () => {
     const nextMuted = !voiceMuted;
     setVoiceMuted(nextMuted);
+    if (nextMuted) {
+      setVoiceSpeaking(false);
+    }
     try {
       window.localStorage.setItem(VOICE_MUTED_STORAGE_KEY, String(nextMuted));
     } catch {
       // Ignore storage errors.
     }
+    try {
+      const controller = new AbortController();
+      const timeout = window.setTimeout(() => controller.abort(), 1600);
+      const res = await fetch(`${ENGINE_HTTP_BASE}/api/voice/toggle`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enabled: !nextMuted }),
+        signal: controller.signal,
+      });
+      window.clearTimeout(timeout);
+      if (res.ok) {
+        const data = (await res.json()) as Record<string, unknown>;
+        applyVoiceFields(data);
+        return;
+      }
+    } catch {
+      // Fall through to legacy /api/voice/mode sync when offline.
+    }
     await syncVoiceEndpoint(voiceMode, nextMuted);
-  }, [syncVoiceEndpoint, voiceMode, voiceMuted]);
+  }, [applyVoiceFields, syncVoiceEndpoint, voiceMode, voiceMuted]);
 
   const startVonage2FA = useCallback(async (): Promise<VonageStartResult> => {
     const currentAction = pendingConfirmation?.action ?? 'HIGH_RISK';
@@ -1084,6 +1213,9 @@ export function usePlovEngine(): PlovEngineSnapshot {
     stats,
     voiceMode,
     voiceMuted,
+    voiceSpeaking,
+    voiceProvider,
+    voiceOnlineConfigured,
     setCompareMode,
     setDryRun,
     toggleSleep,

@@ -37,7 +37,12 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
         overlayManager.start()
         self.overlayManager = overlayManager
 
-        let commandHUDController = CommandHUDController(state: state)
+        let commandHUDController = CommandHUDController(
+            state: state,
+            onToggleVoiceOutput: { [weak self] in
+                self?.toggleVoiceOutputAndSync()
+            }
+        )
         self.commandHUDController = commandHUDController
 
         let sharedBridge = BuddyWebViewBridge(url: state.buddyOverlayURL)
@@ -46,6 +51,9 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
         let buddyPanelController = BuddyPanelController(
             state: state,
             webViewBridge: sharedBridge,
+            onToggleVoiceOutput: { [weak self] in
+                self?.toggleVoiceOutputAndSync()
+            },
             onToggleDemo: { [weak self] in
                 self?.cycleDemoPreviewAndSync()
             },
@@ -65,7 +73,7 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
             state: state,
             webViewBridge: sharedBridge,
             onToggleVoice: { [weak self] in
-                self?.toggleVoiceAndSync()
+                self?.toggleVoiceOutputAndSync()
             },
             onTogglePauseOrStop: { [weak self] in
                 self?.togglePauseOrStopAndSync()
@@ -99,6 +107,9 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
             state: state,
             onAskPlovik: { [weak self] in
                 self?.openAskPlovikHUD()
+            },
+            onToggleVoiceOutput: { [weak self] in
+                self?.toggleVoiceOutputAndSync()
             },
             onToggleBuddy: { [weak self] in
                 self?.toggleBuddyVisibility()
@@ -149,11 +160,16 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
                 }
             },
             onConnectionChange: { [weak self] connectionState in
-                self?.state.connectionState = connectionState
+                guard let self else { return }
+                self.state.connectionState = connectionState
+                if connectionState == .connected {
+                    self.refreshVoiceStateFromEngine()
+                }
             }
         )
         engineClient.start()
         self.engineClient = engineClient
+        refreshVoiceStateFromEngine()
 
         logger.info(
             "PlovApp launched (mode=\(self.state.dockMode.rawValue, privacy: .public), notch=\(self.state.notchGeometry.kind.rawValue, privacy: .public), overlay=\(self.state.buddyOverlayURL.absoluteString, privacy: .public), ws=\(self.state.engineWebSocketURL.absoluteString, privacy: .public))"
@@ -284,6 +300,38 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
             notchDockController?.collapse()
         case .floating:
             buddyPanelController?.resetPosition()
+        }
+    }
+
+    private func refreshVoiceStateFromEngine() {
+        let baseURL = state.engineBaseURL
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            if let voice = await PlovEngineHTTPClient.fetchHealthVoiceState(baseURL: baseURL) {
+                self.state.applyVoiceStatus(
+                    enabled: voice.resolvedEnabled,
+                    mode: voice.resolvedMode,
+                    provider: voice.resolvedProvider,
+                    speaking: voice.resolvedSpeaking
+                )
+            }
+        }
+    }
+
+    private func toggleVoiceOutputAndSync() {
+        let targetEnabled = !state.isVoiceEnabled
+        state.applyVoiceStatus(enabled: targetEnabled, speaking: targetEnabled ? nil : false)
+        let baseURL = state.engineBaseURL
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            if let voice = await PlovEngineHTTPClient.toggleVoice(baseURL: baseURL, enabled: targetEnabled) {
+                self.state.applyVoiceStatus(
+                    enabled: voice.resolvedEnabled,
+                    mode: voice.resolvedMode,
+                    provider: voice.resolvedProvider,
+                    speaking: voice.resolvedSpeaking
+                )
+            }
         }
     }
 

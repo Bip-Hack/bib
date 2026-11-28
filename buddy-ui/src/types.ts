@@ -73,6 +73,11 @@ export interface PlovWsEvent {
   mode?: string;
   prompt?: string;
   demo?: boolean;
+  voice_enabled?: boolean;
+  voice_mode?: string;
+  voice_provider?: string;
+  voice_online_configured?: boolean;
+  voice_speaking?: boolean;
 }
 
 export interface PlovCommandResponse {

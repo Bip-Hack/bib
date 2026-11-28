@@ -83,7 +83,26 @@ final class PlovAppState {
     var notchStateMachine = NotchDockStateMachine()
     var notchGeometry: NotchGeometry
     var isVoiceListening: Bool = false
+    var isVoiceEnabled: Bool = true
+    var voiceMode: String = "auto"
+    var voiceProvider: String = "offline_phonon"
+    var isVoiceSpeaking: Bool = false
     var isPaused: Bool = false
+
+    var voiceProviderShortLabel: String {
+        switch voiceProvider {
+        case "online_gradium": "Gradium"
+        case "macos_say": "macOS"
+        default: "Phonon"
+        }
+    }
+
+    var voiceStatusPillText: String {
+        if !isVoiceEnabled {
+            return "Voice OFF"
+        }
+        return isVoiceSpeaking ? "Speaking" : "Voice ON"
+    }
 
     var onNotchStateDidChange: (@MainActor () -> Void)?
 
@@ -184,7 +203,41 @@ final class PlovAppState {
         return false
     }
 
+    func applyVoiceStatus(
+        enabled: Bool?,
+        mode: String? = nil,
+        provider: String? = nil,
+        speaking: Bool? = nil
+    ) {
+        if let enabled {
+            isVoiceEnabled = enabled
+            if !enabled {
+                isVoiceSpeaking = false
+            }
+        }
+        if let mode, !mode.isEmpty {
+            voiceMode = mode
+        }
+        if let provider, !provider.isEmpty {
+            voiceProvider = provider
+        }
+        if let speaking {
+            isVoiceSpeaking = isVoiceEnabled && speaking
+        }
+    }
+
     func apply(event: PlovEvent) {
+        applyVoiceStatus(
+            enabled: event.voiceEnabled,
+            mode: event.voiceMode,
+            provider: event.voiceProvider,
+            speaking: event.voiceSpeaking
+        )
+        if event.eventType == "voice" {
+            syncNotchActivity()
+            return
+        }
+
         doneFadeTask?.cancel()
         isDemoPreviewActive = false
         if event.state == .working || event.beam.isVisible || !event.teachSteps.isEmpty || !event.annotations.isEmpty {

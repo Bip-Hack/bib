@@ -123,6 +123,7 @@ public struct TargetRect: Sendable, Equatable, Codable {
 
 /// Live event broadcast over `ws://127.0.0.1:8765/ws` by `engine/server.py`.
 public struct PlovEvent: Sendable, Equatable, Decodable {
+    public var eventType: String?
     public var state: BuddyActivityState
     public var beam: BeamMode
     public var action: String?
@@ -150,8 +151,13 @@ public struct PlovEvent: Sendable, Equatable, Decodable {
     public var teachActiveStep: Int?
     public var teachSteps: [TeachStep]
     public var annotations: [OverlayAnnotation]
+    public var voiceEnabled: Bool?
+    public var voiceMode: String?
+    public var voiceProvider: String?
+    public var voiceSpeaking: Bool?
 
     public init(
+        eventType: String? = nil,
         state: BuddyActivityState = .default,
         beam: BeamMode = .idle,
         action: String? = nil,
@@ -178,8 +184,13 @@ public struct PlovEvent: Sendable, Equatable, Decodable {
         teachGoal: String? = nil,
         teachActiveStep: Int? = nil,
         teachSteps: [TeachStep] = [],
-        annotations: [OverlayAnnotation] = []
+        annotations: [OverlayAnnotation] = [],
+        voiceEnabled: Bool? = nil,
+        voiceMode: String? = nil,
+        voiceProvider: String? = nil,
+        voiceSpeaking: Bool? = nil
     ) {
+        self.eventType = eventType
         self.state = state
         self.beam = beam
         self.action = action
@@ -207,9 +218,14 @@ public struct PlovEvent: Sendable, Equatable, Decodable {
         self.teachActiveStep = teachActiveStep
         self.teachSteps = teachSteps
         self.annotations = annotations
+        self.voiceEnabled = voiceEnabled
+        self.voiceMode = voiceMode
+        self.voiceProvider = voiceProvider
+        self.voiceSpeaking = voiceSpeaking
     }
 
     private enum CodingKeys: String, CodingKey {
+        case eventType = "type"
         case state
         case beam
         case action
@@ -238,6 +254,10 @@ public struct PlovEvent: Sendable, Equatable, Decodable {
         case teachActiveStep = "teach_active_step"
         case teachSteps = "teach_steps"
         case annotations
+        case voiceEnabled = "voice_enabled"
+        case voiceMode = "voice_mode"
+        case voiceProvider = "voice_provider"
+        case voiceSpeaking = "voice_speaking"
         case x
         case y
     }
@@ -257,6 +277,7 @@ public struct PlovEvent: Sendable, Equatable, Decodable {
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.eventType = try container.decodeIfPresent(String.self, forKey: .eventType)
         let rawState = try container.decodeIfPresent(String.self, forKey: .state)
         let rawBeam = try container.decodeIfPresent(String.self, forKey: .beam)
 
@@ -310,6 +331,10 @@ public struct PlovEvent: Sendable, Equatable, Decodable {
         self.teachActiveStep = try container.decodeIfPresent(Int.self, forKey: .teachActiveStep)
         self.teachSteps = (try? container.decodeIfPresent([TeachStep].self, forKey: .teachSteps)) ?? []
         self.annotations = (try? container.decodeIfPresent([OverlayAnnotation].self, forKey: .annotations)) ?? []
+        self.voiceEnabled = try container.decodeIfPresent(Bool.self, forKey: .voiceEnabled)
+        self.voiceMode = try container.decodeIfPresent(String.self, forKey: .voiceMode)
+        self.voiceProvider = try container.decodeIfPresent(String.self, forKey: .voiceProvider)
+        self.voiceSpeaking = try container.decodeIfPresent(Bool.self, forKey: .voiceSpeaking)
 
         self.latencyMs = Self.decodeOptionalRoundedInt(from: container, forKey: .latencyMs)
         self.axMs = Self.decodeOptionalRoundedInt(from: container, forKey: .axMs)

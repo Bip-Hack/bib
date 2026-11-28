@@ -25,6 +25,7 @@ final class BuddyPanelController {
     init(
         state: PlovAppState,
         webViewBridge: BuddyWebViewBridge? = nil,
+        onToggleVoiceOutput: @escaping @MainActor () -> Void,
         onToggleDemo: @escaping @MainActor () -> Void,
         onAdvanceTeachStep: @escaping @MainActor () -> Void,
         onClearAnnotations: @escaping @MainActor () -> Void,
@@ -53,6 +54,7 @@ final class BuddyPanelController {
         let rootView = BuddyPanelRootView(
             state: state,
             bridge: self.webViewBridge,
+            onToggleVoiceOutput: onToggleVoiceOutput,
             onToggleDemo: onToggleDemo,
             onAdvanceTeachStep: onAdvanceTeachStep,
             onClearAnnotations: onClearAnnotations,
@@ -365,6 +367,7 @@ struct VisualEffectBlurView: NSViewRepresentable {
 struct BuddyContentSurfaceView: View {
     let state: PlovAppState
     let bridge: BuddyWebViewBridge
+    let onToggleVoiceOutput: @MainActor () -> Void
     let onToggleDemo: @MainActor () -> Void
     let onOpenFullHUD: @MainActor () -> Void
 
@@ -440,6 +443,22 @@ struct BuddyContentSurfaceView: View {
                 .padding(.horizontal, 8)
 
             HStack(spacing: 8) {
+                Button(action: onToggleVoiceOutput) {
+                    HStack(spacing: 4) {
+                        Image(systemName: state.isVoiceEnabled ? "speaker.wave.2.fill" : "speaker.slash.fill")
+                            .font(.system(size: 10.5, weight: .bold))
+                        Text(state.voiceStatusPillText)
+                    }
+                }
+                .buttonStyle(
+                    CompactGlassButtonStyle(
+                        tint: state.isVoiceEnabled
+                            ? Color(red: 0.19, green: 0.82, blue: 0.35)
+                            : Color(red: 1.0, green: 0.35, blue: 0.32)
+                    )
+                )
+                .help(state.isVoiceEnabled ? "Mute Plov Voice Output (⌥⌘V)" : "Unmute Plov Voice Output (⌥⌘V)")
+
                 Button("Retry UI") {
                     bridge.reload()
                 }
@@ -499,6 +518,7 @@ struct BuddyContentSurfaceView: View {
 private struct BuddyPanelRootView: View {
     let state: PlovAppState
     let bridge: BuddyWebViewBridge
+    let onToggleVoiceOutput: @MainActor () -> Void
     let onToggleDemo: @MainActor () -> Void
     let onAdvanceTeachStep: @MainActor () -> Void
     let onClearAnnotations: @MainActor () -> Void
@@ -512,6 +532,7 @@ private struct BuddyPanelRootView: View {
                 BuddyContentSurfaceView(
                     state: state,
                     bridge: bridge,
+                    onToggleVoiceOutput: onToggleVoiceOutput,
                     onToggleDemo: onToggleDemo,
                     onOpenFullHUD: onOpenFullHUD
                 )
@@ -548,9 +569,54 @@ private struct BuddyPanelRootView: View {
                     .fill(.white.opacity(isHovering || !isWebReady ? 0.42 : 0.14))
                     .frame(width: 34, height: 4)
 
-                if isHovering || !isWebReady || state.hasActiveAnnotations {
-                    Spacer()
+                Spacer()
 
+                Button(action: onToggleVoiceOutput) {
+                    HStack(spacing: 4) {
+                        Image(systemName: state.isVoiceEnabled ? "speaker.wave.2.fill" : "speaker.slash.fill")
+                            .font(.system(size: 9.5, weight: .bold))
+                        Text(state.isVoiceEnabled ? (state.isVoiceSpeaking ? "Speaking" : "ON") : "OFF")
+                            .font(.system(size: 9.5, weight: .bold, design: .rounded))
+                    }
+                    .foregroundStyle(
+                        state.isVoiceEnabled
+                            ? Color(red: 0.82, green: 1.0, blue: 0.87)
+                            : Color(red: 1.0, green: 0.68, blue: 0.66)
+                    )
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
+                    .background(
+                        Capsule(style: .continuous)
+                            .fill(
+                                state.isVoiceEnabled
+                                    ? Color(red: 0.12, green: 0.56, blue: 0.28).opacity(state.isVoiceSpeaking ? 0.92 : 0.72)
+                                    : Color(red: 0.55, green: 0.16, blue: 0.16).opacity(0.74)
+                            )
+                            .overlay(
+                                Capsule(style: .continuous)
+                                    .strokeBorder(
+                                        state.isVoiceEnabled
+                                            ? Color(red: 0.45, green: 0.95, blue: 0.62).opacity(state.isVoiceSpeaking ? 0.9 : 0.55)
+                                            : Color(red: 1.0, green: 0.45, blue: 0.42).opacity(0.55),
+                                        lineWidth: 0.8
+                                    )
+                            )
+                    )
+                    .shadow(
+                        color: state.isVoiceEnabled && state.isVoiceSpeaking
+                            ? Color(red: 0.19, green: 0.82, blue: 0.35).opacity(0.65)
+                            : .clear,
+                        radius: 6
+                    )
+                }
+                .buttonStyle(.plain)
+                .help(
+                    state.isVoiceEnabled
+                        ? "Voice ON (\(state.voiceProviderShortLabel)) — click to mute (⌥⌘V)"
+                        : "Voice OFF — click to unmute (⌥⌘V)"
+                )
+
+                if isHovering || !isWebReady || state.hasActiveAnnotations {
                     if let teach = state.teachSession, !teach.isCompleted {
                         Button(action: onAdvanceTeachStep) {
                             Image(systemName: "forward.frame.fill")
