@@ -24,11 +24,13 @@ import pathlib
 import re
 import select
 import signal
+import subprocess
 import sys
 import tempfile
 import threading
 import time
 import uuid
+from collections import deque
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
@@ -76,7 +78,7 @@ CaptureWindowFn = Callable[[int], Awaitable[dict[str, Any]]]
 
 DEFAULT_NATIVE_SOCKET_PATH = pathlib.Path.home() / "Library" / "Caches" / "Bip" / "native.sock"
 _NATIVE_STREAM_LIMIT = 16 * 1024 * 1024  # 16 MiB for base64 1280px PNG captures
-_DAEMON_INCOMING_TYPES: frozenset[str] = VALID_INCOMING_TYPES | frozenset({"trigger_listen", "utterance"})
+_DAEMON_INCOMING_TYPES: frozenset[str] = VALID_INCOMING_TYPES | frozenset({"trigger_listen", "utterance", "quit"})
 
 _CONFIRM_APPROVE_PHRASES: frozenset[str] = frozenset(
     {
@@ -177,7 +179,7 @@ def _derive_model_label(model_path: pathlib.Path) -> str:
 
 
 class _BipIPCServer(IPCServer):
-    """IPCServer subclass additionally accepting `trigger_listen` and `utterance` commands."""
+    """IPCServer subclass additionally accepting `trigger_listen`, `utterance`, and `quit` commands."""
 
     async def _handle_client(
         self,
@@ -244,9 +246,212 @@ _MEDIA_LABELS: dict[str, str] = {
     "play": "Play Media",
     "pause": "Pause Media",
     "toggle": "Toggle Media",
+    "play_pause": "Toggle Media",
     "next": "Next Track",
     "previous": "Previous Track",
 }
+
+SHORT_TERM_TURN_LIMIT = 3
+SHORT_TERM_TURN_TTL_SEC = 90.0
+RECENT_APPS_LIMIT = 5
+
+_SPOTIFY_PGREP_ARGV: tuple[str, ...] = ("pgrep", "-x", "Spotify")
+_SPOTIFY_OSASCRIPT_COMMANDS: dict[str, tuple[str, ...]] = {
+    "play": ("osascript", "-e", 'tell application "Spotify" to play'),
+    "pause": ("osascript", "-e", 'tell application "Spotify" to pause'),
+    "play_pause": ("osascript", "-e", 'tell application "Spotify" to playpause'),
+    "toggle": ("osascript", "-e", 'tell application "Spotify" to playpause'),
+    "stop": ("osascript", "-e", 'tell application "Spotify" to pause'),
+    "next": ("osascript", "-e", 'tell application "Spotify" to next track'),
+    "previous": ("osascript", "-e", 'tell application "Spotify" to previous track'),
+}
+_ALLOWED_SPOTIFY_COMMANDS: frozenset[tuple[str, ...]] = frozenset(_SPOTIFY_OSASCRIPT_COMMANDS.values())
+_SPOTIFY_BADGE_LABELS: dict[str, str] = {
+    "play": "Spotify: Play",
+    "pause": "Spotify: Pause",
+    "play_pause": "Spotify: Play/Pause",
+    "next": "Spotify: Next Track",
+    "previous": "Spotify: Previous Track",
+}
+
+_SPOTIFY_PLAY_INTENT_RE = re.compile(
+    r"\b(?:play|resume|start|unpause|abspielen|weiter|fortsetzen|spiel\w*)\b",
+    re.I,
+)
+_SPOTIFY_PAUSE_INTENT_RE = re.compile(
+    r"\b(?:pause|stop|halt|stopp|pausier\w*|anhalten)\b",
+    re.I,
+)
+_EXPLICIT_APPLE_MUSIC_RE = re.compile(
+    r"(?:\bapple\s+music\b|\b(?:open|in|on|using|via)\s+music\b)",
+    re.I,
+)
+
+
+@dataclass(slots=True)
+class TurnMemoryEntry:
+    timestamp: float
+    utterance: str
+    tools: list[tuple[str, dict[str, Any]]] = field(default_factory=list)
+    apps: list[str] = field(default_factory=list)
+
+
+def _is_spotify_running_sync() -> bool:
+    """Bounded 1 s check for a running Spotify process via static argv."""
+    try:
+        res = subprocess.run(
+            list(_SPOTIFY_PGREP_ARGV),
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=1.0,
+            check=False,
+        )
+        return res.returncode == 0
+    except Exception:
+        return False
+
+
+async def _is_spotify_running_async() -> bool:
+    """Non-blocking 1 s check for a running Spotify process via static argv."""
+    proc: asyncio.subprocess.Process | None = None
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            *_SPOTIFY_PGREP_ARGV,
+            stdout=asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.DEVNULL,
+        )
+        rc = await asyncio.wait_for(proc.wait(), timeout=1.0)
+        return rc == 0
+    except TimeoutError:
+        if proc is not None:
+            try:
+                proc.kill()
+                await proc.wait()
+            except Exception:
+                pass
+        return False
+    except Exception:
+        return False
+
+
+async def _run_spotify_osascript(
+    cmd: tuple[str, ...],
+    *,
+    timeout: float = 3.0,
+) -> tuple[int, str, str]:
+    """Execute one static, allowlisted Spotify AppleScript command (zero interpolation)."""
+    if cmd not in _ALLOWED_SPOTIFY_COMMANDS:
+        raise ValueError("Refused non-allowlisted Spotify command")
+    proc: asyncio.subprocess.Process | None = None
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            *cmd,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        out_b, err_b = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+        rc = int(proc.returncode if proc.returncode is not None else 1)
+        return (
+            rc,
+            out_b.decode("utf-8", errors="replace").strip(),
+            err_b.decode("utf-8", errors="replace").strip(),
+        )
+    except TimeoutError:
+        if proc is not None:
+            try:
+                proc.kill()
+                await proc.wait()
+            except Exception:
+                pass
+        return (124, "", "timeout")
+    except Exception as exc:
+        return (1, "", str(exc))
+
+
+def _resolve_spotify_media_verb(action: str, utterance: str) -> str:
+    """Map media_control action + user utterance to canonical static Spotify command verb."""
+    act = str(action or "play_pause").strip().lower()
+    utt = str(utterance or "").strip().lower()
+    if act in {"play", "pause", "next", "previous"}:
+        return act
+    if act == "stop":
+        return "pause"
+    if act in {"toggle", "play_pause"}:
+        has_play = bool(_SPOTIFY_PLAY_INTENT_RE.search(utt))
+        has_pause = bool(_SPOTIFY_PAUSE_INTENT_RE.search(utt))
+        if has_play and not has_pause:
+            return "play"
+        if has_pause and not has_play:
+            return "pause"
+        return "play_pause"
+    return "play_pause"
+
+
+def _turn_media_app_hint(turn: TurnMemoryEntry) -> str:
+    """Return 'spotify', 'apple_music', or '' based on a turn's tools, apps, and utterance."""
+    for t_name, t_args in reversed(turn.tools):
+        app_val = str(t_args.get("app", "")).strip().lower()
+        if t_name == "quit_app" and app_val == "spotify":
+            return "spotify_quit"
+        if app_val == "spotify":
+            return "spotify"
+        if app_val in {"music", "apple music"}:
+            return "apple_music"
+    for app in turn.apps:
+        low = str(app).strip().lower()
+        if low == "spotify":
+            return "spotify"
+        if low in {"music", "apple music"}:
+            return "apple_music"
+    utt_low = str(turn.utterance or "").strip().lower()
+    if "spotify" in utt_low:
+        return "spotify"
+    if _EXPLICIT_APPLE_MUSIC_RE.search(utt_low):
+        return "apple_music"
+    return ""
+
+
+def _should_route_media_to_spotify(
+    utterance: str,
+    context: TurnContext,
+    recent_turns: Sequence[TurnMemoryEntry],
+    is_spotify_running_fn: Callable[[], bool] | None = None,
+) -> bool:
+    """Decide whether `media_control` should target Spotify directly instead of Apple Music.
+
+    Rules:
+      1. Explicit `"spotify"` in current utterance -> True.
+      2. Explicit `"apple music"` (or `"open/in/on music"`) in utterance -> False.
+      3. `context.front_app == "Spotify"` -> True; `front_app` in `{"Music", "Apple Music"}` -> False.
+      4. Recent non-expired turns (<=90 s) opened/referenced Spotify (and not newer Apple Music) -> True.
+      5. Spotify process running (`pgrep -x Spotify`) while not targeting Apple Music -> True.
+    """
+    utt_low = str(utterance or "").strip().lower()
+    front_low = str(getattr(context, "front_app", "") or "").strip().lower()
+
+    if "spotify" in utt_low:
+        return True
+    if _EXPLICIT_APPLE_MUSIC_RE.search(utt_low):
+        return False
+    if front_low == "spotify":
+        return True
+    if front_low in {"music", "apple music"}:
+        return False
+
+    for turn in reversed(recent_turns):
+        hint = _turn_media_app_hint(turn)
+        if hint == "spotify":
+            return True
+        if hint == "apple_music":
+            return False
+        if hint == "spotify_quit":
+            break
+
+    probe = is_spotify_running_fn if is_spotify_running_fn is not None else _is_spotify_running_sync
+    try:
+        return bool(probe())
+    except Exception:
+        return False
 
 
 def _coerce_window_id(value: int | str | None) -> int:
@@ -598,6 +803,7 @@ class TurnContext:
     snapshot_id: str | None = None
     window_rect: dict[str, float] | None = None
     screen_elements: list[ScreenElement] = field(default_factory=list)
+    recent_apps: list[str] = field(default_factory=list)
     ax_ms: float = 0.0
     prefill_hidden_ms: float = 0.0
 
@@ -625,7 +831,13 @@ class BipDaemon:
         capture_window_fn: CaptureWindowFn | None = None,
         tool_executor: ToolExecutor | None = None,
         on_trigger_listen: Callable[[], Any] | None = None,
+        on_quit: Callable[[], Any] | None = None,
         on_log: Callable[[str], None] | None = None,
+        clock: Callable[[], float] | None = None,
+        is_spotify_running_fn: Callable[[], Awaitable[bool] | bool] | None = None,
+        spotify_command_runner: Callable[[tuple[str, ...]], Awaitable[tuple[int, str, str]]] | None = None,
+        turn_memory_ttl_sec: float = SHORT_TERM_TURN_TTL_SEC,
+        turn_memory_limit: int = SHORT_TERM_TURN_LIMIT,
         model_label: str = "distil-qwen35-2b-q4",
         offline: bool = True,
     ) -> None:
@@ -649,7 +861,15 @@ class BipDaemon:
         self._capture_window_fn = capture_window_fn
         self._tool_executor = tool_executor
         self._on_trigger_listen = on_trigger_listen
+        self._on_quit = on_quit
         self._on_log = on_log
+        self._clock = clock or time.monotonic
+        self._is_spotify_running_fn = is_spotify_running_fn
+        self._spotify_command_runner = spotify_command_runner
+        self._turn_memory_ttl_sec = max(1.0, float(turn_memory_ttl_sec))
+        self._recent_turns: deque[TurnMemoryEntry] = deque(maxlen=max(1, int(turn_memory_limit)))
+        self._recent_app_ts: dict[str, float] = {}
+        self._last_utterance: str = ""
         self.model_label = model_label
 
         self.ipc = _BipIPCServer(socket_path=socket_path, on_command=self.handle_ipc_command)
@@ -672,6 +892,9 @@ class BipDaemon:
 
     def set_trigger_listen_handler(self, handler: Callable[[], Any] | None) -> None:
         self._on_trigger_listen = handler
+
+    def set_quit_handler(self, handler: Callable[[], Any] | None) -> None:
+        self._on_quit = handler
 
     def _get_turn_lock(self) -> asyncio.Lock:
         loop = asyncio.get_running_loop()
@@ -739,6 +962,112 @@ class BipDaemon:
             }
         )
 
+    def _record_recent_app(self, app_name: str | None) -> None:
+        clean = str(app_name or "").strip()
+        if not clean or clean.lower() == "unknown":
+            return
+        now = self._clock()
+        self._context.recent_apps = [
+            existing for existing in self._context.recent_apps if existing.lower() != clean.lower()
+        ]
+        self._context.recent_apps.insert(0, clean)
+        if len(self._context.recent_apps) > RECENT_APPS_LIMIT:
+            dropped = self._context.recent_apps[RECENT_APPS_LIMIT:]
+            self._context.recent_apps = self._context.recent_apps[:RECENT_APPS_LIMIT]
+            for d in dropped:
+                self._recent_app_ts.pop(d.lower(), None)
+        self._recent_app_ts[clean.lower()] = now
+
+    def _remove_recent_app(self, app_name: str | None) -> None:
+        clean = str(app_name or "").strip().lower()
+        if not clean:
+            return
+        self._context.recent_apps = [
+            existing for existing in self._context.recent_apps if existing.lower() != clean
+        ]
+        self._recent_app_ts.pop(clean, None)
+
+    def _prune_recent_turns(self) -> list[TurnMemoryEntry]:
+        now = self._clock()
+        while self._recent_turns and (now - self._recent_turns[0].timestamp) > self._turn_memory_ttl_sec:
+            self._recent_turns.popleft()
+        front_low = str(self._context.front_app or "").strip().lower()
+        kept_apps: list[str] = []
+        for app in self._context.recent_apps:
+            key = app.lower()
+            ts = self._recent_app_ts.get(key)
+            if ts is None or (now - ts) <= self._turn_memory_ttl_sec or (front_low and key == front_low):
+                kept_apps.append(app)
+            else:
+                self._recent_app_ts.pop(key, None)
+        self._context.recent_apps = kept_apps
+        return list(self._recent_turns)
+
+    def _record_completed_turn(
+        self,
+        utterance: str,
+        completed_tools: Sequence[tuple[str, dict[str, Any]]],
+    ) -> None:
+        clean_utt = " ".join(str(utterance or "").strip().split())
+        if not clean_utt and not completed_tools:
+            return
+        apps: list[str] = []
+        seen_apps: set[str] = set()
+
+        def _add_app(raw: str | None) -> None:
+            val = str(raw or "").strip()
+            if val and val.lower() != "unknown" and val.lower() not in seen_apps:
+                seen_apps.add(val.lower())
+                apps.append(val)
+
+        tools_copy: list[tuple[str, dict[str, Any]]] = []
+        for t_name, t_args in completed_tools:
+            args_dict = dict(t_args)
+            tools_copy.append((t_name, args_dict))
+            if t_name in {"open_app", "arrange_window", "invoke_menu", "quit_app"}:
+                app_arg = str(args_dict.get("app", "")).strip()
+                if app_arg:
+                    _add_app(app_arg)
+                    if t_name == "quit_app":
+                        self._remove_recent_app(app_arg)
+                    else:
+                        self._record_recent_app(app_arg)
+
+        if self._context.front_app:
+            _add_app(self._context.front_app)
+
+        self._prune_recent_turns()
+        self._recent_turns.append(
+            TurnMemoryEntry(
+                timestamp=self._clock(),
+                utterance=clean_utt,
+                tools=tools_copy,
+                apps=apps,
+            )
+        )
+
+    @staticmethod
+    def _format_recent_turns_context(turns: Sequence[TurnMemoryEntry]) -> str:
+        parts: list[str] = []
+        for entry in turns:
+            utt = " ".join(entry.utterance.replace('"', "'").split())[:48]
+            tool_strs: list[str] = []
+            for t_name, t_args in entry.tools[:3]:
+                vals: list[str] = []
+                for v in t_args.values():
+                    if isinstance(v, (str, int, float, bool)):
+                        sv = " ".join(str(v).replace('"', "'").split())[:24]
+                        if sv:
+                            vals.append(sv)
+                    if len(vals) >= 2:
+                        break
+                tool_strs.append(f"{t_name}({','.join(vals)})" if vals else t_name)
+            if tool_strs:
+                parts.append(f"{utt}->{','.join(tool_strs)}")
+            elif utt:
+                parts.append(utt)
+        return "; ".join(parts)
+
     def update_screen_snapshot(
         self,
         elements: Sequence[ScreenElement | dict[str, Any]],
@@ -773,6 +1102,7 @@ class BipDaemon:
         sanitized, alerts = self.firewall.sanitize_screen(normalized_inputs)
         if front_app is not None:
             self._context.front_app = front_app
+            self._record_recent_app(front_app)
         if window_id is not None:
             self._context.window_id = window_id
         if window_title is not None:
@@ -929,13 +1259,26 @@ class BipDaemon:
         return event
 
     def _build_context_line(self) -> str:
+        active_turns = self._prune_recent_turns()
         now_iso = dt.datetime.now().strftime("%Y-%m-%dT%H:%M")
         online_flag = "no" if self.breaker.offline else "yes"
         win = f' window="{self._context.window_title}"' if self._context.window_title else ""
-        return (
-            f"now={now_iso} front_app={self._context.front_app or 'Unknown'}"
-            f"{win} online={online_flag}"
-        )
+        parts = [
+            f"now={now_iso}",
+            f"front_app={self._context.front_app or 'Unknown'}{win}",
+            f"online={online_flag}",
+        ]
+        if self._context.recent_apps:
+            safe_apps = ",".join(
+                " ".join(a.replace('"', "'").split())[:32]
+                for a in self._context.recent_apps[:RECENT_APPS_LIMIT]
+            )
+            if safe_apps:
+                parts.append(f"recent_apps={safe_apps}")
+        turns_summary = self._format_recent_turns_context(active_turns)
+        if turns_summary:
+            parts.append(f'recent_turns="{turns_summary}"')
+        return " ".join(parts)
 
     # ------------------------------------------------------------------
     # IPC Command Router (UI -> Core)
@@ -1010,10 +1353,13 @@ class BipDaemon:
             await self._emit_status("thinking")
 
         elif ctype == "trigger_listen":
+            self._log("[ptt] Triggered via IPC (Opt+Space)")
             if self._on_trigger_listen is not None:
                 res = self._on_trigger_listen()
                 if inspect.isawaitable(res):
-                    await res
+                    res = await res
+                if res is not False:
+                    await self._emit_status("listening", audio_rms=0.25)
             else:
                 await self._emit_status("listening", audio_rms=0.25)
 
@@ -1045,6 +1391,13 @@ class BipDaemon:
         elif ctype == "query_telemetry":
             query_id = str(cmd.get("query_id", "overview"))
             await self._handle_telemetry_query(query_id)
+
+        elif ctype == "quit":
+            self._log("[ipc] Received quit command from BipOverlay — shutting down...")
+            if self._on_quit is not None:
+                res = self._on_quit()
+                if inspect.isawaitable(res):
+                    await res
 
     async def _handle_telemetry_query(self, query_id: str) -> None:
         if query_id == "per_app":
@@ -1135,6 +1488,8 @@ class BipDaemon:
 
         resolved = self.entity_resolver.resolve_command(command_text)
         clean_command = resolved.resolved_text
+        self._last_utterance = clean_command
+        self._prune_recent_turns()
 
         await self.ipc.broadcast(
             {
@@ -1244,6 +1599,7 @@ class BipDaemon:
                     "tool": call.name,
                     "args": dict(call.arguments),
                     "target_rect": effective_rect,
+                    "utterance": clean_command,
                 }
                 await self._emit_status("confirm")
                 await self.ipc.broadcast(
@@ -1298,6 +1654,12 @@ class BipDaemon:
                     redacted_pii_boxes=step_pii if call.name == "escalate" or step_pii > 0 else None,
                     executed_actions=step_res.get("executed_actions"),
                 )
+            )
+
+        if ok_calls or (turn_status == "ok" and not awaiting_confirm):
+            self._record_completed_turn(
+                clean_command,
+                [(name, args) for name, args, _, _ in ok_calls],
             )
 
         if security_ack:
@@ -1415,9 +1777,14 @@ class BipDaemon:
             await self._emit_status("wake_armed" if self.wake_engine.enabled else "idle")
             return
 
+        if meta and isinstance(meta.get("utterance"), str):
+            self._last_utterance = meta["utterance"]
+
         t0 = time.perf_counter()
         res = await self._execute_tool(turn_id, tool, args, approved_action_id=action_id, step=step)
         ms = round((time.perf_counter() - t0) * 1000.0, 2)
+        if res.get("ok", True):
+            self._record_completed_turn(self._last_utterance or tool, [(tool, dict(args))])
         step_pii = int(res.get("redacted_pii_boxes", 0) or 0)
         await self.ipc.broadcast(
             self._build_tool_event(
@@ -1446,7 +1813,63 @@ class BipDaemon:
             await self._speak_line(confirm_ack)
         await self._emit_status("wake_armed" if self.wake_engine.enabled else "idle")
 
+    async def _probe_spotify_running(self) -> bool:
+        if self._is_spotify_running_fn is not None:
+            res = self._is_spotify_running_fn()
+            if inspect.isawaitable(res):
+                return bool(await res)
+            return bool(res)
+        return await _is_spotify_running_async()
+
+    async def _run_spotify_command(self, cmd: tuple[str, ...]) -> tuple[int, str, str]:
+        if cmd not in _ALLOWED_SPOTIFY_COMMANDS:
+            raise ValueError("Refused non-allowlisted Spotify command")
+        if self._spotify_command_runner is not None:
+            return await self._spotify_command_runner(cmd)
+        return await _run_spotify_osascript(cmd, timeout=3.0)
+
+    async def _maybe_dispatch_spotify_media(self, args: dict[str, Any]) -> dict[str, Any] | None:
+        active_turns = self._prune_recent_turns()
+        utterance = self._last_utterance
+        route = _should_route_media_to_spotify(
+            utterance,
+            self._context,
+            active_turns,
+            is_spotify_running_fn=lambda: False,
+        )
+        if not route:
+            utt_low = utterance.strip().lower()
+            front_low = str(self._context.front_app or "").strip().lower()
+            if not _EXPLICIT_APPLE_MUSIC_RE.search(utt_low) and front_low not in {"music", "apple music"}:
+                running = await self._probe_spotify_running()
+                route = _should_route_media_to_spotify(
+                    utterance,
+                    self._context,
+                    active_turns,
+                    is_spotify_running_fn=lambda: running,
+                )
+        if not route:
+            return None
+
+        verb = _resolve_spotify_media_verb(str(args.get("action", "play_pause")), utterance)
+        cmd = _SPOTIFY_OSASCRIPT_COMMANDS.get(verb, _SPOTIFY_OSASCRIPT_COMMANDS["play_pause"])
+        rc, _out, err = await self._run_spotify_command(cmd)
+        if rc == 0:
+            self._log(f"[media] Routed media_control({verb}) -> Spotify")
+            return {
+                "ok": True,
+                "detail": f"spotify:{verb}",
+                "badge_text": _SPOTIFY_BADGE_LABELS.get(verb, "Spotify Media"),
+                "bytes_uploaded": 0,
+            }
+        self._log(f"[media] Spotify osascript failed (rc={rc}, err={err or 'unknown'}); falling back to BipNative")
+        return None
+
     async def _dispatch_native_tool(self, tool: str, args: dict[str, Any]) -> dict[str, Any]:
+        if tool == "media_control":
+            spotify_res = await self._maybe_dispatch_spotify_media(args)
+            if spotify_res is not None:
+                return spotify_res
         if self._tool_executor is not None:
             return await self._tool_executor(tool, args)
         if self.native_client is not None:
@@ -1987,12 +2410,14 @@ async def _run_daemon_forever(
     model_label = _derive_model_label(safe_model) if safe_model is not None else "mock-rule-mode"
 
     # 2. Start ui.sock immediately so BipOverlay attaches with zero timeout while models warm up
+    stop_event = shutdown_event if shutdown_event is not None else asyncio.Event()
     daemon = BipDaemon(
         socket_path=safe_socket,
         telemetry=telemetry,
         entity_resolver=entity_resolver,
         voice_out=None if no_tts else voice_out,
         native_client=native_client,
+        on_quit=stop_event.set,
         on_log=log_fn,
         model_label=model_label,
         offline=offline,
@@ -2050,11 +2475,12 @@ async def _run_daemon_forever(
                 WakeWordEngine.from_local_models,
                 enabled=True,
                 vad_fn=vad_fn,
+                on_log=log_fn,
             )
             daemon.wake_engine = live_wake
         except Exception as exc:
             log_fn(f"[wake] Local sherpa-onnx KWS unavailable ({exc}); Push-to-Talk [Enter] remains active")
-            daemon.wake_engine = WakeWordEngine(enabled=False, vad_fn=vad_fn)
+            daemon.wake_engine = WakeWordEngine(enabled=False, vad_fn=vad_fn, on_log=log_fn)
 
         stt = OfflineSTT(vad_fn=vad_fn)
         daemon.stt = stt
@@ -2081,17 +2507,20 @@ async def _run_daemon_forever(
             vad_fn=vad_fn,
             vad_reset_fn=vad_reset_fn,
         )
-        daemon.set_trigger_listen_handler(lambda: audio_controller.trigger_ptt(source="ipc"))
         mic_ok = await audio_controller.start()
         if mic_ok:
+            daemon.set_trigger_listen_handler(
+                lambda: audio_controller.trigger_ptt(source="ipc", emit_status=False)
+            )
             await daemon._emit_status("wake_armed" if daemon.wake_engine.enabled else "idle")
             log_fn(
                 '[mic] Listening for "Hey Bip" / "OK Bip" — '
-                "press [Enter] for push-to-talk, or type any command:"
+                "press [Enter] or Opt+Space for push-to-talk, or type any command:"
             )
+        else:
+            daemon.set_trigger_listen_handler(None)
 
     # 7. Run Interactive Terminal stdin loop alongside audio + IPC until shutdown
-    stop_event = shutdown_event if shutdown_event is not None else asyncio.Event()
     loop = asyncio.get_running_loop()
     installed_signals: list[int] = []
     for sig in (signal.SIGINT, signal.SIGTERM):

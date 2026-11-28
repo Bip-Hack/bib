@@ -98,12 +98,19 @@ DEFAULT_KWS_KEYWORDS_FILE = "keywords.txt"
 GRADIUM_TTS_WS_URL = "wss://api.gradium.ai/api/speech/tts"
 GRADIUM_VOICE_EMBEDDING_URL_TEMPLATE = "https://api.gradium.ai/api/voices/embeddings/{voice_id}/default/blob"
 DEFAULT_WAKE_KEYWORDS = (
-    "HH EY1 B IH1 P :1.5 #0.35 @HEY_BIP",
-    "OW1 K EY1 B IH1 P :1.5 #0.35 @OK_BIP",
+    "HH EY1 B IH1 P :1.5 #0.30 @HEY_BIP",
+    "OW1 K EY1 B IH1 P :1.5 #0.30 @OK_BIP",
 )
 _LEGACY_STRICT_WAKE_KEYWORDS = (
     "HH EY1 B IH1 P :1.5 #0.55 @Hey Bip",
     "OW1 K EY1 B IH1 P :1.5 #0.55 @OK Bip",
+)
+_LEGACY_WAKE_KEYWORD_SETS: tuple[tuple[str, ...], ...] = (
+    _LEGACY_STRICT_WAKE_KEYWORDS,
+    (
+        "HH EY1 B IH1 P :1.5 #0.35 @HEY_BIP",
+        "OW1 K EY1 B IH1 P :1.5 #0.35 @OK_BIP",
+    ),
 )
 SILENT_MIC_WARNING_TEXT = (
     "[mic] WARNING: Receiving 0.0 silence — enable System Settings -> Privacy & Security -> "
@@ -489,15 +496,33 @@ def rms_to_db(rms: float) -> float:
     return 20.0 * math.log10(max(rms, 1e-7))
 
 
+def format_wake_gate_log(
+    keyword: str,
+    reason: str,
+    *,
+    peak_snr_db: float,
+    peak_vad: float,
+    floor_db: float,
+) -> str:
+    """Format a concise single-line debug message for a gated KWS candidate hit."""
+    return (
+        f"[wake-gate] Suppressed {keyword} ({reason}: "
+        f"peak_snr={peak_snr_db:.1f} dB, peak_vad={peak_vad:.2f}, floor={floor_db:.1f} dB)"
+    )
+
+
 @dataclass(slots=True)
 class WakeFrameDecision:
     triggered: bool = False
     keyword: str = ""
+    candidate_keyword: str = ""
     armed: bool = False
     aborted_no_speech: bool = False
     rms_db: float = -120.0
     floor_db: float = -120.0
     vad_prob: float = 0.0
+    peak_snr_db: float = 0.0
+    peak_vad: float = 0.0
     gate_reason: str = ""
     suppressed_reason: str = ""
 
@@ -509,13 +534,15 @@ class WakeWordEngine:
       - Every continuous 32 ms frame outside refractory is fed directly into both Silero VAD
         and the streaming sherpa-onnx Zipformer KWS transducer so soft consonants ("H", "B", "p")
         and inter-word pauses are never dropped.
-      - Adaptive 3.0 s rolling RMS noise floor updates ONLY on non-speech frames so loud speech
-        cannot corrupt the background floor.
+      - Adaptive 3.0 s rolling RMS noise floor updates conservatively on low-VAD frames,
+        recovers rapidly when background music stops, and caps below -18 dB so loud music
+        never locks out speech.
       - When KWS emits a candidate keyword, the trigger decision is gated on a rolling ~500 ms
-        window requiring peak SNR >= `rms_margin_db` (9.0 dB), peak VAD > `vad_threshold` (0.65),
+        window requiring peak SNR >= `rms_margin_db` (4.0 dB), peak VAD > `vad_threshold` (0.35),
         and co-occurring voiced high-SNR speech in that window.
       - Passed triggers reset the KWS stream, start a 1.5 s refractory lockout, and arm Layer 4
-        (1.5 s no-speech abort). Suppressed candidates preserve streaming continuity.
+        (1.5 s no-speech abort). Suppressed candidates preserve streaming continuity and emit a
+        single-line `[wake-gate]` diagnostic log.
     """
 
     def __init__(
@@ -524,33 +551,44 @@ class WakeWordEngine:
         enabled: bool = True,
         sample_rate: int = 16_000,
         frame_ms: int = 32,
-        rms_margin_db: float = 9.0,
+        rms_margin_db: float = 4.0,
+        snr_margin_db: float | None = None,
         floor_window_sec: float = 3.0,
+        max_floor_db: float = -18.0,
         gate_window_ms: float = 512.0,
-        vad_threshold: float = 0.65,
-        kws_threshold: float = 0.35,
+        vad_threshold: float = 0.35,
+        kws_threshold: float = 0.30,
         refractory_sec: float = 1.5,
         no_speech_abort_sec: float = 1.5,
         keywords_file: pathlib.Path | str | None = None,
         vad_fn: Callable[[Sequence[float] | Any, int], float] | None = None,
         kws_spotter: Any | None = None,
         phase_stagger_streams: int | None = None,
+        on_log: Callable[[str], None] | None = None,
         clock: Callable[[], float] | None = None,
     ) -> None:
         self.enabled = enabled
         self.sample_rate = sample_rate
         self.frame_ms = frame_ms
         self._frame_samples = max(1, int(round(sample_rate * frame_ms / 1000.0)))
-        self.rms_margin_db = rms_margin_db
+        effective_margin = float(snr_margin_db) if snr_margin_db is not None else float(rms_margin_db)
+        self.rms_margin_db = effective_margin
+        self.max_floor_db = float(max_floor_db)
         self.gate_window_ms = gate_window_ms
         self.vad_threshold = vad_threshold
         self.kws_threshold = kws_threshold
         self.refractory_sec = refractory_sec
         self.no_speech_abort_sec = no_speech_abort_sec
+        self._on_log = on_log
         self._clock = clock or time.monotonic
 
-        max_floor_frames = max(10, int((floor_window_sec * 1000.0) / max(1, frame_ms)))
-        self._rms_history_db: deque[float] = deque(maxlen=max_floor_frames)
+        self._max_floor_frames = max(10, int((floor_window_sec * 1000.0) / max(1, frame_ms)))
+        self._rms_history_db: deque[float] = deque(maxlen=self._max_floor_frames)
+        self._recent_low_vad_db: deque[float] = deque(maxlen=16)
+        self._recent_frame_db: deque[float] = deque(maxlen=16)
+        self._consecutive_high_vad_frames: int = 0
+        self._last_gate_log_key: tuple[str, str] | None = None
+        self._last_gate_log_ts: float = -1e9
         max_gate_frames = max(1, int(round(gate_window_ms / max(1, frame_ms))))
         self._recent_gate_window: deque[tuple[float, float, float]] = deque(maxlen=max_gate_frames)
         self._vad_fn = vad_fn
@@ -587,6 +625,14 @@ class WakeWordEngine:
         if self._kws_spotter is not None and hasattr(self._kws_spotter, "create_stream"):
             self._init_kws_streams()
 
+    @property
+    def snr_margin_db(self) -> float:
+        return self.rms_margin_db
+
+    @snr_margin_db.setter
+    def snr_margin_db(self, value: float) -> None:
+        self.rms_margin_db = float(value)
+
     def _seed_stream_phase(self, stream: Any, pad_frames: int) -> None:
         if pad_frames > 0 and hasattr(stream, "accept_waveform"):
             stream.accept_waveform(self.sample_rate, [0.0] * (pad_frames * self._frame_samples))
@@ -612,7 +658,7 @@ class WakeWordEngine:
 
     @staticmethod
     def ensure_keywords_file(path: pathlib.Path | str) -> pathlib.Path:
-        """Write default open-vocab phoneme keywords.txt for 'Hey Bip' / 'OK Bip' (#0.35)."""
+        """Write default open-vocab phoneme keywords.txt for 'Hey Bip' / 'OK Bip' (#0.30)."""
         allowed_roots = _default_allowed_roots()
         target = _resolve_contained_path(path, allowed_roots)
         safe_target = pathlib.Path(os.path.realpath(str(target)))
@@ -628,7 +674,7 @@ class WakeWordEngine:
         if not needs_write:
             try:
                 existing = safe_target.read_text(encoding="utf-8").strip()
-                if existing == "\n".join(_LEGACY_STRICT_WAKE_KEYWORDS):
+                if any(existing == "\n".join(legacy) for legacy in _LEGACY_WAKE_KEYWORD_SETS):
                     needs_write = True
             except OSError:
                 needs_write = False
@@ -638,6 +684,8 @@ class WakeWordEngine:
 
     def _reset_kws_stream(self) -> None:
         self._recent_gate_window.clear()
+        self._last_gate_log_ts = -1e9
+        self._last_gate_log_key = None
         if self._kws_spotter is None or not self._kws_streams:
             return
         if hasattr(self._kws_spotter, "reset_stream"):
@@ -650,10 +698,50 @@ class WakeWordEngine:
     def _estimate_noise_floor_db(self) -> float:
         if not self._rms_history_db:
             return -60.0
-        # 30th percentile of rolling 3 s non-speech window represents background hall noise floor
+        # 30th percentile of rolling 3 s low-VAD window represents steady room/music floor
         ordered = sorted(self._rms_history_db)
         idx = int(0.30 * (len(ordered) - 1))
-        return max(-75.0, ordered[idx])
+        est = ordered[idx]
+        if len(self._recent_low_vad_db) >= 8:
+            rec_ordered = sorted(self._recent_low_vad_db)
+            rec_median = rec_ordered[len(rec_ordered) // 2]
+            if rec_median < est:
+                # Fast downward tracking (~0.25-0.5 s) when loud music stops and room turns quiet
+                est = rec_median
+            elif len(rec_ordered) >= 16:
+                # Conservative upward adaptation (~0.5 s sustained low-VAD bed) when music starts
+                # from quiet; 25th percentile still ignores brief transient claps (<4 frames).
+                rec_p25 = rec_ordered[int(0.25 * (len(rec_ordered) - 1))]
+                if rec_p25 > est:
+                    est = rec_p25
+        return min(self.max_floor_db, max(-75.0, est))
+
+    def _emit_gate_suppressed(
+        self,
+        keyword: str,
+        reason: str,
+        *,
+        peak_snr_db: float,
+        peak_vad: float,
+        floor_db: float,
+        now: float,
+    ) -> None:
+        if self._on_log is None:
+            return
+        key = (keyword, reason)
+        if self._last_gate_log_key == key and (now - self._last_gate_log_ts) < 0.25:
+            return
+        self._last_gate_log_key = key
+        self._last_gate_log_ts = now
+        self._on_log(
+            format_wake_gate_log(
+                keyword,
+                reason,
+                peak_snr_db=peak_snr_db,
+                peak_vad=peak_vad,
+                floor_db=floor_db,
+            )
+        )
 
     def _eval_vad(self, frame: Sequence[float] | Any) -> float:
         if self._vad_fn is not None:
@@ -681,7 +769,12 @@ class WakeWordEngine:
                 detected = kw
         return detected
 
-    def process_frame(self, frame: Sequence[float] | Any) -> WakeFrameDecision:
+    def process_frame(
+        self,
+        frame: Sequence[float] | Any,
+        *,
+        echo_suppressed: bool = False,
+    ) -> WakeFrameDecision:
         """Process a single PCM audio frame without starving the streaming KWS transducer."""
         now = self._clock()
         if not self.enabled:
@@ -722,9 +815,24 @@ class WakeWordEngine:
                 gate_reason="awaiting_speech",
             )
 
-        # Update adaptive 3 s noise floor ONLY on non-speech frames so loud speech cannot corrupt it
+        # Update adaptive noise floor conservatively on low-VAD frames so short speech bursts
+        # cannot corrupt it; during long (>3 s) continuous vocal music, gently bleed quietest dips
+        # so floor_db never freezes indefinitely.
+        self._recent_frame_db.append(cur_db)
         if vad_p <= self.vad_threshold:
+            self._consecutive_high_vad_frames = 0
             self._rms_history_db.append(cur_db)
+            self._recent_low_vad_db.append(cur_db)
+        else:
+            self._consecutive_high_vad_frames += 1
+            if (
+                self._consecutive_high_vad_frames >= self._max_floor_frames
+                and self._consecutive_high_vad_frames % 16 == 0
+                and self._recent_frame_db
+            ):
+                dip_db = min(self._recent_frame_db)
+                self._rms_history_db.append(min(self.max_floor_db, dip_db))
+
         floor_db = self._estimate_noise_floor_db()
         snr_db = cur_db - floor_db
 
@@ -748,32 +856,85 @@ class WakeWordEngine:
             for _, s, v in self._recent_gate_window
         )
 
-        # Gate any KWS hit against the rolling ~500 ms SNR + Silero VAD window (Layers 1 & 2)
+        # Gate any KWS hit against echo suppression + rolling ~500 ms SNR + Silero VAD window
         if kw:
-            if peak_snr_db < self.rms_margin_db:
+            if echo_suppressed:
+                self._emit_gate_suppressed(
+                    kw,
+                    "echo_suppressed",
+                    peak_snr_db=peak_snr_db,
+                    peak_vad=peak_vad,
+                    floor_db=floor_db,
+                    now=now,
+                )
                 return WakeFrameDecision(
                     triggered=False,
+                    candidate_keyword=kw,
                     rms_db=cur_db,
                     floor_db=floor_db,
                     vad_prob=vad_p,
+                    peak_snr_db=peak_snr_db,
+                    peak_vad=peak_vad,
+                    gate_reason="echo_suppressed",
+                    suppressed_reason="echo_suppressed",
+                )
+            if peak_snr_db < self.rms_margin_db:
+                self._emit_gate_suppressed(
+                    kw,
+                    "below_rms_gate",
+                    peak_snr_db=peak_snr_db,
+                    peak_vad=peak_vad,
+                    floor_db=floor_db,
+                    now=now,
+                )
+                return WakeFrameDecision(
+                    triggered=False,
+                    candidate_keyword=kw,
+                    rms_db=cur_db,
+                    floor_db=floor_db,
+                    vad_prob=vad_p,
+                    peak_snr_db=peak_snr_db,
+                    peak_vad=peak_vad,
                     gate_reason="below_rms_gate",
                     suppressed_reason="below_rms_gate",
                 )
             if peak_vad <= self.vad_threshold:
+                self._emit_gate_suppressed(
+                    kw,
+                    "below_vad_gate",
+                    peak_snr_db=peak_snr_db,
+                    peak_vad=peak_vad,
+                    floor_db=floor_db,
+                    now=now,
+                )
                 return WakeFrameDecision(
                     triggered=False,
+                    candidate_keyword=kw,
                     rms_db=cur_db,
                     floor_db=floor_db,
                     vad_prob=vad_p,
+                    peak_snr_db=peak_snr_db,
+                    peak_vad=peak_vad,
                     gate_reason="below_vad_gate",
                     suppressed_reason="below_vad_gate",
                 )
             if not has_voiced_high_snr:
+                self._emit_gate_suppressed(
+                    kw,
+                    "below_rms_gate",
+                    peak_snr_db=peak_snr_db,
+                    peak_vad=peak_vad,
+                    floor_db=floor_db,
+                    now=now,
+                )
                 return WakeFrameDecision(
                     triggered=False,
+                    candidate_keyword=kw,
                     rms_db=cur_db,
                     floor_db=floor_db,
                     vad_prob=vad_p,
+                    peak_snr_db=peak_snr_db,
+                    peak_vad=peak_vad,
                     gate_reason="below_rms_gate",
                     suppressed_reason="below_rms_gate",
                 )
@@ -787,10 +948,13 @@ class WakeWordEngine:
             return WakeFrameDecision(
                 triggered=True,
                 keyword=kw,
+                candidate_keyword=kw,
                 armed=True,
                 rms_db=cur_db,
                 floor_db=floor_db,
                 vad_prob=max(vad_p, peak_vad),
+                peak_snr_db=peak_snr_db,
+                peak_vad=peak_vad,
                 gate_reason="wake_triggered",
             )
 
@@ -805,6 +969,8 @@ class WakeWordEngine:
             rms_db=cur_db,
             floor_db=floor_db,
             vad_prob=vad_p,
+            peak_snr_db=peak_snr_db,
+            peak_vad=peak_vad,
             gate_reason=gate_reason,
         )
 
@@ -827,6 +993,7 @@ class WakeWordEngine:
         *,
         enabled: bool = True,
         vad_fn: Callable[[Sequence[float] | Any, int], float] | None = None,
+        on_log: Callable[[str], None] | None = None,
         clock: Callable[[], float] | None = None,
     ) -> WakeWordEngine:
         """Load offline sherpa-onnx KeywordSpotter from local `models/sherpa-onnx-kws-...`."""
@@ -863,6 +1030,7 @@ class WakeWordEngine:
             keywords_file=kw_path,
             vad_fn=vad_fn,
             kws_spotter=spotter,
+            on_log=on_log,
             clock=clock,
         )
 
@@ -970,7 +1138,7 @@ class OfflineSTT:
         *,
         sample_rate: int = 16_000,
         min_voiced_ms: float = 250.0,
-        vad_threshold: float = 0.5,
+        vad_threshold: float = 0.35,
         vad_fn: Callable[[Sequence[float] | Any, int], float] | None = None,
         transcribe_fn: Callable[..., Any] | None = None,
     ) -> None:
@@ -2387,7 +2555,7 @@ class LiveAudioController:
         sample_rate: int = 16_000,
         frame_samples: int = 512,
         preroll_ms: float = 320.0,
-        capture_vad_threshold: float = 0.5,
+        capture_vad_threshold: float = 0.40,
         min_speech_ms: float = 300.0,
         silence_end_ms: float = 700.0,
         initial_silence_timeout_sec: float = 3.5,
@@ -2508,21 +2676,24 @@ class LiveAudioController:
         self._last_rms_emit_frame = 0
         self._reset_vad()
 
-    def trigger_ptt(self, *, source: str = "ptt") -> bool:
+    def trigger_ptt(self, *, source: str = "ptt", emit_status: bool = True) -> bool:
         """Manually arm utterance capture (Push-to-Talk via [Enter] or IPC `trigger_listen`)."""
         if self._state != self.STATE_IDLE_WAKE:
             return False
         include_preroll = not self.is_echo_suppressed()
         self._enter_capturing(source=source, include_preroll=include_preroll)
+        if source == "ipc" and emit_status:
+            self._log("[ptt] Triggered via IPC (Opt+Space)")
         self._log("[ptt] Listening... (speak now)")
-        target_loop = self._loop
-        if target_loop is None:
-            try:
-                target_loop = asyncio.get_running_loop()
-            except RuntimeError:
-                target_loop = None
-        if target_loop is not None and target_loop.is_running():
-            target_loop.create_task(self._emit_status("listening", 0.25))
+        if emit_status:
+            target_loop = self._loop
+            if target_loop is None:
+                try:
+                    target_loop = asyncio.get_running_loop()
+                except RuntimeError:
+                    target_loop = None
+            if target_loop is not None and target_loop.is_running():
+                target_loop.create_task(self._emit_status("listening", 0.25))
         return True
 
     def _enqueue_frame_nonblocking(self, frame: Any) -> None:
@@ -2580,19 +2751,23 @@ class LiveAudioController:
             return
 
         cleaned = strip_leading_wake_phrase(stt_res.text)
-        if cleaned:
-            self._log(f'[heard] "{cleaned}" ({stt_res.stt_ms:.0f} ms)')
-            try:
-                await self._on_transcript(cleaned, stt_res.stt_ms)
-            finally:
-                self.note_tts_finished()
-        else:
-            if not stt_res.skipped_unvoiced:
-                self._log("[mic] (empty transcript — back to listening)")
-            await self._emit_status("wake_armed" if self.wake_engine.enabled else "idle", 0.0)
-
-        self._enter_idle_wake()
-        self._drain_queue()
+        try:
+            if cleaned:
+                self._log(f'[heard] "{cleaned}" ({stt_res.stt_ms:.0f} ms)')
+                try:
+                    await self._on_transcript(cleaned, stt_res.stt_ms)
+                except Exception as exc:
+                    self._log(f"[mic] Turn dispatch error: {exc}")
+                    await self._emit_status("wake_armed" if self.wake_engine.enabled else "idle", 0.0)
+                finally:
+                    self.note_tts_finished()
+            else:
+                if not stt_res.skipped_unvoiced:
+                    self._log("[mic] (empty transcript — back to listening)")
+                await self._emit_status("wake_armed" if self.wake_engine.enabled else "idle", 0.0)
+        finally:
+            self._enter_idle_wake()
+            self._drain_queue()
 
     def _check_silent_mic_tcc(self, frame: Sequence[float] | Any) -> None:
         """Detect macOS Microphone TCC 0.0-silence stream and warn once after >= 2.0 s."""
@@ -2635,6 +2810,16 @@ class LiveAudioController:
                 self._log(f'[wake] Heard "{kw_label}" — listening...')
                 self._enter_capturing(source="wake", include_preroll=True)
                 await self._emit_status("listening", min(1.0, compute_rms(frame) * 4.0))
+            elif dec.suppressed_reason and dec.candidate_keyword and self.wake_engine._on_log is None:
+                self._log(
+                    format_wake_gate_log(
+                        dec.candidate_keyword,
+                        dec.suppressed_reason,
+                        peak_snr_db=dec.peak_snr_db,
+                        peak_vad=dec.peak_vad,
+                        floor_db=dec.floor_db,
+                    )
+                )
             return
 
         # STATE_CAPTURING
@@ -2663,13 +2848,16 @@ class LiveAudioController:
             await self._finish_capture_and_transcribe()
             return
 
-        # 2. Hard duration cap (8.0 s)
+        # 2. Hard duration cap (8.0 s) — guarantees exit even under continuous music
         if elapsed_sec >= self.max_capture_sec:
-            if speech_ms >= self.min_speech_ms or (self._capture_source == "ptt" and self._capture_speech_frames > 0):
+            if speech_ms >= self.min_speech_ms or (
+                self._capture_source in {"ptt", "enter", "ipc"} and self._capture_speech_frames > 0
+            ):
                 await self._finish_capture_and_transcribe()
             else:
                 self._log("[mic] Capture timed out with no speech — back to wake listening")
                 self._enter_idle_wake()
+                self._drain_queue()
                 await self._emit_status("wake_armed" if self.wake_engine.enabled else "idle", 0.0)
             return
 
@@ -2677,13 +2865,25 @@ class LiveAudioController:
         if speech_ms < self.min_speech_ms and elapsed_sec >= self.initial_silence_timeout_sec:
             self._log("[mic] No speech detected — back to wake listening")
             self._enter_idle_wake()
+            self._drain_queue()
             await self._emit_status("wake_armed" if self.wake_engine.enabled else "idle", 0.0)
 
     async def _consumer_loop(self) -> None:
         try:
             while self._running:
                 frame = await self._queue.get()
-                await self.process_frame(frame)
+                try:
+                    await self.process_frame(frame)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    self._log(f"[mic] Frame processing error (recovered to wake listening): {exc}")
+                    self._enter_idle_wake()
+                    self._drain_queue()
+                    try:
+                        await self._emit_status("wake_armed" if self.wake_engine.enabled else "idle", 0.0)
+                    except Exception:
+                        pass
         except asyncio.CancelledError:
             pass
 

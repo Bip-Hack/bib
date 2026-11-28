@@ -337,7 +337,7 @@ sys.exit(0 if present >= 140 else 1)
 
   if [[ -n "${MODEL_PATH}" ]]; then
     if [[ -e "${MODEL_PATH}" ]]; then
-      ok_line "Requested --model path exists (${MODEL_PATH})"
+      ok_line "Distil MLX model ready (${MODEL_PATH})"
     else
       fail_line "Requested --model path not found (${MODEL_PATH})"
     fi
@@ -353,6 +353,40 @@ sys.exit(0 if present >= 140 else 1)
   fi
   return 0
 }
+
+# Auto-discover highest-ranked Distil-Labs MLX checkpoint on disk (Q8 > Q4, Iter 3 > Iter 2 > Iter 1)
+discover_best_distil_model() {
+  local models_dir="${BIP_ROOT}/models"
+  local rel=""
+  local -a candidates=(
+    "distil_iter3_qwen35_2b/mlx/q8-g64"
+    "distil_iter3_qwen35_4b/mlx/q8-g64"
+    "distil_iter3_qwen3_1_7b/mlx/q8-g64"
+    "distil_iter2_qwen35_2b/mlx/q8-g64"
+    "distil_iter2_qwen3_1_7b/mlx/q8-g64"
+    "distil_iter1_qwen3_1_7b/mlx/q8-g64"
+    "distil_iter3_qwen35_2b/mlx/q4-g64"
+    "distil_iter3_qwen35_4b/mlx/q4-g64"
+    "distil_iter3_qwen3_1_7b/mlx/q4-g64"
+    "distil_iter2_qwen35_2b/mlx/q4-g64"
+    "distil_iter2_qwen3_1_7b/mlx/q4-g64"
+    "distil_iter1_qwen3_1_7b/mlx/q4-g64"
+  )
+  for rel in "${candidates[@]}"; do
+    if [[ -f "${models_dir}/${rel}/config.json" ]]; then
+      printf '%s\n' "${models_dir}/${rel}"
+      return 0
+    fi
+  done
+  return 1
+}
+
+if [[ -z "${MODEL_PATH}" && -n "${BIP_MODEL_PATH:-}" ]]; then
+  MODEL_PATH="${BIP_MODEL_PATH}"
+fi
+if [[ -z "${MODEL_PATH}" ]]; then
+  MODEL_PATH="$(discover_best_distil_model || true)"
+fi
 
 if [[ "${MODE}" == "check" ]]; then
   run_preflight_check
@@ -475,6 +509,7 @@ fi
 if [[ -n "${MODEL_PATH}" ]]; then
   export BIP_MODEL_PATH="${MODEL_PATH}"
   DAEMON_ARGS+=(--model "${MODEL_PATH}")
+  echo "[stage 2/3] Auto-selected Distil MLX model: ${MODEL_PATH}"
 fi
 
 if [[ "${NO_MIC}" -eq 1 ]]; then
@@ -485,12 +520,15 @@ if [[ "${NO_TTS}" -eq 1 ]]; then
   DAEMON_ARGS+=(--no-tts)
 fi
 
-# 3. Spawn background watcher that launches BipOverlay as soon as ui.sock appears
+# 3. Spawn background watcher that launches BipOverlay as soon as ui.sock appears.
+#    If the user clicks "Quit Bip" in the macOS Menu Bar (BipOverlay exits cleanly),
+#    propagate SIGTERM to this launcher so daemon + BipNative shut down with zero zombies.
 OVERLAY_ARGS=(--socket "${UI_SOCK}")
 if [[ "${LIGHTS_OUT}" -eq 1 ]]; then
   OVERLAY_ARGS+=(--lights-out)
 fi
 
+STAGE_MAIN_PID="$$"
 rm -f "${OVERLAY_PID_FILE}"
 (
   UI_READY=0
@@ -506,6 +544,12 @@ rm -f "${OVERLAY_PID_FILE}"
     local_ov_pid=$!
     echo "${local_ov_pid}" > "${OVERLAY_PID_FILE}"
     echo "[stage 3/3] BipOverlay attached to ${UI_SOCK} (pid=${local_ov_pid})"
+    wait "${local_ov_pid}"
+    ov_rc=$?
+    if [[ "${ov_rc}" -eq 0 ]]; then
+      echo "[stage 3/3] BipOverlay exited cleanly (Quit Bip) — stopping daemon & BipNative..."
+      kill -TERM "${STAGE_MAIN_PID}" 2>/dev/null || true
+    fi
   else
     echo "[stage 3/3][WARN] Timed out waiting for ${UI_SOCK}; BipOverlay not launched." >&2
   fi
@@ -516,8 +560,10 @@ echo "[stage 2/3] Launching core.daemon in foreground [${MODE_LABEL}] -> ${UI_SO
 set +e
 (
   cd "${BIP_ROOT}"
-  "${VENV_PY}" "${DAEMON_ARGS[@]}"
-)
+  exec "${VENV_PY}" "${DAEMON_ARGS[@]}"
+) &
+DAEMON_PID=$!
+wait "${DAEMON_PID}"
 DAEMON_RC=$?
 set -e
 exit "${DAEMON_RC}"

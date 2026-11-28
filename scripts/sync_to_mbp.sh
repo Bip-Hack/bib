@@ -649,9 +649,9 @@ else
         validate_safe_model_name "${mname}"
         log_info "Syncing local Distil MLX checkpoint ${mname} -> ${TARGET_HOST}:${REMOTE_MODELS_DIR}/${mname}/"
         if [[ "${DRY_RUN}" -eq 0 ]]; then
-          remote_exec "mkdir -p $(printf '%q' "${REMOTE_MODELS_DIR}/${mname}")"
+          remote_exec "mkdir -p $(printf '%q' "${REMOTE_MODELS_DIR}/${mname}")" < /dev/null
         fi
-        rsync "${RSYNC_BASE_ARGS[@]}" "${local_mpath}/" "${TARGET_HOST}:${REMOTE_MODELS_DIR}/${mname}/"
+        rsync "${RSYNC_BASE_ARGS[@]}" "${local_mpath}/" "${TARGET_HOST}:${REMOTE_MODELS_DIR}/${mname}/" < /dev/null
         SYNCED_MODEL_COUNT=$((SYNCED_MODEL_COUNT + 1))
       done <<< "${LOCAL_MODELS}"
     fi
@@ -677,7 +677,7 @@ else
       while IFS= read -r mname; do
         [[ -z "${mname}" ]] && continue
         validate_safe_model_name "${mname}"
-        sync_remote_model_to_target "${mh}" "~/bip_distil_work/merged_distil/${mname}" "${mname}" "${REMOTE_MODELS_DIR}"
+        sync_remote_model_to_target "${mh}" "~/bip_distil_work/merged_distil/${mname}" "${mname}" "${REMOTE_MODELS_DIR}" < /dev/null
         SYNCED_MODEL_COUNT=$((SYNCED_MODEL_COUNT + 1))
       done <<< "${REMOTE_MODEL_NAMES}"
     done

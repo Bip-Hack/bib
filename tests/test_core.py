@@ -33,9 +33,15 @@ from core.browser import (
     assert_loopback_cdp_url,
 )
 from core.daemon import (
+    _SPOTIFY_OSASCRIPT_COMMANDS,
     BipDaemon,
     NativeUDSClient,
+    TurnContext,
+    TurnMemoryEntry,
+    _resolve_spotify_media_verb,
     _run_daemon_forever,
+    _run_spotify_osascript,
+    _should_route_media_to_spotify,
     _validate_daemon_path,
     build_arg_parser,
     dispatch_terminal_line,
@@ -1107,13 +1113,14 @@ class TestVoicePipeline:
         assert dec_clap_tv.triggered is False
         assert dec_clap_tv.suppressed_reason == "below_rms_gate"
 
-        # 5. Default keywords file uses verified #0.35 threshold and upgrades legacy #0.55 file
+        # 5. Default keywords file uses verified #0.30 threshold and upgrades legacy #0.55 & #0.35 files
         kw_new = WakeWordEngine.ensure_keywords_file(tmp_path / "fresh" / "keywords.txt")
         text_new = kw_new.read_text(encoding="utf-8")
-        assert "#0.35 @HEY_BIP" in text_new
-        assert "#0.35 @OK_BIP" in text_new
+        assert "#0.30 @HEY_BIP" in text_new
+        assert "#0.30 @OK_BIP" in text_new
         assert "#0.55" not in text_new
-        assert any("#0.35" in line for line in DEFAULT_WAKE_KEYWORDS)
+        assert "#0.35" not in text_new
+        assert any("#0.30" in line for line in DEFAULT_WAKE_KEYWORDS)
 
         legacy_file = tmp_path / "legacy" / "keywords.txt"
         legacy_file.parent.mkdir(parents=True, exist_ok=True)
@@ -1123,8 +1130,20 @@ class TestVoicePipeline:
         )
         WakeWordEngine.ensure_keywords_file(legacy_file)
         upgraded = legacy_file.read_text(encoding="utf-8")
-        assert "#0.35 @HEY_BIP" in upgraded
+        assert "#0.30 @HEY_BIP" in upgraded
         assert "#0.55" not in upgraded
+
+        stale_035_file = tmp_path / "stale_035" / "keywords.txt"
+        stale_035_file.parent.mkdir(parents=True, exist_ok=True)
+        stale_035_file.write_text(
+            "HH EY1 B IH1 P :1.5 #0.35 @HEY_BIP\nOW1 K EY1 B IH1 P :1.5 #0.35 @OK_BIP\n",
+            encoding="utf-8",
+        )
+        WakeWordEngine.ensure_keywords_file(stale_035_file)
+        upgraded_035 = stale_035_file.read_text(encoding="utf-8")
+        assert "#0.30 @HEY_BIP" in upgraded_035
+        assert "#0.30 @OK_BIP" in upgraded_035
+        assert "#0.35" not in upgraded_035
 
         # 6. Multi-phase staggered streaming (3 streams at 0/3/6 frame phase offsets)
         #    pre-seeds phase shifts, feeds every frame to all streams, and re-seeds on reset.
@@ -2824,6 +2843,467 @@ class TestLiveDaemonVoiceAndTerminal:
                 assert shutdown_detached.is_set() is False
             finally:
                 await daemon.stop()
+                telemetry.close()
+
+
+# ============================================================================
+# 7C. Wave 3H: Multi-Turn Context, Spotify-Aware media_control, Music-Resilient Wake & Opt+Space IPC
+# ============================================================================
+
+
+class TestWave3HMultiTurnSpotifyMusicWakeAndIPC:
+    @pytest.mark.asyncio
+    async def test_multi_turn_context_preserves_base_cache_routes_spotify_and_expires_after_90s(
+        self, tmp_path: pathlib.Path
+    ) -> None:
+        with tempfile.TemporaryDirectory(dir="/tmp", prefix="bip_mt_") as short_dir:
+            sock_path = pathlib.Path(short_dir) / "ui.sock"
+            telemetry = TelemetryStore(db_path=tmp_path / "mt_tel.sqlite3")
+            now = [1000.0]
+            seen_prompts: list[str] = []
+            native_calls: list[tuple[str, dict[str, Any]]] = []
+            spotify_cmds: list[tuple[str, ...]] = []
+            turn_idx = [0]
+
+            class StubTok:
+                vocab_size = 32
+
+                def apply_chat_template(self, messages: list[dict[str, str]], **kwargs: Any) -> str:
+                    sys_msg = next(m["content"] for m in messages if m["role"] == "system")
+                    usr_msg = next(m["content"] for m in messages if m["role"] == "user")
+                    out = f"<|im_start|>system\n{sys_msg}<|im_end|>\n<|im_start|>user\n{usr_msg}<|im_end|>\n"
+                    if kwargs.get("add_generation_prompt"):
+                        out += "<|im_start|>assistant\n"
+                    return out
+
+                def encode(self, text: str, *, add_special_tokens: bool = True) -> list[int]:
+                    return [ord(c) % 32 for c in text[:12]]
+
+                def decode(self, ids: list[int]) -> str:
+                    return ""
+
+            def fake_prefill(_m: Any, cache: dict[str, Any], token_ids: list[int]) -> None:
+                cache["tokens"].extend(token_ids)
+
+            def fake_stream(_m: Any, _tok: Any, prompt: str, **kwargs: Any) -> Any:
+                seen_prompts.append(prompt)
+                kwargs["prompt_cache"]["tokens"].append(777)
+                turn_idx[0] += 1
+                if turn_idx[0] == 1:
+                    yield '<tool_call><function=open_app><parameter=app>Spotify</parameter></function></tool_call>'
+                else:
+                    yield '<tool_call><function=media_control><parameter=action>toggle</parameter></function></tool_call>'
+
+            brain = MLXBrain(
+                model=object(),
+                tokenizer=StubTok(),
+                cache_factory=lambda _m: {"tokens": []},
+                prefill_fn=fake_prefill,
+                stream_fn=fake_stream,
+            )
+            base_cache_before = list(brain.base_sys_cache["tokens"])
+
+            async def fake_native(tool: str, args: dict[str, Any]) -> dict[str, Any]:
+                native_calls.append((tool, dict(args)))
+                return {"ok": True, "detail": f"native:{tool}", "bytes_uploaded": 0}
+
+            async def fake_spotify_runner(cmd: tuple[str, ...]) -> tuple[int, str, str]:
+                spotify_cmds.append(cmd)
+                return (0, "", "")
+
+            daemon = BipDaemon(
+                socket_path=sock_path,
+                telemetry=telemetry,
+                brain=brain,
+                tool_executor=fake_native,
+                clock=lambda: now[0],
+                is_spotify_running_fn=lambda: False,
+                spotify_command_runner=fake_spotify_runner,
+                offline=True,
+            )
+            await daemon.start()
+            try:
+                daemon.update_context(front_app="Finder", window_id=101, window_title="Desktop")
+
+                # Turn 1: "open Spotify" -> open_app("Spotify"), updates recent_apps & turn memory
+                res1 = await daemon.handle_utterance("open Spotify", refresh_context=False)
+                assert res1["status"] == "ok"
+                assert native_calls == [("open_app", {"app": "Spotify"})]
+                assert "Spotify" in daemon._context.recent_apps
+                assert len(daemon._recent_turns) == 1
+                assert daemon._recent_turns[0].utterance == "open Spotify"
+                assert "Spotify" in daemon._recent_turns[0].apps
+
+                # Turn 2 (10 s later): "play music" -> passes Turn 1 context into MLXBrain AND routes to Spotify static osascript!
+                now[0] += 10.0
+                res2 = await daemon.handle_utterance("play music", refresh_context=False)
+                assert res2["status"] == "ok"
+                assert "recent_apps=Spotify" in seen_prompts[-1]
+                assert "open Spotify->open_app(Spotify)" in seen_prompts[-1]
+                assert spotify_cmds == [_SPOTIFY_OSASCRIPT_COMMANDS["play"]]
+                # BipNative MUST NOT have been called for media_control (Apple Music never launched!)
+                assert len(native_calls) == 1
+
+                # MLXBrain immutable base_sys_cache NEVER mutated across multi-turn context!
+                assert list(brain.base_sys_cache["tokens"]) == base_cache_before
+
+                # Advance >90 s idle: Turn 1 & Turn 2 expire -> Turn 3 "play music" no longer mentions Spotify & falls back to BipNative!
+                now[0] += 95.0
+                res3 = await daemon.handle_utterance("play music", refresh_context=False)
+                assert res3["status"] == "ok"
+                assert "Spotify" not in seen_prompts[-1]
+                assert "recent_turns=" not in seen_prompts[-1]
+                assert len(spotify_cmds) == 1  # unchanged!
+                assert native_calls[-1] == ("media_control", {"action": "toggle"})
+            finally:
+                await daemon.stop()
+                telemetry.close()
+
+    @pytest.mark.asyncio
+    async def test_spotify_routing_edge_cases_static_commands_and_fallback(
+        self, tmp_path: pathlib.Path
+    ) -> None:
+        # 1. Explicit Apple Music / front_app == "Music" MUST NOT hijack to Spotify
+        ctx_music = TurnContext(front_app="Music")
+        ctx_finder = TurnContext(front_app="Finder")
+        ctx_spotify = TurnContext(front_app="Spotify")
+        spotify_turn = TurnMemoryEntry(
+            timestamp=10.0,
+            utterance="open Spotify",
+            tools=[("open_app", {"app": "Spotify"})],
+            apps=["Spotify"],
+        )
+        apple_music_turn = TurnMemoryEntry(
+            timestamp=20.0,
+            utterance="open Apple Music",
+            tools=[("open_app", {"app": "Music"})],
+            apps=["Music"],
+        )
+
+        assert _should_route_media_to_spotify("play music", ctx_music, [spotify_turn], lambda: True) is False
+        assert _should_route_media_to_spotify("play Apple Music", ctx_finder, [spotify_turn], lambda: True) is False
+        assert _should_route_media_to_spotify("open Apple Music", ctx_spotify, [spotify_turn], lambda: True) is False
+        assert _should_route_media_to_spotify("play music", ctx_finder, [spotify_turn, apple_music_turn], lambda: True) is False
+
+        # 2. Explicit Spotify / front_app == Spotify / recent Spotify turn / running Spotify route cleanly
+        assert _should_route_media_to_spotify("pause Spotify", ctx_music, [], lambda: False) is True
+        assert _should_route_media_to_spotify("next track", ctx_spotify, [], lambda: False) is True
+        assert _should_route_media_to_spotify("play music", ctx_finder, [spotify_turn], lambda: False) is True
+        assert _should_route_media_to_spotify("next track", ctx_finder, [], lambda: True) is True
+        assert _should_route_media_to_spotify("play music", ctx_finder, [], lambda: False) is False
+
+        # 3. Verb resolution maps play/pause intents cleanly to static zero-interpolation argv tuples
+        assert _resolve_spotify_media_verb("play_pause", "play music") == "play"
+        assert _resolve_spotify_media_verb("toggle", "resume Spotify") == "play"
+        assert _resolve_spotify_media_verb("toggle", "pause music") == "pause"
+        assert _resolve_spotify_media_verb("play_pause", "stop playback") == "pause"
+        assert _resolve_spotify_media_verb("toggle", "toggle playback") == "play_pause"
+        assert _resolve_spotify_media_verb("next", "next song") == "next"
+        assert _resolve_spotify_media_verb("previous", "previous song") == "previous"
+
+        # 4. Non-allowlisted osascript command is hard-rejected (zero dynamic interpolation)
+        with pytest.raises(ValueError):
+            await _run_spotify_osascript(("osascript", "-e", 'tell application "Terminal" to quit'))
+
+        # 5. Graceful fallback to BipNative when Spotify osascript fails (e.g. Spotify not installed)
+        with tempfile.TemporaryDirectory(dir="/tmp", prefix="bip_spfb_") as short_dir:
+            sock_path = pathlib.Path(short_dir) / "ui.sock"
+            telemetry = TelemetryStore(db_path=tmp_path / "spfb_tel.sqlite3")
+            fallback_calls: list[tuple[str, dict[str, Any]]] = []
+
+            class MediaBrain:
+                def generate_tool_calls(self, command_text: str, window_id: Any, **kwargs: Any) -> GenerationResult:
+                    return GenerationResult(
+                        tool_calls=[ParsedToolCall(name="media_control", arguments={"action": "play"})],
+                        llm_ms=10.0,
+                    )
+
+            async def failing_spotify(_cmd: tuple[str, ...]) -> tuple[int, str, str]:
+                return (1, "", "Application can't be found")
+
+            async def fallback_native(tool: str, args: dict[str, Any]) -> dict[str, Any]:
+                fallback_calls.append((tool, dict(args)))
+                return {"ok": True, "detail": "native:media_control"}
+
+            daemon = BipDaemon(
+                socket_path=sock_path,
+                telemetry=telemetry,
+                brain=MediaBrain(),  # type: ignore[arg-type]
+                tool_executor=fallback_native,
+                is_spotify_running_fn=lambda: True,
+                spotify_command_runner=failing_spotify,
+                offline=True,
+            )
+            await daemon.start()
+            try:
+                res = await daemon.handle_utterance("play Spotify", refresh_context=False)
+                assert res["status"] == "ok"
+                assert fallback_calls == [("media_control", {"action": "play"})]
+            finally:
+                await daemon.stop()
+                telemetry.close()
+
+    @pytest.mark.asyncio
+    async def test_music_resilient_wake_word_gate_logging_and_continuous_music_capture_exit(
+        self,
+    ) -> None:
+        now = [500.0]
+        gate_logs: list[str] = []
+        kws_resets = [0]
+        emit_kw = [""]
+        vad_val = [0.20]
+
+        class MockSpotter:
+            def create_stream(self) -> Any:
+                class _St:
+                    def accept_waveform(self, sr: int, samples: list[float]) -> None:
+                        pass
+
+                return _St()
+
+            def is_ready(self, stream: Any) -> bool:
+                return False
+
+            def decode_stream(self, stream: Any) -> None:
+                pass
+
+            def get_result(self, stream: Any) -> str:
+                return emit_kw[0]
+
+            def reset_stream(self, stream: Any) -> None:
+                kws_resets[0] += 1
+
+        engine = WakeWordEngine(
+            enabled=True,
+            vad_fn=lambda _f, _sr: vad_val[0],
+            kws_spotter=MockSpotter(),
+            on_log=gate_logs.append,
+            clock=lambda: now[0],
+        )
+        # Verify relaxed defaults for real-room & background-music resilience
+        assert engine.rms_margin_db == 4.0
+        assert engine.snr_margin_db == 4.0
+        assert engine.vad_threshold == 0.35
+        assert engine.kws_threshold == 0.30
+
+        # 1. Zero false positives on silence and quiet background noise
+        silence = [0.0] * 512
+        for _ in range(15):
+            assert not engine.process_frame(silence).triggered
+
+        # 2. Prime noise floor with moderate background Spotify music (~-26 dB = 0.05 RMS)
+        music_bed = [0.05] * 512  # -26.02 dB
+        vad_val[0] = 0.20
+        emit_kw[0] = ""
+        for _ in range(25):
+            assert not engine.process_frame(music_bed).triggered
+
+        # Quiet noise (+1 dB SNR = 0.056 RMS) with KWS hit -> SUPPRESSED + exact [wake-gate] log!
+        plus_1db = [0.056] * 512  # ~-25.0 dB (+1.0 dB SNR)
+        vad_val[0] = 0.80
+        emit_kw[0] = "HEY_BIP"
+        dec_low_snr = engine.process_frame(plus_1db)
+        assert dec_low_snr.triggered is False
+        assert dec_low_snr.suppressed_reason == "below_rms_gate"
+        assert gate_logs
+        assert "[wake-gate] Suppressed HEY_BIP (below_rms_gate:" in gate_logs[-1]
+        assert "peak_snr=" in gate_logs[-1] and "peak_vad=" in gate_logs[-1] and "floor=" in gate_logs[-1]
+
+        # Echo suppression suppression log
+        now[0] += 0.5
+        speech_over_music = [0.089] * 512  # ~-21.0 dB (+5.0 dB SNR over -26 dB music bed)
+        vad_val[0] = 0.45
+        dec_echo = engine.process_frame(speech_over_music, echo_suppressed=True)
+        assert dec_echo.triggered is False
+        assert dec_echo.suppressed_reason == "echo_suppressed"
+        assert "[wake-gate] Suppressed HEY_BIP (echo_suppressed:" in gate_logs[-1]
+
+        # 3. Speech over moderate Spotify music (+5 dB SNR, vad=0.45) -> TRIGGERS cleanly!
+        now[0] += 0.5
+        dec_music_hit = engine.process_frame(speech_over_music)
+        assert dec_music_hit.triggered is True
+        assert dec_music_hit.keyword == "HEY_BIP"
+        engine.disarm()
+
+        # 4. Fast downward floor recovery: loud music (-20 dB) -> quiet (-50 dB) recovers within ~0.4 s
+        now[0] += 3.0
+        emit_kw[0] = ""
+        vad_val[0] = 0.10
+        loud_music = [0.10] * 512  # -20 dB
+        for _ in range(40):
+            engine.process_frame(loud_music)
+        assert engine._estimate_noise_floor_db() == pytest.approx(-20.0, abs=0.5)
+
+        quiet_room = [0.00316] * 512  # -50 dB
+        for _ in range(12):  # 384 ms
+            engine.process_frame(quiet_room)
+        assert engine._estimate_noise_floor_db() < -45.0
+
+        # 5. LiveAudioController under continuous music keeping VAD high ALWAYS exits STATE_CAPTURING
+        #    at max_capture_sec (8.0 s) back to IDLE_WAKE and resets KWS cleanly (even if turn raises)!
+        ctrl_logs: list[str] = []
+        turn_calls = [0]
+
+        async def flaky_on_transcript(text: str, _ms: float) -> None:
+            turn_calls[0] += 1
+            if turn_calls[0] == 1:
+                raise RuntimeError("transient tool error")
+
+        stt = OfflineSTT(
+            vad_fn=lambda _f, _sr: 0.70,
+            transcribe_fn=lambda _audio, **_kw: {"text": "pause Spotify"},
+        )
+        ctrl_wake = WakeWordEngine(
+            enabled=True,
+            vad_fn=lambda _f, _sr: 0.75,
+            kws_spotter=MockSpotter(),
+            clock=lambda: now[0],
+        )
+        ctrl = LiveAudioController(
+            wake_engine=ctrl_wake,
+            stt=stt,
+            on_transcript=flaky_on_transcript,
+            on_log=ctrl_logs.append,
+            vad_fn=lambda _f, _sr: 0.75,  # Continuous vocal music keeps VAD high!
+            clock=lambda: now[0],
+            max_capture_sec=8.0,
+            initial_silence_timeout_sec=3.5,
+        )
+        assert ctrl.trigger_ptt(source="ipc") is True
+        assert ctrl.state == LiveAudioController.STATE_CAPTURING
+        resets_before = kws_resets[0]
+
+        # Feed 255 frames (~8.16 s) of continuous high-VAD audio (zero silence!)
+        for _ in range(255):
+            await ctrl.process_frame(music_bed)
+            if ctrl.state == LiveAudioController.STATE_IDLE_WAKE:
+                break
+
+        # Hard 8.0 s cap fired, handled transient error without crashing, reset KWS, returned to IDLE_WAKE!
+        assert ctrl.state == LiveAudioController.STATE_IDLE_WAKE
+        assert turn_calls[0] == 1
+        assert kws_resets[0] > resets_before
+        assert any("Turn dispatch error" in line for line in ctrl_logs)
+
+    @pytest.mark.asyncio
+    async def test_ipc_unix_socket_trigger_listen_opt_space_end_to_end(
+        self, tmp_path: pathlib.Path
+    ) -> None:
+        with tempfile.TemporaryDirectory(dir="/tmp", prefix="bip_opt_") as short_dir:
+            sock_path = pathlib.Path(short_dir) / "ui.sock"
+            telemetry = TelemetryStore(db_path=tmp_path / "opt_tel.sqlite3")
+            logs: list[str] = []
+            ptt_events: list[str] = []
+
+            wake_engine = WakeWordEngine(enabled=True, vad_fn=lambda _f, _sr: 0.05)
+            stt = OfflineSTT(vad_fn=lambda _f, _sr: 0.90, transcribe_fn=lambda _a, **_kw: {"text": "open Spotify"})
+
+            async def on_transcript(_t: str, _ms: float) -> None:
+                pass
+
+            ctrl = LiveAudioController(
+                wake_engine=wake_engine,
+                stt=stt,
+                on_transcript=on_transcript,
+                on_log=logs.append,
+                vad_fn=lambda _f, _sr: 0.05,
+            )
+
+            def trigger_cb() -> bool:
+                ok = ctrl.trigger_ptt(source="ipc", emit_status=False)
+                if ok:
+                    ptt_events.append("triggered")
+                return ok
+
+            daemon = BipDaemon(
+                socket_path=sock_path,
+                telemetry=telemetry,
+                on_trigger_listen=trigger_cb,
+                on_log=logs.append,
+                offline=True,
+            )
+            await daemon.start()
+            try:
+                # Real Unix-domain socket client (simulating BipOverlay Opt+Space global hotkey)
+                reader, writer = await asyncio.open_unix_connection(str(sock_path))
+                try:
+                    # 1st Opt+Space press -> triggers LiveAudioController & broadcasts status=listening
+                    writer.write(b'{"type": "trigger_listen"}\n')
+                    await writer.drain()
+                    line1 = await asyncio.wait_for(reader.readline(), timeout=2.0)
+                    ev1 = json.loads(line1.decode("utf-8"))
+                    assert ev1["type"] == "status"
+                    assert ev1["state"] == "listening"
+                    assert ptt_events == ["triggered"]
+                    assert ctrl.state == LiveAudioController.STATE_CAPTURING
+                    assert "[ptt] Triggered via IPC (Opt+Space)" in logs
+
+                    # Return controller to IDLE_WAKE, then trigger Opt+Space a 2nd time cleanly!
+                    ctrl._enter_idle_wake()
+                    assert ctrl.state == LiveAudioController.STATE_IDLE_WAKE
+
+                    writer.write(b'{"type": "trigger_listen"}\n')
+                    await writer.drain()
+                    line2 = await asyncio.wait_for(reader.readline(), timeout=2.0)
+                    ev2 = json.loads(line2.decode("utf-8"))
+                    assert ev2["type"] == "status"
+                    assert ev2["state"] == "listening"
+                    assert len(ptt_events) == 2
+                    assert ctrl.state == LiveAudioController.STATE_CAPTURING
+                finally:
+                    writer.close()
+                    await writer.wait_closed()
+            finally:
+                await daemon.stop()
+                telemetry.close()
+
+    @pytest.mark.asyncio
+    async def test_ipc_unix_socket_quit_command_shuts_down_daemon_cleanly(
+        self, tmp_path: pathlib.Path
+    ) -> None:
+        with tempfile.TemporaryDirectory(dir="/tmp", prefix="bip_quit_") as short_dir:
+            ui_sock = pathlib.Path(short_dir) / "ui.sock"
+            native_sock = pathlib.Path(short_dir) / "native.sock"
+            telemetry = TelemetryStore(db_path=tmp_path / "quit_tel.sqlite3")
+            logs: list[str] = []
+
+            daemon_task = asyncio.create_task(
+                _run_daemon_forever(
+                    socket_path=ui_sock,
+                    offline=True,
+                    native_socket_path=native_sock,
+                    model_path="",
+                    no_mic=True,
+                    no_tts=True,
+                    telemetry=telemetry,
+                    enable_stdin=False,
+                    log_fn=logs.append,
+                )
+            )
+            try:
+                for _ in range(100):
+                    if ui_sock.exists():
+                        break
+                    await asyncio.sleep(0.02)
+                assert ui_sock.exists()
+
+                _reader, writer = await asyncio.open_unix_connection(str(ui_sock))
+                try:
+                    writer.write(b'{"type": "quit"}\n')
+                    await writer.drain()
+                finally:
+                    writer.close()
+                    await writer.wait_closed()
+
+                await asyncio.wait_for(daemon_task, timeout=3.0)
+                assert "[ipc] Received quit command from BipOverlay — shutting down..." in logs
+            finally:
+                if not daemon_task.done():
+                    daemon_task.cancel()
+                    try:
+                        await daemon_task
+                    except asyncio.CancelledError:
+                        pass
                 telemetry.close()
 
 
