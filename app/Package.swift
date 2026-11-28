@@ -19,7 +19,15 @@ let package = Package(
         .executableTarget(
             name: "PlovApp",
             dependencies: ["PlovCore"],
-            path: "Sources/PlovApp"
+            path: "Sources/PlovApp",
+            linkerSettings: [
+                .unsafeFlags([
+                    "-Xlinker", "-sectcreate",
+                    "-Xlinker", "__TEXT",
+                    "-Xlinker", "__info_plist",
+                    "-Xlinker", "Info.plist"
+                ])
+            ]
         ),
         .testTarget(
             name: "PlovCoreTests",

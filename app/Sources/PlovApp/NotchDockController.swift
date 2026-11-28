@@ -86,6 +86,7 @@ final class NotchDockController {
         state: PlovAppState,
         webViewBridge: BuddyWebViewBridge,
         onToggleVoice: @escaping @MainActor () -> Void,
+        onTalkMicTapped: @escaping @MainActor () -> Void,
         onTogglePauseOrStop: @escaping @MainActor () -> Void,
         onAdvanceTeachStep: @escaping @MainActor () -> Void,
         onClearAnnotations: @escaping @MainActor () -> Void,
@@ -124,6 +125,7 @@ final class NotchDockController {
                 self?.collapse()
             },
             onToggleVoice: onToggleVoice,
+            onTalkMicTapped: onTalkMicTapped,
             onTogglePauseOrStop: onTogglePauseOrStop,
             onAdvanceTeachStep: onAdvanceTeachStep,
             onClearAnnotations: onClearAnnotations,

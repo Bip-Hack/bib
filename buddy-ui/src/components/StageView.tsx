@@ -5,12 +5,14 @@ import {
   Check,
   Cpu,
   Database,
+  Mic,
   Moon,
   Plane,
   Radio,
   ShieldCheck,
   Shirt,
   Sparkles,
+  Square,
   Sun,
   Volume2,
   VolumeX,
@@ -324,6 +326,23 @@ export function StageView({
                   <div className="buddy-card__controls">
                     <button
                       type="button"
+                      className={`glass-action-btn glass-action-btn--pill voice-talk-btn ${
+                        engine.voiceListening ? 'is-listening' : ''
+                      }`}
+                      onClick={() => void engine.toggleVoiceTalk()}
+                      aria-pressed={engine.voiceListening}
+                      title={
+                        engine.voiceListening
+                          ? 'Stop listening and send to Bib'
+                          : 'Talk to Bib (Click Mic or Hold ⌥Space)'
+                      }
+                      aria-label={engine.voiceListening ? 'Stop listening' : 'Talk to Bib'}
+                    >
+                      {engine.voiceListening ? <Square size={12.5} /> : <Mic size={13.5} />}
+                      <span>{engine.voiceListening ? 'Listening' : 'Talk'}</span>
+                    </button>
+                    <button
+                      type="button"
                       className={`glass-action-btn glass-action-btn--pill voice-card-toggle ${
                         engine.voiceMuted
                           ? 'is-muted'
@@ -432,14 +451,32 @@ export function StageView({
       {/* Bottom Apple-Style Floating Command Bar + Quick Creative Demo Pills */}
       <footer className="command-dock">
         <form className="command-bar" onSubmit={handleSubmit}>
+          <button
+            type="button"
+            className={`voice-talk-bar-btn ${engine.voiceListening ? 'is-listening' : ''}`}
+            onClick={() => void engine.toggleVoiceTalk()}
+            aria-pressed={engine.voiceListening}
+            aria-label={engine.voiceListening ? 'Stop listening and send' : 'Talk to Bib'}
+            title={
+              engine.voiceListening
+                ? 'Stop listening and send to Bib'
+                : 'Talk to Bib (or hold ⌥Space)'
+            }
+          >
+            {engine.voiceListening ? <Square size={14} /> : <Mic size={15} />}
+          </button>
           <input
             ref={inputRef}
             type="text"
             className="command-bar__input"
             value={draft}
             onChange={(event) => setDraft(event.target.value)}
-            placeholder="Tell Plov what to guide or do on your Mac..."
-            aria-label="Command for Plov"
+            placeholder={
+              engine.voiceListening
+                ? 'Listening to you — click Stop to send to Bib...'
+                : 'Tell Bib what to answer, guide, or do on your Mac...'
+            }
+            aria-label="Command for Bib"
           />
           <kbd className="command-bar__kbd" aria-hidden="true">
             ⌘K

@@ -248,9 +248,10 @@ echo "  Buddy UI (Preview):  http://127.0.0.1:$UI_PORT"
 echo "  Buddy UI (Overlay):  http://127.0.0.1:$UI_PORT/?mode=overlay"
 fi
 if [[ "$APP_STARTED" == "true" ]]; then
-echo "  macOS Shell:         PlovApp running in Menu Bar"
-echo "  Live Prototype Loop: Press Option+Space (or Option+Cmd+P)"
-echo "                       -> AX capture -> Plovik points -> Approval Card -> AXPress"
+echo "  macOS Shell:         PlovApp running in Menu Bar (Info.plist embedded for Mic + On-Device STT)"
+echo "  Voice Push-to-Talk:  Hold Option+Space (>=220ms) or click Mic -> on-device STT -> Bib Phonon"
+echo "  Live Command HUD:    Tap Option+Space (or Option+Cmd+P)"
+echo "                       -> AX capture -> point -> Approval Card -> AXPress"
 else
 echo "  macOS Shell:         not launched (run without --no-app or: (cd \"$APP_DIR\" && swift run PlovApp))"
 fi

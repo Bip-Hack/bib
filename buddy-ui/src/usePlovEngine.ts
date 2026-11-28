@@ -63,6 +63,8 @@ export interface PlovEngineSnapshot {
   voiceMode: VoiceMode;
   voiceMuted: boolean;
   voiceSpeaking: boolean;
+  voiceListening: boolean;
+  voiceTranscript: string;
   voiceProvider: string;
   voiceOnlineConfigured: boolean;
   setCompareMode: (mode: ModelCompareMode) => void;
@@ -70,6 +72,9 @@ export interface PlovEngineSnapshot {
   toggleSleep: () => void;
   toggleVoiceMode: () => Promise<void>;
   toggleVoiceMute: () => Promise<void>;
+  toggleVoiceTalk: () => Promise<void>;
+  stopVoicePlayback: () => Promise<void>;
+  sendVoiceStreamTurn: (prompt: string, speechEndEpochMs?: number) => Promise<void>;
   startVonage2FA: () => Promise<VonageStartResult>;
   verifyVonage2FA: (
     requestId: string,
@@ -86,6 +91,61 @@ export interface PlovEngineSnapshot {
 
 const RISKY_KEYWORDS =
   /\b(delete|remove|trash|rm\s|format|send\s+money|wire|transfer|password|sudo|kill|wipe|drop\s+table)\b/i;
+
+function encodeMono16kWav(chunks: Float32Array[], sourceSampleRate: number): Blob {
+  let totalSamples = 0;
+  for (const chunk of chunks) totalSamples += chunk.length;
+  const targetRate = 16000;
+  const ratio = sourceSampleRate > 0 ? sourceSampleRate / targetRate : 1;
+  const outLength = Math.max(1, Math.floor(totalSamples / ratio));
+  const merged = new Float32Array(totalSamples);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.length;
+  }
+
+  const buffer = new ArrayBuffer(44 + outLength * 2);
+  const view = new DataView(buffer);
+  const writeString = (pos: number, str: string) => {
+    for (let i = 0; i < str.length; i += 1) {
+      view.setUint8(pos + i, str.charCodeAt(i));
+    }
+  };
+  writeString(0, 'RIFF');
+  view.setUint32(4, 36 + outLength * 2, true);
+  writeString(8, 'WAVE');
+  writeString(12, 'fmt ');
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true);
+  view.setUint32(24, targetRate, true);
+  view.setUint32(28, targetRate * 2, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
+  writeString(36, 'data');
+  view.setUint32(40, outLength * 2, true);
+
+  let writeOffset = 44;
+  for (let i = 0; i < outLength; i += 1) {
+    const srcIdx = Math.min(totalSamples - 1, Math.floor(i * ratio));
+    const sample = Math.max(-1, Math.min(1, merged[srcIdx] ?? 0));
+    view.setInt16(writeOffset, sample < 0 ? sample * 0x8000 : sample * 0x7fff, true);
+    writeOffset += 2;
+  }
+  return new Blob([buffer], { type: 'audio/wav' });
+}
+
+interface BrowserSpeechRecognition {
+  lang: string;
+  interimResults: boolean;
+  continuous: boolean;
+  onresult: ((event: { results: ArrayLike<{ isFinal: boolean; 0: { transcript: string } }> }) => void) | null;
+  onerror: ((event: { error: string }) => void) | null;
+  onend: (() => void) | null;
+  start: () => void;
+  stop: () => void;
+}
 
 function loadInitialVoiceMode(): VoiceMode {
   // Always boot into offline Phonon until the engine confirms GRADIUM_API_KEY is configured.
@@ -337,8 +397,18 @@ export function usePlovEngine(): PlovEngineSnapshot {
   const [voiceMode, setVoiceMode] = useState<VoiceMode>(() => loadInitialVoiceMode());
   const [voiceMuted, setVoiceMuted] = useState<boolean>(() => loadInitialVoiceMuted());
   const [voiceSpeaking, setVoiceSpeaking] = useState<boolean>(false);
+  const [voiceListening, setVoiceListening] = useState<boolean>(false);
+  const [voiceTranscript, setVoiceTranscript] = useState<string>('');
   const [voiceProvider, setVoiceProvider] = useState<string>('offline_phonon');
   const [voiceOnlineConfigured, setVoiceOnlineConfigured] = useState<boolean>(false);
+
+  const micStreamRef = useRef<MediaStream | null>(null);
+  const audioCtxRef = useRef<AudioContext | null>(null);
+  const pcmChunksRef = useRef<Float32Array[]>([]);
+  const speechRecRef = useRef<BrowserSpeechRecognition | null>(null);
+  const streamAbortRef = useRef<AbortController | null>(null);
+  const listeningRef = useRef<boolean>(false);
+  const latestTranscriptRef = useRef<string>('');
 
   const samplesRef = useRef<number[]>([218, 224, 227, 234, 194]);
   const blockedCountRef = useRef<number>(2);
@@ -491,6 +561,18 @@ export function usePlovEngine(): PlovEngineSnapshot {
     (event: PlovWsEvent) => {
       applyVoiceFields(event);
       if (event.type === 'voice') {
+        return;
+      }
+      if (event.type === 'voice_listening') {
+        const isListening = Boolean(event.listening);
+        listeningRef.current = isListening;
+        setVoiceListening(isListening);
+        if (typeof event.transcript === 'string') {
+          setVoiceTranscript(event.transcript);
+        }
+        if (typeof event.speech === 'string' && event.speech.trim().length > 0) {
+          setSpeech(event.speech);
+        }
         return;
       }
       // Demo preview events animate the beam/avatar visually without locking out user input.
@@ -798,6 +880,265 @@ export function usePlovEngine(): PlovEngineSnapshot {
     }
     await syncVoiceEndpoint(voiceMode, nextMuted);
   }, [applyVoiceFields, syncVoiceEndpoint, voiceMode, voiceMuted]);
+
+  const stopVoicePlayback = useCallback(async () => {
+    streamAbortRef.current?.abort();
+    streamAbortRef.current = null;
+    setVoiceSpeaking(false);
+    try {
+      await fetch(`${ENGINE_HTTP_BASE}/api/voice/stop`, { method: 'POST' });
+    } catch {
+      // Best-effort barge-in stop.
+    }
+  }, []);
+
+  const sendVoiceStreamTurn = useCallback(
+    async (rawPrompt: string, speechEndEpochMs?: number) => {
+      const prompt = rawPrompt.trim();
+      if (!prompt) return;
+
+      lastPromptRef.current = prompt;
+      streamAbortRef.current?.abort();
+      const controller = new AbortController();
+      streamAbortRef.current = controller;
+
+      clearTimers();
+      setSleeping(false);
+      setPendingConfirmation(null);
+      setPendingApproval(null);
+      setBusy(true);
+      setSubmitting(true);
+      setBeamMode('distil');
+      setAction('VOICE STREAM');
+      setSpeech(`“${prompt}”`);
+
+      const startedAt = performance.now();
+      try {
+        const response = await fetch(`${ENGINE_HTTP_BASE}/api/voice/stream-turn`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
+          body: JSON.stringify({
+            prompt,
+            include_screen: false,
+            voice_enabled: !voiceMuted,
+            play: true,
+            stream: true,
+            speech_end_epoch_ms: speechEndEpochMs ?? Date.now(),
+          }),
+          signal: controller.signal,
+        });
+
+        if (!response.ok || !response.body) {
+          throw new Error(`Voice stream returned ${response.status}`);
+        }
+
+        setConnected(true);
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = '';
+
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const lines = buffer.split('\n');
+          buffer = lines.pop() ?? '';
+
+          for (const rawLine of lines) {
+            const line = rawLine.trim();
+            if (!line.startsWith('data:')) continue;
+            const jsonText = line.slice(5).trim();
+            if (!jsonText || jsonText === '[DONE]') continue;
+            try {
+              const evt = JSON.parse(jsonText) as {
+                type?: string;
+                text?: string;
+                first_audio_ms?: number;
+                total_llm_ms?: number;
+                model?: string;
+                error?: string;
+              };
+              if (evt.type === 'delta' && evt.text) {
+                setSpeech(evt.text);
+              } else if (evt.type === 'audio_started') {
+                setVoiceSpeaking(true);
+                if (typeof evt.first_audio_ms === 'number') {
+                  setLatencyMs(Math.round(evt.first_audio_ms));
+                }
+              } else if (evt.type === 'done') {
+                if (evt.text) setSpeech(evt.text);
+                if (evt.model) setModelName(evt.model);
+                const ms = Math.round(
+                  evt.first_audio_ms ?? evt.total_llm_ms ?? performance.now() - startedAt,
+                );
+                setLatencyMs(ms);
+                recordLocalSample(ms, false);
+                setAction('ANSWER');
+                setBeamMode('done');
+                scheduleIdleSettle(2100);
+              } else if (evt.type === 'error') {
+                setBeamMode('alert');
+                setAction('ERROR');
+                setSpeech(evt.error ?? 'Local voice stream failed.');
+              }
+            } catch {
+              // Ignore malformed SSE chunk.
+            }
+          }
+        }
+      } catch (err) {
+        if ((err as Error)?.name !== 'AbortError') {
+          setBeamMode('alert');
+          setAction('ERROR');
+          setSpeech('Local voice stream unavailable — check engine on :8765.');
+        }
+      } finally {
+        setBusy(false);
+        setSubmitting(false);
+      }
+    },
+    [clearTimers, recordLocalSample, scheduleIdleSettle, voiceMuted],
+  );
+
+  const toggleVoiceTalk = useCallback(async () => {
+    const cleanupAudio = () => {
+      try {
+        speechRecRef.current?.stop();
+      } catch {
+        // Ignore stop errors.
+      }
+      speechRecRef.current = null;
+      if (micStreamRef.current) {
+        for (const track of micStreamRef.current.getTracks()) track.stop();
+        micStreamRef.current = null;
+      }
+      if (audioCtxRef.current) {
+        void audioCtxRef.current.close();
+        audioCtxRef.current = null;
+      }
+    };
+
+    if (listeningRef.current) {
+      const speechEndMs = Date.now();
+      listeningRef.current = false;
+      setVoiceListening(false);
+
+      const capturedChunks = pcmChunksRef.current;
+      const sampleRate = audioCtxRef.current?.sampleRate ?? 48000;
+      pcmChunksRef.current = [];
+      const fallbackText = latestTranscriptRef.current.trim();
+      cleanupAudio();
+
+      if (capturedChunks.length > 0) {
+        setAction('TRANSCRIBING');
+        setSpeech('Transcribing locally...');
+        try {
+          const wavBlob = encodeMono16kWav(capturedChunks, sampleRate);
+          const res = await fetch(`${ENGINE_HTTP_BASE}/api/voice/transcribe`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'audio/wav' },
+            body: wavBlob,
+          });
+          if (res.ok) {
+            const data = (await res.json()) as { ok?: boolean; text?: string };
+            const text = (data.text ?? '').trim() || fallbackText;
+            if (text) {
+              setVoiceTranscript(text);
+              await sendVoiceStreamTurn(text, speechEndMs);
+              return;
+            }
+          }
+        } catch {
+          // Fall through to browser transcript if available.
+        }
+      }
+
+      if (fallbackText) {
+        await sendVoiceStreamTurn(fallbackText, speechEndMs);
+      } else {
+        setAction('READY');
+        setSpeech('Did not catch speech — click Talk or hold ⌥Space to try again.');
+      }
+      return;
+    }
+
+    // Barge-in: immediately stop any active Phonon utterance before opening the mic.
+    await stopVoicePlayback();
+    latestTranscriptRef.current = '';
+    setVoiceTranscript('');
+    pcmChunksRef.current = [];
+
+    if (navigator.mediaDevices?.getUserMedia) {
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        micStreamRef.current = stream;
+        const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+        const ctx = new AudioCtx();
+        audioCtxRef.current = ctx;
+        const source = ctx.createMediaStreamSource(stream);
+        const processor = ctx.createScriptProcessor(4096, 1, 1);
+        processor.onaudioprocess = (event) => {
+          if (!listeningRef.current) return;
+          const input = event.inputBuffer.getChannelData(0);
+          pcmChunksRef.current.push(new Float32Array(input));
+        };
+        source.connect(processor);
+        processor.connect(ctx.destination);
+
+        listeningRef.current = true;
+        setVoiceListening(true);
+        setAction('LISTENING');
+        setSpeech('Bib is listening — click Stop to send...');
+        return;
+      } catch {
+        cleanupAudio();
+      }
+    }
+
+    // Fallback to browser SpeechRecognition if raw audio capture is blocked.
+    const SpeechRecCtor =
+      (window as unknown as { SpeechRecognition?: new () => BrowserSpeechRecognition }).SpeechRecognition ??
+      (window as unknown as { webkitSpeechRecognition?: new () => BrowserSpeechRecognition }).webkitSpeechRecognition;
+
+    if (SpeechRecCtor) {
+      const rec = new SpeechRecCtor();
+      rec.lang = 'en-US';
+      rec.interimResults = true;
+      rec.continuous = false;
+      rec.onresult = (event) => {
+        let combined = '';
+        for (let i = 0; i < event.results.length; i += 1) {
+          combined += event.results[i][0]?.transcript ?? '';
+        }
+        latestTranscriptRef.current = combined.trim();
+        setVoiceTranscript(combined.trim());
+        if (combined.trim()) setSpeech(combined.trim());
+      };
+      rec.onend = () => {
+        if (!listeningRef.current) return;
+        listeningRef.current = false;
+        setVoiceListening(false);
+        const text = latestTranscriptRef.current.trim();
+        if (text) {
+          void sendVoiceStreamTurn(text, Date.now());
+        }
+      };
+      rec.onerror = () => {
+        listeningRef.current = false;
+        setVoiceListening(false);
+        setSpeech('Microphone permission denied. Hold ⌥Space in the native app or allow Mic access.');
+      };
+      speechRecRef.current = rec;
+      listeningRef.current = true;
+      setVoiceListening(true);
+      setAction('LISTENING');
+      setSpeech('Bib is listening...');
+      rec.start();
+      return;
+    }
+
+    setSpeech('Hold ⌥Space on macOS to talk to Bib with on-device speech recognition.');
+  }, [sendVoiceStreamTurn, stopVoicePlayback]);
 
   const startVonage2FA = useCallback(async (): Promise<VonageStartResult> => {
     const currentAction = pendingConfirmation?.action ?? 'HIGH_RISK';
@@ -1213,6 +1554,8 @@ export function usePlovEngine(): PlovEngineSnapshot {
     voiceMode,
     voiceMuted,
     voiceSpeaking,
+    voiceListening,
+    voiceTranscript,
     voiceProvider,
     voiceOnlineConfigured,
     setCompareMode,
@@ -1220,6 +1563,9 @@ export function usePlovEngine(): PlovEngineSnapshot {
     toggleSleep,
     toggleVoiceMode,
     toggleVoiceMute,
+    toggleVoiceTalk,
+    stopVoicePlayback,
+    sendVoiceStreamTurn,
     startVonage2FA,
     verifyVonage2FA,
     sendCommand,

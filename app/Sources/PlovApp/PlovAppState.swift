@@ -83,11 +83,14 @@ final class PlovAppState {
     var notchStateMachine = NotchDockStateMachine()
     var notchGeometry: NotchGeometry
     var isVoiceListening: Bool = false
+    var liveTranscript: String = ""
+    var voiceErrorMessage: String?
     var isVoiceEnabled: Bool = true
     var voiceMode: String = "auto"
     var voiceProvider: String = "offline_phonon"
     var isVoiceSpeaking: Bool = false
     var isPaused: Bool = false
+    var onVoiceSpeakingDidChange: (@MainActor (Bool) -> Void)?
 
     var voiceProviderShortLabel: String {
         switch voiceProvider {
@@ -209,6 +212,7 @@ final class PlovAppState {
         provider: String? = nil,
         speaking: Bool? = nil
     ) {
+        let wasSpeaking = isVoiceSpeaking
         if let enabled {
             isVoiceEnabled = enabled
             if !enabled {
@@ -223,6 +227,9 @@ final class PlovAppState {
         }
         if let speaking {
             isVoiceSpeaking = isVoiceEnabled && speaking
+        }
+        if isVoiceSpeaking != wasSpeaking {
+            onVoiceSpeakingDidChange?(isVoiceSpeaking)
         }
     }
 

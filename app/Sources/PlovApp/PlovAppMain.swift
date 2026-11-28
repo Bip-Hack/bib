@@ -29,6 +29,7 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
     private var commandHUDController: CommandHUDController?
     private var notchDockController: NotchDockController?
     private var menuBarController: MenuBarController?
+    private var speechInputController: SpeechInputController?
     private var engineClient: PlovEngineClient?
     private var globalClickThroughMonitor: Any?
 
@@ -37,10 +38,27 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
         overlayManager.start()
         self.overlayManager = overlayManager
 
+        let speechInputController = SpeechInputController(
+            state: state,
+            onOpenCommandHUD: { [weak self] in
+                self?.openAskPlovikHUD()
+            },
+            onSyncOverlay: { [weak self] in
+                self?.syncStateToWebView()
+            }
+        )
+        self.speechInputController = speechInputController
+        state.onVoiceSpeakingDidChange = { [weak self] isSpeaking in
+            self?.speechInputController?.notifyPlaybackStateChanged(isSpeaking: isSpeaking)
+        }
+
         let commandHUDController = CommandHUDController(
             state: state,
             onToggleVoiceOutput: { [weak self] in
                 self?.toggleVoiceOutputAndSync()
+            },
+            onTalkMicTapped: { [weak self] in
+                self?.speechInputController?.handleMicButtonTap()
             }
         )
         self.commandHUDController = commandHUDController
@@ -53,6 +71,9 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
             webViewBridge: sharedBridge,
             onToggleVoiceOutput: { [weak self] in
                 self?.toggleVoiceOutputAndSync()
+            },
+            onTalkMicTapped: { [weak self] in
+                self?.speechInputController?.handleMicButtonTap()
             },
             onToggleDemo: { [weak self] in
                 self?.cycleDemoPreviewAndSync()
@@ -74,6 +95,9 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
             webViewBridge: sharedBridge,
             onToggleVoice: { [weak self] in
                 self?.toggleVoiceOutputAndSync()
+            },
+            onTalkMicTapped: { [weak self] in
+                self?.speechInputController?.handleMicButtonTap()
             },
             onTogglePauseOrStop: { [weak self] in
                 self?.togglePauseOrStopAndSync()
@@ -107,6 +131,15 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
             state: state,
             onAskPlovik: { [weak self] in
                 self?.openAskPlovikHUD()
+            },
+            onOptionSpaceDown: { [weak self] in
+                self?.speechInputController?.handleOptionSpaceDown()
+            },
+            onOptionSpaceUp: { [weak self] in
+                self?.speechInputController?.handleOptionSpaceUp()
+            },
+            onTalkMicTapped: { [weak self] in
+                self?.speechInputController?.handleMicButtonTap()
             },
             onToggleVoiceOutput: { [weak self] in
                 self?.toggleVoiceOutputAndSync()
@@ -182,6 +215,7 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
             self.globalClickThroughMonitor = nil
         }
         engineClient?.stop()
+        speechInputController?.stop()
         menuBarController?.stop()
         commandHUDController?.stop()
         notchDockController?.stop()
