@@ -5,8 +5,10 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ENGINE_DIR="$ROOT_DIR/engine"
 BUDDY_UI_DIR="$ROOT_DIR/buddy-ui"
 MODEL_CACHE_DIR="${PLOV_MODEL_DIR:-$HOME/.cache/plov-models}"
-DEFAULT_MODEL="$MODEL_CACHE_DIR/Qwen3.5-0.8B-Q4_K_M.gguf"
-MODEL_PATH="${PLOV_MODEL_PATH:-$DEFAULT_MODEL}"
+DEFAULT_MODEL_4B="$MODEL_CACHE_DIR/Qwen3.5-4B-Q4_K_M.gguf"
+FALLBACK_MODEL_08B="$MODEL_CACHE_DIR/Qwen3.5-0.8B-Q4_K_M.gguf"
+MODEL_PATH="${PLOV_MODEL_PATH:-}"
+AX_BACKEND="${PLOV_AX_BACKEND:-auto}"
 
 LLAMA_BIN="${PLOV_LLAMA_BIN:-/opt/homebrew/bin/llama-server}"
 LLAMA_PORT="${PLOV_LLAMA_PORT:-8080}"
@@ -28,17 +30,41 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
-# 1. Verify local GGUF model
-if [[ ! -f "$MODEL_PATH" ]]; then
-    FOUND_GGUF="$(find "$MODEL_CACHE_DIR" -maxdepth 2 -name '*.gguf' 2>/dev/null | head -n 1 || true)"
-    if [[ -n "$FOUND_GGUF" ]]; then
-        MODEL_PATH="$FOUND_GGUF"
+# 1. Verify / auto-discover local GGUF model (prefers cached 4B GGUF, falls back to 0.8B)
+if [[ -z "$MODEL_PATH" || ! -f "$MODEL_PATH" ]]; then
+    FOUND_4B="$(find "$MODEL_CACHE_DIR" -maxdepth 2 -type f \( -iname '*qwen3.5*4b*.gguf' -o -iname '*qwen3*4b*.gguf' -o -iname '*4b*.gguf' \) 2>/dev/null | sort | head -n 1 || true)"
+    if [[ -n "$FOUND_4B" ]]; then
+        MODEL_PATH="$FOUND_4B"
+    elif [[ -f "$FALLBACK_MODEL_08B" ]]; then
+        MODEL_PATH="$FALLBACK_MODEL_08B"
     else
-        echo "[plov] ERROR: No local GGUF model found at $MODEL_PATH"
-        echo "[plov] Download Qwen3.5-0.8B-Q4_K_M.gguf (~508 MB) with:"
-        echo "  mkdir -p \"$MODEL_CACHE_DIR\" && curl -fL -o \"$DEFAULT_MODEL\" \"https://huggingface.co/unsloth/Qwen3.5-0.8B-GGUF/resolve/main/Qwen3.5-0.8B-Q4_K_M.gguf\""
-        exit 1
+        FOUND_ANY="$(find "$MODEL_CACHE_DIR" -maxdepth 2 -type f -name '*.gguf' 2>/dev/null | sort | head -n 1 || true)"
+        if [[ -n "$FOUND_ANY" ]]; then
+            MODEL_PATH="$FOUND_ANY"
+        else
+            echo "[plov] ERROR: No local GGUF model found in $MODEL_CACHE_DIR"
+            echo "[plov] Recommended 4B model (~2.6 GB Q4_K_M):"
+            echo "  mkdir -p \"$MODEL_CACHE_DIR\" && curl -fL -o \"$DEFAULT_MODEL_4B\" \"https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/resolve/main/Qwen3.5-4B-Q4_K_M.gguf\""
+            echo "[plov] Lightweight 0.8B fallback (~508 MB Q4_K_M):"
+            echo "  mkdir -p \"$MODEL_CACHE_DIR\" && curl -fL -o \"$FALLBACK_MODEL_08B\" \"https://huggingface.co/unsloth/Qwen3.5-0.8B-GGUF/resolve/main/Qwen3.5-0.8B-Q4_K_M.gguf\""
+            exit 1
+        fi
     fi
+fi
+
+MODEL_BASENAME="$(basename "$MODEL_PATH")"
+if echo "$MODEL_BASENAME" | grep -qiE '(^|[^0-9])4b([^a-z0-9]|$)'; then
+    MODEL_TIER="4B"
+elif echo "$MODEL_BASENAME" | grep -qiE '0\.8b'; then
+    MODEL_TIER="0.8B (fallback)"
+else
+    MODEL_TIER="local"
+fi
+
+if [[ "$AX_BACKEND" != "plov-ax" ]] && command -v agent-desktop >/dev/null 2>&1; then
+    ACTIVE_AX_BACKEND="agent-desktop (primary) + plov-ax (fallback)"
+else
+    ACTIVE_AX_BACKEND="plov-ax"
 fi
 
 if [[ ! -x "$LLAMA_BIN" ]]; then
@@ -94,7 +120,9 @@ wait_for_http "http://127.0.0.1:$LLAMA_PORT/health" "llama-server" 80
 # 5. Launch Plov FastAPI + WebSocket engine on 127.0.0.1:8765
 echo "[plov] Starting Plov engine on 127.0.0.1:$ENGINE_PORT..."
 PLOV_LLAMA_URL="http://127.0.0.1:$LLAMA_PORT" \
+PLOV_MODEL_PATH="$MODEL_PATH" \
 PLOV_MODEL_NAME="$(basename "$MODEL_PATH" .gguf)" \
+PLOV_AX_BACKEND="$AX_BACKEND" \
 "$ENGINE_DIR/.venv/bin/uvicorn" server:app \
     --app-dir "$ENGINE_DIR" \
     --host 127.0.0.1 \
@@ -124,8 +152,9 @@ echo ""
 echo "=================================================================="
 echo "  PLOV LOCAL PREVIEW STACK — 100% OFFLINE ON 127.0.0.1"
 echo "=================================================================="
-echo "  Local LLM (Metal):   http://127.0.0.1:$LLAMA_PORT  ($(basename "$MODEL_PATH"))"
-echo "  Plov Engine API:     http://127.0.0.1:$ENGINE_PORT/health"
+echo "  Local LLM (Metal):   http://127.0.0.1:$LLAMA_PORT  ($MODEL_BASENAME · $MODEL_TIER)"
+echo "  AX Backend:          $ACTIVE_AX_BACKEND"
+echo "  Plov Engine API:     http://127.0.0.1:$ENGINE_PORT/api/health"
 echo "  Plov WebSocket:      ws://127.0.0.1:$ENGINE_PORT/ws"
 if [[ "$UI_STARTED" == "true" ]]; then
 echo "  Buddy UI (Preview):  http://127.0.0.1:$UI_PORT"

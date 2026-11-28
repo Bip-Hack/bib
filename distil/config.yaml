@@ -3,7 +3,7 @@ base:
   visual_task: false
   enable_thinking: false
   variable_system_prompt: false
-  student_model_name: Qwen3.5-2B
+  student_model_name: Qwen3.5-4B
   teacher_model_name: zai.glm-5.3-low-thinking
   random_seed: 42
   llm_num_parallel_requests: 8

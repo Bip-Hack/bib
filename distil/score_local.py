@@ -198,9 +198,23 @@ def extract_prediction_text(pred_row: dict[str, Any]) -> str:
     return str(pred_row.get("content") or "")
 
 
+def _resolve_model_arg(raw_model: str | None) -> tuple[str, str]:
+    """Resolve --model or PLOV_MODEL_PATH into (model_id, display_name) for 4B/0.8B GGUFs."""
+    candidate = (raw_model or "").strip()
+    if not candidate:
+        env_path = os.environ.get("PLOV_MODEL_PATH", "").strip()
+        env_name = os.environ.get("PLOV_MODEL_NAME", "").strip()
+        candidate = env_path or env_name or "local"
+
+    if candidate.lower().endswith(".gguf") or "/" in candidate or "\\" in candidate:
+        stem = Path(candidate).stem
+        return stem, stem
+    return candidate, candidate
+
+
 def evaluate_rows(
     test_rows: list[dict[str, Any]],
-    predictions: list[tuple[str, float | None, str | None]],
+    predictions: list[tuple[str, float | None, str | None, int | None]],
     label: str,
     model_name: str,
     endpoint: str,
@@ -222,9 +236,11 @@ def evaluate_rows(
     queries_leaking = 0
 
     latencies_ms: list[float] = []
+    tokens_total = 0
+    time_with_tokens_sec = 0.0
     per_row_results: list[dict[str, Any]] = []
 
-    for row, (raw_pred, latency_ms, req_error) in zip(test_rows, predictions):
+    for row, (raw_pred, latency_ms, req_error, completion_tokens) in zip(test_rows, predictions):
         gold = row["gold"]
         if gold["action"] == "web_search":
             web_total += 1
@@ -236,6 +252,9 @@ def evaluate_rows(
 
         if latency_ms is not None:
             latencies_ms.append(latency_ms)
+            if completion_tokens and completion_tokens > 0 and latency_ms > 0:
+                tokens_total += completion_tokens
+                time_with_tokens_sec += latency_ms / 1000.0
 
         if req_error:
             schema_ok, parsed, schema_err = False, None, f"request_error:{req_error}"
@@ -335,6 +354,7 @@ def evaluate_rows(
             "latency_p50_ms": percentile(latencies_ms, 50.0),
             "latency_p95_ms": percentile(latencies_ms, 95.0),
             "latency_mean_ms": round(statistics.mean(latencies_ms), 2) if latencies_ms else None,
+            "tokens_per_sec": round(tokens_total / time_with_tokens_sec, 2) if time_with_tokens_sec > 0 else None,
         },
         "counts": {
             "valid_schema": valid_schema_count,
@@ -375,7 +395,11 @@ def format_markdown_table(reports: list[dict[str, Any]]) -> str:
     return "\n".join(lines)
 
 
-def run_live_evaluation(args: argparse.Namespace, test_rows: list[dict[str, Any]]) -> list[tuple[str, float | None, str | None]]:
+def run_live_evaluation(
+    args: argparse.Namespace,
+    test_rows: list[dict[str, Any]],
+    model_id: str,
+) -> list[tuple[str, float | None, str | None, int | None]]:
     endpoint = _validate_http_url(args.endpoint)
     chat_url = f"{endpoint}/chat/completions" if endpoint.endswith("/v1") else f"{endpoint}/v1/chat/completions"
 
@@ -387,10 +411,10 @@ def run_live_evaluation(args: argparse.Namespace, test_rows: list[dict[str, Any]
     if args.lora_scale is not None:
         _set_llama_lora_scale(endpoint, args.lora_adapter_id, args.lora_scale, args.timeout)
 
-    outputs: list[tuple[str, float | None, str | None]] = []
+    outputs: list[tuple[str, float | None, str | None, int | None]] = []
     for row in test_rows:
         payload: dict[str, Any] = {
-            "model": args.model,
+            "model": model_id,
             "temperature": args.temperature,
             "max_tokens": args.max_tokens,
             "stream": False,
@@ -413,24 +437,29 @@ def run_live_evaluation(args: argparse.Namespace, test_rows: list[dict[str, Any]
         try:
             body, elapsed_ms = _http_post_json(chat_url, payload, api_key=api_key, timeout=args.timeout)
             content = str(body["choices"][0]["message"]["content"])
-            outputs.append((content, elapsed_ms, None))
+            usage = body.get("usage") if isinstance(body.get("usage"), dict) else {}
+            comp_toks = usage.get("completion_tokens")
+            tok_int = int(comp_toks) if isinstance(comp_toks, int) else None
+            outputs.append((content, elapsed_ms, None, tok_int))
         except (urllib.error.URLError, KeyError, IndexError, json.JSONDecodeError, TimeoutError) as exc:
-            outputs.append(("", None, str(exc)))
+            outputs.append(("", None, str(exc), None))
 
     return outputs
 
 
-def run_offline_predictions(pred_path: Path, test_rows: list[dict[str, Any]]) -> list[tuple[str, float | None, str | None]]:
+def run_offline_predictions(
+    pred_path: Path, test_rows: list[dict[str, Any]]
+) -> list[tuple[str, float | None, str | None, int | None]]:
     pred_lines = [json.loads(ln) for ln in pred_path.read_text(encoding="utf-8").splitlines() if ln.strip()]
     if len(pred_lines) < len(test_rows):
         raise ValueError(
             f"Predictions file {pred_path} has {len(pred_lines)} rows, fewer than test set ({len(test_rows)})"
         )
-    outputs: list[tuple[str, float | None, str | None]] = []
+    outputs: list[tuple[str, float | None, str | None, int | None]] = []
     for pred_row in pred_lines[: len(test_rows)]:
         latency = pred_row.get("latency_ms")
         lat_val = float(latency) if isinstance(latency, (int, float)) else None
-        outputs.append((extract_prediction_text(pred_row), lat_val, None))
+        outputs.append((extract_prediction_text(pred_row), lat_val, None, None))
     return outputs
 
 
@@ -443,7 +472,11 @@ def build_arg_parser() -> argparse.ArgumentParser:
         default="http://127.0.0.1:8080/v1",
         help="OpenAI-compatible base URL (default: http://127.0.0.1:8080/v1)",
     )
-    parser.add_argument("--model", default="local", help="Model ID sent in chat/completions request")
+    parser.add_argument(
+        "--model",
+        default="",
+        help="Model ID or local GGUF path (defaults to PLOV_MODEL_PATH / PLOV_MODEL_NAME / 'local')",
+    )
     parser.add_argument("--label", default="", help="Display label for the Markdown scoreboard")
     parser.add_argument(
         "--api-key-env",
@@ -507,7 +540,8 @@ def main() -> int:
         return 0
 
     test_rows = load_test_rows(Path(args.test_file), limit=args.limit)
-    label = args.label or args.model
+    model_id, display_model = _resolve_model_arg(args.model)
+    label = args.label or display_model
 
     if args.predictions_file:
         predictions = run_offline_predictions(Path(args.predictions_file), test_rows)
@@ -515,17 +549,17 @@ def main() -> int:
             test_rows=test_rows,
             predictions=predictions,
             label=label,
-            model_name=args.model,
+            model_name=display_model,
             endpoint=f"file://{Path(args.predictions_file).resolve()}",
             schema_enforced=False,
         )
     else:
-        predictions = run_live_evaluation(args, test_rows)
+        predictions = run_live_evaluation(args, test_rows, model_id=model_id)
         report = evaluate_rows(
             test_rows=test_rows,
             predictions=predictions,
             label=label,
-            model_name=args.model,
+            model_name=display_model,
             endpoint=args.endpoint,
             schema_enforced=args.schema_enforce,
         )

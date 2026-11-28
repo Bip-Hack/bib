@@ -712,12 +712,21 @@ def main() -> int:
     errors: list[str] = []
 
     jd_path = DISTIL_DIR / "job_description.json"
-    cfg_primary_path = DISTIL_DIR / "config.yaml"
-    cfg_fallback_path = DISTIL_DIR / "config-qwen3-1.7b.yaml"
+    active_configs: list[tuple[Path, str]] = [
+        (DISTIL_DIR / "config.yaml", "Qwen3.5-4B"),
+        (DISTIL_DIR / "config-qwen35-4b.yaml", "Qwen3.5-4B"),
+        (DISTIL_DIR / "config-qwen3-4b.yaml", "Qwen3-4B-Instruct-2507"),
+        (DISTIL_DIR / "config-qwen35-2b.yaml", "Qwen3.5-2B"),
+        (DISTIL_DIR / "config-qwen3-1.7b.yaml", "Qwen3-1.7B"),
+    ]
+    legacy_configs: list[tuple[Path, str]] = [
+        (DISTIL_DIR / "legacy" / "config-qwen35-0.8b.yaml", "Qwen3.5-0.8B"),
+    ]
     seeds_path = DISTIL_DIR / "seeds.jsonl"
     test_path = DISTIL_DIR / "test.jsonl"
 
-    for required_file in (jd_path, cfg_primary_path, cfg_fallback_path, seeds_path, test_path):
+    required_files = [jd_path, seeds_path, test_path] + [p for p, _ in active_configs]
+    for required_file in required_files:
         if not required_file.is_file():
             errors.append(f"Missing required file: {required_file}")
 
@@ -727,9 +736,18 @@ def main() -> int:
         return 1
 
     jd = validate_job_description(jd_path, errors)
-    cfg_primary = validate_config(cfg_primary_path, "Qwen3.5-2B", errors)
-    cfg_fallback = validate_config(cfg_fallback_path, "Qwen3-1.7B", errors)
+    validated_active: list[tuple[Path, str, dict[str, Any]]] = []
+    for cfg_path, expected_student in active_configs:
+        parsed_cfg = validate_config(cfg_path, expected_student, errors)
+        validated_active.append((cfg_path, expected_student, parsed_cfg))
 
+    validated_legacy: list[tuple[Path, str]] = []
+    for legacy_path, expected_student in legacy_configs:
+        if legacy_path.is_file():
+            validate_config(legacy_path, expected_student, errors)
+            validated_legacy.append((legacy_path, expected_student))
+
+    cfg_primary = validated_active[0][2]
     max_len = int(cfg_primary.get("synthgen", {}).get("validation_max_total_length", 12000))
     sys_len = len(str(jd.get("task_description", "")))
 
@@ -789,14 +807,19 @@ def main() -> int:
             f"test.jsonl requires >=6 chess-coach/creative-dj coaching rows, found {test_coaching}"
         )
 
-    # Verify both configs stay identical outside base.student_model_name
-    if cfg_primary and cfg_fallback:
+    # Verify all active Contract v2 configs stay identical outside base.student_model_name
+    if cfg_primary:
         p_copy = json.loads(json.dumps(cfg_primary))
-        f_copy = json.loads(json.dumps(cfg_fallback))
         p_copy.get("base", {}).pop("student_model_name", None)
-        f_copy.get("base", {}).pop("student_model_name", None)
-        if p_copy != f_copy:
-            errors.append("config.yaml and config-qwen3-1.7b.yaml diverge outside base.student_model_name")
+        for cfg_path, _, parsed_cfg in validated_active[1:]:
+            if not parsed_cfg:
+                continue
+            other_copy = json.loads(json.dumps(parsed_cfg))
+            other_copy.get("base", {}).pop("student_model_name", None)
+            if p_copy != other_copy:
+                errors.append(
+                    f"config.yaml and {cfg_path.name} diverge outside base.student_model_name"
+                )
 
     if errors:
         print(f"VALIDATION FAILED ({len(errors)} error(s)):", file=sys.stderr)
@@ -804,8 +827,11 @@ def main() -> int:
             print(f"  - {err}", file=sys.stderr)
         return 1
 
-    print("VALIDATION PASSED: 100% compliant with Distil Labs v0.43 & Plov schema.")
-    print(f"  Configs:     {cfg_primary_path.name} (Qwen3.5-2B), {cfg_fallback_path.name} (Qwen3-1.7B)")
+    active_summary = ", ".join(f"{p.name} ({s})" for p, s, _ in validated_active)
+    legacy_summary = ", ".join(f"legacy/{p.name} ({s})" for p, s in validated_legacy) or "none"
+    print("VALIDATION PASSED: 100% compliant with Distil Labs v0.43 & Plov Contract v2 schema.")
+    print(f"  Configs:     {active_summary}")
+    print(f"  Legacy Cfgs: {legacy_summary}")
     print(f"  Teacher/Jdg: {EXPECTED_TEACHER} (fixed across base, trace_processing, evaluation)")
     print(f"  seeds.jsonl: {len(seeds_meta)} rows | actions={dict(sorted(seeds_actions.items()))} | risks={dict(sorted(seeds_risks.items()))} | skills={dict(sorted(seeds_skills.items()))}")
     print(f"  test.jsonl:  {len(test_meta)} rows | actions={dict(sorted(test_actions.items()))} | risks={dict(sorted(test_risks.items()))} | skills={dict(sorted(test_skills.items()))}")

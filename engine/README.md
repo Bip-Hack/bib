@@ -1,52 +1,80 @@
 # `engine/` — Plov Offline Computer-Use & Partner Stack Engine
 
-100% offline-first local macOS Computer-Use backend running strictly on `127.0.0.1:8765`, backed by ClickHouse `chDB`, Gradium Hybrid Voice (offline Phonon + online Realtime WS), and Vonage Verify v2 2FA safety gating.
+100% offline-first local macOS Computer-Use backend running strictly on `127.0.0.1:8765`, combining [`vercel-labs/agent-desktop`](https://github.com/vercel-labs/agent-desktop) (Apache-2.0) with Plov's native Swift `plov-ax` fallback, local Metal `llama-server` (4B-tier default with 0.8B cache fallback), ClickHouse `chDB`, Gradium Hybrid Voice (offline Phonon + online Realtime WS), and Vonage Verify v2 2FA safety gating.
 
 ## Architecture
 
-1. **`engine/ax_helper.swift` -> `engine/bin/plov-ax`**
+1. **`engine/agent_desktop.py` — Hybrid Accessibility Driver (`agent-desktop` primary + `plov-ax` fallback)**
+   - Prefers `vercel-labs/agent-desktop` CLI when installed (`PLOV_AX_BACKEND=auto|agent-desktop|plov-ax`), capturing structured accessibility snapshots with snapshot-scoped refs (`@s...:e...`), normalized `AX*` roles, names, bounds, and measured latency in ms.
+   - Executes semantic ref-based `click`, `double-click` (`--headed`), `type`, `press`, `focus` / `focus-window`, `launch`, and `scroll` commands without guessing screen coordinates.
+   - Automatically falls back to compiled Swift `engine/bin/plov-ax` (`engine/ax_helper.swift`) whenever `agent-desktop` is absent, disabled, or returns an observation/execution error, tagging every response and telemetry row with `backend: "agent-desktop" | "plov-ax"`.
+   - **Critical Safety Invariant:** Plov's destructive-action guard + Vonage Verify v2 2FA Crimson freeze always executes **before** any `agent-desktop` or `plov-ax` mutation (plus defense-in-depth checks inside `agent_desktop.py` and `ax_helper.swift`).
+2. **`engine/ax_helper.swift` -> `engine/bin/plov-ax` (Native Swift Fallback)**
    - Batched `AXUIElementCopyMultipleAttributeValues` BFS capture (`<= 150` nodes, ~33–108 ms) with `AXEnhancedUserInterface` enabled for Chromium/Electron apps.
    - Outputs frontmost app, active window, and interactive elements (`id, role, title, x, y, w, h, enabled`) as compact JSON.
    - Executes `click`, `type`, `hotkey`, and `scroll` via `CGEvent` with built-in destructive action & AX hit-test safety guards (refuses destructive actions unless `--confirmed` is explicitly passed).
-2. **`engine/telemetry.py` — ClickHouse `chDB` Persistent Store (`engine/.plov_chdb/`)**
+3. **`engine/telemetry.py` — ClickHouse `chDB` Persistent Store (`engine/.plov_chdb/`)**
    - Keeps `chdb` imported once inside the persistent Python 3.12 FastAPI process so embedded ClickHouse MergeTree inserts and analytics run in ~2–5 ms with zero network calls (graceful SQLite fallback only if `chdb` is unavailable in tests).
    - Creates 3 MergeTree tables:
-     - `agent_actions(ts, app_name, prompt, action, target_id, ax_ms, llm_ms, total_ms, model_mode, success, bytes_sent_cloud)`
+     - `agent_actions(ts, app_name, prompt, action, target_id, ax_ms, llm_ms, total_ms, model_mode, ax_backend, success, bytes_sent_cloud)`
      - `security_events(ts, prompt, action, risk, verdict, twofa_method, request_id)`
      - `distil_traces(ts, skill, prompt, ax_json, action_json, approved)`
-   - Supports live SQL latency stats (`GET /api/stats`), Distil Labs JSONL streaming export (`GET /api/traces/export`), and optional ClickHouse Cloud batch sync (`POST /api/stats/sync` when `CLICKHOUSE_URL` + `CLICKHOUSE_PASSWORD` are set).
-3. **`engine/voice.py` — Gradium Hybrid Voice Daemon**
+   - Supports live SQL latency stats (`GET /api/stats`, including `ax_backend_counts`), Distil Labs JSONL streaming export (`GET /api/traces/export`), and optional ClickHouse Cloud batch sync (`POST /api/stats/sync` when `CLICKHOUSE_URL` + `CLICKHOUSE_PASSWORD` are set).
+4. **`engine/voice.py` — Gradium Hybrid Voice Daemon**
    - **Offline default (Airplane Mode):** Preloads Gradium Phonon (`ptts`, `gradium/phonon-31m-en`, Apache 2.0) in-process for fast local synthesis via macOS `afplay` or WAV bytes.
    - **Online mode (Gradium Realtime Voice API):** Async WebSocket client (`wss://api.gradium.ai/api/speech/tts` and `wss://api.gradium.ai/api/speech/asr`) using `GRADIUM_API_KEY`, automatically falling back to offline Phonon whenever unconfigured or offline.
    - Endpoints: `GET /api/voice/status`, `POST /api/voice/mode` (`auto` | `offline_phonon` | `online_gradium`), `POST /api/voice/speak` (`{text, play, return_audio?}`). Non-blocking voice synthesis also triggers automatically on command completion/block when `voice_enabled=true`.
-4. **`engine/vonage_2fa.py` — Vonage Verify v2 2FA Safety Gate**
+5. **`engine/vonage_2fa.py` — Vonage Verify v2 2FA Safety Gate**
    - Real Vonage Verify v2 REST integration (`https://api.nexmo.com/v2/verify` via `VONAGE_API_KEY`, `VONAGE_API_SECRET`, `VONAGE_TEST_NUMBER` / `VONAGE_DEMO_PHONE`) for `risk: high_2fa` destructive actions.
    - Offline/sandbox fallback (`demo_code` logged on server and returned in `sandbox_hint` **only** when `VONAGE_API_KEY` is unset).
    - Endpoints: `POST /api/2fa/start`, `POST /api/2fa/verify` — logs every challenge and verification attempt into `security_events` in `chDB` and broadcasts live `beam: "alert"` / `"done"` events over `WS /ws`.
-5. **`engine/server.py` (`127.0.0.1:8765`)**
-   - Python 3.12 FastAPI + WebSocket daemon connecting `plov-ax` to local `/opt/homebrew/bin/llama-server` (`127.0.0.1:8080`, Metal GPU `-ngl 99 --flash-attn on --offline`, strict JSON schema, `enable_thinking: false`).
-   - Preserves all core endpoints (`/health`, `/api/ax`, `/api/skills`, `/api/skills/reload`, `/api/state`, `/api/command`, `WS /ws`) and adds the partner endpoints above.
-6. **Open Skill Plugins (`engine/skills/*.json` and optional `skills/*.json`)**
+6. **`engine/server.py` (`127.0.0.1:8765`)**
+   - Python 3.12 FastAPI + WebSocket daemon connecting `agent_desktop` / `plov-ax` to local `/opt/homebrew/bin/llama-server` (`127.0.0.1:8080`, Metal GPU `-ngl 99 --flash-attn on --offline`, strict JSON schema, `enable_thinking: false`).
+   - Auto-discovers cached **4B** GGUF models first (`~/.cache/plov-models/*4B*.gguf` or explicit `PLOV_MODEL_PATH`), falling back cleanly to cached `Qwen3.5-0.8B-Q4_K_M.gguf`.
+   - Exposes `llama_model`, `model_file`, `model_tier`, `model_quant`, `ax_backend`, `agent_desktop_available`, and `agent_desktop_version` on `/health`, `/api/health`, and the `WS /ws` hello event.
+7. **Open Skill Plugins (`engine/skills/*.json` and optional `skills/*.json`)**
    - Drop any `.json` plugin file to add a new creative skill (e.g., Chess Coach, Creative DJ) with zero server restart.
+
+---
+
+## Application Coverage (`agent-desktop` + `plov-ax`)
+
+| Surface / App Class | Examples | Support Level | Notes |
+|---|---|---|---|
+| **Native macOS AppKit / SwiftUI apps** | Finder, Notes, Calendar, Mail, Safari, System Settings, Preview, Terminal, Keynote, Chess.app | **Full** | Fast native AX tree with `@s...:e...` semantic refs (`agent-desktop`) and batched `AXUIElementCopyMultipleAttributeValues` fallback (`plov-ax`). |
+| **Electron & Chromium desktop apps** | VS Code, Slack, Figma, Discord, Linear, Notion, Obsidian | **Full** | `agent-desktop` drives renderer accessibility natively; `plov-ax` sets `AXEnhancedUserInterface=true` to expose Chromium DOM controls. |
+| **Web browsers (full web DOM AX tree)** | Google Chrome, Safari, Arc, Brave, Edge | **Full** | Buttons, links, inputs, tabs, dialogs, and ARIA landmarks are surfaced directly from the browser accessibility tree — no screenshot OCR required. |
+| **System surfaces** | Dock, Menu Bar, Sheets, Alerts, Popovers | **Full** | Supported via `agent-desktop snapshot --surface <dock|menu|sheet|alert|popover>`. |
+| **Pure pixel-canvas / streamed views** | OpenGL/Metal 3D games, raw `<canvas>` whiteboards without ARIA, VNC / RDP / remote-desktop streams | **Limited (AX-blind)** | These apps expose only a single opaque window or canvas element to macOS Accessibility, so AX-only drivers cannot read internal buttons/text. Plov transparently degrades to highlight/hotkey/speak or app-level controls rather than hallucinating clicks. |
+
+---
 
 ## Quick Commands
 
 ```bash
+# Install vercel-labs/agent-desktop CLI (Apache-2.0)
+npm install -g agent-desktop
+agent-desktop --version && agent-desktop status
+
 # Setup Python 3.12 venv with binary wheels (chdb + ptts)
 (cd engine && uv venv --python 3.12 .venv \
   && uv pip install --python .venv/bin/python --only-binary=:all: chdb ptts \
-  && uv pip install --python .venv/bin/python -r requirements.txt)
+  && uv pip install --python .venv/bin/python -r requirements.txt pytest anyio)
 
-# Run focused partner unit tests
-./engine/.venv/bin/pytest engine/tests/test_partners.py -v
+# Run all engine unit tests (partners + agent-desktop + safety invariant)
+./engine/.venv/bin/pytest engine/tests/ -v
 
-# Compile AX helper
+# Compile native Swift AX fallback helper
 mkdir -p engine/bin
 swiftc -O engine/ax_helper.swift -o engine/bin/plov-ax
 
 # Test live AX capture
+agent-desktop snapshot --surface dock --compact -i --include-bounds
 ./engine/bin/plov-ax dump
 
-# Start the full local preview stack (llama-server :8080 + engine :8765 + buddy-ui :5173)
+# Start the full local preview stack (auto-selects 4B GGUF if cached, falls back to 0.8B)
 ./start-sample.sh
+# Optional overrides:
+# PLOV_AX_BACKEND=plov-ax ./start-sample.sh
+# PLOV_MODEL_PATH="$HOME/.cache/plov-models/Qwen3.5-4B-Q4_K_M.gguf" ./start-sample.sh
 ```

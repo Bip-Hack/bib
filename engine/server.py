@@ -26,10 +26,12 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 try:
+    from .agent_desktop import AgentDesktopAdapter
     from .telemetry import TelemetryStore
     from .voice import HybridVoiceDaemon, VoiceMode
     from .vonage_2fa import TwoFAChannel, Vonage2FAGate
 except ImportError:
+    from agent_desktop import AgentDesktopAdapter
     from telemetry import TelemetryStore
     from voice import HybridVoiceDaemon, VoiceMode
     from vonage_2fa import TwoFAChannel, Vonage2FAGate
@@ -64,7 +66,105 @@ _load_dotenv(REPO_ROOT / ".env")
 
 AX_BIN_PATH = Path(os.environ.get("PLOV_AX_BIN", str(ENGINE_DIR / "bin" / "plov-ax")))
 LLAMA_BASE_URL = os.environ.get("PLOV_LLAMA_URL", "http://127.0.0.1:8080").rstrip("/")
-DEFAULT_MODEL_NAME = os.environ.get("PLOV_MODEL_NAME", "Qwen3.5-0.8B-Q4_K_M")
+MODEL_CACHE_DIR = Path(
+    os.environ.get("PLOV_MODEL_DIR", str(Path.home() / ".cache" / "plov-models"))
+)
+
+_TIER_RE = re.compile(r"(?:^|[^a-z0-9])(\d+(?:\.\d+)?)b(?:[^a-z0-9]|$)", re.IGNORECASE)
+_QUANT_RE = re.compile(
+    r"(IQ\d+_[A-Z0-9_]+|Q\d+_[A-Z0-9_]+|Q\d+_\d+|BF16|F16|FP16)",
+    re.IGNORECASE,
+)
+
+
+def discover_local_model(cache_dir: Path | None = None) -> Path | None:
+    """Resolve local GGUF model: explicit PLOV_MODEL_PATH -> cached 4B GGUF -> 0.8B fallback."""
+    explicit = os.environ.get("PLOV_MODEL_PATH", "").strip()
+    if explicit:
+        explicit_path = Path(explicit).expanduser()
+        if explicit_path.is_file():
+            return explicit_path
+
+    search_dir = cache_dir or Path(
+        os.environ.get("PLOV_MODEL_DIR", str(MODEL_CACHE_DIR))
+    ).expanduser()
+    if not search_dir.is_dir():
+        return None
+
+    candidates = sorted(
+        p for p in search_dir.glob("*.gguf") if p.is_file() and not p.name.endswith(".part")
+    )
+    if not candidates:
+        return None
+
+    def _priority(path: Path) -> tuple[int, str]:
+        lower = path.name.lower()
+        if "qwen3.5-4b" in lower:
+            return (0, lower)
+        if "qwen3-4b" in lower:
+            return (1, lower)
+        if _TIER_RE.search(lower) and _TIER_RE.search(lower).group(1) == "4":  # type: ignore[union-attr]
+            return (2, lower)
+        if "4b" in lower:
+            return (3, lower)
+        if "qwen3.5-0.8b" in lower:
+            return (4, lower)
+        return (5, lower)
+
+    candidates.sort(key=_priority)
+    return candidates[0]
+
+
+def parse_model_metadata(model_ref: str | Path | None) -> dict[str, str]:
+    """Extract filename, model stem, parameter tier (e.g. '4B' / '0.8B'), and quantization."""
+    raw = str(model_ref or "").strip()
+    if not raw:
+        raw = "Qwen3.5-0.8B-Q4_K_M.gguf"
+    base_name = Path(raw).name
+    stem = Path(base_name).stem if base_name.lower().endswith(".gguf") else base_name
+    model_file = base_name if base_name.lower().endswith(".gguf") else f"{stem}.gguf"
+
+    tier_match = _TIER_RE.search(stem)
+    if tier_match:
+        tier_num = tier_match.group(1)
+        model_tier = f"{tier_num}B"
+    elif "4b" in stem.lower():
+        model_tier = "4B"
+    elif "0.8b" in stem.lower():
+        model_tier = "0.8B"
+    else:
+        model_tier = "unknown"
+
+    quant_match = _QUANT_RE.search(stem)
+    model_quant = quant_match.group(1).upper() if quant_match else "unknown"
+
+    return {
+        "model_name": stem,
+        "model_file": model_file,
+        "model_tier": model_tier,
+        "model_quant": model_quant,
+    }
+
+
+def _resolve_default_model_info() -> dict[str, str]:
+    env_name = os.environ.get("PLOV_MODEL_NAME", "").strip()
+    env_path = os.environ.get("PLOV_MODEL_PATH", "").strip()
+    if env_path:
+        meta = parse_model_metadata(env_path)
+        meta["model_path"] = env_path
+        return meta
+    discovered = discover_local_model()
+    if discovered is not None:
+        meta = parse_model_metadata(discovered)
+        meta["model_path"] = str(discovered)
+        return meta
+    meta = parse_model_metadata(env_name or "Qwen3.5-4B-Q4_K_M.gguf")
+    meta["model_path"] = ""
+    return meta
+
+
+_INITIAL_MODEL_INFO = _resolve_default_model_info()
+DEFAULT_MODEL_NAME = _INITIAL_MODEL_INFO["model_name"]
 
 # Scan both engine/skills/*.json and repo-root skills/*.json so any teammate can drop a plugin anywhere
 SKILL_DIRS = [ENGINE_DIR / "skills", REPO_ROOT / "skills"]
@@ -175,8 +275,8 @@ class CommandRequest(BaseModel):
     mode: Literal["local", "base", "distil"] = "local"
     max_nodes: int = Field(default=150, ge=20, le=300)
     pid: int | None = None
+    app: str | None = None
     voice_enabled: bool | None = None
-    twofa_request_id: str | None = None
     twofa_request_id: str | None = None
 
 
@@ -324,6 +424,7 @@ class SkillRegistry:
 class EventHub:
     def __init__(self) -> None:
         self._clients: set[WebSocket] = set()
+        model_info = _resolve_default_model_info()
         self.last_event: dict[str, Any] = {
             "type": "status",
             "state": "default",
@@ -332,7 +433,11 @@ class EventHub:
             "target_rect": None,
             "latency_ms": 0,
             "speech": "Plov offline engine ready.",
-            "model": DEFAULT_MODEL_NAME,
+            "model": model_info["model_name"],
+            "model_file": model_info["model_file"],
+            "model_tier": model_info["model_tier"],
+            "model_quant": model_info["model_quant"],
+            "ax_backend": "plov-ax",
             "timestamp": _utc_now(),
         }
 
@@ -340,10 +445,11 @@ class EventHub:
     def client_count(self) -> int:
         return len(self._clients)
 
-    async def connect(self, ws: WebSocket) -> None:
+    async def connect(self, ws: WebSocket, hello_extra: dict[str, Any] | None = None) -> None:
         await ws.accept()
         self._clients.add(ws)
-        await ws.send_json({**self.last_event, "type": "connected"})
+        payload = {**self.last_event, **(hello_extra or {}), "type": "connected"}
+        await ws.send_json(payload)
 
     def disconnect(self, ws: WebSocket) -> None:
         self._clients.discard(ws)
@@ -446,24 +552,26 @@ BASE_SYSTEM_PROMPT = (
 )
 
 
-async def check_llama_health(client: httpx.AsyncClient) -> tuple[bool, str]:
+async def check_llama_health(client: httpx.AsyncClient) -> tuple[bool, dict[str, str]]:
+    default_info = _resolve_default_model_info()
     try:
         resp = await client.get(f"{LLAMA_BASE_URL}/health", timeout=1.5)
         if resp.status_code != 200:
-            return False, DEFAULT_MODEL_NAME
-        model_name = DEFAULT_MODEL_NAME
+            return False, default_info
+        model_info = dict(default_info)
         try:
             m_resp = await client.get(f"{LLAMA_BASE_URL}/v1/models", timeout=1.5)
             if m_resp.status_code == 200:
                 models = m_resp.json().get("data") or []
                 if models:
-                    model_id = str(models[0].get("id") or DEFAULT_MODEL_NAME)
-                    model_name = Path(model_id).stem
+                    model_id = str(models[0].get("id") or default_info["model_file"])
+                    parsed = parse_model_metadata(model_id)
+                    model_info.update(parsed)
         except Exception:
             pass
-        return True, model_name
+        return True, model_info
     except Exception:
-        return False, DEFAULT_MODEL_NAME
+        return False, default_info
 
 
 async def query_local_llm(
@@ -520,11 +628,16 @@ async def query_local_llm(
 # FastAPI App
 # ---------------------------------------------------------------------------
 
+async def _plov_ax_fallback_runner(args: list[str], timeout_sec: float = 5.0) -> tuple[int, dict[str, Any]]:
+    return await run_ax_command(args, timeout_sec=timeout_sec)
+
+
 hub = EventHub()
 skills_registry = SkillRegistry(SKILL_DIRS)
 telemetry_store = TelemetryStore()
 voice_daemon = HybridVoiceDaemon()
 twofa_gate = Vonage2FAGate()
+ax_adapter = AgentDesktopAdapter(plov_ax_bin=AX_BIN_PATH, fallback_runner=_plov_ax_fallback_runner)
 http_client: httpx.AsyncClient | None = None
 
 
@@ -570,10 +683,12 @@ app.add_middleware(
 
 
 @app.get("/health")
+@app.get("/api/health")
 async def get_health() -> dict[str, Any]:
     assert http_client is not None
-    llama_ready, llama_model = await check_llama_health(http_client)
+    llama_ready, model_info = await check_llama_health(http_client)
     _, ax_status = await run_ax_command(["status"])
+    ax_backend_status = ax_adapter.get_status()
     skills = skills_registry.list_skills()
     voice_status = voice_daemon.get_status()
     twofa_status = twofa_gate.get_status()
@@ -582,7 +697,15 @@ async def get_health() -> dict[str, Any]:
         "offline": True,
         "llama_ready": llama_ready,
         "llama_url": LLAMA_BASE_URL,
-        "llama_model": llama_model,
+        "llama_model": model_info["model_name"],
+        "model_file": model_info["model_file"],
+        "model_tier": model_info["model_tier"],
+        "model_quant": model_info["model_quant"],
+        "model_path": model_info.get("model_path", ""),
+        "ax_backend": ax_backend_status["active_backend"],
+        "ax_backend_configured": ax_backend_status["configured_backend"],
+        "agent_desktop_available": ax_backend_status["agent_desktop_available"],
+        "agent_desktop_version": ax_backend_status["agent_desktop_version"],
         "ax_bin_ready": AX_BIN_PATH.exists(),
         "ax_trusted": bool(ax_status.get("trusted", False)),
         "frontmost_app": ax_status.get("app"),
@@ -596,18 +719,27 @@ async def get_health() -> dict[str, Any]:
         "voice_offline_ready": voice_status["phonon_available"],
         "twofa_provider": twofa_status["provider"],
         "twofa_sandbox_mode": twofa_status["sandbox_mode"],
-        "version": "0.2.0",
+        "version": "0.3.0",
     }
 
 
 @app.get("/api/ax")
-async def get_ax_tree(max_nodes: int = 150, pid: int | None = None) -> dict[str, Any]:
+async def get_ax_tree(
+    max_nodes: int = 150,
+    pid: int | None = None,
+    app: str | None = None,
+    compact: bool = True,
+    skeleton: bool = False,
+) -> dict[str, Any]:
     bounded = max(20, min(max_nodes, 300))
-    args = ["dump", "--max-nodes", str(bounded)]
-    if pid is not None:
-        args.extend(["--pid", str(pid)])
-    code, data = await run_ax_command(args)
-    if code != 0 and not data.get("ok"):
+    data = await ax_adapter.snapshot_async(
+        app=app,
+        compact=compact,
+        skeleton=skeleton,
+        max_nodes=bounded,
+        pid=pid,
+    )
+    if not data.get("ok"):
         raise HTTPException(status_code=500, detail=data.get("error", "AX capture failed"))
     return data
 
@@ -664,12 +796,14 @@ async def run_command_endpoint(req: CommandRequest) -> dict[str, Any]:
         }
     )
 
-    # 2. Capture live batched AX tree
-    dump_args = ["dump", "--max-nodes", str(req.max_nodes)]
-    if req.pid is not None:
-        dump_args.extend(["--pid", str(req.pid)])
-    _, ax_data = await run_ax_command(dump_args)
-    ax_ms = float(ax_data.get("capture_ms", 0.0))
+    # 2. Capture live batched AX tree (prefers agent-desktop, falls back cleanly to plov-ax)
+    ax_data = await ax_adapter.snapshot_async(
+        app=req.app,
+        max_nodes=req.max_nodes,
+        pid=req.pid,
+    )
+    ax_backend = str(ax_data.get("backend") or ax_adapter.active_backend_name())
+    ax_ms = float(ax_data.get("capture_ms", ax_data.get("latency_ms", 0.0)))
     app_name = (ax_data.get("app") or {}).get("name", "Unknown")
     elements: list[dict[str, Any]] = ax_data.get("elements") or []
     elements_by_id = {int(el["id"]): el for el in elements if "id" in el}
@@ -732,6 +866,7 @@ async def run_command_endpoint(req: CommandRequest) -> dict[str, Any]:
     target_element = elements_by_id.get(int(target_id)) if isinstance(target_id, int) else None
     target_rect: dict[str, int] | None = None
     target_label = ""
+    target_ref: str | None = None
     if target_element is not None:
         target_rect = {
             "x": int(target_element["x"]),
@@ -739,18 +874,25 @@ async def run_command_endpoint(req: CommandRequest) -> dict[str, Any]:
             "w": int(target_element["w"]),
             "h": int(target_element["h"]),
         }
-        target_label = str(target_element.get("title") or "")
+        target_label = str(target_element.get("title") or target_element.get("name") or "")
+        raw_ref = target_element.get("ref")
+        target_ref = str(raw_ref) if raw_ref else None
         # Snap click point to verified AX center
         x = int(target_rect["x"] + target_rect["w"] / 2)
         y = int(target_rect["y"] + target_rect["h"] / 2)
 
-    # 6. Strict safety guard (engine-level + plov-ax level)
+    # 6. CRITICAL SAFETY INVARIANT: Strict destructive-action guard + Vonage 2FA gate
+    # MUST execute BEFORE any agent-desktop or plov-ax mutation!
     destructive_reason: str | None = None
-    if risk in {"high", "high_2fa"} or action == "confirm_required":
+    target_name_alt = str(target_element.get("name") or "") if target_element is not None else ""
+    if risk in {"high", "high_2fa"} or action in {"confirm_required", "confirm_2fa"}:
         destructive_reason = "model_flagged_high_risk"
     elif kw := _find_destructive_keyword(req.prompt):
         destructive_reason = f"destructive_prompt:{kw}"
-    elif action in {"click", "double_click"} and (kw := _find_destructive_keyword(target_label)):
+    elif action in {"click", "double_click"} and (
+        (kw := _find_destructive_keyword(target_label))
+        or (kw := _find_destructive_keyword(target_name_alt))
+    ):
         destructive_reason = f"destructive_target:{kw}"
     elif action == "hotkey" and hotkey_combo:
         if hotkey_combo.lower().replace(" ", "") in DESTRUCTIVE_HOTKEYS:
@@ -764,6 +906,7 @@ async def run_command_endpoint(req: CommandRequest) -> dict[str, Any]:
     executed = False
     exec_ms = 0.0
     exec_result: dict[str, Any] | None = None
+    exec_backend = ax_backend
 
     if requires_confirmation:
         risk = "high"
@@ -775,58 +918,41 @@ async def run_command_endpoint(req: CommandRequest) -> dict[str, Any]:
             speech = "Safety hold: confirm before running this high-risk action."
     elif req.dry_run:
         beam = "done"
-    elif action in {"click", "double_click"} and x is not None and y is not None:
-        cli_args = ["click", str(int(x)), str(int(y))]
-        if action == "double_click":
-            cli_args.append("--double")
-        if is_confirmed:
-            cli_args.append("--confirmed")
-        if target_label:
-            cli_args.extend(["--label", target_label])
-        code, exec_result = await run_ax_command(cli_args)
-        exec_ms = float(exec_result.get("duration_ms", 0.0))
-        if code == 2 and exec_result.get("blocked"):
-            requires_confirmation = True
-            risk = "high"
-            mood = "alert"
-            beam = "alert"
-            speech = "Safety guard blocked destructive click — confirm to proceed."
+    elif action in {"click", "double_click", "type", "hotkey", "scroll"}:
+        action_spec: dict[str, Any] = {
+            "action": action,
+            "ref": target_ref,
+            "x": x,
+            "y": y,
+            "text": text_to_type,
+            "hotkey": hotkey_combo,
+            "label": target_label,
+            "app": app_name if app_name and app_name != "Unknown" else None,
+            "prompt": req.prompt,
+            "risk": risk,
+        }
+        has_dispatchable_target = (
+            (action in {"click", "double_click"} and (target_ref is not None or (x is not None and y is not None)))
+            or (action == "type" and bool(text_to_type))
+            or (action == "hotkey" and bool(hotkey_combo))
+            or (action == "scroll" and (target_ref is not None or (x is not None and y is not None)))
+        )
+        if has_dispatchable_target:
+            exec_result = await ax_adapter.execute_async(action_spec, confirmed=is_confirmed)
+            exec_ms = float(exec_result.get("duration_ms", 0.0))
+            exec_backend = str(exec_result.get("backend") or ax_backend)
+            if exec_result.get("blocked"):
+                requires_confirmation = True
+                destructive_reason = str(exec_result.get("reason") or "ax_backend_blocked")
+                risk = "high"
+                mood = "alert"
+                beam = "alert"
+                speech = "Safety guard blocked destructive action — confirm to proceed."
+            else:
+                executed = bool(exec_result.get("ok", False))
+                beam = "done" if executed else "alert"
         else:
-            executed = bool(exec_result.get("ok", False))
-            beam = "done" if executed else "alert"
-    elif action == "type" and text_to_type:
-        cli_args = ["type", str(text_to_type)]
-        if is_confirmed:
-            cli_args.append("--confirmed")
-        code, exec_result = await run_ax_command(cli_args)
-        exec_ms = float(exec_result.get("duration_ms", 0.0))
-        if code == 2 and exec_result.get("blocked"):
-            requires_confirmation = True
-            risk = "high"
-            mood = "alert"
-            beam = "alert"
-        else:
-            executed = bool(exec_result.get("ok", False))
-            beam = "done" if executed else "alert"
-    elif action == "hotkey" and hotkey_combo:
-        cli_args = ["hotkey", str(hotkey_combo)]
-        if is_confirmed:
-            cli_args.append("--confirmed")
-        code, exec_result = await run_ax_command(cli_args)
-        exec_ms = float(exec_result.get("duration_ms", 0.0))
-        if code == 2 and exec_result.get("blocked"):
-            requires_confirmation = True
-            risk = "high"
-            mood = "alert"
-            beam = "alert"
-        else:
-            executed = bool(exec_result.get("ok", False))
-            beam = "done" if executed else "alert"
-    elif action == "scroll" and x is not None and y is not None:
-        code, exec_result = await run_ax_command(["scroll", str(int(x)), str(int(y)), "-5", "0"])
-        exec_ms = float(exec_result.get("duration_ms", 0.0))
-        executed = bool(exec_result.get("ok", False))
-        beam = "done" if executed else "alert"
+            beam = "done"
     else:
         # highlight / speak / noop
         beam = "done"
@@ -834,6 +960,7 @@ async def run_command_endpoint(req: CommandRequest) -> dict[str, Any]:
     total_ms = round((time.perf_counter() - total_start) * 1000.0, 2)
     action_id = f"act_{uuid.uuid4().hex[:10]}"
     risk_level = "high_2fa" if requires_confirmation else risk
+    model_meta = parse_model_metadata(model_used)
 
     action_succeeded = (not requires_confirmation) and (
         req.dry_run or executed or action in {"highlight", "speak", "noop"}
@@ -848,6 +975,7 @@ async def run_command_endpoint(req: CommandRequest) -> dict[str, Any]:
             llm_ms=llm_ms,
             total_ms=total_ms,
             model_mode=req.mode,
+            ax_backend=exec_backend,
             success=action_succeeded,
             bytes_sent_cloud=0,
         )
@@ -863,7 +991,7 @@ async def run_command_endpoint(req: CommandRequest) -> dict[str, Any]:
         telemetry_store.log_distil_trace(
             skill=matched_skill.id if matched_skill else "general-buddy",
             prompt=req.prompt,
-            ax_json={"app": app_name, "elements": elements[:55]},
+            ax_json={"app": app_name, "backend": ax_backend, "elements": elements[:55]},
             action_json=decision,
             approved=not requires_confirmation and action_succeeded,
         )
@@ -877,6 +1005,7 @@ async def run_command_endpoint(req: CommandRequest) -> dict[str, Any]:
         "action": action,
         "action_id": action_id,
         "target_id": target_id,
+        "target_ref": target_ref,
         "target_label": target_label,
         "x": x,
         "y": y,
@@ -887,6 +1016,7 @@ async def run_command_endpoint(req: CommandRequest) -> dict[str, Any]:
         "ax_ms": ax_ms,
         "llm_ms": llm_ms,
         "exec_ms": exec_ms,
+        "ax_backend": exec_backend,
         "speech": speech,
         "mood": mood,
         "risk": risk,
@@ -900,6 +1030,9 @@ async def run_command_endpoint(req: CommandRequest) -> dict[str, Any]:
         "app": app_name,
         "elements_seen": len(elements),
         "model": model_used,
+        "model_file": model_meta["model_file"],
+        "model_tier": model_meta["model_tier"],
+        "model_quant": model_meta["model_quant"],
         "mode": req.mode,
         "prompt": req.prompt,
         "timestamp": _utc_now(),
@@ -1084,7 +1217,19 @@ async def verify_twofa(req: TwoFAVerifyRequest) -> dict[str, Any]:
 
 @app.websocket("/ws")
 async def websocket_endpoint(ws: WebSocket) -> None:
-    await hub.connect(ws)
+    model_info = _resolve_default_model_info()
+    ax_status = ax_adapter.get_status()
+    await hub.connect(
+        ws,
+        hello_extra={
+            "model": hub.last_event.get("model") or model_info["model_name"],
+            "model_file": model_info["model_file"],
+            "model_tier": model_info["model_tier"],
+            "model_quant": model_info["model_quant"],
+            "ax_backend": ax_status["active_backend"],
+            "agent_desktop_available": ax_status["agent_desktop_available"],
+        },
+    )
     try:
         while True:
             raw = await ws.receive_text()

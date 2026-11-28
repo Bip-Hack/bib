@@ -171,12 +171,20 @@ class TelemetryStore:
                 llm_ms Float64,
                 total_ms Float64,
                 model_mode String,
+                ax_backend String DEFAULT 'plov-ax',
                 success UInt8,
                 bytes_sent_cloud UInt64
             ) ENGINE = MergeTree()
             ORDER BY ts
             """
         )
+        # Forward-compatible schema evolution for pre-existing local chDB directories
+        try:
+            self._chdb_query(
+                f"ALTER TABLE {db}.agent_actions ADD COLUMN IF NOT EXISTS ax_backend String DEFAULT 'plov-ax'"
+            )
+        except Exception:
+            pass
         self._chdb_query(
             f"""
             CREATE TABLE IF NOT EXISTS {db}.security_events (
@@ -221,6 +229,7 @@ class TelemetryStore:
                 llm_ms REAL NOT NULL,
                 total_ms REAL NOT NULL,
                 model_mode TEXT NOT NULL,
+                ax_backend TEXT NOT NULL DEFAULT 'plov-ax',
                 success INTEGER NOT NULL,
                 bytes_sent_cloud INTEGER NOT NULL
             );
@@ -244,6 +253,10 @@ class TelemetryStore:
             """
         )
         conn.commit()
+        cols = {row[1] for row in conn.execute("PRAGMA table_info(agent_actions)").fetchall()}
+        if "ax_backend" not in cols:
+            conn.execute("ALTER TABLE agent_actions ADD COLUMN ax_backend TEXT NOT NULL DEFAULT 'plov-ax'")
+            conn.commit()
         self._sqlite = conn
         self._backend = "sqlite"
         self.engine_label = "sqlite-fallback"
@@ -284,6 +297,7 @@ class TelemetryStore:
         total_ms: float,
         model_mode: str,
         success: bool,
+        ax_backend: str = "plov-ax",
         bytes_sent_cloud: int = 0,
         ts: datetime | str | None = None,
     ) -> dict[str, Any]:
@@ -297,6 +311,7 @@ class TelemetryStore:
             "llm_ms": round(_safe_float(llm_ms), 2),
             "total_ms": round(_safe_float(total_ms), 2),
             "model_mode": str(model_mode or "local"),
+            "ax_backend": str(ax_backend or "plov-ax"),
             "success": 1 if success else 0,
             "bytes_sent_cloud": max(0, _safe_int(bytes_sent_cloud)),
         }
@@ -309,8 +324,8 @@ class TelemetryStore:
                     """
                     INSERT INTO agent_actions (
                         ts, app_name, prompt, action, target_id,
-                        ax_ms, llm_ms, total_ms, model_mode, success, bytes_sent_cloud
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        ax_ms, llm_ms, total_ms, model_mode, ax_backend, success, bytes_sent_cloud
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         row["ts"],
@@ -322,6 +337,7 @@ class TelemetryStore:
                         row["llm_ms"],
                         row["total_ms"],
                         row["model_mode"],
+                        row["ax_backend"],
                         row["success"],
                         row["bytes_sent_cloud"],
                     ),
@@ -455,11 +471,23 @@ class TelemetryStore:
         )
         traces_collected = _safe_int(trace_rows[0].get("traces_collected")) if trace_rows else 0
 
+        backend_rows = self._chdb_rows(
+            f"""
+            SELECT ax_backend, count() AS cnt
+            FROM {db}.agent_actions
+            GROUP BY ax_backend
+            """
+        )
+        ax_backend_counts = {
+            str(r.get("ax_backend") or "plov-ax"): _safe_int(r.get("cnt"))
+            for r in backend_rows
+        }
+
         recent_raw = self._chdb_rows(
             f"""
             SELECT
                 ts, app_name, prompt, action, target_id,
-                ax_ms, llm_ms, total_ms, model_mode, success, bytes_sent_cloud
+                ax_ms, llm_ms, total_ms, model_mode, ax_backend, success, bytes_sent_cloud
             FROM {db}.agent_actions
             ORDER BY ts DESC
             LIMIT {recent_limit}
@@ -476,6 +504,7 @@ class TelemetryStore:
                 "llm_ms": round(_safe_float(row.get("llm_ms")), 2),
                 "total_ms": round(_safe_float(row.get("total_ms")), 2),
                 "model_mode": row.get("model_mode"),
+                "ax_backend": row.get("ax_backend") or "plov-ax",
                 "success": bool(_safe_int(row.get("success"))),
                 "bytes_sent_cloud": _safe_int(row.get("bytes_sent_cloud")),
             }
@@ -501,6 +530,7 @@ class TelemetryStore:
             "bytes_sent_cloud": bytes_sent_cloud,
             "blocked_high_risk": blocked_high_risk,
             "traces_collected": traces_collected,
+            "ax_backend_counts": ax_backend_counts,
             "recent_actions": recent_actions,
             "engine": self.engine_label,
         }
@@ -534,10 +564,15 @@ class TelemetryStore:
         traces_collected = _safe_int(
             self._sqlite.execute("SELECT COUNT(*) FROM distil_traces").fetchone()[0]
         )
+        backend_rows = self._sqlite.execute(
+            "SELECT ax_backend, COUNT(*) AS cnt FROM agent_actions GROUP BY ax_backend"
+        ).fetchall()
+        ax_backend_counts = {str(r["ax_backend"] or "plov-ax"): _safe_int(r["cnt"]) for r in backend_rows}
+
         recent_rows = self._sqlite.execute(
             """
             SELECT ts, app_name, prompt, action, target_id,
-                   ax_ms, llm_ms, total_ms, model_mode, success, bytes_sent_cloud
+                   ax_ms, llm_ms, total_ms, model_mode, ax_backend, success, bytes_sent_cloud
             FROM agent_actions
             ORDER BY ts DESC
             LIMIT ?
@@ -555,6 +590,7 @@ class TelemetryStore:
                 "llm_ms": round(_safe_float(r["llm_ms"]), 2),
                 "total_ms": round(_safe_float(r["total_ms"]), 2),
                 "model_mode": r["model_mode"],
+                "ax_backend": r["ax_backend"] or "plov-ax",
                 "success": bool(r["success"]),
                 "bytes_sent_cloud": _safe_int(r["bytes_sent_cloud"]),
             }
@@ -572,6 +608,7 @@ class TelemetryStore:
             "bytes_sent_cloud": bytes_sent_cloud,
             "blocked_high_risk": blocked_high_risk,
             "traces_collected": traces_collected,
+            "ax_backend_counts": ax_backend_counts,
             "recent_actions": recent_actions,
             "engine": self.engine_label,
         }
