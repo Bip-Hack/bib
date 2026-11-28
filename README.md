@@ -113,6 +113,14 @@ The ghost tracks your cursor, naps when idle, and changes outfits.
 
 <br clear="right">
 
+### Base vs Bib, side by side
+
+Press `⌥⌘C` and every command runs twice on the same Accessibility snapshot: once on the untuned base Qwen and once on the Distil-trained Bib model.
+Both answers are drawn on the real screen, a grey ghost marker for the base model and a glowing one for Bib, each with a green or red verdict badge, and a live scoreboard keeps the hit rate, the average latency and how often Bib wins.
+Correctness is scored automatically against the real Accessibility tree, and a presenter can override a verdict ([`engine/compare.py`](engine/compare.py)).
+The trained model loads lazily on its own loopback port, so comparing costs nothing until you turn it on.
+If no trained model is configured yet, the Bib side runs the base model and is labeled "Base Fallback", so the scoreboard never shows a win the trained model did not earn.
+
 ### Local memory
 
 Every action, latency breakdown and safety event lands in an embedded **ClickHouse chDB** database inside the engine process.
@@ -192,6 +200,7 @@ brew install llama.cpp uv node
 
 The first run downloads the base Qwen3.5-2B model once (about 1.3 GB, while online), builds the Accessibility helper and the engine environment, then starts `llama-server` on `:8080`, the engine on `:8765`, the buddy UI on `:5173` and the macOS app.
 After that, everything runs offline.
+The macOS app is built, signed and opened as `app/.build/Bib.app`, so macOS asks Bib for Microphone and Speech Recognition access on the first talk.
 
 **Requirements**
 
@@ -201,10 +210,9 @@ After that, everything runs offline.
 
 **Options**
 
-The macOS app is built, signed and opened as `app/.build/Bib.app`, so macOS asks Bib for Microphone and Speech Recognition access on the first talk.
-
 - Point it at the Distil student: `PLOV_MODEL_PATH=/path/to/bib-distil.gguf ./start-sample.sh`
 - Jury-safe clean persona: `./start-sample.sh --clean`
+- Live Base vs Bib comparison: `./start-sample.sh --compare`
 - Engine and UI only, no native app: `./start-sample.sh --no-app`
 - Optional online keys go in a local `.env` (copy [`.env.example`](.env.example)); never commit it.
 

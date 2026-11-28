@@ -145,6 +145,7 @@ All servers bind to `127.0.0.1`.
 | Process | Started by | Bind address and port | Overrides | Log file |
 |---|---|---|---|---|
 | `llama-server` fast tier (2B, always warm) | `start-sample.sh` | `127.0.0.1:8080` | `PLOV_LLAMA_PORT`, `PLOV_LLAMA_BIN`, `PLOV_MODEL_PATH`, `PLOV_MODEL_DIR` | `/tmp/plov-llama.log` |
+| `llama-server` trained Bib model (compare mode only, lazy) | `CompareManager.ensure_trained_endpoint` in [`../engine/compare.py`](../engine/compare.py), only when compare mode is on and a trained GGUF or LoRA is configured | `127.0.0.1:8082` | `BIB_TRAINED_PORT`, `BIB_TRAINED_LLAMA_URL`, `BIB_TRAINED_MODEL_PATH`, `BIB_TRAINED_LORA_PATH` | `/tmp/bib-llama-trained.log` |
 | `llama-server` deep tier (8B, lazy) | `ModelRouter.ensure_deep_tier_ready` in [`../engine/router.py`](../engine/router.py), only when a request routes to it | `127.0.0.1:8081` | `PLOV_8B_PORT`, `PLOV_8B_URL`, `PLOV_8B_MODEL_PATH`, `PLOV_8B_IDLE_UNLOAD_SEC` | `/tmp/plov-llama-8b.log` |
 | Engine (`uvicorn server:app`) | `start-sample.sh` (also `python server.py`) | `127.0.0.1:8765` | `PLOV_ENGINE_PORT` | `/tmp/plov-engine.log` |
 | `plov-ax` helper | Spawned per call by the engine, built by `start-sample.sh` with `swiftc -O` | no socket, stdin and stdout JSON | `PLOV_AX_BIN` | none |
@@ -153,7 +154,7 @@ All servers bind to `127.0.0.1`.
 | `afplay` | Spawned per sentence by `HybridVoiceDaemon._play_wav_bytes` | no socket | none | none |
 | buddy-ui dev server (`npm run dev`) | `start-sample.sh` unless `--no-ui` | `127.0.0.1:5173` with `--strictPort` | `PLOV_UI_PORT`, `PLOV_LAUNCH_UI` | `/tmp/plov-buddy-ui.log` |
 | buddy-ui preview (`npm run preview`) | manual | `127.0.0.1:4173` | none | none |
-| `PlovApp` | `start-sample.sh` after `swift build --product PlovApp`, unless `--no-app` | no listening socket, it is a client | `PLOV_ENGINE_URL`, `PLOV_WS_URL`, `PLOV_UI_BASE_URL`, `PLOV_UI_URL`, `PLOV_LAUNCH_APP` | `/tmp/plov-app.log` |
+| `PlovApp`, packaged as `Bib.app` | `start-sample.sh` runs [`../app/make-bundle.sh`](../app/make-bundle.sh), which builds the executable and signs it into `app/.build/Bib.app`, then launches it with `open -n` so macOS asks Bib itself for microphone and speech access, unless `--no-app` | no listening socket, it is a client | `PLOV_ENGINE_URL`, `PLOV_WS_URL`, `PLOV_UI_BASE_URL`, `PLOV_UI_URL`, `PLOV_LAUNCH_APP` | `/tmp/plov-app.log` |
 | chDB | In process inside the engine | no socket, data directory `engine/.plov_chdb` | `PLOV_CHDB_PATH`, `PLOV_CHDB_DIR` | none |
 | Landing page dev server | manual (`npm --prefix web run dev`) | `127.0.0.1:5174` | none | none |
 | Landing page preview | manual | `127.0.0.1:4174` | none | none |
@@ -516,6 +517,11 @@ On exit it stops the deep tier, and an `atexit` hook terminates the 8B process a
 | POST | `/api/voice/stream-turn` | Streaming conversational turn (SSE when `stream` is true). |
 | GET | `/api/persona/status` | Spicy or Clean state. |
 | POST | `/api/persona/spicy`, `/api/config/spicy` | Set or toggle Spicy mode. |
+| GET | `/api/compare/status` | Compare mode state, the trained endpoint and any fallback reason, and the scoreboard. |
+| POST | `/api/compare/toggle` | Turn compare mode on or off (body `enabled`, omitted to flip). |
+| POST | `/api/compare/reset` | Clear the compare scoreboard. |
+| POST | `/api/compare/verdict` | Presenter override of one side's verdict in a recorded round. |
+| POST | `/api/compare/preview` | Broadcast a stage preview round using real AX frames when available. |
 | POST | `/api/2fa/start` | Start a Verify challenge (`action_id` and `reason` are required). |
 | POST | `/api/2fa/verify` | Check a code (`request_id`, `code`). |
 | WS | `/ws` | Event stream (below). |
@@ -945,7 +951,7 @@ One entry, two modes, selected by the `mode` query parameter in [`App.tsx`](../b
 
 | Mode | URL | Component | Used by |
 |---|---|---|---|
-| Stage | `http://127.0.0.1:5173/` | `StageView` | A full browser preview with a prompt box, demo prompts, Base versus Distil compare toggle (which only changes the `mode` label sent to the engine), Dry-Run toggle, voice pills, stats pill, nap mode, wardrobe and buddy summoning. |
+| Stage | `http://127.0.0.1:5173/` | `StageView` | A full browser preview with a prompt box, demo prompts, Bib versus Base compare-mode switch (calls `POST /api/compare/toggle`, see section 4.18), Dry-Run toggle, voice pills, stats pill, nap mode, wardrobe and buddy summoning. |
 | Overlay | `http://127.0.0.1:5173/?mode=overlay` | `OverlayView` | The transparent `WKWebView` inside the native panel or notch. Compact quick command, tier and memory pills, approval controls. |
 
 Key modules:
@@ -1024,7 +1030,27 @@ The results table in the root README is a template that is still marked pending.
 
 Runtime to training loop: `GET /api/traces/export` produces chat-format JSONL from logged decisions, and `config.yaml` has a `trace_processing` section for Distil's relabelling stage.
 
-### 4.18 CI and security
+### 4.18 Base vs Bib compare mode
+
+[`../engine/compare.py`](../engine/compare.py), class `CompareManager`, wired into `run_command_endpoint` in [`../engine/server.py`](../engine/server.py).
+
+- Toggle it with `⌥⌘C` in the native app (menu bar item and HUD button in [`../app/Sources/PlovApp/MenuBarController.swift`](../app/Sources/PlovApp/MenuBarController.swift)), the buddy-ui mode switch, `POST /api/compare/toggle`, `BIB_COMPARE_MODE=1`, or `./start-sample.sh --compare`.
+  A single request can also opt in with `compare: true` on `POST /api/command`.
+- When it is on, the engine captures and serializes the Accessibility snapshot once and sends the identical screen and question to two endpoints: the base model at `BIB_BASE_LLAMA_URL` (default the fast tier) and the trained Bib model at `BIB_TRAINED_LLAMA_URL` or port `BIB_TRAINED_PORT` (default `8082`).
+  The two calls run one after the other, or concurrently with `BIB_COMPARE_PARALLEL=1`.
+- The trained endpoint is resolved by `ensure_trained_endpoint`.
+  It uses a healthy server if one is already listening, otherwise it lazily spawns a second loopback `llama-server` from `BIB_TRAINED_MODEL_PATH`, or from the base GGUF plus `BIB_TRAINED_LORA_PATH`, or from a trained GGUF found by `discover_trained_model` in the model cache directories, `distil/out` or `models/`.
+- Honest fallback: if no trained model is configured or found, the Bib side runs on the base endpoint, is labeled "Base Fallback", and reports `trained_model_not_configured`, so the scoreboard cannot show a win the trained model did not earn.
+- Each side becomes a `CompareSideResult` with its action, target, rectangle, latency and a verdict from `evaluate_prediction_correctness`.
+  With ground truth (`expected_target_id`, `expected_target_label` or `expected_action` on the request) the verdict is `ground_truth`.
+  Without it the verdict is `auto_ax`: invalid or truncated JSON and unsupported actions fail, and the chosen element is scored against the request with label matching and destructive-request rules.
+  A presenter can override a verdict with `POST /api/compare/verdict`.
+- `record_round` keeps the last 10 rounds and a running scoreboard (rounds, hit rate per side, average latency per side, Bib wins), returned in every result event as `compare_scoreboard`.
+- The native overlay ([`../app/Sources/PlovApp/CompareOverlayViews.swift`](../app/Sources/PlovApp/CompareOverlayViews.swift)) draws the base prediction as a grey ghost marker and the Bib prediction as a glowing marker on the real target rectangles, each with a green or red verdict badge, plus the scoreboard.
+  buddy-ui shows the same scoreboard in [`../buddy-ui/src/components/CompareScoreboard.tsx`](../buddy-ui/src/components/CompareScoreboard.tsx).
+- Tests: [`../engine/tests/test_compare_mode.py`](../engine/tests/test_compare_mode.py).
+
+### 4.19 CI and security
 
 [`../.github/workflows/aikido-security.yml`](../.github/workflows/aikido-security.yml) runs on pushes and pull requests to `main`, and on manual dispatch, with read-only `contents` permission.
 
@@ -1085,7 +1111,13 @@ Because `start-sample.sh` exports several `PLOV_*` values explicitly, those win 
 | `PLOV_UI_PORT` | `5173` | buddy-ui port in the script. | `start-sample.sh` |
 | `PYTEST_CURRENT_TEST` | set by pytest | Disables lazy 8B spawn and Phonon preload during tests. | `router.py`, `voice.py` |
 
-Script flags: `--no-app`, `--no-ui`, `--download-2b`, `--download-8b`, `--clean`, `-h`.
+| `BIB_COMPARE_MODE` | `0` | Start with Base vs Bib compare mode on (`--compare` sets it). | `start-sample.sh`, `compare.py` |
+| `BIB_COMPARE_PARALLEL` | `0` | Run the base and trained calls concurrently. | `compare.py` |
+| `BIB_BASE_LLAMA_URL` | `PLOV_LLAMA_URL` | Base endpoint for compare mode. | `compare.py` |
+| `BIB_TRAINED_LLAMA_URL`, `BIB_TRAINED_PORT` | port `8082` | Trained Bib endpoint for compare mode. | `compare.py` |
+| `BIB_TRAINED_MODEL_PATH`, `BIB_TRAINED_LORA_PATH` | unset | Trained GGUF, or a LoRA adapter applied to the base GGUF, for the lazily spawned trained server. Each also accepts a `PLOV_` prefix. | `compare.py` |
+
+Script flags: `--no-app`, `--no-ui`, `--download-2b`, `--download-8b`, `--clean`, `--compare`, `-h`.
 
 ### 5.2 Partner integrations
 
@@ -1155,6 +1187,7 @@ Engine test files and focus:
 | `test_chat_and_loop.py` | Plain chat replies, truncated JSON recovery, and loop behavior. |
 | `test_teach.py` | Teach planning, fallback planner, annotations and sessions. |
 | `test_lasso_and_voice_sync.py` | Lasso scoring and voice-synced teach beats. |
+| `test_compare_mode.py` | Trained-model discovery, honest base fallback, correctness scoring, scoreboard and the compare endpoints. |
 | `test_voice_default.py`, `test_voice_streaming.py` | Voice defaults and env overrides, sentence chunking, streaming playback, barge-in and the `say` fallback rule. |
 
 Notes:
