@@ -6,6 +6,7 @@ import PlovCore
 @MainActor
 final class MenuBarController: NSObject, NSMenuDelegate {
     private let state: PlovAppState
+    private let onAskPlovik: @MainActor () -> Void
     private let onToggleBuddy: @MainActor () -> Void
     private let onCycleDemoBeam: @MainActor () -> Void
     private let onClearBeam: @MainActor () -> Void
@@ -24,6 +25,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
 
     init(
         state: PlovAppState,
+        onAskPlovik: @escaping @MainActor () -> Void,
         onToggleBuddy: @escaping @MainActor () -> Void,
         onCycleDemoBeam: @escaping @MainActor () -> Void,
         onClearBeam: @escaping @MainActor () -> Void,
@@ -32,6 +34,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         onResetBuddyPosition: @escaping @MainActor () -> Void
     ) {
         self.state = state
+        self.onAskPlovik = onAskPlovik
         self.onToggleBuddy = onToggleBuddy
         self.onCycleDemoBeam = onCycleDemoBeam
         self.onClearBeam = onClearBeam
@@ -86,6 +89,15 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         statusSummaryItem = summary
 
         menu.addItem(.separator())
+
+        let askPlovik = NSMenuItem(
+            title: "Ask Plovik... (⌥Space / ⌥⌘P)",
+            action: #selector(handleAskPlovik),
+            keyEquivalent: "p"
+        )
+        askPlovik.keyEquivalentModifierMask = [.option, .command]
+        askPlovik.target = self
+        menu.addItem(askPlovik)
 
         let toggleBuddy = NSMenuItem(
             title: "Hide Floating Buddy",
@@ -202,33 +214,45 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         return image
     }
 
-    // MARK: - Global & Local Shortcuts (⌥⌘B, ⌥⌘D, ⌥⌘H, ⌥⌘R)
+    // MARK: - Global & Local Shortcuts (⌥Space, ⌥⌘P, ⌥⌘B, ⌥⌘D, ⌥⌘H, ⌥⌘R)
 
     private func installHotkeyMonitors() {
         globalKeyMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] event in
             let chars = event.charactersIgnoringModifiers?.lowercased() ?? ""
+            let keyCode = event.keyCode
             let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask).rawValue
             Task { @MainActor [weak self] in
-                self?.dispatchShortcut(characters: chars, modifierRawValue: flags)
+                self?.dispatchShortcut(characters: chars, keyCode: keyCode, modifierRawValue: flags)
             }
         }
 
         localKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             let chars = event.charactersIgnoringModifiers?.lowercased() ?? ""
+            let keyCode = event.keyCode
             let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask).rawValue
             let handled = MainActor.assumeIsolated {
-                self?.dispatchShortcut(characters: chars, modifierRawValue: flags) ?? false
+                self?.dispatchShortcut(characters: chars, keyCode: keyCode, modifierRawValue: flags) ?? false
             }
             return handled ? nil : event
         }
     }
 
     @discardableResult
-    private func dispatchShortcut(characters: String, modifierRawValue: UInt) -> Bool {
+    private func dispatchShortcut(characters: String, keyCode: UInt16, modifierRawValue: UInt) -> Bool {
         let flags = NSEvent.ModifierFlags(rawValue: modifierRawValue)
+
+        // Primary summon hotkey: Option+Space (keyCode 49)
+        if flags == [.option] && (keyCode == 49 || characters == " ") {
+            onAskPlovik()
+            return true
+        }
+
         guard flags == [.option, .command] else { return false }
 
         switch characters {
+        case "p":
+            onAskPlovik()
+            return true
         case "b":
             onToggleBuddy()
             return true
@@ -248,6 +272,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
 
     // MARK: - Menu Actions
 
+    @objc private func handleAskPlovik() { onAskPlovik() }
     @objc private func handleToggleBuddy() { onToggleBuddy() }
     @objc private func handleCycleDemoBeam() { onCycleDemoBeam() }
     @objc private func handleClearBeam() { onClearBeam() }

@@ -676,15 +676,20 @@ class AgentDesktopAdapter:
         y = action.get("y")
         label = str(action.get("label") or action.get("target_label") or "").strip()
 
-        if kind in {"click", "double_click", "double-click"} and x is not None and y is not None:
-            args = ["click", str(int(x)), str(int(y))]
-            if kind in {"double_click", "double-click"}:
-                args.append("--double")
-            if confirmed:
-                args.append("--confirmed")
-            if label:
-                args.extend(["--label", label])
-            return args
+        if kind in {"click", "double_click", "double-click", "press"} and x is not None and y is not None:
+            if kind == "press" and (action.get("combo") or action.get("hotkey") or action.get("keys")):
+                pass
+            else:
+                args = ["click", str(int(x)), str(int(y))]
+                if kind in {"double_click", "double-click"}:
+                    args.append("--double")
+                if confirmed:
+                    args.append("--confirmed")
+                if label:
+                    args.extend(["--label", label])
+                if action.get("pid") is not None:
+                    args.extend(["--pid", str(int(action["pid"]))])
+                return args
 
         if kind == "type" and action.get("text"):
             args = ["type", str(action["text"])]

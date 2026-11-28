@@ -85,4 +85,41 @@ struct PlovCoreTests {
             ) == nil
         )
     }
+
+    @Test("Decodes Contract v2 approval card event with AXPress delivery metadata")
+    func decodesContractV2ApprovalEvent() throws {
+        let payload = """
+        {
+          "state": "default",
+          "beam": "active",
+          "action": "click",
+          "action_id": "act_abc1234567",
+          "target_label": "Downloads",
+          "app": "Finder",
+          "target_rect": { "x": 120, "y": 240, "w": 180, "h": 28 },
+          "window_rect": { "x": 40, "y": 60, "w": 960, "h": 640 },
+          "latency_ms": 342.4,
+          "ax_ms": 24.8,
+          "llm_ms": 317.6,
+          "speech": "Ready to press 'Downloads'.",
+          "model": "Qwen3.5-2B-Q4_K_M",
+          "risk": "safe",
+          "requires_approval": true,
+          "requires_confirmation": false,
+          "delivery": "ax_press"
+        }
+        """
+
+        let event = try JSONDecoder().decode(PlovEvent.self, from: Data(payload.utf8))
+        #expect(event.actionId == "act_abc1234567")
+        #expect(event.appName == "Finder")
+        #expect(event.targetLabel == "Downloads")
+        #expect(event.requiresApproval == true)
+        #expect(event.requiresConfirmation == false)
+        #expect(event.delivery == "ax_press")
+        #expect(event.axMs == 25)
+        #expect(event.llmMs == 318)
+        #expect(event.latencyMs == 342)
+        #expect(event.windowRect == TargetRect(x: 40, y: 60, width: 960, height: 640))
+    }
 }

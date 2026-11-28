@@ -24,7 +24,8 @@ struct OverlayCanvasView: View {
                         screenSize: screenFrame.size,
                         mode: state.beamMode,
                         label: state.actionLabel,
-                        speech: state.speech
+                        speech: state.speech,
+                        delivery: state.lastDelivery
                     )
                     .transition(.opacity.combined(with: .scale(scale: 0.96)))
                 }
@@ -131,13 +132,14 @@ struct OverlayCanvasView: View {
     }
 }
 
-/// Outward bloom ring + precision pointer indicator anchored around an exact `AXFrame`.
+/// Outward bloom ring + gliding Plovik pointer badge anchored around an exact `AXFrame`.
 private struct TargetAXHighlightView: View {
     let rect: CGRect
     let screenSize: CGSize
     let mode: BeamMode
     let label: String?
     let speech: String?
+    let delivery: String?
 
     var body: some View {
         let palette = BeamPalette.forMode(mode)
@@ -165,45 +167,77 @@ private struct TargetAXHighlightView: View {
             )
             .position(x: expanded.midX, y: expanded.midY)
 
-            // Clicky-inspired luminous pointer triangle aimed at the target's bottom-right corner.
-            PointerTriangleShape()
-                .fill(
-                    LinearGradient(
-                        colors: [palette.highlight, palette.primary],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
+            // Gliding Plovik pointer orb + directional arrow aimed right at the target's bottom-right corner.
+            HStack(spacing: 4) {
+                PointerTriangleShape()
+                    .fill(
+                        LinearGradient(
+                            colors: [palette.highlight, palette.primary],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
                     )
-                )
-                .overlay(
-                    PointerTriangleShape()
-                        .stroke(.white.opacity(0.85), lineWidth: 1.2)
-                )
-                .frame(width: 18, height: 18)
-                .rotationEffect(.degrees(-35))
-                .shadow(color: palette.primary.opacity(0.85), radius: 8)
-                .position(
-                    x: min(screenSize.width - 16, expanded.maxX + 10),
-                    y: min(screenSize.height - 16, expanded.maxY + 10)
-                )
+                    .overlay(
+                        PointerTriangleShape()
+                            .stroke(.white.opacity(0.88), lineWidth: 1.2)
+                    )
+                    .frame(width: 18, height: 18)
+                    .rotationEffect(.degrees(-35))
+                    .shadow(color: palette.primary.opacity(0.85), radius: 8)
+
+                ZStack {
+                    Circle()
+                        .fill(
+                            RadialGradient(
+                                colors: [palette.highlight, palette.primary],
+                                center: .topLeading,
+                                startRadius: 2,
+                                endRadius: 16
+                            )
+                        )
+                        .frame(width: 24, height: 24)
+                        .overlay(Circle().stroke(.white.opacity(0.7), lineWidth: 1))
+                        .shadow(color: palette.primary.opacity(0.8), radius: 10)
+
+                    Image(systemName: mode == .alert ? "lock.fill" : "sparkle")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(.white)
+                }
+            }
+            .position(
+                x: min(screenSize.width - 32, expanded.maxX + 22),
+                y: min(screenSize.height - 20, expanded.maxY + 14)
+            )
 
             // Crisp floating caption pill anchored next to the target without clipping.
             if let text = captionText {
-                Text(text)
-                    .font(.system(size: 12, weight: .semibold, design: .rounded))
-                    .foregroundStyle(.white)
-                    .lineLimit(1)
-                    .padding(.horizontal, 11)
-                    .padding(.vertical, 5)
-                    .background(
-                        Capsule(style: .continuous)
-                            .fill(.black.opacity(0.78))
-                            .overlay(
-                                Capsule(style: .continuous)
-                                    .strokeBorder(palette.secondary.opacity(0.65), lineWidth: 1)
-                            )
-                    )
-                    .shadow(color: .black.opacity(0.35), radius: 10, y: 4)
-                    .position(x: captionX, y: captionY)
+                HStack(spacing: 6) {
+                    Text(text)
+                        .font(.system(size: 12, weight: .semibold, design: .rounded))
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+
+                    if let delivery, !delivery.isEmpty {
+                        Text(delivery == "ax_press" ? "AXPress" : delivery)
+                            .font(.system(size: 10, weight: .bold, design: .monospaced))
+                            .foregroundStyle(palette.highlight)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(.white.opacity(0.12), in: Capsule())
+                    }
+                }
+                .padding(.horizontal, 11)
+                .padding(.vertical, 5)
+                .background(
+                    Capsule(style: .continuous)
+                        .fill(.black.opacity(0.78))
+                        .overlay(
+                            Capsule(style: .continuous)
+                                .strokeBorder(palette.secondary.opacity(0.65), lineWidth: 1)
+                        )
+                )
+                .shadow(color: .black.opacity(0.35), radius: 10, y: 4)
+                .position(x: captionX, y: captionY)
             }
         }
     }

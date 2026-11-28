@@ -9,6 +9,29 @@ public enum EngineConnectionState: String, Sendable, Equatable {
     case connected = "Engine Connected"
 }
 
+/// Pending action awaiting explicit user approval on the native Approval Card before AXPress execution.
+public struct PendingApproval: Sendable, Equatable {
+    public var actionId: String
+    public var action: String
+    public var targetLabel: String
+    public var appName: String
+    public var speech: String
+    public var text: String?
+    public var keys: String?
+    public var query: String?
+    public var risk: String
+    public var requiresConfirmation: Bool
+    public var safetyReason: String?
+    public var latencyMs: Int?
+    public var axMs: Int?
+    public var llmMs: Int?
+    public var modelName: String?
+
+    public var isPointOnly: Bool {
+        action == "point" || action == "highlight"
+    }
+}
+
 /// Shared UI state for the Plov macOS shell.
 @MainActor
 @Observable
@@ -22,14 +45,25 @@ final class PlovAppState {
     var speech: String?
     var latencyMs: Int?
     var modelName: String?
+    var lastDelivery: String?
 
     var isBuddyVisible: Bool = true
     var isDemoPreviewActive: Bool = false
     var demoStepIndex: Int = 0
 
+    // Interactive Ask HUD + Approval Card state
+    var isCommandHUDOpen: Bool = false
+    var isCommandSubmitting: Bool = false
+    var isApprovalExecuting: Bool = false
+    var capturedTargetPID: Int32?
+    var capturedTargetAppName: String?
+    var pendingApproval: PendingApproval?
+    var lastErrorMessage: String?
+
     let buddyOverlayURL: URL
     let fullHUDURL: URL
     let engineWebSocketURL: URL
+    let engineBaseURL: URL
 
     private var doneFadeTask: Task<Void, Never>?
 
@@ -37,10 +71,12 @@ final class PlovAppState {
         let baseUI = environment["PLOV_UI_BASE_URL"] ?? "http://127.0.0.1:5173"
         let overlayRaw = environment["PLOV_UI_URL"] ?? "\(baseUI)/?mode=overlay"
         let wsRaw = environment["PLOV_WS_URL"] ?? "ws://127.0.0.1:8765/ws"
+        let engineRaw = environment["PLOV_ENGINE_URL"] ?? "http://127.0.0.1:8765"
 
         self.fullHUDURL = URL(string: baseUI) ?? URL(string: "http://127.0.0.1:5173")!
         self.buddyOverlayURL = URL(string: overlayRaw) ?? URL(string: "http://127.0.0.1:5173/?mode=overlay")!
         self.engineWebSocketURL = URL(string: wsRaw) ?? URL(string: "ws://127.0.0.1:8765/ws")!
+        self.engineBaseURL = URL(string: engineRaw) ?? URL(string: "http://127.0.0.1:8765")!
     }
 
     func apply(event: PlovEvent) {
@@ -51,14 +87,44 @@ final class PlovAppState {
         beamMode = event.beam
         targetRect = event.targetRect
         windowRect = event.windowRect
-        let rawAction = event.targetLabel ?? event.action
+        let rawAction = (event.targetLabel?.isEmpty == false ? event.targetLabel : nil) ?? event.action
         actionLabel = (rawAction?.lowercased() == "noop") ? nil : rawAction
         speech = event.speech
         latencyMs = (event.latencyMs ?? 0) > 0 ? event.latencyMs : nil
         modelName = event.model
+        lastDelivery = event.delivery
 
-        if event.beam == .done {
-            scheduleDoneAutoFade()
+        if event.requiresApproval, let actionId = event.actionId, !actionId.isEmpty {
+            isCommandSubmitting = false
+            isApprovalExecuting = false
+            lastErrorMessage = nil
+            pendingApproval = PendingApproval(
+                actionId: actionId,
+                action: event.action ?? "click",
+                targetLabel: event.targetLabel ?? "",
+                appName: event.appName ?? capturedTargetAppName ?? "Active App",
+                speech: event.speech ?? "Ready to act.",
+                text: event.text,
+                keys: event.keys,
+                query: event.query,
+                risk: event.risk ?? "safe",
+                requiresConfirmation: event.requiresConfirmation,
+                safetyReason: event.safetyReason,
+                latencyMs: event.latencyMs,
+                axMs: event.axMs,
+                llmMs: event.llmMs,
+                modelName: event.model
+            )
+            return
+        }
+
+        if event.beam == .done || event.beam == .idle || event.action == "cancelled" {
+            isApprovalExecuting = false
+            pendingApproval = nil
+            if event.beam == .done {
+                let fadeMs = (event.action == "point" || event.action == "highlight") ? 3600 : 1800
+                scheduleDoneAutoFade(delayMs: fadeMs)
+            }
         }
     }
 
@@ -71,6 +137,8 @@ final class PlovAppState {
         windowRect = nil
         actionLabel = nil
         speech = nil
+        lastDelivery = nil
+        pendingApproval = nil
     }
 
     /// Toggles a live local BorderBeam + AXFrame target preview so teammates can
@@ -119,9 +187,9 @@ final class PlovAppState {
             targetRect = sampleTarget
             windowRect = nil
             actionLabel = "AXButton · Search"
-            speech = "Local Qwen3.5 Distil clicking target (0 bytes cloud)"
+            speech = "Local Qwen3.5-2B pointing at target (0 bytes cloud)"
             latencyMs = 239
-            modelName = "qwen3.5-0.8b-distil"
+            modelName = "Qwen3.5-2B-Q4_K_M"
         case 1:
             beamMode = .base
             buddyState = .working
@@ -132,17 +200,17 @@ final class PlovAppState {
                 height: 48
             )
             windowRect = nil
-            actionLabel = "Base 0.8B A/B"
-            speech = "Comparing untrained Base 0.8B prediction"
+            actionLabel = "Base 2B A/B"
+            speech = "Comparing Base Qwen3.5-2B prediction"
             latencyMs = 312
-            modelName = "qwen3.5-0.8b-base"
+            modelName = "Qwen3.5-2B-base"
         case 2:
             beamMode = .alert
             buddyState = .working
             targetRect = sampleTarget
             windowRect = nil
-            actionLabel = "Vonage 2FA Guard"
-            speech = "High-risk action paused — awaiting 2FA confirmation"
+            actionLabel = "Safety Guard Hold"
+            speech = "High-risk action paused — awaiting approval"
             latencyMs = 198
             modelName = "safety-gate"
         default:
@@ -150,23 +218,25 @@ final class PlovAppState {
             buddyState = .default
             targetRect = sampleTarget
             windowRect = nil
-            actionLabel = "Action Complete"
+            actionLabel = "AXPress Complete"
             speech = "Completed cleanly on local Metal GPU"
             latencyMs = 224
-            modelName = "qwen3.5-0.8b-distil"
+            modelName = "Qwen3.5-2B-Q4_K_M"
+            lastDelivery = "ax_press"
             scheduleDoneAutoFade()
         }
     }
 
-    private func scheduleDoneAutoFade() {
+    private func scheduleDoneAutoFade(delayMs: Int = 1800) {
         doneFadeTask?.cancel()
         doneFadeTask = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(1600))
+            try? await Task.sleep(for: .milliseconds(delayMs))
             guard !Task.isCancelled, let self else { return }
-            if self.beamMode == .done {
+            if self.beamMode == .done && self.pendingApproval == nil {
                 self.beamMode = .idle
                 self.targetRect = nil
                 self.windowRect = nil
+                self.lastDelivery = nil
                 self.isDemoPreviewActive = false
             }
         }

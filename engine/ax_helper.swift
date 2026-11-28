@@ -51,6 +51,31 @@ struct ActionOutput: Codable {
     let y: Double?
     let detail: String?
     let duration_ms: Double
+    let delivery: String?
+
+    init(
+        ok: Bool,
+        action: String,
+        blocked: Bool,
+        reason: String?,
+        matched_label: String?,
+        x: Double?,
+        y: Double?,
+        detail: String?,
+        duration_ms: Double,
+        delivery: String? = nil
+    ) {
+        self.ok = ok
+        self.action = action
+        self.blocked = blocked
+        self.reason = reason
+        self.matched_label = matched_label
+        self.x = x
+        self.y = y
+        self.detail = detail
+        self.duration_ms = duration_ms
+        self.delivery = delivery
+    }
 }
 
 struct StatusOutput: Codable {
@@ -212,7 +237,7 @@ private func copyBatch(_ element: AXUIElement) -> [AnyObject?]? {
     return out
 }
 
-private func cleanLabel(_ raw: String, maxLen: Int = 80) -> String {
+private func cleanLabel(_ raw: String, maxLen: Int = 120) -> String {
     let singleLine = raw
         .replacingOccurrences(of: "\n", with: " ")
         .replacingOccurrences(of: "\t", with: " ")
@@ -231,7 +256,7 @@ private func resolveFrontmostApp(explicitPID: Int32?) -> NSRunningApplication? {
     return NSWorkspace.shared.frontmostApplication
 }
 
-private func dumpAccessibilityTree(maxNodes: Int, explicitPID: Int32?) -> DumpOutput {
+private func dumpAccessibilityTree(maxNodes: Int, maxElements: Int, explicitPID: Int32?) -> DumpOutput {
     let startTime = CFAbsoluteTimeGetCurrent()
     let trusted = AXIsProcessTrusted()
 
@@ -273,6 +298,7 @@ private func dumpAccessibilityTree(maxNodes: Int, explicitPID: Int32?) -> DumpOu
 
     // Enable enhanced AX tree on Chromium/Electron apps so web DOM buttons/links are exposed.
     AXUIElementSetAttributeValue(appElement, "AXEnhancedUserInterface" as CFString, kCFBooleanTrue)
+    AXUIElementSetAttributeValue(appElement, "AXManualAccessibility" as CFString, kCFBooleanTrue)
 
     // Resolve focused or main window as BFS root so node budget focuses on active UI.
     var rootElement: AXUIElement = appElement
@@ -337,7 +363,7 @@ private func dumpAccessibilityTree(maxNodes: Int, explicitPID: Int32?) -> DumpOu
     var collected: [UIElementNode] = []
     var seenKeys: Set<String> = []
 
-    while head < queue.count && visited < maxNodes {
+    while head < queue.count && visited < maxNodes && collected.count < maxElements {
         let current = queue[head]
         head += 1
         visited += 1
@@ -348,7 +374,8 @@ private func dumpAccessibilityTree(maxNodes: Int, explicitPID: Int32?) -> DumpOu
         let subrole = extractString(values[1]) ?? ""
         let title = extractString(values[2])
         let desc = extractString(values[3])
-        let valueStr = extractString(values[4])
+        // Never leak secrets from password fields.
+        let valueStr = (role == "AXSecureTextField") ? nil : extractString(values[4])
         let pos = extractPoint(values[5])
         let size = extractSize(values[6])
         let enabled = extractBool(values[7], defaultValue: true)
@@ -377,14 +404,17 @@ private func dumpAccessibilityTree(maxNodes: Int, explicitPID: Int32?) -> DumpOu
         let isContextual = contextualRoles.contains(role)
         guard isInteractive || isContextual else { continue }
 
-        let rawLabel = title ?? desc ?? helpText ?? valueStr ?? identifier ?? subrole
-        let label = cleanLabel(rawLabel)
+        let rawLabel = (role == "AXSecureTextField")
+            ? (title ?? desc ?? "Password")
+            : (title ?? desc ?? helpText ?? valueStr ?? identifier ?? subrole)
+        let label = cleanLabel(rawLabel, maxLen: 120)
 
-        // Keep contextual nodes only if they carry a concise label
+        // Drop unnamed disabled nodes and empty contextual nodes
+        if !enabled && label.isEmpty { continue }
         if !isInteractive && label.isEmpty { continue }
         // Keep interactive nodes even with empty label if they are text inputs/sliders, otherwise require label or subrole
         if isInteractive && label.isEmpty &&
-            role != "AXTextField" && role != "AXTextArea" && role != "AXSearchField" && role != "AXSlider" {
+            role != "AXTextField" && role != "AXTextArea" && role != "AXSearchField" && role != "AXSlider" && role != "AXSecureTextField" {
             continue
         }
 
@@ -453,9 +483,79 @@ private func hitTestLabel(at point: CGPoint) -> String? {
     return joined.isEmpty ? nil : joined
 }
 
-// MARK: - CGEvent Execution (Click, Type, Hotkey, Scroll)
+// MARK: - AXPress & CGEvent Execution (AXPress -> CGEvent Click, Type, Hotkey, Scroll)
 
-private func performClick(x: Double, y: Double, doubleClick: Bool, rightClick: Bool, confirmed: Bool, labelHint: String?) -> ActionOutput {
+private func copyActionNames(_ element: AXUIElement) -> [String] {
+    var namesRef: CFArray?
+    let err = AXUIElementCopyActionNames(element, &namesRef)
+    guard err == .success, let cfArr = namesRef else { return [] }
+    let count = CFArrayGetCount(cfArr)
+    var out: [String] = []
+    out.reserveCapacity(count)
+    for idx in 0..<count {
+        if let str = cfArrayItem(cfArr, at: idx) as? String {
+            out.append(str)
+        }
+    }
+    return out
+}
+
+private func elementBestLabel(_ element: AXUIElement) -> String? {
+    guard let batch = copyBatch(element) else { return nil }
+    let role = extractString(batch[0]) ?? ""
+    if role == "AXSecureTextField" {
+        return extractString(batch[2]) ?? extractString(batch[3]) ?? "Password"
+    }
+    return extractString(batch[2]) ?? extractString(batch[3]) ?? extractString(batch[10]) ?? extractString(batch[9])
+}
+
+/// Attempts native macOS `AXPress` on the element at `point` (or its immediate pressable ancestor)
+/// after verifying `kAXPressAction` is declared in `AXActionNames`.
+private func tryAXPress(at point: CGPoint, explicitPID: Int32?) -> (Bool, String?) {
+    guard AXIsProcessTrusted() else { return (false, nil) }
+
+    var roots: [AXUIElement] = []
+    if let pid = explicitPID {
+        roots.append(AXUIElementCreateApplication(pid))
+    }
+    roots.append(AXUIElementCreateSystemWide())
+
+    for root in roots {
+        var hitElement: AXUIElement?
+        let err = AXUIElementCopyElementAtPosition(root, Float(point.x), Float(point.y), &hitElement)
+        guard err == .success, let startElem = hitElement else { continue }
+
+        var candidate: AXUIElement? = startElem
+        for _ in 0..<3 {
+            guard let elem = candidate else { break }
+            let actions = copyActionNames(elem)
+            if actions.contains(kAXPressAction as String) {
+                let pressErr = AXUIElementPerformAction(elem, kAXPressAction as CFString)
+                if pressErr == .success {
+                    return (true, elementBestLabel(elem))
+                }
+            }
+            if let parentObj = copySingleAttribute(elem, kAXParentAttribute as CFString),
+               CFGetTypeID(parentObj) == AXUIElementGetTypeID() {
+                candidate = (parentObj as! AXUIElement)
+            } else {
+                break
+            }
+        }
+    }
+    return (false, nil)
+}
+
+private func performClick(
+    x: Double,
+    y: Double,
+    doubleClick: Bool,
+    rightClick: Bool,
+    confirmed: Bool,
+    labelHint: String?,
+    explicitPID: Int32? = nil,
+    preferAXPress: Bool = true
+) -> ActionOutput {
     let startTime = CFAbsoluteTimeGetCurrent()
     let point = CGPoint(x: x, y: y)
 
@@ -490,6 +590,26 @@ private func performClick(x: Double, y: Double, doubleClick: Bool, rightClick: B
         }
     }
 
+    // Try native AXPress first for single left clicks (checks AXActionNames before performing).
+    if !doubleClick && !rightClick && preferAXPress {
+        let (pressed, pressedLabel) = tryAXPress(at: point, explicitPID: explicitPID)
+        if pressed {
+            let ms = ((CFAbsoluteTimeGetCurrent() - startTime) * 1000.0 * 100).rounded() / 100
+            return ActionOutput(
+                ok: true,
+                action: "click",
+                blocked: false,
+                reason: nil,
+                matched_label: pressedLabel ?? labelHint,
+                x: x,
+                y: y,
+                detail: "Performed native AXPress at (\(Int(x)), \(Int(y)))",
+                duration_ms: ms,
+                delivery: "ax_press"
+            )
+        }
+    }
+
     guard let source = CGEventSource(stateID: .hidSystemState) else {
         let ms = ((CFAbsoluteTimeGetCurrent() - startTime) * 1000.0 * 100).rounded() / 100
         return ActionOutput(
@@ -520,6 +640,7 @@ private func performClick(x: Double, y: Double, doubleClick: Bool, rightClick: B
     }
 
     let ms = ((CFAbsoluteTimeGetCurrent() - startTime) * 1000.0 * 100).rounded() / 100
+    let delivery = (!doubleClick && !rightClick && preferAXPress) ? "cgevent_fallback" : "cgevent"
     return ActionOutput(
         ok: true,
         action: rightClick ? "right_click" : (doubleClick ? "double_click" : "click"),
@@ -529,7 +650,8 @@ private func performClick(x: Double, y: Double, doubleClick: Bool, rightClick: B
         x: x,
         y: y,
         detail: "Posted CGEvent click at (\(Int(x)), \(Int(y)))",
-        duration_ms: ms
+        duration_ms: ms,
+        delivery: delivery
     )
 }
 
@@ -705,11 +827,15 @@ case "status":
 
 case "dump":
     var maxNodes = 150
+    var maxElements = 60
     var pid: Int32? = nil
     var idx = 1
     while idx < args.count {
         if args[idx] == "--max-nodes", idx + 1 < args.count, let val = Int(args[idx + 1]) {
             maxNodes = max(10, min(val, 500))
+            idx += 2
+        } else if args[idx] == "--max-elements", idx + 1 < args.count, let val = Int(args[idx + 1]) {
+            maxElements = max(1, min(val, 200))
             idx += 2
         } else if args[idx] == "--pid", idx + 1 < args.count, let val = Int32(args[idx + 1]) {
             pid = val
@@ -718,23 +844,37 @@ case "dump":
             idx += 1
         }
     }
-    let output = dumpAccessibilityTree(maxNodes: maxNodes, explicitPID: pid)
+    let output = dumpAccessibilityTree(maxNodes: maxNodes, maxElements: maxElements, explicitPID: pid)
     printJSON(output)
     exit(output.ok ? 0 : 1)
 
-case "click":
+case "click", "press":
     guard args.count >= 3, let x = Double(args[1]), let y = Double(args[2]) else {
-        fputs("Usage: plov-ax click <x> <y> [--double] [--right] [--confirmed] [--label <text>]\n", stderr)
+        fputs("Usage: plov-ax click|press <x> <y> [--double] [--right] [--confirmed] [--cgevent-only] [--pid <pid>] [--label <text>]\n", stderr)
         exit(1)
     }
     let doubleClick = args.contains("--double")
     let rightClick = args.contains("--right")
     let confirmed = args.contains("--confirmed")
+    let preferAXPress = !args.contains("--cgevent-only")
     var labelHint: String? = nil
     if let labelIdx = args.firstIndex(of: "--label"), labelIdx + 1 < args.count {
         labelHint = args[labelIdx + 1]
     }
-    let result = performClick(x: x, y: y, doubleClick: doubleClick, rightClick: rightClick, confirmed: confirmed, labelHint: labelHint)
+    var explicitPID: Int32? = nil
+    if let pidIdx = args.firstIndex(of: "--pid"), pidIdx + 1 < args.count, let parsedPid = Int32(args[pidIdx + 1]) {
+        explicitPID = parsedPid
+    }
+    let result = performClick(
+        x: x,
+        y: y,
+        doubleClick: doubleClick,
+        rightClick: rightClick,
+        confirmed: confirmed,
+        labelHint: labelHint,
+        explicitPID: explicitPID,
+        preferAXPress: preferAXPress
+    )
     printJSON(result)
     exit(result.ok ? 0 : (result.blocked ? 2 : 1))
 

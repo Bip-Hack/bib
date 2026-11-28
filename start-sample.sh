@@ -2,13 +2,57 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+APP_DIR="$ROOT_DIR/app"
 ENGINE_DIR="$ROOT_DIR/engine"
 BUDDY_UI_DIR="$ROOT_DIR/buddy-ui"
 MODEL_CACHE_DIR="${PLOV_MODEL_DIR:-$HOME/.cache/plov-models}"
+DEFAULT_MODEL_2B="$MODEL_CACHE_DIR/Qwen3.5-2B-Q4_K_M.gguf"
 DEFAULT_MODEL_4B="$MODEL_CACHE_DIR/Qwen3.5-4B-Q4_K_M.gguf"
 FALLBACK_MODEL_08B="$MODEL_CACHE_DIR/Qwen3.5-0.8B-Q4_K_M.gguf"
+MODEL_2B_URL="https://huggingface.co/unsloth/Qwen3.5-2B-GGUF/resolve/main/Qwen3.5-2B-Q4_K_M.gguf"
 MODEL_PATH="${PLOV_MODEL_PATH:-}"
-AX_BACKEND="${PLOV_AX_BACKEND:-auto}"
+AX_BACKEND="${PLOV_AX_BACKEND:-plov-ax}"
+LAUNCH_APP="${PLOV_LAUNCH_APP:-1}"
+LAUNCH_UI="${PLOV_LAUNCH_UI:-1}"
+AUTO_DOWNLOAD_2B=0
+
+for arg in "$@"; do
+    case "$arg" in
+        --no-app)
+            LAUNCH_APP=0
+            ;;
+        --no-ui)
+            LAUNCH_UI=0
+            ;;
+        --download-2b)
+            AUTO_DOWNLOAD_2B=1
+            ;;
+        -h|--help)
+            cat <<'EOF'
+Usage: ./start-sample.sh [--no-app] [--no-ui] [--download-2b]
+
+Starts the 100% local Plov Mac prototype stack on 127.0.0.1:
+  1. llama-server (:8080) with base Qwen3.5-2B GGUF + JSON-schema grammar
+  2. plov-ax native macOS AX capture + AXPress helper
+  3. Plov FastAPI + WebSocket engine (:8765)
+  4. buddy-ui (:5173, unless --no-ui)
+  5. PlovApp native macOS overlay + hotkey (Option+Space / Option+Cmd+P) + Approval Card (unless --no-app)
+
+Environment overrides:
+  PLOV_MODEL_PATH   Explicit GGUF file path
+  PLOV_MODEL_DIR    Model cache directory (default: ~/.cache/plov-models)
+  PLOV_AX_BACKEND   plov-ax (default) | auto | agent-desktop
+  PLOV_LAUNCH_APP   1 (default) | 0
+  PLOV_LAUNCH_UI    1 (default) | 0
+EOF
+            exit 0
+            ;;
+        *)
+            echo "[plov] Unknown option: $arg (use --help for usage)"
+            exit 1
+            ;;
+    esac
+done
 
 LLAMA_BIN="${PLOV_LLAMA_BIN:-/opt/homebrew/bin/llama-server}"
 LLAMA_PORT="${PLOV_LLAMA_PORT:-8080}"
@@ -30,30 +74,43 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
-# 1. Verify / auto-discover local GGUF model (prefers cached 4B GGUF, falls back to 0.8B)
+# Optional one-flag download of base Qwen3.5-2B (~1.28 GB Q4_K_M)
+if [[ "$AUTO_DOWNLOAD_2B" == "1" && ! -f "$DEFAULT_MODEL_2B" ]]; then
+    mkdir -p "$MODEL_CACHE_DIR"
+    echo "[plov] Downloading base Qwen3.5-2B-Q4_K_M.gguf (~1.28 GB)..."
+    curl -fL -C - --progress-bar -o "${DEFAULT_MODEL_2B}.part" "$MODEL_2B_URL" \
+        && mv "${DEFAULT_MODEL_2B}.part" "$DEFAULT_MODEL_2B"
+fi
+
+# 1. Verify / auto-discover local GGUF model (prefers cached 2B -> 4B -> 0.8B)
 if [[ -z "$MODEL_PATH" || ! -f "$MODEL_PATH" ]]; then
-    FOUND_4B="$(find "$MODEL_CACHE_DIR" -maxdepth 2 -type f \( -iname '*qwen3.5*4b*.gguf' -o -iname '*qwen3*4b*.gguf' -o -iname '*4b*.gguf' \) 2>/dev/null | sort | head -n 1 || true)"
-    if [[ -n "$FOUND_4B" ]]; then
+    FOUND_2B="$(find "$MODEL_CACHE_DIR" -maxdepth 2 -type f \( -iname '*qwen3.5*2b*.gguf' -o -iname '*qwen3*1.7b*.gguf' -o -iname '*2b*.gguf' \) ! -name '*.part' 2>/dev/null | sort | head -n 1 || true)"
+    FOUND_4B="$(find "$MODEL_CACHE_DIR" -maxdepth 2 -type f \( -iname '*qwen3.5*4b*.gguf' -o -iname '*qwen3*4b*.gguf' -o -iname '*4b*.gguf' \) ! -name '*.part' 2>/dev/null | sort | head -n 1 || true)"
+    if [[ -n "$FOUND_2B" ]]; then
+        MODEL_PATH="$FOUND_2B"
+    elif [[ -n "$FOUND_4B" ]]; then
         MODEL_PATH="$FOUND_4B"
     elif [[ -f "$FALLBACK_MODEL_08B" ]]; then
         MODEL_PATH="$FALLBACK_MODEL_08B"
     else
-        FOUND_ANY="$(find "$MODEL_CACHE_DIR" -maxdepth 2 -type f -name '*.gguf' 2>/dev/null | sort | head -n 1 || true)"
+        FOUND_ANY="$(find "$MODEL_CACHE_DIR" -maxdepth 2 -type f -name '*.gguf' ! -name '*.part' 2>/dev/null | sort | head -n 1 || true)"
         if [[ -n "$FOUND_ANY" ]]; then
             MODEL_PATH="$FOUND_ANY"
         else
             echo "[plov] ERROR: No local GGUF model found in $MODEL_CACHE_DIR"
-            echo "[plov] Recommended 4B model (~2.6 GB Q4_K_M):"
-            echo "  mkdir -p \"$MODEL_CACHE_DIR\" && curl -fL -o \"$DEFAULT_MODEL_4B\" \"https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/resolve/main/Qwen3.5-4B-Q4_K_M.gguf\""
-            echo "[plov] Lightweight 0.8B fallback (~508 MB Q4_K_M):"
-            echo "  mkdir -p \"$MODEL_CACHE_DIR\" && curl -fL -o \"$FALLBACK_MODEL_08B\" \"https://huggingface.co/unsloth/Qwen3.5-0.8B-GGUF/resolve/main/Qwen3.5-0.8B-Q4_K_M.gguf\""
+            echo "[plov] Download base Qwen3.5-2B (~1.28 GB Q4_K_M) automatically via:"
+            echo "  ./start-sample.sh --download-2b"
+            echo "[plov] Or manually:"
+            echo "  mkdir -p \"$MODEL_CACHE_DIR\" && curl -fL -o \"$DEFAULT_MODEL_2B\" \"$MODEL_2B_URL\""
             exit 1
         fi
     fi
 fi
 
 MODEL_BASENAME="$(basename "$MODEL_PATH")"
-if echo "$MODEL_BASENAME" | grep -qiE '(^|[^0-9])4b([^a-z0-9]|$)'; then
+if echo "$MODEL_BASENAME" | grep -qiE '(^|[^0-9])2b([^a-z0-9]|$)'; then
+    MODEL_TIER="2B (primary)"
+elif echo "$MODEL_BASENAME" | grep -qiE '(^|[^0-9])4b([^a-z0-9]|$)'; then
     MODEL_TIER="4B"
 elif echo "$MODEL_BASENAME" | grep -qiE '0\.8b'; then
     MODEL_TIER="0.8B (fallback)"
@@ -61,10 +118,12 @@ else
     MODEL_TIER="local"
 fi
 
-if [[ "$AX_BACKEND" != "plov-ax" ]] && command -v agent-desktop >/dev/null 2>&1; then
-    ACTIVE_AX_BACKEND="agent-desktop (primary) + plov-ax (fallback)"
+if [[ "$AX_BACKEND" == "plov-ax" ]]; then
+    ACTIVE_AX_BACKEND="plov-ax (native batched AX + AXPress)"
+elif command -v agent-desktop >/dev/null 2>&1; then
+    ACTIVE_AX_BACKEND="agent-desktop (primary) + plov-ax (AXPress fallback)"
 else
-    ACTIVE_AX_BACKEND="plov-ax"
+    ACTIVE_AX_BACKEND="plov-ax (native batched AX + AXPress)"
 fi
 
 if [[ ! -x "$LLAMA_BIN" ]]; then
@@ -88,7 +147,7 @@ fi
 wait_for_http() {
     local url="$1"
     local label="$2"
-    local max_tries="${3:-60}"
+    local max_tries="${3:-80}"
     for ((i = 1; i <= max_tries; i++)); do
         if curl -sf "$url" >/dev/null 2>&1; then
             echo "[plov] $label ready ($url)"
@@ -101,7 +160,7 @@ wait_for_http() {
 }
 
 # 4. Launch offline Metal llama-server on 127.0.0.1:8080
-echo "[plov] Starting offline llama-server on 127.0.0.1:$LLAMA_PORT ($(basename "$MODEL_PATH"))..."
+echo "[plov] Starting offline llama-server on 127.0.0.1:$LLAMA_PORT ($MODEL_BASENAME)..."
 "$LLAMA_BIN" \
     -m "$MODEL_PATH" \
     --host 127.0.0.1 \
@@ -111,11 +170,12 @@ echo "[plov] Starting offline llama-server on 127.0.0.1:$LLAMA_PORT ($(basename 
     --offline \
     --reasoning off \
     --reasoning-budget 0 \
+    --parallel 1 \
     -c 4096 \
     --log-disable \
     >/tmp/plov-llama.log 2>&1 &
 PIDS+=("$!")
-wait_for_http "http://127.0.0.1:$LLAMA_PORT/health" "llama-server" 80
+wait_for_http "http://127.0.0.1:$LLAMA_PORT/health" "llama-server" 120
 
 # 5. Launch Plov FastAPI + WebSocket engine on 127.0.0.1:8765
 echo "[plov] Starting Plov engine on 127.0.0.1:$ENGINE_PORT..."
@@ -130,11 +190,11 @@ PLOV_AX_BACKEND="$AX_BACKEND" \
     --log-level warning \
     >/tmp/plov-engine.log 2>&1 &
 PIDS+=("$!")
-wait_for_http "http://127.0.0.1:$ENGINE_PORT/health" "plov-engine" 40
+wait_for_http "http://127.0.0.1:$ENGINE_PORT/health" "plov-engine" 60
 
-# 6. Launch Buddy UI on 127.0.0.1:5173 (if present)
+# 6. Launch Buddy UI on 127.0.0.1:5173 (if present and enabled)
 UI_STARTED=false
-if [[ -f "$BUDDY_UI_DIR/package.json" ]]; then
+if [[ "$LAUNCH_UI" == "1" && -f "$BUDDY_UI_DIR/package.json" ]]; then
     if [[ ! -d "$BUDDY_UI_DIR/node_modules" ]]; then
         echo "[plov] Installing buddy-ui dependencies..."
         (cd "$BUDDY_UI_DIR" && npm install --no-audit --no-fund)
@@ -148,9 +208,29 @@ if [[ -f "$BUDDY_UI_DIR/package.json" ]]; then
     fi
 fi
 
+# 7. Build & launch native macOS PlovApp shell (hotkey -> AX capture -> point -> approval card -> AXPress)
+APP_STARTED=false
+if [[ "$LAUNCH_APP" == "1" && -f "$APP_DIR/Package.swift" ]]; then
+    echo "[plov] Building native macOS PlovApp..."
+    if (cd "$APP_DIR" && swift build --product PlovApp >/tmp/plov-app-build.log 2>&1); then
+        APP_BIN="$(cd "$APP_DIR" && swift build --show-bin-path)/PlovApp"
+        if [[ -x "$APP_BIN" ]]; then
+            echo "[plov] Starting native PlovApp (menu bar + Option+Space hotkey + Approval Card)..."
+            PLOV_ENGINE_URL="http://127.0.0.1:$ENGINE_PORT" \
+            PLOV_WS_URL="ws://127.0.0.1:$ENGINE_PORT/ws" \
+            PLOV_UI_BASE_URL="http://127.0.0.1:$UI_PORT" \
+            "$APP_BIN" >/tmp/plov-app.log 2>&1 &
+            PIDS+=("$!")
+            APP_STARTED=true
+        fi
+    else
+        echo "[plov] WARNING: PlovApp build failed (see /tmp/plov-app-build.log); engine and UI remain active."
+    fi
+fi
+
 echo ""
 echo "=================================================================="
-echo "  PLOV LOCAL PREVIEW STACK — 100% OFFLINE ON 127.0.0.1"
+echo "  PLOV LOCAL MAC PROTOTYPE — 100% OFFLINE ON 127.0.0.1"
 echo "=================================================================="
 echo "  Local LLM (Metal):   http://127.0.0.1:$LLAMA_PORT  ($MODEL_BASENAME · $MODEL_TIER)"
 echo "  AX Backend:          $ACTIVE_AX_BACKEND"
@@ -159,11 +239,15 @@ echo "  Plov WebSocket:      ws://127.0.0.1:$ENGINE_PORT/ws"
 if [[ "$UI_STARTED" == "true" ]]; then
 echo "  Buddy UI (Preview):  http://127.0.0.1:$UI_PORT"
 echo "  Buddy UI (Overlay):  http://127.0.0.1:$UI_PORT/?mode=overlay"
+fi
+if [[ "$APP_STARTED" == "true" ]]; then
+echo "  macOS Shell:         PlovApp running in Menu Bar"
+echo "  Live Prototype Loop: Press Option+Space (or Option+Cmd+P)"
+echo "                       -> AX capture -> Plovik points -> Approval Card -> AXPress"
 else
-echo "  Buddy UI:            not started (waiting for buddy-ui/package.json)"
+echo "  macOS Shell:         not launched (run without --no-app or: (cd \"$APP_DIR\" && swift run PlovApp))"
 fi
 echo ""
-echo "  Optional macOS Clicky shell:  (cd \"$ROOT_DIR/app\" && swift run)"
 echo "  Press Ctrl+C to stop all services cleanly."
 echo "=================================================================="
 echo ""
