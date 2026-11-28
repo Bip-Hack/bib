@@ -57,6 +57,9 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
             onToggleVoiceOutput: { [weak self] in
                 self?.toggleVoiceOutputAndSync()
             },
+            onToggleCompareMode: { [weak self] in
+                self?.toggleCompareModeAndSync()
+            },
             onTalkMicTapped: { [weak self] in
                 self?.speechInputController?.handleMicButtonTap()
             }
@@ -74,6 +77,9 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
             },
             onToggleSpicyMode: { [weak self] in
                 self?.toggleSpicyModeAndSync()
+            },
+            onToggleCompareMode: { [weak self] in
+                self?.toggleCompareModeAndSync()
             },
             onTalkMicTapped: { [weak self] in
                 self?.speechInputController?.handleMicButtonTap()
@@ -155,6 +161,15 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
             },
             onToggleSpicyMode: { [weak self] in
                 self?.toggleSpicyModeAndSync()
+            },
+            onToggleCompareMode: { [weak self] in
+                self?.toggleCompareModeAndSync()
+            },
+            onPreviewCompare: { [weak self] in
+                self?.previewCompareAndSync()
+            },
+            onResetCompareScoreboard: { [weak self] in
+                self?.resetCompareScoreboardAndSync()
             },
             onToggleBuddy: { [weak self] in
                 self?.toggleBuddyVisibility()
@@ -367,6 +382,64 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
                     spicyMode: health.resolvedSpicyMode,
                     activeTier: health.active_tier
                 )
+                self.state.applyCompareStatus(
+                    enabled: health.compare_mode,
+                    trainedAvailable: health.trained_available,
+                    trainedFallbackToBase: health.trained_fallback_to_base,
+                    scoreboard: health.compare_scoreboard
+                )
+            }
+        }
+    }
+
+    private func toggleCompareModeAndSync() {
+        let targetEnabled = !state.isCompareModeEnabled
+        state.applyCompareStatus(enabled: targetEnabled, cleared: !targetEnabled)
+        state.syncNotchActivity()
+        let baseURL = state.engineBaseURL
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            if let updated = await PlovEngineHTTPClient.toggleCompareMode(baseURL: baseURL, enabled: targetEnabled) {
+                self.state.applyCompareStatus(
+                    enabled: updated.resolvedEnabled,
+                    trainedAvailable: updated.trained_available,
+                    trainedFallbackToBase: updated.trained_fallback_to_base,
+                    scoreboard: updated.resolvedScoreboard,
+                    cleared: updated.resolvedEnabled == false
+                )
+                self.state.syncNotchActivity()
+            }
+        }
+    }
+
+    private func previewCompareAndSync() {
+        let baseURL = state.engineBaseURL
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            if let event = await PlovEngineHTTPClient.previewCompare(baseURL: baseURL) {
+                self.state.apply(event: event)
+            } else {
+                self.state.startDemoComparePreview()
+            }
+            self.syncStateToWebView()
+        }
+    }
+
+    private func resetCompareScoreboardAndSync() {
+        state.applyCompareStatus(scoreboard: .empty, cleared: true)
+        state.syncNotchActivity()
+        let baseURL = state.engineBaseURL
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            if let updated = await PlovEngineHTTPClient.resetCompareScoreboard(baseURL: baseURL) {
+                self.state.applyCompareStatus(
+                    enabled: updated.resolvedEnabled,
+                    trainedAvailable: updated.trained_available,
+                    trainedFallbackToBase: updated.trained_fallback_to_base,
+                    scoreboard: updated.resolvedScoreboard ?? .empty,
+                    cleared: true
+                )
+                self.state.syncNotchActivity()
             }
         }
     }

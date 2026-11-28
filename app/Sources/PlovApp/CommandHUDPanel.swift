@@ -22,6 +22,23 @@ enum PlovEngineHTTPClient {
         let teach_mode: Bool?
         let pid: Int32?
         let lasso_rect: TargetRect?
+        let compare: Bool?
+    }
+
+    struct CompareTogglePayload: Encodable {
+        let enabled: Bool?
+    }
+
+    struct CompareStatusResponse: Decodable, Sendable {
+        let enabled: Bool?
+        let compare_mode: Bool?
+        let trained_available: Bool?
+        let trained_fallback_to_base: Bool?
+        let scoreboard: CompareScoreboard?
+        let compare_scoreboard: CompareScoreboard?
+
+        var resolvedEnabled: Bool? { enabled ?? compare_mode }
+        var resolvedScoreboard: CompareScoreboard? { scoreboard ?? compare_scoreboard }
     }
 
     struct TeachPayload: Encodable {
@@ -80,6 +97,10 @@ enum PlovEngineHTTPClient {
         let spicy_mode: Bool?
         let spicy: Bool?
         let active_tier: String?
+        let compare_mode: Bool?
+        let trained_available: Bool?
+        let trained_fallback_to_base: Bool?
+        let compare_scoreboard: CompareScoreboard?
 
         var resolvedEnabled: Bool? {
             voice_enabled ?? enabled
@@ -115,6 +136,49 @@ enum PlovEngineHTTPClient {
             return nil
         }
         return try? JSONDecoder().decode(VoiceStatusResponse.self, from: data)
+    }
+
+    static func toggleCompareMode(baseURL: URL, enabled: Bool? = nil) async -> CompareStatusResponse? {
+        let url = baseURL.appendingPathComponent("api/compare/toggle")
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 4.0
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try? JSONEncoder().encode(CompareTogglePayload(enabled: enabled))
+        guard let (data, response) = try? await URLSession.shared.data(for: request),
+              let http = response as? HTTPURLResponse,
+              (200..<300).contains(http.statusCode) else {
+            return nil
+        }
+        return try? JSONDecoder().decode(CompareStatusResponse.self, from: data)
+    }
+
+    static func resetCompareScoreboard(baseURL: URL) async -> CompareStatusResponse? {
+        let url = baseURL.appendingPathComponent("api/compare/reset")
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 4.0
+        guard let (data, response) = try? await URLSession.shared.data(for: request),
+              let http = response as? HTTPURLResponse,
+              (200..<300).contains(http.statusCode) else {
+            return nil
+        }
+        return try? JSONDecoder().decode(CompareStatusResponse.self, from: data)
+    }
+
+    static func previewCompare(baseURL: URL) async -> PlovEvent? {
+        let url = baseURL.appendingPathComponent("api/compare/preview")
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 5.0
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = Data("{\"use_live_ax\":true}".utf8)
+        guard let (data, response) = try? await URLSession.shared.data(for: request),
+              let http = response as? HTTPURLResponse,
+              (200..<300).contains(http.statusCode) else {
+            return nil
+        }
+        return try? JSONDecoder().decode(PlovEvent.self, from: data)
     }
 
     static func fetchHealthVoiceState(baseURL: URL) async -> VoiceStatusResponse? {
@@ -213,7 +277,8 @@ enum PlovEngineHTTPClient {
         pid: Int32?,
         requireApproval: Bool = true,
         teachMode: Bool? = nil,
-        lassoRect: TargetRect? = nil
+        lassoRect: TargetRect? = nil,
+        compare: Bool? = nil
     ) async throws -> PlovEvent {
         let url = baseURL.appendingPathComponent("api/command")
         var request = URLRequest(url: url)
@@ -228,7 +293,8 @@ enum PlovEngineHTTPClient {
                 require_approval: requireApproval,
                 teach_mode: teachMode,
                 pid: pid,
-                lasso_rect: lassoRect
+                lasso_rect: lassoRect,
+                compare: compare
             )
         )
 
@@ -343,6 +409,7 @@ final class CommandHUDController {
     init(
         state: PlovAppState,
         onToggleVoiceOutput: @escaping @MainActor () -> Void,
+        onToggleCompareMode: @escaping @MainActor () -> Void = {},
         onTalkMicTapped: @escaping @MainActor () -> Void
     ) {
         self.state = state
@@ -367,6 +434,7 @@ final class CommandHUDController {
         let rootView = CommandHUDRootView(
             state: state,
             onToggleVoiceOutput: onToggleVoiceOutput,
+            onToggleCompareMode: onToggleCompareMode,
             onTalkMicTapped: onTalkMicTapped,
             onSubmitPrompt: { [weak self] prompt in
                 self?.submitPrompt(prompt)
@@ -444,6 +512,7 @@ final class CommandHUDController {
         let targetPID = state.capturedTargetPID
         let baseURL = state.engineBaseURL
         let teachEnabled = state.isTeachModeEnabled
+        let compareEnabled = state.isCompareModeEnabled
 
         Task { @MainActor [weak self] in
             guard let self else { return }
@@ -461,7 +530,8 @@ final class CommandHUDController {
                         baseURL: baseURL,
                         prompt: prompt,
                         pid: targetPID,
-                        requireApproval: true
+                        requireApproval: true,
+                        compare: compareEnabled
                     )
                 }
                 self.state.isCommandSubmitting = false
@@ -563,6 +633,7 @@ private struct CommandHUDVisualEffect: NSViewRepresentable {
 private struct CommandHUDRootView: View {
     let state: PlovAppState
     let onToggleVoiceOutput: @MainActor () -> Void
+    let onToggleCompareMode: @MainActor () -> Void
     let onTalkMicTapped: @MainActor () -> Void
     let onSubmitPrompt: @MainActor (String) -> Void
     let onApprove: @MainActor () -> Void
@@ -850,6 +921,31 @@ private struct CommandHUDRootView: View {
                 Spacer()
 
                 voiceTogglePill
+
+                Button(action: onToggleCompareMode) {
+                    HStack(spacing: 4) {
+                        Image(systemName: "arrow.left.arrow.right")
+                            .font(.system(size: 9.5, weight: .bold))
+                        Text(state.isCompareModeEnabled ? "Base vs Bib" : "Compare")
+                            .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+                    }
+                    .foregroundStyle(state.isCompareModeEnabled ? aurora.highlight : .white.opacity(0.76))
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(
+                        Capsule(style: .continuous)
+                            .fill(state.isCompareModeEnabled ? aurora.secondary.opacity(0.28) : .white.opacity(0.08))
+                            .overlay(
+                                Capsule(style: .continuous)
+                                    .strokeBorder(
+                                        state.isCompareModeEnabled ? aurora.secondary.opacity(0.85) : .white.opacity(0.16),
+                                        lineWidth: 0.8
+                                    )
+                            )
+                    )
+                }
+                .buttonStyle(.plain)
+                .help("Toggle Base vs Bib Compare Mode (⌥⌘C)")
 
                 Button {
                     state.isTeachModeEnabled.toggle()

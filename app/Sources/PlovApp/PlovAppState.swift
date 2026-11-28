@@ -95,6 +95,11 @@ final class PlovAppState {
     var isVoiceSpeaking: Bool = false
     var isSpicyMode: Bool = true
     var activeModelTier: String = "2B"
+    var isCompareModeEnabled: Bool = false
+    var isTrainedModelAvailable: Bool = false
+    var isTrainedFallbackToBase: Bool = true
+    var activeComparison: CompareResult?
+    var compareScoreboard: CompareScoreboard = .empty
     var isPaused: Bool = false
     var onVoiceSpeakingDidChange: (@MainActor (Bool) -> Void)?
 
@@ -151,10 +156,10 @@ final class PlovAppState {
     }
 
     var isActivityActive: Bool {
-        if isPaused && !beamMode.isVisible && !hasActiveAnnotations && !lassoSession.isVisible && pendingApproval == nil && commandAnswer == nil && !isCommandHUDOpen {
+        if isPaused && !beamMode.isVisible && !hasActiveAnnotations && !lassoSession.isVisible && activeComparison == nil && pendingApproval == nil && commandAnswer == nil && !isCommandHUDOpen {
             return false
         }
-        if beamMode.isVisible || hasActiveAnnotations || lassoSession.isVisible || buddyState == .working || isVoiceListening || pendingApproval != nil || commandAnswer != nil || isCommandHUDOpen {
+        if beamMode.isVisible || hasActiveAnnotations || lassoSession.isVisible || activeComparison != nil || buddyState == .working || isVoiceListening || pendingApproval != nil || commandAnswer != nil || isCommandHUDOpen {
             return true
         }
         if let speech, !speech.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -260,6 +265,118 @@ final class PlovAppState {
         }
     }
 
+    func applyCompareStatus(
+        enabled: Bool? = nil,
+        trainedAvailable: Bool? = nil,
+        trainedFallbackToBase: Bool? = nil,
+        comparison: CompareResult? = nil,
+        scoreboard: CompareScoreboard? = nil,
+        cleared: Bool = false
+    ) {
+        if let enabled {
+            isCompareModeEnabled = enabled
+            if !enabled {
+                activeComparison = nil
+            }
+        }
+        if let trainedAvailable {
+            isTrainedModelAvailable = trainedAvailable
+        }
+        if let trainedFallbackToBase {
+            isTrainedFallbackToBase = trainedFallbackToBase
+        }
+        if cleared {
+            activeComparison = nil
+        } else if let comparison {
+            activeComparison = comparison
+        }
+        if let scoreboard {
+            compareScoreboard = scoreboard
+        }
+    }
+
+    /// Launches a local Base-vs-Bib overlay preview so stage markers & scoreboard can be
+    /// inspected instantly even without a live LLM round-trip.
+    func startDemoComparePreview() {
+        doneFadeTask?.cancel()
+        isDemoPreviewActive = true
+        isCompareModeEnabled = true
+        isPaused = false
+
+        let bounds = NSScreen.screens.first?.frame ?? CGRect(x: 0, y: 0, width: 1440, height: 900)
+        let baseRect = TargetRect(
+            x: Double((bounds.width * 0.27).rounded()),
+            y: Double((bounds.height * 0.42).rounded()),
+            width: 154,
+            height: 40
+        )
+        let bibRect = TargetRect(
+            x: Double((bounds.width * 0.56).rounded()),
+            y: Double((bounds.height * 0.42).rounded()),
+            width: 180,
+            height: 40
+        )
+        let sample = CompareResult(
+            roundId: "demo-compare",
+            prompt: "Export canvas as PNG",
+            appName: "Workspace",
+            trainedFallbackToBase: !isTrainedModelAvailable,
+            preview: true,
+            base: CompareSideResult(
+                side: "base",
+                label: "Base Qwen3.5-2B",
+                model: "Qwen3.5-2B-Q4_K_M",
+                action: "click",
+                targetId: 4,
+                targetLabel: "Cancel",
+                targetRect: baseRect,
+                latencyMs: 342,
+                correct: false,
+                verdictSource: "ground_truth",
+                reason: "Picked 'Cancel' instead of 'Export PNG'"
+            ),
+            bib: CompareSideResult(
+                side: "bib",
+                label: "Bib (Distil)",
+                model: "Bib-Qwen3.5-2B-Distil",
+                action: "point",
+                targetId: 12,
+                targetLabel: "Export PNG",
+                targetRect: bibRect,
+                latencyMs: 184,
+                correct: true,
+                verdictSource: "ground_truth",
+                reason: "Hit expected target 'Export PNG'"
+            )
+        )
+        let nextRounds = compareScoreboard.rounds + 1
+        let nextBaseAvg = nextRounds == 1 ? 342 : Int(((compareScoreboard.baseAvgMs * compareScoreboard.rounds) + 342) / nextRounds)
+        let nextBibAvg = nextRounds == 1 ? 184 : Int(((compareScoreboard.bibAvgMs * compareScoreboard.rounds) + 184) / nextRounds)
+        compareScoreboard = CompareScoreboard(
+            rounds: nextRounds,
+            baseCorrect: compareScoreboard.baseCorrect,
+            baseIncorrect: compareScoreboard.baseIncorrect + 1,
+            bibCorrect: compareScoreboard.bibCorrect + 1,
+            bibIncorrect: compareScoreboard.bibIncorrect,
+            baseAccuracyPct: Double(compareScoreboard.baseCorrect) / Double(nextRounds) * 100.0,
+            bibAccuracyPct: Double(compareScoreboard.bibCorrect + 1) / Double(nextRounds) * 100.0,
+            baseAvgMs: nextBaseAvg,
+            bibAvgMs: nextBibAvg,
+            bibWins: compareScoreboard.bibWins + 1,
+            baseWins: compareScoreboard.baseWins,
+            ties: compareScoreboard.ties
+        )
+        activeComparison = sample
+        beamMode = .active
+        buddyState = .default
+        targetRect = bibRect
+        actionLabel = "Base vs Bib"
+        speech = "Base missed 'Cancel' (342 ms) · Bib hit 'Export PNG' (184 ms)."
+        latencyMs = 184
+        modelName = "Bib-Qwen3.5-2B-Distil"
+        syncNotchActivity()
+    }
+
     func apply(event: PlovEvent) {
         applyVoiceStatus(
             enabled: event.voiceEnabled,
@@ -271,7 +388,15 @@ final class PlovAppState {
             spicyMode: event.spicyMode,
             activeTier: event.activeTier ?? event.routedTier
         )
-        if event.eventType == "voice" || event.eventType == "persona" {
+        applyCompareStatus(
+            enabled: event.compareMode,
+            trainedAvailable: event.trainedAvailable,
+            trainedFallbackToBase: event.trainedFallbackToBase,
+            comparison: event.comparison,
+            scoreboard: event.compareScoreboard,
+            cleared: event.cleared ?? false
+        )
+        if event.eventType == "voice" || event.eventType == "persona" || event.eventType == "compare_mode" {
             syncNotchActivity()
             return
         }
@@ -437,9 +562,11 @@ final class PlovAppState {
             isApprovalExecuting = false
             pendingApproval = nil
             if event.beam == .done {
-                let fadeMs = (lowerAction == "teach")
-                    ? 2600
-                    : ((lowerAction == "point" || lowerAction == "highlight") ? 3600 : 1800)
+                let fadeMs = (activeComparison != nil)
+                    ? 6500
+                    : ((lowerAction == "teach")
+                        ? 2600
+                        : ((lowerAction == "point" || lowerAction == "highlight") ? 3600 : 1800))
                 scheduleDoneAutoFade(delayMs: fadeMs)
             }
         }
@@ -462,6 +589,7 @@ final class PlovAppState {
         commandAnswer = nil
         teachSession = nil
         standaloneAnnotations = []
+        activeComparison = nil
         lassoSession.reset()
         syncNotchActivity()
     }
@@ -519,6 +647,7 @@ final class PlovAppState {
         isPaused = false
         teachSession = nil
         standaloneAnnotations = []
+        activeComparison = nil
 
         let bounds = NSScreen.screens.first?.frame ?? CGRect(x: 0, y: 0, width: 1440, height: 900)
         let cx = bounds.width * 0.50
@@ -827,6 +956,7 @@ final class PlovAppState {
                 self.speech = nil
                 self.teachSession = nil
                 self.standaloneAnnotations = []
+                self.activeComparison = nil
                 self.isDemoPreviewActive = false
                 self.syncNotchActivity()
             }

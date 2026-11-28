@@ -3,6 +3,9 @@ import type { BotAvatarState } from 'bot-avatars';
 import type {
   AppUsageStat,
   ClickHouseStats,
+  CompareResult,
+  CompareScoreboard,
+  CompareStatus,
   EngineBeamState,
   ModelCompareMode,
   PendingApproval,
@@ -19,15 +22,87 @@ import type {
 } from './types';
 
 const _VITE_ENV = (import.meta as unknown as { env?: Record<string, string | undefined> }).env;
-const ENGINE_HTTP_BASE =
-  _VITE_ENV?.VITE_ENGINE_HTTP_BASE?.replace(/\/$/, '') || 'http://127.0.0.1:8765';
-const ENGINE_WS_URL = _VITE_ENV?.VITE_ENGINE_WS_URL || 'ws://127.0.0.1:8765/ws';
+
+function resolveLoopbackEngineBase(): string {
+  try {
+    const param = new URLSearchParams(window.location.search).get('engine');
+    if (param) {
+      const parsed = new URL(param);
+      if (
+        (parsed.protocol === 'http:' || parsed.protocol === 'https:') &&
+        (parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost')
+      ) {
+        return parsed.origin;
+      }
+    }
+  } catch {
+    // Ignore invalid query override.
+  }
+  return _VITE_ENV?.VITE_ENGINE_HTTP_BASE?.replace(/\/$/, '') || 'http://127.0.0.1:8765';
+}
+
+const ENGINE_HTTP_BASE = resolveLoopbackEngineBase();
+const ENGINE_WS_URL =
+  _VITE_ENV?.VITE_ENGINE_WS_URL && ENGINE_HTTP_BASE === 'http://127.0.0.1:8765'
+    ? _VITE_ENV.VITE_ENGINE_WS_URL
+    : `${ENGINE_HTTP_BASE.replace(/^http/, 'ws')}/ws`;
 const VOICE_MODE_STORAGE_KEY = 'plov.voice.mode';
 const VOICE_MUTED_STORAGE_KEY = 'plov.voice.muted';
 const SPICY_MODE_STORAGE_KEY = 'bib.persona.spicy';
+const COMPARE_ENABLED_STORAGE_KEY = 'bib.compare.enabled';
 const CLOUD_BASELINE_MS = 3000;
 const OFFLINE_DEMO_2FA_PIN = '281126';
 const GENERIC_ANSWER_PLACEHOLDER = 'Answering locally from screen context.';
+
+const EMPTY_COMPARE_SCOREBOARD: CompareScoreboard = {
+  rounds: 0,
+  base_correct: 0,
+  base_incorrect: 0,
+  bib_correct: 0,
+  bib_incorrect: 0,
+  base_accuracy_pct: 0,
+  bib_accuracy_pct: 0,
+  base_avg_ms: 0,
+  bib_avg_ms: 0,
+  bib_wins: 0,
+  base_wins: 0,
+  ties: 0,
+  recent: [],
+};
+
+function recomputeLocalScoreboard(rounds: CompareResult[]): CompareScoreboard {
+  const total = rounds.length;
+  if (total === 0) return { ...EMPTY_COMPARE_SCOREBOARD };
+  let baseCorrect = 0;
+  let bibCorrect = 0;
+  let bibWins = 0;
+  let baseWins = 0;
+  let baseSum = 0;
+  let bibSum = 0;
+  for (const r of rounds) {
+    if (r.base.correct) baseCorrect += 1;
+    if (r.bib.correct) bibCorrect += 1;
+    if (r.bib.correct && !r.base.correct) bibWins += 1;
+    else if (r.base.correct && !r.bib.correct) baseWins += 1;
+    baseSum += r.base.latency_ms;
+    bibSum += r.bib.latency_ms;
+  }
+  return {
+    rounds: total,
+    base_correct: baseCorrect,
+    base_incorrect: total - baseCorrect,
+    bib_correct: bibCorrect,
+    bib_incorrect: total - bibCorrect,
+    base_accuracy_pct: Math.round((baseCorrect / total) * 1000) / 10,
+    bib_accuracy_pct: Math.round((bibCorrect / total) * 1000) / 10,
+    base_avg_ms: Math.round(baseSum / total),
+    bib_avg_ms: Math.round(bibSum / total),
+    bib_wins: bibWins,
+    base_wins: baseWins,
+    ties: total - bibWins - baseWins,
+    recent: rounds.slice(-10),
+  };
+}
 
 function resolveDisplaySpeech(
   action?: string | null,
@@ -81,7 +156,16 @@ export interface PlovEngineSnapshot {
   sourceLabel: string;
   searchSources: ResearchSource[];
   lastCloudBytes: number;
+  compareEnabled: boolean;
+  trainedAvailable: boolean;
+  trainedFallbackToBase: boolean;
+  lastComparison: CompareResult | null;
+  compareScoreboard: CompareScoreboard;
   setCompareMode: (mode: ModelCompareMode) => void;
+  toggleCompareEnabled: (explicit?: boolean) => Promise<void>;
+  resetCompareScoreboard: () => Promise<void>;
+  overrideCompareVerdict: (side: 'base' | 'bib', nextCorrect: boolean) => Promise<void>;
+  runComparePreview: () => Promise<void>;
   setDryRun: (next: boolean) => void;
   toggleSleep: () => void;
   toggleVoiceMode: () => Promise<void>;
@@ -183,6 +267,14 @@ function loadInitialSpicyMode(): boolean {
     return true;
   } catch {
     return true;
+  }
+}
+
+function loadInitialCompareEnabled(): boolean {
+  try {
+    return window.localStorage.getItem(COMPARE_ENABLED_STORAGE_KEY) === 'true';
+  } catch {
+    return false;
   }
 }
 
@@ -527,6 +619,18 @@ export function usePlovEngine(): PlovEngineSnapshot {
   const [sourceLabel, setSourceLabel] = useState<string>('Offline · Local');
   const [searchSources, setSearchSources] = useState<ResearchSource[]>([]);
   const [lastCloudBytes, setLastCloudBytes] = useState<number>(0);
+  const [compareEnabled, setCompareEnabledState] = useState<boolean>(() =>
+    loadInitialCompareEnabled(),
+  );
+  const [trainedAvailable, setTrainedAvailable] = useState<boolean>(false);
+  const [trainedFallbackToBase, setTrainedFallbackToBase] = useState<boolean>(true);
+  const [lastComparison, setLastComparison] = useState<CompareResult | null>(null);
+  const [compareScoreboard, setCompareScoreboard] = useState<CompareScoreboard>(() => ({
+    ...EMPTY_COMPARE_SCOREBOARD,
+  }));
+  const localCompareRoundsRef = useRef<CompareResult[]>([]);
+  const compareEnabledRef = useRef<boolean>(compareEnabled);
+  compareEnabledRef.current = compareEnabled;
 
   const micStreamRef = useRef<MediaStream | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
@@ -769,10 +873,77 @@ export function usePlovEngine(): PlovEngineSnapshot {
     [],
   );
 
+  const applyCompareFields = useCallback(
+    (fields: {
+      compare_mode?: boolean;
+      trained_available?: boolean;
+      trained_fallback_to_base?: boolean;
+      comparison?: CompareResult | null;
+      compare_scoreboard?: CompareScoreboard | null;
+      compare_status?: CompareStatus | null;
+      cleared?: boolean;
+    }) => {
+      const status = fields.compare_status;
+      const enabledVal =
+        typeof fields.compare_mode === 'boolean'
+          ? fields.compare_mode
+          : typeof status?.enabled === 'boolean'
+            ? status.enabled
+            : undefined;
+      if (enabledVal !== undefined) {
+        compareEnabledRef.current = enabledVal;
+        setCompareEnabledState(enabledVal);
+        try {
+          window.localStorage.setItem(COMPARE_ENABLED_STORAGE_KEY, String(enabledVal));
+        } catch {
+          // Ignore storage errors.
+        }
+      }
+
+      const trainedAvail =
+        typeof fields.trained_available === 'boolean'
+          ? fields.trained_available
+          : typeof status?.trained_available === 'boolean'
+            ? status.trained_available
+            : undefined;
+      if (trainedAvail !== undefined) {
+        setTrainedAvailable(trainedAvail);
+      }
+
+      const fallbackVal =
+        typeof fields.trained_fallback_to_base === 'boolean'
+          ? fields.trained_fallback_to_base
+          : typeof status?.trained_fallback_to_base === 'boolean'
+            ? status.trained_fallback_to_base
+            : undefined;
+      if (fallbackVal !== undefined) {
+        setTrainedFallbackToBase(fallbackVal);
+      }
+
+      if (fields.cleared === true) {
+        setLastComparison(null);
+      } else if (fields.comparison) {
+        setLastComparison(fields.comparison);
+      } else if (status?.last_comparison) {
+        setLastComparison(status.last_comparison);
+      }
+
+      const sb = fields.compare_scoreboard ?? status?.scoreboard;
+      if (sb && typeof sb.rounds === 'number') {
+        setCompareScoreboard(sb);
+        if (sb.rounds === 0) {
+          localCompareRoundsRef.current = [];
+        }
+      }
+    },
+    [],
+  );
+
   const applyEvent = useCallback(
     (event: PlovWsEvent) => {
       applyVoiceFields(event);
       applyPersonaAndTierFields(event);
+      applyCompareFields(event);
       if (event.type === 'research') {
         applyResearchFields(event);
         return;
@@ -786,7 +957,7 @@ export function usePlovEngine(): PlovEngineSnapshot {
           tavily_configured: event.tavily_configured,
         });
       }
-      if (event.type === 'voice' || event.type === 'persona') {
+      if (event.type === 'voice' || event.type === 'persona' || event.type === 'compare_mode') {
         return;
       }
       if (event.type === 'voice_listening') {
@@ -821,7 +992,8 @@ export function usePlovEngine(): PlovEngineSnapshot {
         setSpeech(resolvedSpeech);
       }
       if (typeof event.action === 'string' && event.action.trim().length > 0) {
-        setAction(event.action.toUpperCase());
+        const rawAct = event.action.trim();
+        setAction(rawAct === 'compare_preview' ? 'BASE vs BIB' : rawAct.toUpperCase());
       }
       if (typeof event.latency_ms === 'number' && Number.isFinite(event.latency_ms)) {
         setLatencyMs(Math.round(event.latency_ms));
@@ -985,6 +1157,11 @@ export function usePlovEngine(): PlovEngineSnapshot {
             active_tier?: string;
             online_research_enabled?: boolean;
             tavily_configured?: boolean;
+            compare_mode?: boolean;
+            trained_available?: boolean;
+            trained_fallback_to_base?: boolean;
+            compare_scoreboard?: CompareScoreboard | null;
+            compare_status?: CompareStatus | null;
           };
           const resolvedModel = data.model ?? data.llama_model;
           if (resolvedModel) setModelName(resolvedModel);
@@ -994,6 +1171,7 @@ export function usePlovEngine(): PlovEngineSnapshot {
             online_research_enabled: data.online_research_enabled,
             tavily_configured: data.tavily_configured,
           });
+          applyCompareFields(data);
         }
       } catch {
         // Local engine offline — interactive preview fallback remains active.
@@ -1053,7 +1231,7 @@ export function usePlovEngine(): PlovEngineSnapshot {
       if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
       socket?.close();
     };
-  }, [applyEvent, applyPersonaAndTierFields, applyResearchFields, applyVoiceFields, clearTimers]);
+  }, [applyCompareFields, applyEvent, applyPersonaAndTierFields, applyResearchFields, applyVoiceFields, clearTimers]);
 
   const syncVoiceEndpoint = useCallback(async (nextMode: VoiceMode, nextMuted: boolean) => {
     try {
@@ -1505,8 +1683,180 @@ export function usePlovEngine(): PlovEngineSnapshot {
       }
       return current;
     });
-    setModelName(mode === 'base' ? 'Qwen3.5-0.8B · Base' : 'Qwen3.5-2B · Metal');
+    setModelName(mode === 'base' ? 'Qwen3.5-2B · Base' : 'Qwen3.5-2B · Metal');
   }, []);
+
+  const toggleCompareEnabled = useCallback(
+    async (explicit?: boolean) => {
+      const next = typeof explicit === 'boolean' ? explicit : !compareEnabledRef.current;
+      compareEnabledRef.current = next;
+      setCompareEnabledState(next);
+      if (!next) {
+        setLastComparison(null);
+      }
+      try {
+        window.localStorage.setItem(COMPARE_ENABLED_STORAGE_KEY, String(next));
+      } catch {
+        // Ignore storage errors.
+      }
+      try {
+        const controller = new AbortController();
+        const timeout = window.setTimeout(() => controller.abort(), 2000);
+        const res = await fetch(`${ENGINE_HTTP_BASE}/api/compare/toggle`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ enabled: next }),
+          signal: controller.signal,
+        });
+        window.clearTimeout(timeout);
+        if (res.ok) {
+          const data = (await res.json()) as CompareStatus;
+          applyCompareFields({ compare_status: data, cleared: !next });
+        }
+      } catch {
+        // Keep local toggle responsive when engine is offline.
+      }
+    },
+    [applyCompareFields],
+  );
+
+  const resetCompareScoreboard = useCallback(async () => {
+    localCompareRoundsRef.current = [];
+    setLastComparison(null);
+    setCompareScoreboard({ ...EMPTY_COMPARE_SCOREBOARD });
+    try {
+      const controller = new AbortController();
+      const timeout = window.setTimeout(() => controller.abort(), 2000);
+      const res = await fetch(`${ENGINE_HTTP_BASE}/api/compare/reset`, {
+        method: 'POST',
+        signal: controller.signal,
+      });
+      window.clearTimeout(timeout);
+      if (res.ok) {
+        const data = (await res.json()) as CompareStatus;
+        applyCompareFields({ compare_status: data, cleared: true });
+      }
+    } catch {
+      // Local reset already applied.
+    }
+  }, [applyCompareFields]);
+
+  const overrideCompareVerdict = useCallback(
+    async (side: 'base' | 'bib', nextCorrect: boolean) => {
+      const current = lastComparison;
+      if (!current) return;
+
+      const updated: CompareResult = {
+        ...current,
+        base: side === 'base' ? { ...current.base, correct: nextCorrect, verdict_source: 'user_override' } : current.base,
+        bib: side === 'bib' ? { ...current.bib, correct: nextCorrect, verdict_source: 'user_override' } : current.bib,
+      };
+      setLastComparison(updated);
+      localCompareRoundsRef.current = localCompareRoundsRef.current.map((item) =>
+        item.round_id === updated.round_id ? updated : item,
+      );
+      if (localCompareRoundsRef.current.length > 0) {
+        setCompareScoreboard(recomputeLocalScoreboard(localCompareRoundsRef.current));
+      }
+
+      try {
+        const res = await fetch(`${ENGINE_HTTP_BASE}/api/compare/verdict`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            round_id: current.round_id,
+            ...(side === 'base' ? { base_correct: nextCorrect } : { bib_correct: nextCorrect }),
+          }),
+        });
+        if (res.ok) {
+          const data = (await res.json()) as {
+            comparison?: CompareResult;
+            scoreboard?: CompareScoreboard;
+          };
+          applyCompareFields({
+            comparison: data.comparison,
+            compare_scoreboard: data.scoreboard,
+          });
+        }
+      } catch {
+        // Offline local override stays in place.
+      }
+    },
+    [applyCompareFields, lastComparison],
+  );
+
+  const runComparePreview = useCallback(async () => {
+    compareEnabledRef.current = true;
+    setCompareEnabledState(true);
+    setSubmitting(true);
+    try {
+      const controller = new AbortController();
+      const timeout = window.setTimeout(() => controller.abort(), 3000);
+      const res = await fetch(`${ENGINE_HTTP_BASE}/api/compare/preview`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ prompt: 'Export canvas as PNG', use_live_ax: true }),
+        signal: controller.signal,
+      });
+      window.clearTimeout(timeout);
+      if (res.ok) {
+        const data = (await res.json()) as PlovCommandResponse;
+        setConnected(true);
+        applyCompareFields(data);
+        if (data.speech) setSpeech(data.speech);
+        if (typeof data.latency_ms === 'number') setLatencyMs(Math.round(data.latency_ms));
+        setAction('COMPARE');
+        setBeamMode('distil');
+        return;
+      }
+    } catch {
+      // Offline preview fallback below.
+    } finally {
+      setSubmitting(false);
+    }
+
+    const simRound: CompareResult = {
+      round_id: `cmp_sim_${Date.now()}`,
+      prompt: 'Export canvas as PNG',
+      app: 'Workspace',
+      trained_fallback_to_base: !trainedAvailable,
+      preview: true,
+      base: {
+        side: 'base',
+        label: 'Base Qwen3.5-2B',
+        model: 'Qwen3.5-2B-Q4_K_M',
+        action: 'click',
+        target_id: 4,
+        target_label: 'Cancel',
+        target_rect: { x: 360, y: 320, w: 156, h: 38 },
+        latency_ms: 342,
+        correct: false,
+        verdict_source: 'ground_truth',
+        reason: "Picked 'Cancel' instead of 'Export PNG'",
+      },
+      bib: {
+        side: 'bib',
+        label: 'Bib (Distil)',
+        model: 'Bib-Qwen3.5-2B-Distil',
+        action: 'point',
+        target_id: 12,
+        target_label: 'Export PNG',
+        target_rect: { x: 760, y: 320, w: 176, h: 38 },
+        latency_ms: 184,
+        correct: true,
+        verdict_source: 'ground_truth',
+        reason: "Hit expected target 'Export PNG'",
+      },
+    };
+    localCompareRoundsRef.current = [...localCompareRoundsRef.current, simRound];
+    setLastComparison(simRound);
+    setCompareScoreboard(recomputeLocalScoreboard(localCompareRoundsRef.current));
+    setAction('COMPARE');
+    setLatencyMs(184);
+    setSpeech("Base missed 'Cancel' (342 ms) · Bib hit 'Export PNG' (184 ms).");
+    setBeamMode('done');
+    scheduleIdleSettle(2600);
+  }, [applyCompareFields, scheduleIdleSettle, trainedAvailable]);
 
   const toggleSleep = useCallback(() => {
     setSleeping((prev) => {
@@ -1560,6 +1910,7 @@ export function usePlovEngine(): PlovEngineSnapshot {
               require_approval: !dryRun && !confirmed,
               online_research: onlineResearchEnabled,
               mode: compareModeRef.current,
+              compare: compareEnabledRef.current,
             }),
             signal: controller.signal,
           });
@@ -1593,6 +1944,7 @@ export function usePlovEngine(): PlovEngineSnapshot {
         setLatencyMs(measuredMs);
         if (data.model) setModelName(data.model);
         applyPersonaAndTierFields(data);
+        applyCompareFields(data);
         if (data.source_mode === 'online' || data.online_search === true) {
           setSourceMode('online');
           setSourceLabel(data.source_label || 'Online · Tavily');
@@ -1699,11 +2051,53 @@ export function usePlovEngine(): PlovEngineSnapshot {
 
         setAction(sim.action);
         setSpeech(sim.speech);
+        if (compareEnabledRef.current) {
+          const simComp: CompareResult = {
+            round_id: `cmp_sim_${Date.now()}`,
+            prompt,
+            app: 'Desktop',
+            trained_fallback_to_base: !trainedAvailable,
+            base: {
+              side: 'base',
+              label: 'Base Qwen3.5-2B',
+              model: 'Qwen3.5-2B-Q4_K_M',
+              action: 'click',
+              target_id: 1,
+              target_label: 'Cancel',
+              target_rect: {
+                x: Math.max(80, sim.targetRect.x - 240),
+                y: sim.targetRect.y,
+                w: 120,
+                h: 36,
+              },
+              latency_ms: sim.latencyMs + 148,
+              correct: false,
+              verdict_source: 'auto_ax',
+              reason: 'Base picked wrong nearby control',
+            },
+            bib: {
+              side: 'bib',
+              label: 'Bib (Distil)',
+              model: 'Bib-Qwen3.5-2B-Distil',
+              action: sim.action.toLowerCase(),
+              target_id: 2,
+              target_label: prompt.slice(0, 32),
+              target_rect: sim.targetRect,
+              latency_ms: sim.latencyMs,
+              correct: true,
+              verdict_source: 'auto_ax',
+              reason: 'Bib locked exact target',
+            },
+          };
+          localCompareRoundsRef.current = [...localCompareRoundsRef.current, simComp];
+          setLastComparison(simComp);
+          setCompareScoreboard(recomputeLocalScoreboard(localCompareRoundsRef.current));
+        }
         setBeamMode('done');
         scheduleIdleSettle(2200);
       }, visualThinkDelay);
     },
-    [applyPersonaAndTierFields, clearTimers, dryRun, onlineResearchEnabled, recordLocalSample, refreshStats, scheduleIdleSettle],
+    [applyCompareFields, applyPersonaAndTierFields, clearTimers, dryRun, onlineResearchEnabled, recordLocalSample, refreshStats, scheduleIdleSettle, trainedAvailable],
   );
 
   const approvePendingAction = useCallback(async () => {
@@ -1874,7 +2268,16 @@ export function usePlovEngine(): PlovEngineSnapshot {
     sourceLabel,
     searchSources,
     lastCloudBytes,
+    compareEnabled,
+    trainedAvailable,
+    trainedFallbackToBase,
+    lastComparison,
+    compareScoreboard,
     setCompareMode,
+    toggleCompareEnabled,
+    resetCompareScoreboard,
+    overrideCompareVerdict,
+    runComparePreview,
     setDryRun,
     toggleSleep,
     toggleVoiceMode,

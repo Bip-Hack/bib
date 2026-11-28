@@ -4,6 +4,7 @@ import {
   ArrowUp,
   Database,
   Flame,
+  GitCompareArrows,
   Globe,
   Mic,
   Plane,
@@ -20,6 +21,7 @@ import { BEAM_SPECS } from '../beamConfig';
 import { resolveGhostPosture } from '../ghostPhysics';
 import type { BuddyOutfit } from '../types';
 import type { PlovEngineSnapshot } from '../usePlovEngine';
+import { CompareScoreboard } from './CompareScoreboard';
 import { OutfitPopover, type PopoverTab } from './OutfitPopover';
 import { PlovGhostBuddy } from './PlovGhostBuddy';
 import { SpeechBubble } from './SpeechBubble';
@@ -64,6 +66,17 @@ export function OverlayView({
     }
   }, [engine.pendingConfirmation]);
 
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.altKey && (event.metaKey || event.ctrlKey) && event.code === 'KeyC') {
+        event.preventDefault();
+        void engine.toggleCompareEnabled();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [engine]);
+
   const handleSubmit = (event: FormEvent) => {
     event.preventDefault();
     if (!draft.trim()) return;
@@ -89,22 +102,36 @@ export function OverlayView({
             onCancel={engine.cancelPending}
           />
         ) : (
-          <SpeechBubble
-            speech={engine.speech}
-            action={engine.action}
-            beamMode={engine.beamMode}
-            targetRect={engine.targetRect}
-            pendingConfirmation={null}
-            pendingApproval={engine.pendingApproval}
-            approving={engine.submitting}
-            onApprovePending={() => void engine.approvePendingAction()}
-            onCancelPending={() => void engine.cancelPendingAction()}
-            sourceMode={engine.sourceMode}
-            sourceLabel={engine.sourceLabel}
-            searchSources={engine.searchSources}
-            cloudBytes={engine.lastCloudBytes}
-            compact
-          />
+          <>
+            <SpeechBubble
+              speech={engine.speech}
+              action={engine.action}
+              beamMode={engine.beamMode}
+              targetRect={engine.targetRect}
+              pendingConfirmation={null}
+              pendingApproval={engine.pendingApproval}
+              approving={engine.submitting}
+              onApprovePending={() => void engine.approvePendingAction()}
+              onCancelPending={() => void engine.cancelPendingAction()}
+              sourceMode={engine.sourceMode}
+              sourceLabel={engine.sourceLabel}
+              searchSources={engine.searchSources}
+              cloudBytes={engine.lastCloudBytes}
+              compact
+            />
+            <CompareScoreboard
+              enabled={engine.compareEnabled}
+              trainedAvailable={engine.trainedAvailable}
+              trainedFallbackToBase={engine.trainedFallbackToBase}
+              comparison={engine.lastComparison}
+              scoreboard={engine.compareScoreboard}
+              submitting={engine.submitting}
+              compact
+              onRunPreview={() => void engine.runComparePreview()}
+              onReset={() => void engine.resetCompareScoreboard()}
+              onOverrideVerdict={(side, next) => void engine.overrideCompareVerdict(side, next)}
+            />
+          </>
         )}
 
         {/* Compact floating translucent buddy pod wrapped in BorderBeam */}
@@ -307,6 +334,18 @@ export function OverlayView({
                   >
                     {engine.spicyMode ? <Flame size={10.5} /> : <Shield size={10.5} />}
                     <span>{engine.spicyMode ? 'Spicy' : 'Clean'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className={`overlay-chip compare-compact-toggle ${
+                      engine.compareEnabled ? 'is-active' : ''
+                    }`}
+                    onClick={() => void engine.toggleCompareEnabled()}
+                    aria-pressed={engine.compareEnabled}
+                    title="Toggle Base vs Bib live compare mode (⌥⌘C)"
+                  >
+                    <GitCompareArrows size={10.5} />
+                    <span>{engine.compareEnabled ? 'Base vs Bib' : 'Compare'}</span>
                   </button>
                   <button
                     type="button"
