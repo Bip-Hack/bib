@@ -391,7 +391,37 @@ final class BibGlassPanelController {
         return screen?.visibleFrame ?? CGRect(x: 0, y: 0, width: 1440, height: 900)
     }
 
-    // MARK: - Typed command flow
+    // MARK: - Typed & voice command flow
+
+    /// Runs a spoken Mac app control / pointing / teach command through the exact same
+    /// Accessibility + Approval Card pipeline as typed commands.
+    func submitVoiceCommand(
+        _ prompt: String,
+        pid: Int32?,
+        lassoRect: TargetRect? = nil,
+        teachModeOverride: Bool = false
+    ) {
+        let cleaned = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty, !state.isCommandSubmitting else { return }
+        autoDismissTask?.cancel()
+        if let pid {
+            state.capturedTargetPID = pid
+        }
+        if !isShown {
+            presentForVoice()
+        }
+        withAnimation(BibPanelMotion.morph) {
+            session.setUserText(cleaned, live: false)
+            session.beginAwaitingAnswer()
+        }
+        executeCommand(
+            prompt: cleaned,
+            pid: pid ?? state.capturedTargetPID,
+            lassoRect: lassoRect,
+            teachEnabled: teachModeOverride || state.isTeachModeEnabled,
+            compareEnabled: state.isCompareModeEnabled
+        )
+    }
 
     private func submitPrompt(_ prompt: String) {
         guard !prompt.isEmpty, !state.isCommandSubmitting else { return }
@@ -402,13 +432,26 @@ final class BibGlassPanelController {
             session.setUserText(prompt, live: false)
             session.beginAwaitingAnswer()
         }
+        executeCommand(
+            prompt: prompt,
+            pid: state.capturedTargetPID,
+            lassoRect: nil,
+            teachEnabled: state.isTeachModeEnabled,
+            compareEnabled: state.isCompareModeEnabled
+        )
+    }
+
+    private func executeCommand(
+        prompt: String,
+        pid: Int32?,
+        lassoRect: TargetRect?,
+        teachEnabled: Bool,
+        compareEnabled: Bool
+    ) {
         state.isCommandSubmitting = true
         state.lastErrorMessage = nil
         state.commandAnswer = nil
-        let targetPID = state.capturedTargetPID
         let baseURL = state.engineBaseURL
-        let teachEnabled = state.isTeachModeEnabled
-        let compareEnabled = state.isCompareModeEnabled
 
         Task { @MainActor [weak self] in
             guard let self else { return }
@@ -418,15 +461,16 @@ final class BibGlassPanelController {
                     event = try await PlovEngineHTTPClient.submitTeach(
                         baseURL: baseURL,
                         prompt: prompt,
-                        pid: targetPID,
+                        pid: pid,
                         maxSteps: 4
                     )
                 } else {
                     event = try await PlovEngineHTTPClient.submitCommand(
                         baseURL: baseURL,
                         prompt: prompt,
-                        pid: targetPID,
+                        pid: pid,
                         requireApproval: true,
+                        lassoRect: lassoRect,
                         compare: compareEnabled
                     )
                 }
@@ -435,16 +479,36 @@ final class BibGlassPanelController {
                 self.presentAnswer(for: event, prompt: prompt)
             } catch {
                 self.state.isCommandSubmitting = false
-                self.state.lastErrorMessage = error.localizedDescription
-                self.session.fail("I couldn't reach my local brain. \(error.localizedDescription)")
+                let friendly = Self.friendlyErrorMessage(for: error)
+                self.state.lastErrorMessage = friendly
+                self.session.fail(friendly)
                 self.logger.error("Command failed: \(error.localizedDescription, privacy: .public)")
             }
         }
     }
 
+    private static func friendlyErrorMessage(for error: Error) -> String {
+        if let urlError = error as? URLError {
+            switch urlError.code {
+            case .cannotConnectToHost, .networkConnectionLost, .notConnectedToInternet:
+                return "Local Bib engine isn't running yet. Start it with ./start-sample.sh."
+            case .timedOut:
+                return "My local brain took too long on that one. Try again."
+            default:
+                break
+            }
+        }
+        return "I couldn't reach my local brain. \(error.localizedDescription)"
+    }
+
     private func presentAnswer(for event: PlovEvent, prompt: String) {
         if let approval = state.pendingApproval {
             session.setBibText(Self.approvalSentence(for: approval))
+            // Make the non-activating glass panel key so Return ("Do it") / Esc ("Nah") work
+            // immediately even when triggered by voice, without switching frontmost apps.
+            if !approvalIsDockedInNotch() {
+                panel.makeKeyAndOrderFront(nil)
+            }
         } else if let answer = state.commandAnswer {
             if answer.prompt.isEmpty {
                 state.commandAnswer?.prompt = prompt
@@ -668,6 +732,37 @@ final class BibGlassPanelController {
         session.setBibText(Self.approvalSentence(for: approval))
         session.finishBibTurn()
         demoTask = nil
+    }
+
+    /// Saves a real rendered PNG snapshot of the live glass panel window when `BIB_SNAPSHOT_DIR`
+    /// is set in the environment (used for automated pixel-by-pixel visual verification).
+    @discardableResult
+    func capturePanelSnapshotIfConfigured(tag: String) -> URL? {
+        guard let dirPath = ProcessInfo.processInfo.environment["BIB_SNAPSHOT_DIR"], !dirPath.isEmpty else {
+            return nil
+        }
+        let dirURL = URL(fileURLWithPath: dirPath, isDirectory: true)
+        try? FileManager.default.createDirectory(at: dirURL, withIntermediateDirectories: true)
+        hostingView.layoutSubtreeIfNeeded()
+        let bounds = hostingView.bounds
+        guard bounds.width > 1, bounds.height > 1,
+              let rep = hostingView.bitmapImageRepForCachingDisplay(in: bounds) else {
+            return nil
+        }
+        hostingView.cacheDisplay(in: bounds, to: rep)
+        guard let pngData = rep.representation(using: .png, properties: [:]) else {
+            return nil
+        }
+        let safeTag = tag.replacingOccurrences(of: "/", with: "_")
+        let outURL = dirURL.appendingPathComponent("\(safeTag).png")
+        do {
+            try pngData.write(to: outURL)
+            logger.info("Captured panel snapshot -> \(outURL.path, privacy: .public)")
+            return outURL
+        } catch {
+            logger.error("Failed writing panel snapshot: \(error.localizedDescription, privacy: .public)")
+            return nil
+        }
     }
 
     private func stopDemo() {

@@ -208,8 +208,25 @@ def test_discover_8b_model_ignores_08b_and_finds_8b(tmp_path: Path) -> None:
 async def test_lazy_spawn_idle_unload_disk_guard_and_fallback(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # 1. Missing 8B model + tight disk (< 7 GB) -> refuses download & falls back cleanly to 2B
+    # 1a. Missing 8B model + tight disk (< 7 GB) with auto_download=False -> reports 8b_model_missing
     monkeypatch.setattr(router, "get_free_disk_gb", lambda _p=None: 4.2)
+    r_no_dl = router.ModelRouter(
+        fast_url="http://127.0.0.1:18080",
+        deep_port=18081,
+        cache_dirs=[tmp_path],
+        min_free_gb=7.0,
+        auto_download=False,
+        enable_lazy_spawn=True,
+        health_checker=lambda _c, _u: asyncio.sleep(0, result=False),
+    )
+    async with httpx.AsyncClient() as client:
+        url, tier, fb, reason = await r_no_dl.resolve_endpoint(client, router.DEEP_TIER)
+    assert url == "http://127.0.0.1:18080"
+    assert tier == router.FAST_TIER
+    assert fb is True
+    assert reason == "8b_model_missing"
+
+    # 1b. Missing 8B model + tight disk (< 7 GB) with auto_download=True -> refuses download & falls back cleanly to 2B
     r_tight = router.ModelRouter(
         fast_url="http://127.0.0.1:18080",
         deep_port=18081,

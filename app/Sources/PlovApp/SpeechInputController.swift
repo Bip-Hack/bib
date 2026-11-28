@@ -121,6 +121,9 @@ final class SpeechInputController {
     private let onOpenCommandHUD: @MainActor () -> Void
     private let onPresentVoicePanel: @MainActor () -> Void
     private let onDismissVoicePanel: @MainActor () -> Void
+    private let onSubmitVoiceCommand: @MainActor (String, Int32?, TargetRect?, Bool) -> Void
+    private let onApprovePendingVoice: @MainActor () -> Void
+    private let onDeclinePendingVoice: @MainActor () -> Void
     /// Whether the glass panel was already open when this voice turn started, so an empty
     /// turn returns to the previous state instead of closing a panel the user opened.
     private var panelWasOpenBeforeVoice: Bool = false
@@ -163,6 +166,9 @@ final class SpeechInputController {
         onOpenCommandHUD: @escaping @MainActor () -> Void,
         onPresentVoicePanel: @escaping @MainActor () -> Void,
         onDismissVoicePanel: @escaping @MainActor () -> Void,
+        onSubmitVoiceCommand: @escaping @MainActor (String, Int32?, TargetRect?, Bool) -> Void,
+        onApprovePendingVoice: @escaping @MainActor () -> Void,
+        onDeclinePendingVoice: @escaping @MainActor () -> Void,
         onSyncOverlay: @escaping @MainActor () -> Void,
         onVoicePermissionIssue: @escaping @MainActor (VoicePermissionIssue) -> Void
     ) {
@@ -170,6 +176,9 @@ final class SpeechInputController {
         self.onOpenCommandHUD = onOpenCommandHUD
         self.onPresentVoicePanel = onPresentVoicePanel
         self.onDismissVoicePanel = onDismissVoicePanel
+        self.onSubmitVoiceCommand = onSubmitVoiceCommand
+        self.onApprovePendingVoice = onApprovePendingVoice
+        self.onDeclinePendingVoice = onDeclinePendingVoice
         self.onSyncOverlay = onSyncOverlay
         self.onVoicePermissionIssue = onVoicePermissionIssue
     }
@@ -267,11 +276,13 @@ final class SpeechInputController {
     }
 
     func handleMicButtonTap() {
+        captureForegroundTargetApp()
         let effects = stateMachine.handle(.micButtonTapped(isBibSpeaking: state.isVoiceSpeaking))
         apply(effects: effects)
     }
 
     func handleMicHoldStart() {
+        captureForegroundTargetApp()
         let effects = stateMachine.handle(.micButtonHoldStarted(isBibSpeaking: state.isVoiceSpeaking))
         apply(effects: effects)
     }
@@ -279,6 +290,17 @@ final class SpeechInputController {
     func handleMicHoldEnd() {
         let effects = stateMachine.handle(.micButtonHoldEnded)
         apply(effects: effects)
+    }
+
+    /// Drives the exact finalized voice-transcript routing path for scripted end-to-end UI tests
+    /// (`BIB_PANEL_VOICE_SIM`) without requiring live microphone input.
+    func simulateVoiceTranscript(_ transcript: String) {
+        let cleaned = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty else { return }
+        captureForegroundTargetApp()
+        panelWasOpenBeforeVoice = state.isGlassPanelOpen
+        onPresentVoicePanel()
+        dispatchVoiceTranscript(cleaned, lassoRectOverride: nil)
     }
 
     func notifyPlaybackStateChanged(isSpeaking: Bool) {
@@ -401,7 +423,7 @@ final class SpeechInputController {
             case .submitVoiceTurn(let transcript):
                 let lasso = pendingLassoRect
                 pendingLassoRect = nil
-                submitStreamingVoiceTurn(transcript: transcript, lassoRectOverride: lasso)
+                dispatchVoiceTranscript(transcript, lassoRectOverride: lasso)
             case .cancelListening:
                 teardownAudioCapture()
                 state.isVoiceListening = false
@@ -789,7 +811,60 @@ final class SpeechInputController {
         activeSessionID = nil
     }
 
-    // MARK: - Streaming Voice Turn to Local Engine
+    // MARK: - Voice Intent Dispatch & Streaming Turn
+
+    /// Routes finalized voice transcripts cleanly between hands-free approval/decline,
+    /// live Accessibility Mac app control (`/api/command` & `/api/teach`), and the
+    /// sub-second streaming voice-chat loop (`/api/voice/stream-turn`).
+    private func dispatchVoiceTranscript(_ transcript: String, lassoRectOverride: TargetRect? = nil) {
+        let cleaned = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty else { return }
+
+        let context = VoiceRoutingContext(
+            hasPendingApproval: state.pendingApproval != nil,
+            pendingApprovalRequiresConfirmation: state.pendingApproval?.requiresConfirmation ?? false,
+            isTeachModeEnabled: state.isTeachModeEnabled,
+            isCompareModeEnabled: state.isCompareModeEnabled,
+            hasLassoSelection: lassoRectOverride != nil
+        )
+        let route = VoiceIntentRouter.route(transcript: cleaned, context: context)
+        logger.info("Voice transcript routed -> \(String(describing: route), privacy: .public)")
+
+        switch route {
+        case .approvePending:
+            state.isVoiceListening = false
+            state.liveTranscript = cleaned
+            state.panelSession.setUserText(cleaned, live: false)
+            onApprovePendingVoice()
+            state.syncNotchActivity()
+            onSyncOverlay()
+
+        case .declinePending:
+            state.isVoiceListening = false
+            state.liveTranscript = cleaned
+            state.panelSession.setUserText(cleaned, live: false)
+            onDeclinePendingVoice()
+            state.syncNotchActivity()
+            onSyncOverlay()
+
+        case .teachCommand, .desktopCommand:
+            streamTurnTask?.cancel()
+            streamTurnTask = nil
+            let targetPID = capturedFrontmostPID ?? state.capturedTargetPID
+            state.isVoiceListening = false
+            state.liveTranscript = cleaned
+            state.buddyState = .working
+            state.beamMode = .active
+            state.actionLabel = route == .teachCommand ? "Bib · Teaching" : "Bib · Reading Screen"
+            state.speech = "“\(cleaned)”"
+            state.syncNotchActivity()
+            onSyncOverlay()
+            onSubmitVoiceCommand(cleaned, targetPID, lassoRectOverride, route == .teachCommand)
+
+        case .streamingVoiceChat:
+            submitStreamingVoiceTurn(transcript: cleaned, lassoRectOverride: lassoRectOverride)
+        }
+    }
 
     private func submitStreamingVoiceTurn(transcript: String, lassoRectOverride: TargetRect? = nil) {
         let cleaned = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -827,6 +902,10 @@ final class SpeechInputController {
                 ) { [weak self] chunk in
                     guard let self, !Task.isCancelled else { return }
                     switch chunk.type {
+                    case "start":
+                        if let model = chunk.model, !model.isEmpty {
+                            self.state.modelName = model
+                        }
                     case "lasso_matched":
                         if let matchedRect = chunk.target_rect {
                             self.state.targetRect = matchedRect
@@ -855,6 +934,9 @@ final class SpeechInputController {
                     case "done":
                         self.state.buddyState = .default
                         self.state.beamMode = .done
+                        if let model = chunk.model, !model.isEmpty {
+                            self.state.modelName = model
+                        }
                         if let matchedRect = chunk.target_rect {
                             self.state.targetRect = matchedRect
                         }

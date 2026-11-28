@@ -308,3 +308,45 @@ def test_ui_action_goal_bounding_box_and_approval_axpress_dispatch(
     finally:
         server.pending_actions.clear()
         test_store.close()
+
+
+def test_missing_target_action_returns_honest_speech(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """When the model returns click/point with no matching AX element, Bib reports it honestly."""
+    monkeypatch.setenv("PLOV_AX_BACKEND", "plov-ax")
+    test_store = TelemetryStore(db_dir=tmp_path / "miss_chdb", database="plov_test_miss")
+    test_voice = HybridVoiceDaemon(mode="auto", enabled=False)
+    stub_ax = _StubAXAdapter()
+
+    async def _fake_missing_target(
+        _client: Any, _prompt: str, _summary: str, _skill: Any, **_kw: Any
+    ) -> tuple[dict[str, Any], float, str]:
+        return (
+            {"action": "click", "target_id": None, "text": None, "keys": None, "query": None, "risk": "safe"},
+            120.0,
+            "Qwen3.5-2B-Q4_K_M",
+        )
+
+    monkeypatch.setattr(server, "telemetry_store", test_store)
+    monkeypatch.setattr(server, "voice_daemon", test_voice)
+    monkeypatch.setattr(server, "ax_adapter", stub_ax)
+    monkeypatch.setattr(server, "query_local_llm", _fake_missing_target)
+    server.pending_actions.clear()
+
+    try:
+        with TestClient(server.app) as client:
+            resp = client.post(
+                "/api/command",
+                json={"prompt": "click nonexistent button", "require_approval": True, "pid": 479},
+            )
+            assert resp.status_code == 200
+            body = resp.json()
+            assert body["requires_approval"] is False
+            assert body["executed"] is False
+            assert "Ready to press target control" not in body["speech"]
+            assert "couldn't spot" in body["speech"].lower()
+            assert "Finder" in body["speech"]
+    finally:
+        server.pending_actions.clear()
+        test_store.close()

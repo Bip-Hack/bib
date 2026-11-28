@@ -49,6 +49,20 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
             onDismissVoicePanel: { [weak self] in
                 self?.glassPanelController?.dismiss()
             },
+            onSubmitVoiceCommand: { [weak self] prompt, pid, lassoRect, teachModeOverride in
+                self?.glassPanelController?.submitVoiceCommand(
+                    prompt,
+                    pid: pid,
+                    lassoRect: lassoRect,
+                    teachModeOverride: teachModeOverride
+                )
+            },
+            onApprovePendingVoice: { [weak self] in
+                self?.glassPanelController?.approvePending()
+            },
+            onDeclinePendingVoice: { [weak self] in
+                self?.glassPanelController?.declinePending()
+            },
             onSyncOverlay: { [weak self] in
                 self?.syncStateToWebView()
             },
@@ -239,12 +253,29 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
             }
         }
 
+        // `BIB_PANEL_VOICE_SIM="click Downloads|do it"` feeds simulated voice transcripts through
+        // `VoiceIntentRouter` and the live local engine for scripted end-to-end verification.
+        if let voiceSim = ProcessInfo.processInfo.environment["BIB_PANEL_VOICE_SIM"], !voiceSim.isEmpty {
+            let utterances = voiceSim.split(separator: "|").map { $0.trimmingCharacters(in: .whitespaces) }
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .seconds(1.2))
+                for (index, utterance) in utterances.enumerated() where !utterance.isEmpty {
+                    self?.speechInputController?.simulateVoiceTranscript(utterance)
+                    try? await Task.sleep(for: .seconds(4.8))
+                    self?.glassPanelController?.capturePanelSnapshotIfConfigured(tag: "voice_sim_\(index + 1)")
+                }
+            }
+        }
+
         // `BIB_PANEL_DEMO=voice|typed|approval` picks the scenario (`1` means voice).
         if let demoFlag = ProcessInfo.processInfo.environment["BIB_PANEL_DEMO"], !demoFlag.isEmpty {
             let kind = BibGlassPanelController.DemoKind(rawValue: demoFlag) ?? .voice
             Task { @MainActor [weak self] in
                 try? await Task.sleep(for: .seconds(1.2))
                 self?.glassPanelController?.playDemo(kind)
+                let captureDelay: Double = (kind == .approval) ? 3.8 : 6.0
+                try? await Task.sleep(for: .seconds(captureDelay))
+                self?.glassPanelController?.capturePanelSnapshotIfConfigured(tag: "demo_\(kind.rawValue)")
             }
         }
 

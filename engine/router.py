@@ -582,14 +582,14 @@ class ModelRouter:
 
     async def _maybe_download_8b(self, target_dir: Path) -> tuple[Path | None, str | None]:
         """Download 8B GGUF only when explicitly enabled AND disk-space guard passes (>= 7 GB free)."""
+        if not self.auto_download:
+            return None, "8b_model_missing"
         disk = check_disk_space_for_8b(target_dir, min_free_gb=self.min_free_gb)
         if not disk["ok"]:
             return (
                 None,
                 f"insufficient_disk_space ({disk['free_gb']:.1f} GB free < {disk['min_free_gb']:.1f} GB required)",
             )
-        if not self.auto_download:
-            return None, "8b_model_missing"
 
         target_dir.mkdir(parents=True, exist_ok=True)
         dest = target_dir / DEFAULT_8B_MODEL_FILENAME

@@ -64,6 +64,7 @@ enum PlovEngineHTTPClient {
         let delta: String?
         let text: String?
         let sentence: String?
+        let model: String?
         let provider: String?
         let first_audio_ms: Double?
         let first_token_ms: Double?

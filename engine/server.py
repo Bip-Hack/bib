@@ -2550,9 +2550,16 @@ async def run_command_endpoint(req: CommandRequest) -> Any:
                 beam = "done" if executed else "alert"
         else:
             beam = "done"
+            target_app = app_name if (app_name and app_name != "Unknown") else "this window"
+            speech = f"I couldn't spot that control in {target_app} — focus the window or circle it with Control+Option."
+            mood = "focused"
     else:
         # point / highlight / answer / web_search / speak / done / noop
         beam = "done"
+        if action in {"point", "highlight"} and target_rect is None and not target_label:
+            target_app = app_name if (app_name and app_name != "Unknown") else "this window"
+            speech = f"I couldn't spot that control in {target_app} — focus the window or circle it with Control+Option."
+            mood = "focused"
 
     total_ms = round((time.perf_counter() - total_start) * 1000.0, 2)
     risk_level = "high_2fa" if requires_confirmation else ("safe" if risk == "safe" else risk)
