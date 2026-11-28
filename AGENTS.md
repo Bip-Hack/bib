@@ -63,6 +63,7 @@ Phase 2 / stretch only: iPhone `MultipeerConnectivity` remote. Keep Desktop rock
 - [`docs/JUDGING.md`](docs/JUDGING.md) — Exact Big Berlin Hack rules, tracks, prizes, and deadlines
 - [`docs/FEASIBILITY.md`](docs/FEASIBILITY.md) — Live M1 Max benchmarks and verified pitfalls
 - [`docs/IDEAS_50.md`](docs/IDEAS_50.md) — Researched offline use cases and shortlist
+- [`docs/USE_CASES.md`](docs/USE_CASES.md) — 60 demo use cases for the 2-minute pitch + suggested pitch shape
 
 ## Keeping This File Current
 
