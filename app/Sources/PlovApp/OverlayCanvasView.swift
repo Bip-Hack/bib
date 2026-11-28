@@ -15,11 +15,33 @@ struct OverlayCanvasView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var shouldRenderOverlay: Bool {
-        state.beamMode.isVisible || state.isVoiceListening
+        state.beamMode.isVisible || state.isVoiceListening || state.lassoSession.isVisible
     }
 
     private var effectiveBeamMode: BeamMode {
-        state.beamMode.isVisible ? state.beamMode : (state.isVoiceListening ? .active : .idle)
+        state.beamMode.isVisible ? state.beamMode : ((state.isVoiceListening || state.lassoSession.isVisible) ? .active : .idle)
+    }
+
+    private var flyingTargetLocalRect: CGRect? {
+        if let teach = state.teachSession, !teach.isCompleted {
+            let activeStepRect = teach.narratedStep?.rect ?? teach.currentStep?.rect
+            if let rect = activeStepRect {
+                return ScreenCoordinateMapper.cgRectToOverlayLocal(
+                    rect.cgRect,
+                    screenFrame: screenFrame,
+                    primaryScreenHeight: primaryScreenHeight
+                )
+            }
+        }
+        return mappedTargetRect
+    }
+
+    private var flyingTriggerID: String {
+        let rectPart = flyingTargetLocalRect.map {
+            "\(Int($0.origin.x.rounded()))x\(Int($0.origin.y.rounded()))x\(Int($0.size.width.rounded()))x\(Int($0.size.height.rounded()))"
+        } ?? "none"
+        let beatPart = state.teachSession.map { "\($0.sessionId)-\($0.currentNarrationBeat)-\($0.activeStepIndex)" } ?? "single"
+        return "\(state.flightNonce)-\(beatPart)-\(rectPart)"
     }
 
     var body: some View {
@@ -31,22 +53,26 @@ struct OverlayCanvasView: View {
                     .transition(.opacity)
 
                 if !state.hasActiveAnnotations, let targetLocalRect = mappedTargetRect {
+                    let targetKey = "\(Int(targetLocalRect.origin.x.rounded()))-\(Int(targetLocalRect.origin.y.rounded()))-\(Int(targetLocalRect.width.rounded()))-\(Int(targetLocalRect.height.rounded()))"
                     TargetAXHighlightView(
                         rect: targetLocalRect,
                         screenSize: screenFrame.size,
+                        topSafeInset: topSafeInset,
                         mode: effectiveBeamMode,
                         label: state.actionLabel,
                         speech: state.speech,
-                        delivery: state.lastDelivery
+                        delivery: state.lastDelivery,
+                        preferCaptionBelow: state.lassoSession.isVisible
                     )
+                    .id(targetKey)
                     .transition(
                         reduceMotion
                             ? .opacity
-                            : .opacity.combined(with: .scale(scale: 0.95))
+                            : .opacity.combined(with: .scale(scale: 0.96))
                     )
                 }
 
-                if !state.hasActiveAnnotations && isPrimaryScreen && !(state.dockMode == .notch && state.isBuddyVisible) {
+                if !state.hasActiveAnnotations && !state.lassoSession.isVisible && isPrimaryScreen && !(state.dockMode == .notch && state.isBuddyVisible) {
                     stageStatusPill
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                         .padding(.top, max(38, topSafeInset + 10))
@@ -64,27 +90,61 @@ struct OverlayCanvasView: View {
                     screenFrame: screenFrame,
                     primaryScreenHeight: primaryScreenHeight,
                     topSafeInset: topSafeInset,
-                    isPrimaryScreen: isPrimaryScreen
+                    isPrimaryScreen: isPrimaryScreen,
+                    activeNarrationBeat: state.teachSession?.currentNarrationBeat,
+                    isVoiceSpeaking: state.isVoiceSpeaking
                 )
                 .transition(.opacity)
 
                 if isPrimaryScreen, let session = state.teachSession {
-                    TeachProgressBannerView(session: session)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                        .padding(.top, max(44, topSafeInset + 14))
-                        .transition(
-                            reduceMotion
-                                ? .opacity
-                                : .opacity.combined(with: .scale(scale: 0.96, anchor: .top))
-                        )
+                    TeachProgressBannerView(
+                        session: session,
+                        isVoiceSpeaking: state.isVoiceSpeaking
+                    )
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                    .padding(.top, max(44, topSafeInset + 14))
+                    .transition(
+                        reduceMotion
+                            ? .opacity
+                            : .opacity.combined(with: .scale(scale: 0.96, anchor: .top))
+                    )
                 }
+            }
+
+            // Rank #1: Flying Bib cursor buddy along quadratic Bezier arc + Boreal Aurora glow trail,
+            // seamlessly shared across single-target pointing, lasso match, and progressive Teach Mode.
+            if let flightTarget = flyingTargetLocalRect,
+               (state.beamMode.isVisible || state.hasActiveAnnotations) {
+                FlyingCursorBuddyView(
+                    targetLocalRect: flightTarget,
+                    screenFrame: screenFrame,
+                    primaryScreenHeight: primaryScreenHeight,
+                    topSafeInset: topSafeInset,
+                    mode: effectiveBeamMode,
+                    isVoiceSpeaking: state.isVoiceSpeaking,
+                    isTeachMode: state.hasActiveAnnotations,
+                    flightTriggerID: flyingTriggerID
+                )
+                .transition(.opacity)
+            }
+
+            // Rank #4: User-to-AI Spatial Lasso luminous ink layer (hold ⌃⌥ or ⌥Space and circle).
+            if state.lassoSession.isVisible {
+                LassoOverlayView(
+                    session: state.lassoSession,
+                    screenFrame: screenFrame,
+                    primaryScreenHeight: primaryScreenHeight,
+                    topSafeInset: topSafeInset,
+                    liveTranscript: state.liveTranscript
+                )
+                .transition(.opacity)
             }
         }
         .frame(width: screenFrame.width, height: screenFrame.height)
         .animation(reduceMotion ? PlovMotion.reducedFade : PlovMotion.glassSettle, value: state.beamMode)
         .animation(reduceMotion ? PlovMotion.reducedFade : PlovMotion.glassSettle, value: state.isVoiceListening)
-        .animation(reduceMotion ? PlovMotion.reducedFade : PlovMotion.targetSnap, value: state.targetRect)
         .animation(reduceMotion ? PlovMotion.reducedFade : PlovMotion.glassSettle, value: state.teachSession?.activeStepIndex)
+        .animation(reduceMotion ? PlovMotion.reducedFade : PlovMotion.glassSettle, value: state.teachSession?.revealedBeatCount)
         .animation(reduceMotion ? PlovMotion.reducedFade : PlovMotion.reducedFade, value: state.hasActiveAnnotations)
         .allowsHitTesting(false)
     }
@@ -188,10 +248,12 @@ struct OverlayCanvasView: View {
 private struct TargetAXHighlightView: View {
     let rect: CGRect
     let screenSize: CGSize
+    let topSafeInset: CGFloat
     let mode: BeamMode
     let label: String?
     let speech: String?
     let delivery: String?
+    var preferCaptionBelow: Bool = false
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var captionRevealed = false
@@ -199,11 +261,11 @@ private struct TargetAXHighlightView: View {
     var body: some View {
         let palette = BeamPalette.forMode(mode)
         let expanded = rect.insetBy(dx: -5, dy: -5)
-        let showCaptionAbove = expanded.minY > 74
+        let showCaptionAbove = !preferCaptionBelow && expanded.minY > max(108, topSafeInset + 72)
         let captionY = showCaptionAbove
-            ? max(32, expanded.minY - 28)
-            : min(screenSize.height - 32, expanded.maxY + 28)
-        let captionX = min(max(expanded.midX, 150), max(150, screenSize.width - 150))
+            ? max(topSafeInset + 36, expanded.minY - 32)
+            : min(screenSize.height - 34, expanded.maxY + (preferCaptionBelow ? 56 : 36))
+        let captionX = min(max(expanded.midX, 210), max(210, screenSize.width - 210))
 
         ZStack(alignment: .topLeading) {
             // Animation 3: Calm outward luminous focus ripple before/while Plovik points or acts.
@@ -235,50 +297,6 @@ private struct TargetAXHighlightView: View {
                     .shadow(color: palette.secondary.opacity(0.7), radius: 4)
             )
             .position(x: expanded.midX, y: expanded.midY)
-
-            // Gliding fluffy Plovik Ghost buddy + directional pointer aimed right at the target's corner.
-            let buddyAnchor = CGPoint(
-                x: min(screenSize.width - 36, expanded.maxX + 26),
-                y: min(screenSize.height - 26, expanded.maxY + 16)
-            )
-            let lookAtTarget = GhostEyeOffset.clamped(
-                from: buddyAnchor,
-                to: CGPoint(x: expanded.midX, y: expanded.midY),
-                trackingRadius: max(80, hypot(expanded.width, expanded.height)),
-                maxMagnitude: 1.0
-            )
-            let ghostPosture: PlovGhostPosture = switch mode {
-            case .alert: .alert
-            case .done: .happy
-            default: .point
-            }
-
-            HStack(spacing: 2) {
-                PointerTriangleShape()
-                    .fill(
-                        LinearGradient(
-                            colors: [palette.highlight, palette.secondary, palette.primary],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        )
-                    )
-                    .overlay(
-                        PointerTriangleShape()
-                            .stroke(.white.opacity(0.88), lineWidth: 1.1)
-                    )
-                    .frame(width: 17, height: 17)
-                    .rotationEffect(.degrees(-35))
-                    .shadow(color: palette.primary.opacity(0.75), radius: 7)
-
-                PlovGhostBuddyView(
-                    size: 38,
-                    posture: ghostPosture,
-                    explicitEyeOffset: lookAtTarget,
-                    tracksGlobalCursor: false,
-                    animateContinuously: !reduceMotion
-                )
-            }
-            .position(x: buddyAnchor.x, y: buddyAnchor.y)
 
             // Floating smoked-glass caption pill with non-blocking clarity reveal.
             if let text = captionText {
@@ -425,20 +443,6 @@ private struct TargetCornerBracketsShape: Shape {
         path.addQuadCurve(to: CGPoint(x: rect.minX, y: rect.maxY - r), control: CGPoint(x: rect.minX, y: rect.maxY))
         path.addLine(to: CGPoint(x: rect.minX, y: rect.maxY - r - arm))
 
-        return path
-    }
-}
-
-/// Equilateral cursor triangle modeled after Clicky's clean pointer silhouette.
-private struct PointerTriangleShape: Shape {
-    func path(in rect: CGRect) -> Path {
-        var path = Path()
-        let size = min(rect.width, rect.height)
-        let height = size * sqrt(3.0) / 2.0
-        path.move(to: CGPoint(x: rect.midX, y: rect.midY - height / 1.5))
-        path.addLine(to: CGPoint(x: rect.midX - size / 2, y: rect.midY + height / 3))
-        path.addLine(to: CGPoint(x: rect.midX + size / 2, y: rect.midY + height / 3))
-        path.closeSubpath()
         return path
     }
 }

@@ -150,6 +150,10 @@ public struct OverlayAnnotation: Sendable, Equatable, Codable, Identifiable {
     public var label: String?
     public var status: AnnotationStepStatus
     public var color: AnnotationColorToken
+    /// 0-based narration beat index controlling progressive voice-synced reveal.
+    public var beatIndex: Int?
+    /// Intra-beat choreography stagger in milliseconds (e.g. arrow 0ms -> ring 130ms -> badge 210ms).
+    public var revealDelayMs: Int?
 
     public init(
         id: String,
@@ -159,7 +163,9 @@ public struct OverlayAnnotation: Sendable, Equatable, Codable, Identifiable {
         fromRect: TargetRect? = nil,
         label: String? = nil,
         status: AnnotationStepStatus = .active,
-        color: AnnotationColorToken = .ocean
+        color: AnnotationColorToken = .ocean,
+        beatIndex: Int? = nil,
+        revealDelayMs: Int? = nil
     ) {
         self.id = id
         self.kind = kind
@@ -169,6 +175,32 @@ public struct OverlayAnnotation: Sendable, Equatable, Codable, Identifiable {
         self.label = label
         self.status = status
         self.color = color
+        self.beatIndex = beatIndex
+        self.revealDelayMs = revealDelayMs
+    }
+
+    /// Resolved 0-based narration beat index for progressive voice-synced reveals.
+    public var resolvedBeatIndex: Int {
+        if let beatIndex {
+            return max(0, beatIndex)
+        }
+        if let step {
+            return max(0, step - 1)
+        }
+        return 0
+    }
+
+    /// Resolved intra-beat choreography delay (ms): arrows lead (0ms), spotlights/rings overlap, badges land last.
+    public var resolvedRevealDelayMs: Int {
+        if let revealDelayMs {
+            return max(0, revealDelayMs)
+        }
+        switch kind {
+        case .arrow: return 0
+        case .spotlight: return 90
+        case .ring: return 130
+        case .stepBadge: return 210
+        }
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -181,6 +213,8 @@ public struct OverlayAnnotation: Sendable, Equatable, Codable, Identifiable {
         case label
         case status
         case color
+        case beatIndex = "beat_index"
+        case revealDelayMs = "reveal_delay_ms"
     }
 
     public init(from decoder: Decoder) throws {
@@ -200,6 +234,8 @@ public struct OverlayAnnotation: Sendable, Equatable, Codable, Identifiable {
         self.label = try container.decodeIfPresent(String.self, forKey: .label)
         self.status = try container.decodeIfPresent(AnnotationStepStatus.self, forKey: .status) ?? .active
         self.color = try container.decodeIfPresent(AnnotationColorToken.self, forKey: .color) ?? .ocean
+        self.beatIndex = try container.decodeIfPresent(Int.self, forKey: .beatIndex)
+        self.revealDelayMs = try container.decodeIfPresent(Int.self, forKey: .revealDelayMs)
         if let decodedId = try container.decodeIfPresent(String.self, forKey: .id), !decodedId.isEmpty {
             self.id = decodedId
         } else {
@@ -218,6 +254,8 @@ public struct OverlayAnnotation: Sendable, Equatable, Codable, Identifiable {
         try container.encodeIfPresent(label, forKey: .label)
         try container.encode(status, forKey: .status)
         try container.encode(color, forKey: .color)
+        try container.encodeIfPresent(beatIndex, forKey: .beatIndex)
+        try container.encodeIfPresent(revealDelayMs, forKey: .revealDelayMs)
     }
 }
 
@@ -251,7 +289,9 @@ public enum TeachAnnotationBuilder {
                     rect: step.rect,
                     label: step.title,
                     status: status,
-                    color: color
+                    color: color,
+                    beatIndex: index,
+                    revealDelayMs: 90
                 )
             )
 
@@ -264,7 +304,9 @@ public enum TeachAnnotationBuilder {
                         rect: step.rect,
                         label: step.title,
                         status: status,
-                        color: color
+                        color: color,
+                        beatIndex: index,
+                        revealDelayMs: 130
                     )
                 )
             }
@@ -277,7 +319,9 @@ public enum TeachAnnotationBuilder {
                     rect: step.rect,
                     fromRect: previousRect,
                     status: status,
-                    color: color
+                    color: color,
+                    beatIndex: index,
+                    revealDelayMs: 0
                 )
             )
 
@@ -289,7 +333,9 @@ public enum TeachAnnotationBuilder {
                     rect: step.rect,
                     label: "\(step.step). \(step.title)",
                     status: status,
-                    color: color
+                    color: color,
+                    beatIndex: index,
+                    revealDelayMs: 210
                 )
             )
         }
@@ -305,18 +351,35 @@ public struct TeachSessionState: Sendable, Equatable {
     public var steps: [TeachStep]
     public var activeStepIndex: Int
     public var annotations: [OverlayAnnotation]
+    /// Number of narration beats currently revealed on screen (1-based count; `steps.count` = all revealed).
+    public var revealedBeatCount: Int
+    /// Currently spoken narration beat index (0-based), used to swoop Bib & highlight active sentence.
+    public var currentNarrationBeat: Int
+    /// Exact sentence currently being spoken by Phonon/Gradium for the active beat.
+    public var narrationSentence: String?
+    /// True when the walkthrough is revealing beat by beat synced to voice narration.
+    public var isProgressiveReveal: Bool
 
     public init(
         sessionId: String,
         goal: String,
         steps: [TeachStep],
         activeStepIndex: Int = 0,
-        annotations: [OverlayAnnotation]? = nil
+        annotations: [OverlayAnnotation]? = nil,
+        revealedBeatCount: Int? = nil,
+        currentNarrationBeat: Int? = nil,
+        narrationSentence: String? = nil,
+        isProgressiveReveal: Bool = false
     ) {
         self.sessionId = sessionId
         self.goal = goal
         self.steps = steps
         self.activeStepIndex = max(0, min(activeStepIndex, steps.count))
+        let defaultRevealed = isProgressiveReveal ? min(max(1, self.activeStepIndex + 1), max(1, steps.count)) : steps.count
+        self.revealedBeatCount = min(max(1, revealedBeatCount ?? defaultRevealed), max(1, steps.count))
+        self.currentNarrationBeat = max(0, min(currentNarrationBeat ?? self.activeStepIndex, max(0, steps.count - 1)))
+        self.narrationSentence = narrationSentence
+        self.isProgressiveReveal = isProgressiveReveal
         self.annotations = []
         syncStepStatuses()
         if let annotations, !annotations.isEmpty {
@@ -327,6 +390,38 @@ public struct TeachSessionState: Sendable, Equatable {
                 activeStepIndex: self.activeStepIndex
             )
         }
+    }
+
+    /// Annotations visible right now under progressive voice-synced reveal.
+    public var visibleAnnotations: [OverlayAnnotation] {
+        guard isProgressiveReveal else { return annotations }
+        let limit = max(revealedBeatCount, activeStepIndex + 1)
+        return annotations.filter { $0.resolvedBeatIndex < limit }
+    }
+
+    /// The step currently being highlighted by voice narration (falls back to activeStep).
+    public var narratedStep: TeachStep? {
+        if steps.indices.contains(currentNarrationBeat) {
+            return steps[currentNarrationBeat]
+        }
+        return currentStep
+    }
+
+    /// Reveals up through `beatIndex` (0-based) as a new spoken sentence starts playing.
+    @discardableResult
+    public mutating func revealBeat(_ beatIndex: Int, sentence: String? = nil) -> Bool {
+        guard !steps.isEmpty else { return false }
+        let clampedBeat = max(0, min(beatIndex, steps.count - 1))
+        let nextCount = max(revealedBeatCount, clampedBeat + 1)
+        let changed = nextCount != revealedBeatCount
+            || currentNarrationBeat != clampedBeat
+            || (sentence != nil && sentence != narrationSentence)
+        revealedBeatCount = nextCount
+        currentNarrationBeat = clampedBeat
+        if let sentence, !sentence.isEmpty {
+            narrationSentence = sentence
+        }
+        return changed
     }
 
     public var isCompleted: Bool {
@@ -356,6 +451,10 @@ public struct TeachSessionState: Sendable, Equatable {
     public mutating func advance() -> Bool {
         guard activeStepIndex < steps.count else { return false }
         activeStepIndex += 1
+        revealedBeatCount = min(max(revealedBeatCount, activeStepIndex + 1), max(1, steps.count))
+        if steps.indices.contains(activeStepIndex) {
+            currentNarrationBeat = activeStepIndex
+        }
         rebuildAnnotations()
         return true
     }
@@ -365,6 +464,7 @@ public struct TeachSessionState: Sendable, Equatable {
     public mutating func previous() -> Bool {
         guard activeStepIndex > 0 else { return false }
         activeStepIndex -= 1
+        currentNarrationBeat = activeStepIndex
         rebuildAnnotations()
         return true
     }
@@ -372,6 +472,10 @@ public struct TeachSessionState: Sendable, Equatable {
     /// Jumps directly to a specific 0-based step index (clamped to `0...steps.count`).
     public mutating func jump(to index: Int) {
         activeStepIndex = max(0, min(index, steps.count))
+        revealedBeatCount = min(max(revealedBeatCount, activeStepIndex + 1), max(1, steps.count))
+        if steps.indices.contains(activeStepIndex) {
+            currentNarrationBeat = activeStepIndex
+        }
         rebuildAnnotations()
     }
 

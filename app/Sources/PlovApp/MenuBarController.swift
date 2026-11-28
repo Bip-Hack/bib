@@ -9,6 +9,8 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     private let onAskPlovik: @MainActor () -> Void
     private let onOptionSpaceDown: @MainActor () -> Void
     private let onOptionSpaceUp: @MainActor () -> Void
+    private let onLassoHotkeyDown: @MainActor () -> Void
+    private let onLassoHotkeyUp: @MainActor () -> Void
     private let onTalkMicTapped: @MainActor () -> Void
     private let onToggleVoiceOutput: @MainActor () -> Void
     private let onToggleSpicyMode: @MainActor () -> Void
@@ -18,6 +20,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     private let onToggleNotchExpand: @MainActor () -> Void
     private let onCycleDemoBeam: @MainActor () -> Void
     private let onPreviewTeachGuide: @MainActor () -> Void
+    private let onPreviewLassoDemo: @MainActor () -> Void
     private let onAdvanceTeachStep: @MainActor () -> Void
     private let onClearBeam: @MainActor () -> Void
     private let onOpenFullHUD: @MainActor () -> Void
@@ -46,12 +49,15 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     private var globalFlagsMonitor: Any?
     private var localFlagsMonitor: Any?
     private var optionSpaceIsDown: Bool = false
+    private var ctrlOptionLassoIsDown: Bool = false
 
     init(
         state: PlovAppState,
         onAskPlovik: @escaping @MainActor () -> Void,
         onOptionSpaceDown: @escaping @MainActor () -> Void,
         onOptionSpaceUp: @escaping @MainActor () -> Void,
+        onLassoHotkeyDown: @escaping @MainActor () -> Void = {},
+        onLassoHotkeyUp: @escaping @MainActor () -> Void = {},
         onTalkMicTapped: @escaping @MainActor () -> Void,
         onToggleVoiceOutput: @escaping @MainActor () -> Void,
         onToggleSpicyMode: @escaping @MainActor () -> Void = {},
@@ -61,6 +67,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         onToggleNotchExpand: @escaping @MainActor () -> Void,
         onCycleDemoBeam: @escaping @MainActor () -> Void,
         onPreviewTeachGuide: @escaping @MainActor () -> Void,
+        onPreviewLassoDemo: @escaping @MainActor () -> Void = {},
         onAdvanceTeachStep: @escaping @MainActor () -> Void,
         onClearBeam: @escaping @MainActor () -> Void,
         onOpenFullHUD: @escaping @MainActor () -> Void,
@@ -71,6 +78,8 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         self.onAskPlovik = onAskPlovik
         self.onOptionSpaceDown = onOptionSpaceDown
         self.onOptionSpaceUp = onOptionSpaceUp
+        self.onLassoHotkeyDown = onLassoHotkeyDown
+        self.onLassoHotkeyUp = onLassoHotkeyUp
         self.onTalkMicTapped = onTalkMicTapped
         self.onToggleVoiceOutput = onToggleVoiceOutput
         self.onToggleSpicyMode = onToggleSpicyMode
@@ -80,6 +89,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         self.onToggleNotchExpand = onToggleNotchExpand
         self.onCycleDemoBeam = onCycleDemoBeam
         self.onPreviewTeachGuide = onPreviewTeachGuide
+        self.onPreviewLassoDemo = onPreviewLassoDemo
         self.onAdvanceTeachStep = onAdvanceTeachStep
         self.onClearBeam = onClearBeam
         self.onOpenFullHUD = onOpenFullHUD
@@ -113,6 +123,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         globalFlagsMonitor = nil
         localFlagsMonitor = nil
         optionSpaceIsDown = false
+        ctrlOptionLassoIsDown = false
         if let statusItem {
             NSStatusBar.system.removeStatusItem(statusItem)
             self.statusItem = nil
@@ -252,6 +263,15 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         previewTeach.keyEquivalentModifierMask = [.option, .command]
         previewTeach.target = self
         menu.addItem(previewTeach)
+
+        let previewLasso = NSMenuItem(
+            title: "Preview Spatial Lasso (Hold ⌃⌥ / ⌥⌘L)",
+            action: #selector(handlePreviewLassoDemo),
+            keyEquivalent: "l"
+        )
+        previewLasso.keyEquivalentModifierMask = [.option, .command]
+        previewLasso.target = self
+        menu.addItem(previewLasso)
 
         let nextTeachStep = NSMenuItem(
             title: "Next Teach Step",
@@ -487,11 +507,23 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     }
 
     private func handleFlagsChanged(modifierRawValue: UInt) {
-        guard optionSpaceIsDown else { return }
         let flags = NSEvent.ModifierFlags(rawValue: modifierRawValue)
-        if !flags.contains(.option) {
+        let primary = flags.intersection([.command, .option, .control, .shift])
+
+        if optionSpaceIsDown && !flags.contains(.option) {
             optionSpaceIsDown = false
             onOptionSpaceUp()
+        }
+
+        // HeyClicky-style Spatial Lasso + Push-to-Talk chord: hold Control+Option (⌃⌥)
+        // and glide cursor around any UI element while speaking.
+        let isExactCtrlOption = primary == [.control, .option]
+        if isExactCtrlOption && !ctrlOptionLassoIsDown && !optionSpaceIsDown {
+            ctrlOptionLassoIsDown = true
+            onLassoHotkeyDown()
+        } else if ctrlOptionLassoIsDown && !isExactCtrlOption {
+            ctrlOptionLassoIsDown = false
+            onLassoHotkeyUp()
         }
     }
 
@@ -505,8 +537,8 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         let primaryFlags = NSEvent.ModifierFlags(rawValue: modifierRawValue)
             .intersection([.command, .option, .control, .shift])
 
-        // Escape key (keyCode 53) clears active screen drawings/teach annotations cleanly.
-        if keyCode == 53 && primaryFlags.isEmpty && state.hasActiveAnnotations
+        // Escape key (keyCode 53) clears active screen drawings/teach annotations/lasso cleanly.
+        if keyCode == 53 && primaryFlags.isEmpty && (state.hasActiveAnnotations || state.lassoSession.isVisible)
             && !state.isCommandHUDOpen && state.pendingApproval == nil && state.commandAnswer == nil {
             onClearBeam()
             return true
@@ -549,6 +581,9 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         case "t":
             onPreviewTeachGuide()
             return true
+        case "l":
+            onPreviewLassoDemo()
+            return true
         case "h":
             onOpenFullHUD()
             return true
@@ -573,6 +608,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     @objc private func handleToggleNotchExpand() { onToggleNotchExpand() }
     @objc private func handleCycleDemoBeam() { onCycleDemoBeam() }
     @objc private func handlePreviewTeachGuide() { onPreviewTeachGuide() }
+    @objc private func handlePreviewLassoDemo() { onPreviewLassoDemo() }
     @objc private func handleAdvanceTeachStep() { onAdvanceTeachStep() }
     @objc private func handleClearBeam() { onClearBeam() }
     @objc private func handleOpenFullHUD() { onOpenFullHUD() }

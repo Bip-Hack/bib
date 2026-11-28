@@ -93,9 +93,17 @@ final class SpeechInputController {
 
     private var stateMachine = PushToTalkStateMachine(holdThresholdMs: 220)
     private var holdTimerTask: Task<Void, Never>?
+    private var lassoHoldTimerTask: Task<Void, Never>?
+    private var lassoPollTask: Task<Void, Never>?
     private var silenceTimerTask: Task<Void, Never>?
     private var finalizeTimeoutTask: Task<Void, Never>?
     private var streamTurnTask: Task<Void, Never>?
+    private var globalLassoMouseMonitor: Any?
+    private var localLassoMouseMonitor: Any?
+    private var isLassoHotkeyHeld: Bool = false
+    private var pendingLassoRect: TargetRect?
+    private var capturedFrontmostPID: Int32?
+    private var capturedFrontmostAppName: String?
 
     private var audioEngine: AVAudioEngine?
     private var speechRecognizer: SFSpeechRecognizer?
@@ -124,6 +132,8 @@ final class SpeechInputController {
     // MARK: - Hotkey & Mic Entry Points
 
     func handleOptionSpaceDown() {
+        captureForegroundTargetApp()
+        pendingLassoRect = nil
         let now = Self.nowMs()
         let effects = stateMachine.handle(.hotkeyDown(atMs: now, isBibSpeaking: state.isVoiceSpeaking))
         apply(effects: effects)
@@ -138,14 +148,72 @@ final class SpeechInputController {
                 .hotkeyHoldTimerFired(atMs: Self.nowMs(), isBibSpeaking: self.state.isVoiceSpeaking)
             )
             self.apply(effects: fired)
+            if self.stateMachine.phase.isListening {
+                self.startLassoCursorTracking()
+            }
         }
     }
 
     func handleOptionSpaceUp() {
         holdTimerTask?.cancel()
         holdTimerTask = nil
+        if let rect = stopLassoCursorTrackingAndFinish() {
+            pendingLassoRect = rect
+        }
         let effects = stateMachine.handle(.hotkeyUp(atMs: Self.nowMs()))
         apply(effects: effects)
+    }
+
+    /// HeyClicky-style Spatial Lasso + Voice gesture: hold Control+Option (`⌃⌥`), glide cursor
+    /// to circle any on-screen control while speaking, then release for instant AX match + Bib reply.
+    func handleLassoHotkeyDown() {
+        guard !isLassoHotkeyHeld else { return }
+        isLassoHotkeyHeld = true
+        pendingLassoRect = nil
+        captureForegroundTargetApp()
+        startLassoCursorTracking()
+
+        let now = Self.nowMs()
+        let effects = stateMachine.handle(.hotkeyDown(atMs: now, isBibSpeaking: state.isVoiceSpeaking))
+        apply(effects: effects)
+
+        // Start voice listening swiftly after 140ms hold so circling + speaking feels seamless.
+        lassoHoldTimerTask?.cancel()
+        lassoHoldTimerTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(140))
+            guard !Task.isCancelled, let self, self.isLassoHotkeyHeld else { return }
+            if case .pressingHotkey = self.stateMachine.phase {
+                let fired = self.stateMachine.handle(
+                    .hotkeyHoldTimerFired(atMs: Self.nowMs() + self.stateMachine.holdThresholdMs, isBibSpeaking: self.state.isVoiceSpeaking)
+                )
+                self.apply(effects: fired)
+            }
+        }
+    }
+
+    func handleLassoHotkeyUp() {
+        guard isLassoHotkeyHeld else { return }
+        isLassoHotkeyHeld = false
+        lassoHoldTimerTask?.cancel()
+        lassoHoldTimerTask = nil
+
+        let capturedLasso = stopLassoCursorTrackingAndFinish()
+        pendingLassoRect = capturedLasso
+
+        if stateMachine.phase.isListening {
+            let effects = stateMachine.handle(.hotkeyUp(atMs: Self.nowMs()))
+            apply(effects: effects)
+        } else {
+            // Reset pressingHotkey without popping Command HUD on a plain ⌃⌥ modifier tap.
+            if case .pressingHotkey = stateMachine.phase {
+                _ = stateMachine.handle(.cancel)
+            }
+            if let capturedLasso {
+                // Silent lasso circle (user circled something without waiting for mic): ask Bib immediately!
+                submitStreamingVoiceTurn(transcript: "What is this?", lassoRectOverride: capturedLasso)
+                pendingLassoRect = nil
+            }
+        }
     }
 
     func handleMicButtonTap() {
@@ -174,6 +242,11 @@ final class SpeechInputController {
     func cancel() {
         holdTimerTask?.cancel()
         holdTimerTask = nil
+        lassoHoldTimerTask?.cancel()
+        lassoHoldTimerTask = nil
+        isLassoHotkeyHeld = false
+        stopLassoCursorTracking(clearInk: true)
+        pendingLassoRect = nil
         let effects = stateMachine.handle(.cancel)
         apply(effects: effects)
     }
@@ -183,6 +256,82 @@ final class SpeechInputController {
         streamTurnTask?.cancel()
         streamTurnTask = nil
         teardownAudioCapture()
+    }
+
+    // MARK: - Spatial Lasso Cursor Tracking
+
+    private func captureForegroundTargetApp() {
+        let myPID = ProcessInfo.processInfo.processIdentifier
+        if let frontApp = NSWorkspace.shared.frontmostApplication, frontApp.processIdentifier != myPID {
+            capturedFrontmostPID = frontApp.processIdentifier
+            capturedFrontmostAppName = frontApp.localizedName
+            state.capturedTargetPID = frontApp.processIdentifier
+            state.capturedTargetAppName = frontApp.localizedName
+        }
+    }
+
+    private func currentCursorCGPoint() -> CGPoint? {
+        guard let primaryHeight = NSScreen.screens.first?.frame.height else { return nil }
+        return ScreenCoordinateMapper.appKitPointToCGGlobal(
+            NSEvent.mouseLocation,
+            primaryScreenHeight: primaryHeight
+        )
+    }
+
+    private func startLassoCursorTracking() {
+        stopLassoCursorTracking(clearInk: false)
+        if let startPoint = currentCursorCGPoint() {
+            state.beginLasso(atCGPoint: startPoint)
+        }
+
+        globalLassoMouseMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged]) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.sampleLassoCursor()
+            }
+        }
+        localLassoMouseMonitor = NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged]) { [weak self] event in
+            MainActor.assumeIsolated {
+                self?.sampleLassoCursor()
+            }
+            return event
+        }
+
+        // 60Hz fallback sampler ensures buttery ink curves even if an app swallows mouseMoved events.
+        lassoPollTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(16))
+                guard !Task.isCancelled, let self else { return }
+                guard self.state.lassoSession.phase == .drawing else { return }
+                self.sampleLassoCursor()
+            }
+        }
+    }
+
+    private func sampleLassoCursor() {
+        guard state.lassoSession.phase == .drawing, let pt = currentCursorCGPoint() else { return }
+        state.appendLasso(cgPoint: pt)
+    }
+
+    @discardableResult
+    private func stopLassoCursorTrackingAndFinish() -> TargetRect? {
+        stopLassoCursorTracking(clearInk: false)
+        return state.finishLasso()
+    }
+
+    private func stopLassoCursorTracking(clearInk: Bool) {
+        lassoPollTask?.cancel()
+        lassoPollTask = nil
+        if let monitor = globalLassoMouseMonitor {
+            NSEvent.removeMonitor(monitor)
+            globalLassoMouseMonitor = nil
+        }
+        if let monitor = localLassoMouseMonitor {
+            NSEvent.removeMonitor(monitor)
+            localLassoMouseMonitor = nil
+        }
+        if clearInk {
+            state.clearLasso()
+        }
     }
 
     // MARK: - Effect Execution
@@ -200,11 +349,18 @@ final class SpeechInputController {
             case .stopListeningAndFinalize:
                 finalizeListening()
             case .submitVoiceTurn(let transcript):
-                submitStreamingVoiceTurn(transcript: transcript)
+                let lasso = pendingLassoRect
+                pendingLassoRect = nil
+                submitStreamingVoiceTurn(transcript: transcript, lassoRectOverride: lasso)
             case .cancelListening:
                 teardownAudioCapture()
                 state.isVoiceListening = false
                 state.liveTranscript = ""
+                if let lasso = pendingLassoRect {
+                    pendingLassoRect = nil
+                    submitStreamingVoiceTurn(transcript: "What is this?", lassoRectOverride: lasso)
+                    return
+                }
                 state.syncNotchActivity()
                 onSyncOverlay()
             }
@@ -442,11 +598,12 @@ final class SpeechInputController {
         if isFinal {
             finalizeTimeoutTask?.cancel()
             finalizeTimeoutTask = nil
-            let finalText = latestTranscript
+            let finalText = latestTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
             teardownAudioCapture()
             state.isVoiceListening = false
             state.syncNotchActivity()
-            let effects = stateMachine.handle(.finalTranscriptReady(finalText))
+            let resolvedText = (finalText.isEmpty && pendingLassoRect != nil) ? "What is this?" : finalText
+            let effects = stateMachine.handle(.finalTranscriptReady(resolvedText))
             apply(effects: effects)
             return
         }
@@ -490,7 +647,8 @@ final class SpeechInputController {
             activeSessionID = nil
 
             guard !wavData.isEmpty else {
-                apply(effects: stateMachine.handle(.finalTranscriptReady("")))
+                let fallbackText = pendingLassoRect != nil ? "What is this?" : ""
+                apply(effects: stateMachine.handle(.finalTranscriptReady(fallbackText)))
                 return
             }
             state.speech = "Transcribing locally..."
@@ -499,9 +657,12 @@ final class SpeechInputController {
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 let text = await Self.transcribeWithLocalWhisper(wavData: wavData)
-                self.latestTranscript = text
-                self.state.liveTranscript = text
-                let effects = self.stateMachine.handle(.finalTranscriptReady(text))
+                let resolved = (text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && self.pendingLassoRect != nil)
+                    ? "What is this?"
+                    : text
+                self.latestTranscript = resolved
+                self.state.liveTranscript = resolved
+                let effects = self.stateMachine.handle(.finalTranscriptReady(resolved))
                 self.apply(effects: effects)
             }
             return
@@ -517,7 +678,8 @@ final class SpeechInputController {
         finalizeTimeoutTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .milliseconds(capMs))
             guard !Task.isCancelled, let self, self.activeSessionID == sessionID else { return }
-            let captured = self.latestTranscript
+            let rawCaptured = self.latestTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
+            let captured = (rawCaptured.isEmpty && self.pendingLassoRect != nil) ? "What is this?" : rawCaptured
             self.teardownAudioCapture()
             let effects = self.stateMachine.handle(.finalTranscriptReady(captured))
             self.apply(effects: effects)
@@ -547,7 +709,7 @@ final class SpeechInputController {
 
     // MARK: - Streaming Voice Turn to Local Engine
 
-    private func submitStreamingVoiceTurn(transcript: String) {
+    private func submitStreamingVoiceTurn(transcript: String, lassoRectOverride: TargetRect? = nil) {
         let cleaned = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleaned.isEmpty else { return }
 
@@ -555,12 +717,14 @@ final class SpeechInputController {
         let speechEndEpochMs = Date().timeIntervalSince1970 * 1000.0
         let baseURL = state.engineBaseURL
         let voiceEnabled = state.isVoiceEnabled
+        let targetPID = capturedFrontmostPID ?? state.capturedTargetPID
+        let lassoRect = lassoRectOverride
 
         state.isVoiceListening = false
         state.liveTranscript = cleaned
         state.buddyState = .working
         state.beamMode = .active
-        state.actionLabel = "Bib · Speaking"
+        state.actionLabel = lassoRect != nil ? "Bib · Matching Circled Region" : "Bib · Speaking"
         state.speech = "“\(cleaned)”"
         state.syncNotchActivity()
         onSyncOverlay()
@@ -572,10 +736,25 @@ final class SpeechInputController {
                     baseURL: baseURL,
                     prompt: cleaned,
                     voiceEnabled: voiceEnabled,
-                    speechEndEpochMs: speechEndEpochMs
+                    speechEndEpochMs: speechEndEpochMs,
+                    includeScreen: lassoRect != nil,
+                    pid: targetPID,
+                    lassoRect: lassoRect
                 ) { [weak self] chunk in
                     guard let self, !Task.isCancelled else { return }
                     switch chunk.type {
+                    case "lasso_matched":
+                        if let matchedRect = chunk.target_rect {
+                            self.state.targetRect = matchedRect
+                            self.state.beamMode = .active
+                            self.state.flightNonce &+= 1
+                        }
+                        if let label = chunk.target_label, !label.isEmpty {
+                            self.state.lassoSession.setMatchedLabel(label)
+                            self.state.actionLabel = "Circled · \(label)"
+                        }
+                        self.state.syncNotchActivity()
+                        self.onSyncOverlay()
                     case "delta":
                         if let text = chunk.text, !text.isEmpty {
                             self.state.speech = text
@@ -591,6 +770,9 @@ final class SpeechInputController {
                     case "done":
                         self.state.buddyState = .default
                         self.state.beamMode = .done
+                        if let matchedRect = chunk.target_rect {
+                            self.state.targetRect = matchedRect
+                        }
                         if let text = chunk.text, !text.isEmpty {
                             self.state.speech = text
                         }

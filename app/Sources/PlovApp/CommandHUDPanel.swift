@@ -21,6 +21,7 @@ enum PlovEngineHTTPClient {
         let require_approval: Bool
         let teach_mode: Bool?
         let pid: Int32?
+        let lasso_rect: TargetRect?
     }
 
     struct TeachPayload: Encodable {
@@ -44,6 +45,8 @@ enum PlovEngineHTTPClient {
     struct VoiceStreamTurnPayload: Encodable {
         let prompt: String
         let include_screen: Bool
+        let pid: Int32?
+        let lasso_rect: TargetRect?
         let voice_enabled: Bool?
         let play: Bool
         let stream: Bool
@@ -59,6 +62,9 @@ enum PlovEngineHTTPClient {
         let first_audio_ms: Double?
         let first_token_ms: Double?
         let total_llm_ms: Double?
+        let target_rect: TargetRect?
+        let target_label: String?
+        let app: String?
         let error: String?
     }
 
@@ -152,6 +158,9 @@ enum PlovEngineHTTPClient {
         prompt: String,
         voiceEnabled: Bool?,
         speechEndEpochMs: Double?,
+        includeScreen: Bool = false,
+        pid: Int32? = nil,
+        lassoRect: TargetRect? = nil,
         onEvent: @escaping @MainActor (VoiceStreamChunk) -> Void
     ) async throws {
         let url = baseURL.appendingPathComponent("api/voice/stream-turn")
@@ -163,7 +172,9 @@ enum PlovEngineHTTPClient {
         request.httpBody = try JSONEncoder().encode(
             VoiceStreamTurnPayload(
                 prompt: prompt,
-                include_screen: false,
+                include_screen: includeScreen || lassoRect != nil,
+                pid: pid,
+                lasso_rect: lassoRect,
                 voice_enabled: voiceEnabled,
                 play: true,
                 stream: true,
@@ -201,7 +212,8 @@ enum PlovEngineHTTPClient {
         prompt: String,
         pid: Int32?,
         requireApproval: Bool = true,
-        teachMode: Bool? = nil
+        teachMode: Bool? = nil,
+        lassoRect: TargetRect? = nil
     ) async throws -> PlovEvent {
         let url = baseURL.appendingPathComponent("api/command")
         var request = URLRequest(url: url)
@@ -215,7 +227,8 @@ enum PlovEngineHTTPClient {
                 confirmed: false,
                 require_approval: requireApproval,
                 teach_mode: teachMode,
-                pid: pid
+                pid: pid,
+                lasso_rect: lassoRect
             )
         )
 

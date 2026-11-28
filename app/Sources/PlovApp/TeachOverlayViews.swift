@@ -1,15 +1,17 @@
 import PlovCore
 import SwiftUI
 
-/// Click-through animated vector overlay layer for Plov's offline Screen Drawing & Teach Mode.
-/// Renders spotlights, organic hand-drawn rings, curved Bezier arrows, and auto-positioned
-/// numbered step badges anchored strictly to real macOS AX rects.
+/// Click-through animated vector overlay layer for Bib's offline Screen Drawing & Teach Mode.
+/// Renders progressive, voice-synced spotlights, organic hand-drawn rings, flowing curved Bezier
+/// arrows, and auto-positioned numbered step badges anchored strictly to real macOS AX rects.
 struct TeachOverlayLayerView: View {
     let annotations: [OverlayAnnotation]
     let screenFrame: CGRect
     let primaryScreenHeight: CGFloat
     let topSafeInset: CGFloat
     let isPrimaryScreen: Bool
+    var activeNarrationBeat: Int? = nil
+    var isVoiceSpeaking: Bool = false
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -23,25 +25,30 @@ struct TeachOverlayLayerView: View {
 
         ZStack(alignment: .topLeading) {
             ForEach(spotlights) { item in
+                let displayStatus = displayStatusFor(item.annotation)
                 SpotlightAnnotationView(
                     rect: item.localRect,
-                    status: item.annotation.status,
+                    status: displayStatus,
                     accent: item.annotation.color,
+                    revealDelayMs: item.annotation.resolvedRevealDelayMs,
                     reduceMotion: reduceMotion
                 )
             }
 
             ForEach(rings) { item in
+                let displayStatus = displayStatusFor(item.annotation)
                 OrganicRingAnnotationView(
                     rect: item.localRect,
                     stepSeed: item.annotation.step ?? 1,
-                    status: item.annotation.status,
+                    status: displayStatus,
                     accent: item.annotation.color,
+                    revealDelayMs: item.annotation.resolvedRevealDelayMs,
                     reduceMotion: reduceMotion
                 )
             }
 
             ForEach(arrows) { item in
+                let displayStatus = displayStatusFor(item.annotation)
                 let geometry = AnnotationGeometry.curvedArrow(
                     fromRect: item.localFromRect,
                     to: item.localRect,
@@ -51,19 +58,24 @@ struct TeachOverlayLayerView: View {
                 )
                 CurvedArrowAnnotationView(
                     geometry: geometry,
-                    status: item.annotation.status,
+                    status: displayStatus,
                     accent: item.annotation.color,
+                    revealDelayMs: item.annotation.resolvedRevealDelayMs,
+                    isVoiceSpeaking: isVoiceSpeaking && displayStatus == .active,
+                    isPreviouslyRevealedBeat: isPreviouslyRevealedBeat(item.annotation),
                     reduceMotion: reduceMotion
                 )
             }
 
             ForEach(badges) { placed in
+                let displayStatus = displayStatusFor(placed.item.annotation)
                 StepBadgeAnnotationView(
                     stepNumber: placed.item.annotation.step,
                     label: placed.item.annotation.label ?? "",
-                    status: placed.item.annotation.status,
+                    status: displayStatus,
                     accent: placed.item.annotation.color,
                     frame: placed.placement.frame,
+                    revealDelayMs: placed.item.annotation.resolvedRevealDelayMs,
                     reduceMotion: reduceMotion
                 )
             }
@@ -72,12 +84,32 @@ struct TeachOverlayLayerView: View {
         .allowsHitTesting(false)
     }
 
+    private func displayStatusFor(_ annotation: OverlayAnnotation) -> AnnotationStepStatus {
+        if annotation.status == .completed {
+            return .completed
+        }
+        if let activeNarrationBeat {
+            if annotation.resolvedBeatIndex == activeNarrationBeat {
+                return .active
+            }
+            if annotation.resolvedBeatIndex < activeNarrationBeat {
+                return .upcoming
+            }
+        }
+        return annotation.status
+    }
+
+    private func isPreviouslyRevealedBeat(_ annotation: OverlayAnnotation) -> Bool {
+        guard let activeNarrationBeat else { return false }
+        return annotation.status != .completed && annotation.resolvedBeatIndex < activeNarrationBeat
+    }
+
     private struct MappedAnnotation: Identifiable {
         let annotation: OverlayAnnotation
         let localRect: CGRect
         let localFromRect: CGRect?
 
-        var id: String { "\(annotation.id)-\(annotation.status.rawValue)" }
+        var id: String { annotation.id }
     }
 
     private struct PlacedBadge: Identifiable {
@@ -135,68 +167,96 @@ struct TeachOverlayLayerView: View {
 }
 
 /// Top-center click-through progress strip shown while a multi-step guide is active.
+/// Displays progressive beat-by-beat voice narration captions synced to speech.
 struct TeachProgressBannerView: View {
     let session: TeachSessionState
+    var isVoiceSpeaking: Bool = false
 
     var body: some View {
         let accent = session.isCompleted
             ? BeamPalette.forMode(.done)
             : BeamPalette.forMode(.active)
+        let activeBeatStep = session.narratedStep ?? session.currentStep
 
-        HStack(spacing: 10) {
-            Image(systemName: session.isCompleted ? "checkmark.circle.fill" : "pencil.and.outline")
-                .font(.system(size: 12, weight: .bold))
-                .foregroundStyle(accent.highlight)
+        VStack(spacing: 5) {
+            HStack(spacing: 10) {
+                Image(systemName: session.isCompleted ? "checkmark.circle.fill" : (isVoiceSpeaking ? "waveform" : "pencil.and.outline"))
+                    .font(.system(size: 12, weight: .bold))
+                    .foregroundStyle(isVoiceSpeaking ? Color(red: 1.0, green: 0.78, blue: 0.34) : accent.highlight)
 
-            if session.isCompleted {
-                Text("Guide Complete · \(session.goal)")
-                    .font(.system(size: 12, weight: .semibold, design: .rounded))
-                    .foregroundStyle(.white)
-                    .lineLimit(1)
-            } else if let current = session.currentStep {
-                Text("Step \(current.step)/\(session.totalCount)")
-                    .font(.system(size: 11.5, weight: .bold, design: .monospaced))
-                    .monospacedDigit()
-                    .foregroundStyle(accent.highlight)
+                if session.isCompleted {
+                    Text("Guide Complete · \(session.goal)")
+                        .font(.system(size: 12, weight: .semibold, design: .rounded))
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                } else if let current = activeBeatStep {
+                    Text("Step \(current.step)/\(session.totalCount)")
+                        .font(.system(size: 11.5, weight: .bold, design: .monospaced))
+                        .monospacedDigit()
+                        .foregroundStyle(accent.highlight)
 
-                Text(current.title)
-                    .font(.system(size: 12, weight: .semibold, design: .rounded))
-                    .foregroundStyle(.white)
-                    .lineLimit(1)
-            }
-
-            HStack(spacing: 4) {
-                ForEach(session.steps) { step in
-                    Circle()
-                        .fill(dotColor(for: step.status))
-                        .frame(width: step.status == .active ? 7 : 5.5, height: step.status == .active ? 7 : 5.5)
+                    Text(current.title)
+                        .font(.system(size: 12, weight: .semibold, design: .rounded))
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
                 }
+
+                HStack(spacing: 4) {
+                    ForEach(Array(session.steps.enumerated()), id: \.element.id) { idx, step in
+                        let isRevealed = !session.isProgressiveReveal || idx < session.revealedBeatCount
+                        let isSpokenBeat = idx == session.currentNarrationBeat && !session.isCompleted
+                        Circle()
+                            .fill(dotColor(for: step.status, isRevealed: isRevealed, isSpokenBeat: isSpokenBeat))
+                            .frame(
+                                width: (step.status == .active || isSpokenBeat) ? 7.5 : 5.5,
+                                height: (step.status == .active || isSpokenBeat) ? 7.5 : 5.5
+                            )
+                    }
+                }
+
+                Text("· Esc to clear")
+                    .font(.system(size: 10.5, weight: .medium, design: .rounded))
+                    .foregroundStyle(.white.opacity(0.62))
             }
 
-            Text("· Esc to clear")
-                .font(.system(size: 10.5, weight: .medium, design: .rounded))
-                .foregroundStyle(.white.opacity(0.62))
+            if let narration = session.narrationSentence, !narration.isEmpty, !session.isCompleted {
+                Text(narration)
+                    .font(.system(size: 11.5, weight: .medium, design: .rounded))
+                    .foregroundStyle(.white.opacity(0.86))
+                    .lineLimit(2)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: 420)
+            }
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 7)
+        .padding(.horizontal, 15)
+        .padding(.vertical, 8)
         .background(
-            Capsule(style: .continuous)
-                .fill(.black.opacity(0.78))
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .fill(PlovGlass.obsidianTint.opacity(0.86))
                 .overlay(
-                    Capsule(style: .continuous)
-                        .strokeBorder(accent.secondary.opacity(0.65), lineWidth: 1)
+                    RoundedRectangle(cornerRadius: 18, style: .continuous)
+                        .strokeBorder(
+                            PlovGlass.specularStroke(accent: isVoiceSpeaking ? Color(red: 1.0, green: 0.78, blue: 0.34) : accent.secondary, opacity: 0.95),
+                            lineWidth: 1
+                        )
                 )
         )
-        .shadow(color: accent.primary.opacity(0.35), radius: 14, y: 4)
+        .shadow(color: .black.opacity(0.45), radius: 16, y: 6)
+        .shadow(color: accent.primary.opacity(0.32), radius: 14, y: 4)
         .allowsHitTesting(false)
     }
 
-    private func dotColor(for status: AnnotationStepStatus) -> Color {
-        switch status {
-        case .completed: Color(red: 0.19, green: 0.82, blue: 0.35)
-        case .active: Color(red: 0.45, green: 0.84, blue: 1.0)
-        case .upcoming: .white.opacity(0.28)
+    private func dotColor(for status: AnnotationStepStatus, isRevealed: Bool, isSpokenBeat: Bool) -> Color {
+        if status == .completed {
+            return Color(red: 0.19, green: 0.82, blue: 0.35)
         }
+        if isSpokenBeat {
+            return Color(red: 0.45, green: 0.88, blue: 1.0)
+        }
+        if isRevealed {
+            return Color(red: 0.38, green: 0.65, blue: 1.0).opacity(0.75)
+        }
+        return .white.opacity(0.22)
     }
 }
 
@@ -206,7 +266,10 @@ private struct SpotlightAnnotationView: View {
     let rect: CGRect
     let status: AnnotationStepStatus
     let accent: AnnotationColorToken
+    let revealDelayMs: Int
     let reduceMotion: Bool
+
+    @State private var revealed = false
 
     var body: some View {
         let palette = paletteFor(accent: accent, status: status)
@@ -225,7 +288,19 @@ private struct SpotlightAnnotationView: View {
             }
         }
         .frame(width: expanded.width, height: expanded.height)
+        .scaleEffect(revealed || reduceMotion ? 1.0 : 0.94)
+        .opacity(revealed || reduceMotion ? 1.0 : 0.0)
         .position(x: expanded.midX, y: expanded.midY)
+        .onAppear {
+            if reduceMotion {
+                revealed = true
+            } else {
+                let delay = Double(revealDelayMs) / 1000.0
+                withAnimation(PlovMotion.targetSnap.delay(delay)) {
+                    revealed = true
+                }
+            }
+        }
     }
 
     @ViewBuilder
@@ -300,6 +375,7 @@ private struct OrganicRingAnnotationView: View {
     let stepSeed: Int
     let status: AnnotationStepStatus
     let accent: AnnotationColorToken
+    let revealDelayMs: Int
     let reduceMotion: Bool
 
     @State private var drawProgress: CGFloat = 0
@@ -333,7 +409,8 @@ private struct OrganicRingAnnotationView: View {
                 drawProgress = 1
             } else {
                 drawProgress = 0
-                withAnimation(.easeOut(duration: 0.52)) {
+                let delay = Double(revealDelayMs) / 1000.0
+                withAnimation(.timingCurve(0.23, 1.0, 0.32, 1.0, duration: 0.44).delay(delay)) {
                     drawProgress = 1
                 }
             }
@@ -343,7 +420,7 @@ private struct OrganicRingAnnotationView: View {
                 drawProgress = 1
             } else if status == .active {
                 drawProgress = 0
-                withAnimation(.easeOut(duration: 0.48)) {
+                withAnimation(.timingCurve(0.23, 1.0, 0.32, 1.0, duration: 0.42)) {
                     drawProgress = 1
                 }
             } else {
@@ -415,6 +492,9 @@ private struct CurvedArrowAnnotationView: View {
     let geometry: CurvedArrowGeometry
     let status: AnnotationStepStatus
     let accent: AnnotationColorToken
+    let revealDelayMs: Int
+    let isVoiceSpeaking: Bool
+    var isPreviouslyRevealedBeat: Bool = false
     let reduceMotion: Bool
 
     @State private var drawProgress: CGFloat = 0
@@ -425,20 +505,20 @@ private struct CurvedArrowAnnotationView: View {
         let head = CurvedArrowHeadShape(geometry: geometry)
         let opacity: Double = switch status {
         case .active: 1.0
-        case .completed: 0.42
-        case .upcoming: 0.34
+        case .completed: 0.48
+        case .upcoming: isPreviouslyRevealedBeat ? 0.62 : 0.34
         }
-        let headVisible = drawProgress > 0.82
+        let headVisible = drawProgress > 0.78
 
         ZStack {
             if status == .active {
                 shaft
                     .trim(from: 0, to: drawProgress)
                     .stroke(
-                        palette.primary.opacity(0.55),
-                        style: StrokeStyle(lineWidth: 8, lineCap: .round, lineJoin: .round)
+                        palette.primary.opacity(0.56),
+                        style: StrokeStyle(lineWidth: 8.5, lineCap: .round, lineJoin: .round)
                     )
-                    .blur(radius: 7)
+                    .blur(radius: 7.5)
             }
 
             shaft
@@ -450,23 +530,41 @@ private struct CurvedArrowAnnotationView: View {
                         endPoint: .bottomTrailing
                     ),
                     style: StrokeStyle(
-                        lineWidth: status == .active ? 2.8 : 1.8,
+                        lineWidth: status == .active ? 2.9 : (isPreviouslyRevealedBeat ? 2.1 : 1.8),
                         lineCap: .round,
                         lineJoin: .round,
-                        dash: status == .upcoming ? [6, 5] : []
+                        dash: (status == .upcoming && !isPreviouslyRevealedBeat) ? [6, 5] : []
                     )
                 )
+
+            // Animated travelling luminous pulse gliding down the active Bezier arrow toward the target.
+            if status == .active && !reduceMotion && drawProgress > 0.85 {
+                TimelineView(.animation(minimumInterval: 1.0 / 60.0)) { timeline in
+                    let speed = isVoiceSpeaking ? 1.15 : 0.80
+                    let phase = (timeline.date.timeIntervalSinceReferenceDate * speed)
+                        .truncatingRemainder(dividingBy: 1.0)
+                    let headT = min(1.0, CGFloat(phase))
+                    let tailT = max(0.0, headT - 0.24)
+                    shaft
+                        .trim(from: tailT, to: headT)
+                        .stroke(
+                            palette.highlight.opacity(0.95),
+                            style: StrokeStyle(lineWidth: 3.4, lineCap: .round)
+                        )
+                        .shadow(color: palette.secondary.opacity(0.9), radius: 5)
+                }
+            }
 
             head
                 .stroke(
                     palette.highlight,
                     style: StrokeStyle(
-                        lineWidth: status == .active ? 2.8 : 1.8,
+                        lineWidth: status == .active ? 2.9 : 1.8,
                         lineCap: .round,
                         lineJoin: .round
                     )
                 )
-                .shadow(color: palette.primary.opacity(0.8), radius: status == .active ? 6 : 2)
+                .shadow(color: palette.primary.opacity(0.82), radius: status == .active ? 6 : 2)
                 .opacity(headVisible ? 1 : 0)
         }
         .opacity(opacity)
@@ -475,7 +573,8 @@ private struct CurvedArrowAnnotationView: View {
                 drawProgress = 1
             } else {
                 drawProgress = 0
-                withAnimation(.easeOut(duration: 0.46)) {
+                let delay = Double(revealDelayMs) / 1000.0
+                withAnimation(.timingCurve(0.23, 1.0, 0.32, 1.0, duration: 0.38).delay(delay)) {
                     drawProgress = 1
                 }
             }
@@ -485,7 +584,7 @@ private struct CurvedArrowAnnotationView: View {
                 drawProgress = 1
             } else if status == .active {
                 drawProgress = 0
-                withAnimation(.easeOut(duration: 0.44)) {
+                withAnimation(.timingCurve(0.23, 1.0, 0.32, 1.0, duration: 0.38)) {
                     drawProgress = 1
                 }
             } else {
@@ -503,6 +602,7 @@ private struct StepBadgeAnnotationView: View {
     let status: AnnotationStepStatus
     let accent: AnnotationColorToken
     let frame: CGRect
+    let revealDelayMs: Int
     let reduceMotion: Bool
 
     @State private var appeared = false
@@ -566,14 +666,16 @@ private struct StepBadgeAnnotationView: View {
             radius: status == .active ? 12 : 6,
             y: 3
         )
-        .scaleEffect(appeared || reduceMotion ? (status == .active ? 1.02 : 0.96) : 0.88)
+        .scaleEffect(appeared || reduceMotion ? (status == .active ? 1.02 : 0.97) : 0.93)
         .opacity(appeared || reduceMotion ? opacity : 0)
+        .blur(radius: appeared || reduceMotion ? 0 : 3)
         .position(x: frame.midX, y: frame.midY)
         .onAppear {
             if reduceMotion {
                 appeared = true
             } else {
-                withAnimation(.spring(response: 0.30, dampingFraction: 0.80)) {
+                let delay = Double(revealDelayMs) / 1000.0
+                withAnimation(PlovMotion.glassSettle.delay(delay)) {
                     appeared = true
                 }
             }

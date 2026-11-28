@@ -185,6 +185,8 @@ class OverlayAnnotation(BaseModel):
     label: str | None = None
     status: StepStatus = "active"
     color: AnnotationColor = "ocean"
+    beat_index: int | None = None
+    reveal_delay_ms: int | None = None
 
 
 def is_teach_prompt(prompt: str) -> bool:
@@ -467,6 +469,8 @@ def build_annotations_for_steps(
                 label=step.title,
                 status=status,
                 color=color,
+                beat_index=idx,
+                reveal_delay_ms=90,
             )
         )
 
@@ -482,10 +486,12 @@ def build_annotations_for_steps(
                     label=step.title,
                     status=status,
                     color=color,
+                    beat_index=idx,
+                    reveal_delay_ms=130,
                 )
             )
 
-        # 3. Animated curved Bezier arrow guiding the eye from Plovik or the prior step.
+        # 3. Animated curved Bezier arrow guiding the eye from Bib or the prior step.
         annotations.append(
             OverlayAnnotation(
                 id=f"step-{step.step}-arrow",
@@ -496,6 +502,8 @@ def build_annotations_for_steps(
                 label=None,
                 status=status,
                 color=color,
+                beat_index=idx,
+                reveal_delay_ms=0,
             )
         )
 
@@ -510,10 +518,34 @@ def build_annotations_for_steps(
                 label=f"{step.step}. {step.title}",
                 status=status,
                 color=color,
+                beat_index=idx,
+                reveal_delay_ms=210,
             )
         )
 
     return annotations
+
+
+def build_step_narration_sentences(
+    steps: list[TeachStep],
+    goal_summary: str = "",
+) -> list[str]:
+    """Generate crisp, natural spoken narration beats (one sentence per step) for voice-synced drawing."""
+    if not steps:
+        return []
+    total = len(steps)
+    sentences: list[str] = []
+    for idx, step in enumerate(steps):
+        title = step.title.strip().rstrip(".")
+        if total == 1:
+            sentences.append(f"Right here: {title}.")
+        elif idx == 0:
+            sentences.append(f"First, {title}.")
+        elif idx == total - 1:
+            sentences.append(f"Finally, {title}.")
+        else:
+            sentences.append(f"Next, {title}.")
+    return sentences
 
 
 def serialize_teach_prompt(
@@ -577,7 +609,14 @@ class TeachSession(BaseModel):
         self.sync_statuses()
         return build_annotations_for_steps(self.steps, active_step_index=self.active_step_index)
 
-    def to_event_fields(self) -> dict[str, Any]:
+    def to_event_fields(
+        self,
+        *,
+        progressive_reveal: bool = False,
+        narration_beat: int | None = None,
+        revealed_beat_count: int | None = None,
+        narration_sentence: str | None = None,
+    ) -> dict[str, Any]:
         self.sync_statuses()
         current = self.active_step
         target_rect = current.rect.to_short_rect() if current is not None else None
@@ -585,12 +624,26 @@ class TeachSession(BaseModel):
         if self.is_completed:
             speech = f"Guide complete: {self.goal_summary}."
             beam = "done"
+        elif narration_sentence:
+            speech = narration_sentence
+            beam = "active"
         elif current is not None:
             speech = f"Step {current.step} of {len(self.steps)}: {current.title}."
             beam = "active"
         else:
             speech = "No visible controls matched that walkthrough."
             beam = "idle"
+
+        resolved_beat = (
+            narration_beat
+            if narration_beat is not None
+            else (self.active_step_index if current is not None else max(0, len(self.steps) - 1))
+        )
+        resolved_revealed = (
+            revealed_beat_count
+            if revealed_beat_count is not None
+            else (1 if progressive_reveal and len(self.steps) > 1 else len(self.steps))
+        )
 
         return {
             "beam": beam,
@@ -612,6 +665,10 @@ class TeachSession(BaseModel):
             "teach_completed": self.is_completed,
             "teach_steps": [s.model_dump() for s in self.steps],
             "annotations": [a.model_dump() for a in self.annotations()],
+            "progressive_reveal": progressive_reveal,
+            "narration_beat": resolved_beat,
+            "revealed_beat_count": resolved_revealed,
+            "narration_sentence": narration_sentence or speech,
             "app": self.app_name,
             "model": self.model,
             "ax_backend": self.ax_backend,

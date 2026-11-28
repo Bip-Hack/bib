@@ -29,6 +29,11 @@ from pydantic import BaseModel, Field
 
 try:
     from .agent_desktop import AgentDesktopAdapter
+    from .lasso import (
+        format_lasso_prompt_hint,
+        format_lasso_voice_context,
+        match_lasso_to_ax_elements,
+    )
     from .persona import (
         BIB_NAME,
         BIB_SPICY_SYSTEM_PROMPT,
@@ -50,6 +55,7 @@ try:
         TEACH_PLAN_JSON_SCHEMA,
         TEACH_SYSTEM_PROMPT,
         TeachSessionManager,
+        build_step_narration_sentences,
         is_teach_prompt,
         plan_teach_steps_fallback,
         resolve_teach_steps,
@@ -60,6 +66,11 @@ try:
     from .vonage_2fa import TwoFAChannel, Vonage2FAGate
 except ImportError:
     from agent_desktop import AgentDesktopAdapter
+    from lasso import (
+        format_lasso_prompt_hint,
+        format_lasso_voice_context,
+        match_lasso_to_ax_elements,
+    )
     from persona import (
         BIB_NAME,
         BIB_SPICY_SYSTEM_PROMPT,
@@ -81,6 +92,7 @@ except ImportError:
         TEACH_PLAN_JSON_SCHEMA,
         TEACH_SYSTEM_PROMPT,
         TeachSessionManager,
+        build_step_narration_sentences,
         is_teach_prompt,
         plan_teach_steps_fallback,
         resolve_teach_steps,
@@ -379,6 +391,7 @@ class CommandRequest(BaseModel):
     max_nodes: int = Field(default=150, ge=20, le=300)
     pid: int | None = None
     app: str | None = None
+    lasso_rect: TargetRect | None = None
     voice_enabled: bool | None = None
     spicy_mode: bool | None = None
     online_research: bool | None = None
@@ -449,6 +462,7 @@ class VoiceStreamTurnRequest(BaseModel):
     include_screen: bool = False
     pid: int | None = None
     app: str | None = None
+    lasso_rect: TargetRect | None = None
     voice_enabled: bool | None = None
     play: bool = True
     stream: bool = True
@@ -1489,7 +1503,15 @@ async def _run_teach_pipeline(
 
     total_ms = round((time.perf_counter() - total_start) * 1000.0, 2)
     model_meta = parse_model_metadata(model_used)
-    session_fields = session.to_event_fields()
+    beat_sentences = build_step_narration_sentences(steps, goal_summary)
+    progressive_reveal = len(steps) > 1
+    first_sentence = beat_sentences[0] if beat_sentences else None
+    session_fields = session.to_event_fields(
+        progressive_reveal=progressive_reveal,
+        narration_beat=0,
+        revealed_beat_count=1 if progressive_reveal else len(steps),
+        narration_sentence=first_sentence,
+    )
     active_step = session.active_step
     center_x, center_y = active_step.rect.center() if active_step is not None else (None, None)
 
@@ -1555,7 +1577,44 @@ async def _run_teach_pipeline(
 
     await hub.broadcast(event_payload)
 
-    if should_speak and event_payload.get("speech"):
+    if should_speak and beat_sentences:
+        # Voice-synced progressive drawing: stream each step's narration sentence in order,
+        # broadcasting a `teach_beat` WS event the exact millisecond each sentence starts playing!
+        loop = asyncio.get_running_loop()
+
+        def _on_teach_beat_audio_start(idx: int, sentence: str, provider: str, synth_ms: float) -> None:
+            if not (0 <= idx < len(steps)):
+                return
+            step_obj = steps[idx]
+            beat_event = {
+                "type": "teach_beat",
+                "state": "default",
+                "beam": "active",
+                "action": "teach_beat",
+                "teach_session_id": session.session_id,
+                "narration_beat": idx,
+                "revealed_beat_count": idx + 1,
+                "narration_sentence": sentence,
+                "target_id": step_obj.target_id,
+                "target_label": step_obj.target_label,
+                "target_rect": step_obj.rect.to_short_rect(),
+                "speech": sentence,
+                "voice_speaking": True,
+                "voice_provider": provider,
+                "synth_ms": synth_ms,
+                "app": app_name,
+                "timestamp": _utc_now(),
+            }
+            loop.create_task(hub.broadcast(beat_event, update_last_event=False))
+
+        speech_session = voice_daemon.begin_streaming_session(
+            play=True,
+            on_audio_start=_on_teach_beat_audio_start,
+        )
+        for sentence in beat_sentences:
+            speech_session.enqueue(sentence)
+        speech_session.finish()
+    elif should_speak and event_payload.get("speech"):
         voice_daemon.speak_nonblocking(str(event_payload["speech"]), play=True)
 
     return {
@@ -1570,9 +1629,10 @@ async def run_command_endpoint(req: CommandRequest) -> Any:
     if req.stream and req.teach_mode is not True:
         stream_req = VoiceStreamTurnRequest(
             prompt=req.prompt,
-            include_screen=False,
+            include_screen=req.lasso_rect is not None,
             pid=req.pid,
             app=req.app,
+            lasso_rect=req.lasso_rect,
             voice_enabled=req.voice_enabled,
             play=True,
             stream=True,
@@ -1830,8 +1890,17 @@ async def run_command_endpoint(req: CommandRequest) -> Any:
     elements: list[dict[str, Any]] = ax_data.get("elements") or []
     elements_by_id = {int(el["id"]): el for el in elements if "id" in el}
 
+    # 2b. Spatial Lasso bounding-box intersection (User circled an on-screen element offline)
+    lasso_match: dict[str, Any] | None = None
+    effective_prompt = req.prompt
+    if req.lasso_rect is not None:
+        lasso_match = match_lasso_to_ax_elements(req.lasso_rect.model_dump(), elements)
+        lasso_hint = format_lasso_prompt_hint(lasso_match)
+        if lasso_hint:
+            effective_prompt = f"{lasso_hint} {req.prompt}"
+
     # 3. Match open plugin skill
-    matched_skill = skills_registry.match(req.prompt, app_name, explicit_skill=req.skill)
+    matched_skill = skills_registry.match(effective_prompt, app_name, explicit_skill=req.skill)
 
     # 4. Resolve model tier (2B always warm, 8B lazily loaded with seamless 2B fallback)
     active_url, effective_tier, fallback_to_2b, fallback_reason = await model_router.resolve_endpoint(
@@ -1840,7 +1909,7 @@ async def run_command_endpoint(req: CommandRequest) -> Any:
 
     ax_summary = serialize_screen_contract_v2(
         ax_data,
-        user_goal=req.prompt,
+        user_goal=effective_prompt,
         skill_id=matched_skill.id if matched_skill else "general-buddy",
     )
 
@@ -1850,7 +1919,7 @@ async def run_command_endpoint(req: CommandRequest) -> Any:
             call_kwargs["base_url"] = target_base_url
         filtered = _filter_supported_kwargs(query_local_llm, call_kwargs)
         return await query_local_llm(
-            http_client, req.prompt, ax_summary, matched_skill, **filtered
+            http_client, effective_prompt, ax_summary, matched_skill, **filtered
         )
 
     try:
@@ -1978,6 +2047,11 @@ async def run_command_endpoint(req: CommandRequest) -> Any:
         risk = "safe"
 
     target_element = elements_by_id.get(int(target_id)) if isinstance(target_id, int) else None
+    if target_element is None and lasso_match is not None:
+        # Preserve spatial focus on the user's circled control so Bib flies directly to it.
+        target_element = lasso_match.get("element")
+        if isinstance(lasso_match.get("target_id"), int):
+            target_id = int(lasso_match["target_id"])
     target_rect: dict[str, int] | None = None
     target_label = ""
     target_ref: str | None = None
@@ -2054,7 +2128,7 @@ async def run_command_endpoint(req: CommandRequest) -> Any:
                 },
             )
             generated_reply, answer_ms = await generate_local_answer(
-                http_client, req.prompt, ax_data, matched_skill, **ans_kwargs
+                http_client, effective_prompt, ax_data, matched_skill, **ans_kwargs
             )
             llm_ms = round(llm_ms + answer_ms, 2)
             if generated_reply:
@@ -2306,6 +2380,8 @@ async def run_command_endpoint(req: CommandRequest) -> Any:
         "query": search_query,
         "target_rect": target_rect,
         "window_rect": window_rect,
+        "lasso_rect": req.lasso_rect.model_dump() if req.lasso_rect is not None else None,
+        "lasso_matched_label": lasso_match.get("target_label") if lasso_match is not None else None,
         "latency_ms": total_ms,
         "ax_ms": ax_ms,
         "llm_ms": llm_ms,
@@ -2920,16 +2996,60 @@ async def _iter_voice_stream_turn(req: VoiceStreamTurnRequest):
 
     screen_context: str | None = None
     app_name = req.app or "Voice"
-    if req.include_screen:
+    lasso_match: dict[str, Any] | None = None
+    matched_target_rect: dict[str, int] | None = None
+    matched_target_label: str | None = None
+
+    if req.include_screen or req.lasso_rect is not None:
         try:
             ax_data = await ax_adapter.snapshot_async(
                 app=req.app,
-                max_nodes=80,
+                max_nodes=120 if req.lasso_rect is not None else 80,
                 pid=req.pid,
             )
             if ax_data.get("ok"):
-                screen_context = _build_answer_context_summary(ax_data)
                 app_name = str((ax_data.get("app") or {}).get("name") or app_name)
+                window_title = str((ax_data.get("window") or {}).get("title") or "")
+                elements = ax_data.get("elements") or []
+                if req.lasso_rect is not None:
+                    lasso_match = match_lasso_to_ax_elements(req.lasso_rect.model_dump(), elements)
+                    if lasso_match is not None:
+                        matched_target_rect = lasso_match.get("target_rect")
+                        matched_target_label = str(lasso_match.get("target_label") or "")
+                        lasso_context = format_lasso_voice_context(
+                            lasso_match,
+                            app_name=app_name,
+                            window_title=window_title,
+                        )
+                        base_summary = _build_answer_context_summary(ax_data)
+                        screen_context = f"{lasso_context}\n{base_summary}".strip()
+                        lasso_event = {
+                            "type": "lasso_matched",
+                            "state": "working",
+                            "beam": "active",
+                            "action": "lasso_matched",
+                            "target_id": lasso_match.get("target_id"),
+                            "target_label": matched_target_label,
+                            "target_rect": matched_target_rect,
+                            "lasso_rect": req.lasso_rect.model_dump(),
+                            "lasso_matched_label": matched_target_label,
+                            "speech": f"Looking at {matched_target_label}...",
+                            "app": app_name,
+                            "timestamp": _utc_now(),
+                        }
+                        await hub.broadcast(lasso_event, update_last_event=False)
+                        yield {
+                            "type": "lasso_matched",
+                            "turn_id": turn_id,
+                            "target_id": lasso_match.get("target_id"),
+                            "target_label": matched_target_label,
+                            "target_rect": matched_target_rect,
+                            "app": app_name,
+                        }
+                    else:
+                        screen_context = _build_answer_context_summary(ax_data)
+                else:
+                    screen_context = _build_answer_context_summary(ax_data)
         except Exception:
             screen_context = None
 
@@ -3123,7 +3243,10 @@ async def _iter_voice_stream_turn(req: VoiceStreamTurnRequest):
         "beam": "done",
         "action": "answer",
         "action_id": turn_id,
-        "target_rect": None,
+        "target_rect": matched_target_rect,
+        "target_label": matched_target_label,
+        "lasso_rect": req.lasso_rect.model_dump() if req.lasso_rect is not None else None,
+        "lasso_matched_label": matched_target_label,
         "window_rect": None,
         "text": full_text,
         "speech": full_text,
@@ -3156,6 +3279,8 @@ async def _iter_voice_stream_turn(req: VoiceStreamTurnRequest):
         "turn_id": turn_id,
         "text": full_text,
         "speech": full_text,
+        "target_rect": matched_target_rect,
+        "target_label": matched_target_label,
         "sentences": sentences,
         "sentences_count": len(sentences),
         "first_token_ms": first_token_ms,

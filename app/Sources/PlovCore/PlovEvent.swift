@@ -151,6 +151,12 @@ public struct PlovEvent: Sendable, Equatable, Decodable {
     public var teachActiveStep: Int?
     public var teachSteps: [TeachStep]
     public var annotations: [OverlayAnnotation]
+    public var progressiveReveal: Bool
+    public var narrationBeat: Int?
+    public var revealedBeatCount: Int?
+    public var narrationSentence: String?
+    public var lassoRect: TargetRect?
+    public var lassoMatchedLabel: String?
     public var voiceEnabled: Bool?
     public var voiceMode: String?
     public var voiceProvider: String?
@@ -190,6 +196,12 @@ public struct PlovEvent: Sendable, Equatable, Decodable {
         teachActiveStep: Int? = nil,
         teachSteps: [TeachStep] = [],
         annotations: [OverlayAnnotation] = [],
+        progressiveReveal: Bool = false,
+        narrationBeat: Int? = nil,
+        revealedBeatCount: Int? = nil,
+        narrationSentence: String? = nil,
+        lassoRect: TargetRect? = nil,
+        lassoMatchedLabel: String? = nil,
         voiceEnabled: Bool? = nil,
         voiceMode: String? = nil,
         voiceProvider: String? = nil,
@@ -228,6 +240,12 @@ public struct PlovEvent: Sendable, Equatable, Decodable {
         self.teachActiveStep = teachActiveStep
         self.teachSteps = teachSteps
         self.annotations = annotations
+        self.progressiveReveal = progressiveReveal
+        self.narrationBeat = narrationBeat
+        self.revealedBeatCount = revealedBeatCount
+        self.narrationSentence = narrationSentence
+        self.lassoRect = lassoRect
+        self.lassoMatchedLabel = lassoMatchedLabel
         self.voiceEnabled = voiceEnabled
         self.voiceMode = voiceMode
         self.voiceProvider = voiceProvider
@@ -269,6 +287,12 @@ public struct PlovEvent: Sendable, Equatable, Decodable {
         case teachActiveStep = "teach_active_step"
         case teachSteps = "teach_steps"
         case annotations
+        case progressiveReveal = "progressive_reveal"
+        case narrationBeat = "narration_beat"
+        case revealedBeatCount = "revealed_beat_count"
+        case narrationSentence = "narration_sentence"
+        case lassoRect = "lasso_rect"
+        case lassoMatchedLabel = "lasso_matched_label"
         case voiceEnabled = "voice_enabled"
         case voiceMode = "voice_mode"
         case voiceProvider = "voice_provider"
@@ -352,6 +376,12 @@ public struct PlovEvent: Sendable, Equatable, Decodable {
         self.teachActiveStep = try container.decodeIfPresent(Int.self, forKey: .teachActiveStep)
         self.teachSteps = (try? container.decodeIfPresent([TeachStep].self, forKey: .teachSteps)) ?? []
         self.annotations = (try? container.decodeIfPresent([OverlayAnnotation].self, forKey: .annotations)) ?? []
+        self.progressiveReveal = (try? container.decodeIfPresent(Bool.self, forKey: .progressiveReveal)) ?? false
+        self.narrationBeat = try container.decodeIfPresent(Int.self, forKey: .narrationBeat)
+        self.revealedBeatCount = try container.decodeIfPresent(Int.self, forKey: .revealedBeatCount)
+        self.narrationSentence = try container.decodeIfPresent(String.self, forKey: .narrationSentence)
+        self.lassoRect = try container.decodeIfPresent(TargetRect.self, forKey: .lassoRect)
+        self.lassoMatchedLabel = try container.decodeIfPresent(String.self, forKey: .lassoMatchedLabel)
         self.voiceEnabled = try container.decodeIfPresent(Bool.self, forKey: .voiceEnabled)
         self.voiceMode = try container.decodeIfPresent(String.self, forKey: .voiceMode)
         self.voiceProvider = try container.decodeIfPresent(String.self, forKey: .voiceProvider)
