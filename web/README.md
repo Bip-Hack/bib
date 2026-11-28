@@ -4,7 +4,7 @@ Apple-grade dark-obsidian landing page and interactive benchmark showcase for **
 
 ## Sections
 
-1. **Interactive Hero** — Live plush 3D `BotAvatar` (`shading="fabric"`, `face="mouth"`, pointer-tracking, click-hop, and `whirl` spin toggle) inside an animated `BorderBeam`, paired with a 1-click **Outfit & F13 Vector Buddy Switcher** (`Plush King`, `Cyber Hacker`, `Cozy Dev`, `Grandmaster`, plus custom 100×100 SVG `path` silhouettes for **Berlin Bear** and **Chess Knight**).
+1. **Interactive Hero** — Features Plovik's default fluffy white furry **Ghost** buddy (`PlovGhostBuddy` wrapping [`bot-avatars`](https://libraries.dev/bots) MIT `type="ghost"`, `shading="fabric"`, `face="eyes"`) with cursor-tracking dark oval eyes, interactive posture pills (`Idle Float`, `Thinking`, `Point / Fly`, `Happy`, `2FA Alert`), click-hop, `whirl` spin toggle, and a 1-click **Companion & F13 Vector Buddy Switcher** (`Plovik Ghost`, `Plush King`, `Cyber Hacker`, `Cozy Dev`, `Grandmaster`, plus custom 100×100 SVG `path` silhouettes for **Berlin Bear** and **Chess Knight**).
 2. **Cloud vs. Plov Local Speed Race** — Interactive 4-step macOS workflow benchmark backed by Apple M1 Max measurements (`AXUIElement` 33–70 ms, `Qwen3.5-0.8B` Metal 150–240 ms, `chDB` 2.7 ms, `Phonon` TTS <50 ms = ~240–350 ms/step vs. ~3,000 ms/step cloud VLM loop).
 3. **Crimson Safety Freeze & Vonage 2FA Preview** — Interactive `Delete Folder` destructive trap that flips the window's `BorderBeam` to pulsing Crimson, freezes cursor `CGEvent` execution, and presents the Vonage Verify v2 2FA circuit-breaker.
 4. **Architecture & 6-Partner Strip** — Local `127.0.0.1` loopback topology across **Distil Labs**, **F13**, **ClickHouse (`chDB`)**, **Gradium**, **Vonage**, and **Aikido Security**.

@@ -646,25 +646,25 @@ struct NotchBuddyView: View {
 
     // MARK: - Reusable Elements & Derived Tokens
 
-    private func miniPlovOrb(size: CGFloat) -> some View {
-        let palette = BeamPalette.forMode(state.beamMode == .idle ? .active : state.beamMode)
-        return ZStack {
-            Circle()
-                .fill(
-                    RadialGradient(
-                        colors: [palette.highlight, palette.primary, palette.primary.opacity(0.28)],
-                        center: .topLeading,
-                        startRadius: 1,
-                        endRadius: size * 0.7
-                    )
-                )
-                .frame(width: size, height: size)
-                .shadow(color: palette.primary.opacity(0.55), radius: size * 0.35)
+    private var currentGhostPosture: PlovGhostPosture {
+        PlovGhostPosture.resolve(
+            buddyState: state.buddyState,
+            beamMode: state.beamMode,
+            isVoiceListening: state.isVoiceListening,
+            isPaused: state.isPaused,
+            action: state.actionLabel,
+            hasTarget: state.targetRect != nil,
+            hasPendingApproval: state.pendingApproval != nil
+        )
+    }
 
-            Image(systemName: "sparkle")
-                .font(.system(size: size * 0.48, weight: .bold))
-                .foregroundStyle(.white)
-        }
+    private func miniPlovOrb(size: CGFloat) -> some View {
+        PlovGhostBuddyView(
+            size: size + 2,
+            posture: currentGhostPosture,
+            tracksGlobalCursor: size >= 22 && state.notchState != .collapsed,
+            animateContinuously: size >= 22 || state.beamMode.isVisible || state.isVoiceListening
+        )
     }
 
     private var actionBadgeChip: some View {

@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { BotAvatar } from 'bot-avatars';
 import { BorderBeam } from 'border-beam';
 import {
   ArrowUp,
@@ -20,11 +19,13 @@ import {
   Zap,
 } from 'lucide-react';
 import { BEAM_SPECS } from '../beamConfig';
+import { resolveGhostPosture } from '../ghostPhysics';
 import { DEMO_PROMPTS, OUTFIT_PRESETS } from '../outfits';
 import type { BuddyOutfit } from '../types';
 import type { PlovEngineSnapshot } from '../usePlovEngine';
 import { ClickHouseStatsPopover } from './ClickHouseStatsPopover';
 import { OutfitPopover, type PopoverTab } from './OutfitPopover';
+import { PlovGhostBuddy } from './PlovGhostBuddy';
 import { SpeechBubble } from './SpeechBubble';
 import { Vonage2FAModal } from './Vonage2FAModal';
 
@@ -88,6 +89,15 @@ export function StageView({
     outfit.customName ??
     OUTFIT_PRESETS.find((preset) => preset.id === outfit.presetId)?.name ??
     'Custom';
+
+  const ghostPosture = resolveGhostPosture({
+    sleeping: engine.sleeping,
+    busy: engine.busy,
+    beamMode: engine.beamMode,
+    action: engine.action,
+    targetRect: engine.targetRect,
+    hasPendingConfirmation: engine.pendingConfirmation !== null,
+  });
 
   return (
     <div
@@ -313,26 +323,17 @@ export function StageView({
                   </div>
                 </div>
 
-                {/* Unclipped overflow-visible stage for BotAvatar hops & spins */}
+                {/* Unclipped overflow-visible stage for Plovik Ghost Buddy */}
                 <div className="buddy-avatar-stage">
                   <div className="buddy-avatar-pedestal" aria-hidden="true" />
-                  <BotAvatar
-                    type={activeCustomPath ? 'clover' : outfit.type}
-                    path={activeCustomPath}
-                    shading={outfit.shading}
-                    face={outfit.face}
-                    hat={outfit.hat}
-                    glasses={outfit.glasses}
-                    headphones={outfit.headphones}
-                    bowTie={outfit.bowTie}
-                    color={outfit.color}
-                    accessoryColor={outfit.accessoryColor}
-                    state={engine.avatarState}
+                  <PlovGhostBuddy
+                    outfit={outfit}
+                    posture={ghostPosture}
+                    size={148}
+                    reducedMotion={reducedMotion}
+                    targetRect={engine.targetRect}
                     whirl={engine.busy ? 1.2 : 0}
-                    interactive
-                    theme="dark"
-                    size={144}
-                    aria-label={`Plov buddy (${activeBuddyLabel}), ${engine.avatarState}`}
+                    ariaLabel={`Plovik buddy (${activeBuddyLabel}), ${ghostPosture}`}
                   />
                 </div>
 

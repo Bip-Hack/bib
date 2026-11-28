@@ -602,9 +602,12 @@ private struct CommandHUDRootView: View {
         let aurora = BeamPalette.forMode(.active)
         return VStack(alignment: .leading, spacing: 11) {
             HStack(spacing: 8) {
-                Image(systemName: "sparkle")
-                    .font(.system(size: 13, weight: .bold))
-                    .foregroundStyle(aurora.secondary)
+                PlovGhostBuddyView(
+                    size: 20,
+                    posture: state.isCommandSubmitting ? .thinking : .listening,
+                    tracksGlobalCursor: false,
+                    animateContinuously: state.isCommandSubmitting && !reduceMotion
+                )
 
                 Text("Ask Plovik")
                     .font(.system(size: 13.5, weight: .semibold, design: .rounded))

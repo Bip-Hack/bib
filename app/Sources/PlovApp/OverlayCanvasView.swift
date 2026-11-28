@@ -236,8 +236,24 @@ private struct TargetAXHighlightView: View {
             )
             .position(x: expanded.midX, y: expanded.midY)
 
-            // Gliding Plovik pointer badge aimed at the target's bottom-right corner.
-            HStack(spacing: 4) {
+            // Gliding fluffy Plovik Ghost buddy + directional pointer aimed right at the target's corner.
+            let buddyAnchor = CGPoint(
+                x: min(screenSize.width - 36, expanded.maxX + 26),
+                y: min(screenSize.height - 26, expanded.maxY + 16)
+            )
+            let lookAtTarget = GhostEyeOffset.clamped(
+                from: buddyAnchor,
+                to: CGPoint(x: expanded.midX, y: expanded.midY),
+                trackingRadius: max(80, hypot(expanded.width, expanded.height)),
+                maxMagnitude: 1.0
+            )
+            let ghostPosture: PlovGhostPosture = switch mode {
+            case .alert: .alert
+            case .done: .happy
+            default: .point
+            }
+
+            HStack(spacing: 2) {
                 PointerTriangleShape()
                     .fill(
                         LinearGradient(
@@ -254,29 +270,15 @@ private struct TargetAXHighlightView: View {
                     .rotationEffect(.degrees(-35))
                     .shadow(color: palette.primary.opacity(0.75), radius: 7)
 
-                ZStack {
-                    Circle()
-                        .fill(
-                            RadialGradient(
-                                colors: [palette.highlight, palette.secondary, palette.primary],
-                                center: .topLeading,
-                                startRadius: 2,
-                                endRadius: 15
-                            )
-                        )
-                        .frame(width: 24, height: 24)
-                        .overlay(Circle().stroke(.white.opacity(0.75), lineWidth: 1))
-                        .shadow(color: palette.primary.opacity(0.72), radius: 9)
-
-                    Image(systemName: mode == .alert ? "lock.fill" : "sparkle")
-                        .font(.system(size: 10, weight: .bold))
-                        .foregroundStyle(.white)
-                }
+                PlovGhostBuddyView(
+                    size: 38,
+                    posture: ghostPosture,
+                    explicitEyeOffset: lookAtTarget,
+                    tracksGlobalCursor: false,
+                    animateContinuously: !reduceMotion
+                )
             }
-            .position(
-                x: min(screenSize.width - 32, expanded.maxX + 22),
-                y: min(screenSize.height - 20, expanded.maxY + 14)
-            )
+            .position(x: buddyAnchor.x, y: buddyAnchor.y)
 
             // Floating smoked-glass caption pill with non-blocking clarity reveal.
             if let text = captionText {

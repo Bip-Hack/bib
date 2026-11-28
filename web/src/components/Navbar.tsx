@@ -20,8 +20,13 @@ export function Navbar() {
           className="pressable inline-flex items-center gap-2.5 text-sm font-semibold tracking-tight text-white"
         >
           <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-[#1d2230] shadow-[inset_0_1px_0_rgba(255,255,255,0.12)]">
-            <svg viewBox="0 0 24 24" className="h-4 w-4 text-[#4FD1FF]" fill="currentColor" aria-hidden="true">
-              <path d="M12 3.5c-2.6 0-4.6 1.8-4.7 4.2-2.2.4-3.8 2.2-3.8 4.5 0 2.5 2 4.6 4.6 4.6h1.1v2.7c0 .6.4 1 1 1h3.6c.6 0 1-.4 1-1v-2.7h1.1c2.6 0 4.6-2.1 4.6-4.6 0-2.3-1.6-4.1-3.8-4.5-.1-2.4-2.1-4.2-4.7-4.2Z" />
+            <svg viewBox="0 0 100 100" className="h-4.5 w-4.5" aria-hidden="true">
+              <path
+                d="M17 50C17 31.78 31.78 17 50 17C68.22 17 83 31.78 83 50V81.5Q72 93.5 61 81.5Q50 93.5 39 81.5Q28 93.5 17 81.5Z"
+                fill="#F4F2FA"
+              />
+              <ellipse cx="40" cy="46" rx="5.6" ry="8.2" fill="#1E1A33" />
+              <ellipse cx="60" cy="46" rx="5.6" ry="8.2" fill="#1E1A33" />
             </svg>
           </span>
           <span className="font-display text-base font-semibold tracking-tight">Plov</span>

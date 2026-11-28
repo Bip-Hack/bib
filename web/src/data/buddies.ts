@@ -37,6 +37,26 @@ export const CHESS_KNIGHT_SVG_PATH =
 
 export const HERO_BUDDIES: BuddyPresetItem[] = [
   {
+    id: 'plovik-ghost',
+    name: 'Plovik Ghost',
+    subtitle: 'Ghost · Fluffy Fur · Eyes',
+    kind: 'outfit',
+    type: 'ghost',
+    shading: 'fabric',
+    face: 'eyes',
+    hat: 'none',
+    glasses: 'none',
+    headphones: false,
+    bowTie: false,
+    color: '#F4F2FA',
+    accessoryColor: '#1E1A33',
+    quips: [
+      'Fluffy Ghost docked in your MacBook notch — move your cursor and watch my eyes follow.',
+      'AXUIElement tree captured in 34 ms. Swooping over to point at your target control.',
+      'Wi-Fi off, Metal warm. Zero screenshots ever leave this Mac.',
+    ],
+  },
+  {
     id: 'plush-king',
     name: 'Plush King',
     subtitle: 'Clover · Crown · Fabric',
