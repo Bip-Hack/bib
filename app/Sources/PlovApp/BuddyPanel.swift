@@ -414,7 +414,19 @@ struct BuddyContentSurfaceView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .overlay(alignment: .bottom) {
+            if let issue = state.voicePermissionIssue {
+                VoicePermissionBanner(state: state, issue: issue)
+                    .padding(10)
+                    .transition(
+                        reduceMotion
+                            ? .opacity
+                            : .move(edge: .bottom).combined(with: .opacity)
+                    )
+            }
+        }
         .animation(reduceMotion ? PlovMotion.reducedFade : PlovMotion.glassSettle, value: isWebReady)
+        .animation(reduceMotion ? PlovMotion.reducedFade : PlovMotion.glassSettle, value: state.voicePermissionIssue)
     }
 
     private var isWebReady: Bool {
@@ -477,8 +489,7 @@ struct BuddyContentSurfaceView: View {
             HStack(spacing: 8) {
                 Button(action: onTalkMicTapped) {
                     HStack(spacing: 4) {
-                        Image(systemName: state.isVoiceListening ? "waveform" : "mic.fill")
-                            .font(.system(size: 10.5, weight: .bold))
+                        MicGlyph(state: state, fontSize: 10.5)
                         Text(state.isVoiceListening ? "Listening" : "Talk")
                     }
                 }
@@ -658,8 +669,11 @@ private struct BuddyPanelRootView: View {
 
                 Button(action: onTalkMicTapped) {
                     HStack(spacing: 4) {
-                        Image(systemName: state.isVoiceListening ? "waveform" : "mic.fill")
-                            .font(.system(size: 9.5, weight: .bold))
+                        MicGlyph(
+                            state: state,
+                            fontSize: 9.5,
+                            color: state.isVoiceListening ? .white : Color(red: 0.78, green: 0.92, blue: 1.0)
+                        )
                         Text(state.isVoiceListening ? "Listening" : "Talk")
                             .font(.system(size: 9.5, weight: .bold, design: .rounded))
                     }

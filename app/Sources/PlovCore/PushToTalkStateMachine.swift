@@ -96,6 +96,59 @@ public struct SpeechPermissionState: Sendable, Equatable {
         }
         return nil
     }
+
+    /// The single macOS privacy switch that blocks voice capture, or `nil` when capture can start.
+    public var blockingIssue: VoicePermissionIssue? {
+        guard !canStartCapture else { return nil }
+        if microphone != .authorized {
+            return .microphone
+        }
+        return .speechRecognition
+    }
+}
+
+/// A macOS privacy permission the user must turn on before Bib can listen.
+public enum VoicePermissionIssue: String, Sendable, Equatable {
+    case microphone
+    case speechRecognition
+
+    /// Deep link into the matching System Settings > Privacy & Security pane.
+    public var settingsURLString: String {
+        switch self {
+        case .microphone:
+            "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone"
+        case .speechRecognition:
+            "x-apple.systempreferences:com.apple.preference.security?Privacy_SpeechRecognition"
+        }
+    }
+
+    public var symbolName: String {
+        switch self {
+        case .microphone: "mic.slash.fill"
+        case .speechRecognition: "waveform.badge.exclamationmark"
+        }
+    }
+
+    public var title: String {
+        switch self {
+        case .microphone: "Bib can't hear you yet"
+        case .speechRecognition: "Speech Recognition is off"
+        }
+    }
+
+    /// Explains the fix. A bare executable (not launched as `Bib.app`) cannot receive a
+    /// TCC prompt of its own: macOS attributes the request to the launching terminal.
+    public func detail(isRunningFromAppBundle: Bool) -> String {
+        guard isRunningFromAppBundle else {
+            return "macOS can only ask Bib.app for the mic, not a raw binary. Quit and relaunch with start-sample.sh."
+        }
+        switch self {
+        case .microphone:
+            return "Turn on Bib in Privacy & Security > Microphone, then tap the mic again."
+        case .speechRecognition:
+            return "Turn on Bib in Privacy & Security > Speech Recognition so Bib can transcribe on-device."
+        }
+    }
 }
 
 /// How the current voice listening session was triggered.

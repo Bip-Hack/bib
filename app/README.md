@@ -14,10 +14,14 @@ It runs as a lightweight menu-bar (`LSUIElement` / `.accessory`) desktop shell w
 From the repository root:
 
 ```bash
-cd app
-swift build
-swift run PlovApp
+app/make-bundle.sh            # swift build + package + ad-hoc sign app/.build/Bib.app
+open app/.build/Bib.app
 ```
+
+`./start-sample.sh` does this automatically.
+Bib must run as `Bib.app` launched through `open` for voice: macOS only shows the Microphone and Speech Recognition prompts to an app bundle.
+A bare `swift run PlovApp` is attributed to the launching terminal, so the prompt never appears and Bib shows a "Bib can't hear you yet" banner instead.
+Set `PLOV_CODESIGN_IDENTITY` to a local signing identity to keep the Microphone grant across code changes (ad-hoc signatures change with every rebuild).
 
 Run unit tests (coordinate mapping + WebSocket event decoding):
 
@@ -94,6 +98,8 @@ app/
 │       ├── PlovEngineClient.swift       # URLSessionWebSocketTask w/ backoff reconnect
 │       ├── MenuBarController.swift      # NSStatusItem + NSMenu + global hotkeys
 │       ├── BuddyPanel.swift             # Floating NSPanel + transparent WKWebView + fallback
+│       ├── SpeechInputController.swift  # Push-to-talk capture + on-device STT (nonisolated audio callbacks)
+│       ├── VoiceInputViews.swift        # Live listening meter + mic/speech permission banner
 │       ├── OverlayWindow.swift          # Per-NSScreen click-through .screenSaver NSWindow
 │       ├── BorderBeamView.swift         # 60fps shader-free TimelineView + AngularGradient beam
 │       └── OverlayCanvasView.swift      # Perimeter/window beam + target AXFrame highlight

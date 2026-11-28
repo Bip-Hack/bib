@@ -33,7 +33,7 @@ What starts locally (100% offline capable):
 1. **`llama-server` (`http://127.0.0.1:8080`)** — Local Metal-accelerated Qwen GGUF with strict JSON schema output.
 2. **Plov Engine (`http://127.0.0.1:8765`, `ws://127.0.0.1:8765/ws`)** — FastAPI + batched `AXUIElement` helper + `skills/*.json` plugin loader.
 3. **Buddy UI (`http://127.0.0.1:5173`)** — Full browser preview with `bot-avatars` outfit customizer + `border-beam` states (and `http://127.0.0.1:5173/?mode=overlay` for the floating macOS panel).
-4. **macOS Clicky Shell (`app/`)** — Run `swift run` inside `app/` to float the transparent buddy panel + click-through Border Beam overlay right on top of macOS.
+4. **macOS Clicky Shell (`app/`)** — `./start-sample.sh` builds and opens `app/.build/Bib.app` (via `app/make-bundle.sh`) to float the transparent buddy panel + click-through Border Beam overlay right on top of macOS.
 
 ---
 
