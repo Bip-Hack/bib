@@ -1,4 +1,4 @@
-# `video/` — 2-Minute Big Berlin Hack Demo Video
+# 2-Minute Big Berlin Hack Demo Video
 
 Planning, script, shot list, and storyboard for the mandatory **2-minute submission demo video** (hard deadline: **Sun 29 Nov 14:00 CET**, target upload **13:30 CET**).
 
