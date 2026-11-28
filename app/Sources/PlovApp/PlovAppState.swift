@@ -107,7 +107,14 @@ final class PlovAppState {
     var activeComparison: CompareResult?
     var compareScoreboard: CompareScoreboard = .empty
     var isPaused: Bool = false
+    var lastSourceMode: String = "local"
+    var lastSourceLabel: String?
+    var lastAnswerWasOnline: Bool = false
+    var lastCloudFallback: Bool = false
+    var cloudHandoffStatus: BibCloudHandoffStatus = .disabled
+    var networkIsOnline: Bool = true
     var onVoiceSpeakingDidChange: (@MainActor (Bool) -> Void)?
+    var onCloudHandoffEvent: (@MainActor (String) -> Void)?
 
     var spicyStatusPillText: String {
         isSpicyMode ? "Spicy" : "Clean"
@@ -431,6 +438,24 @@ final class PlovAppState {
             return
         }
 
+        if let handoff = event.handoffStatus, !handoff.isEmpty {
+            cloudHandoffStatus = BibCloudHandoffStatus(rawWireValue: handoff)
+            onCloudHandoffEvent?(handoff)
+        }
+
+        if event.eventType == "cloud_handoff" || event.eventType == "settings_updated" || event.eventType == "memory_cleared" {
+            if let fallback = event.cloudFallback {
+                lastCloudFallback = fallback
+            }
+            if let srcMode = event.sourceMode {
+                lastSourceMode = srcMode
+            }
+            if let srcLabel = event.sourceLabel {
+                lastSourceLabel = srcLabel
+            }
+            return
+        }
+
         // User-to-AI Spatial Lasso matched an AX element: lock onto it and fly Bib directly there.
         if event.eventType == "lasso_matched" || event.action == "lasso_matched" {
             if let matchedLabel = event.lassoMatchedLabel ?? event.targetLabel, !matchedLabel.isEmpty {
@@ -472,6 +497,19 @@ final class PlovAppState {
         latencyMs = (event.latencyMs ?? 0) > 0 ? event.latencyMs : nil
         modelName = event.model
         lastDelivery = event.delivery
+        if let srcMode = event.sourceMode {
+            lastSourceMode = srcMode
+        }
+        if let srcLabel = event.sourceLabel {
+            lastSourceLabel = srcLabel
+        }
+        if event.eventType == "result" || event.action == "answer" || event.action == "web_search" {
+            let isOnline = event.cloudUsed == true
+                || event.sourceMode == "online"
+                || (event.bytesSentCloud ?? 0) > 0
+            lastAnswerWasOnline = isOnline
+            lastCloudFallback = event.cloudFallback ?? false
+        }
 
         if event.state == .working {
             commandAnswer = nil

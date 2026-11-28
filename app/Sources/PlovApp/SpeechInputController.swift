@@ -126,6 +126,8 @@ final class SpeechInputController {
     private var panelWasOpenBeforeVoice: Bool = false
     private let onSyncOverlay: @MainActor () -> Void
     private let onVoicePermissionIssue: @MainActor (VoicePermissionIssue) -> Void
+    private let settingsProvider: @MainActor () -> BibSettings
+    private var previousSystemMutedBeforeRecording: Bool?
 
     private var stateMachine = PushToTalkStateMachine(holdThresholdMs: 220)
     private var holdTimerTask: Task<Void, Never>?
@@ -164,7 +166,8 @@ final class SpeechInputController {
         onPresentVoicePanel: @escaping @MainActor () -> Void,
         onDismissVoicePanel: @escaping @MainActor () -> Void,
         onSyncOverlay: @escaping @MainActor () -> Void,
-        onVoicePermissionIssue: @escaping @MainActor (VoicePermissionIssue) -> Void
+        onVoicePermissionIssue: @escaping @MainActor (VoicePermissionIssue) -> Void,
+        settingsProvider: @escaping @MainActor () -> BibSettings = { BibSettings() }
     ) {
         self.state = state
         self.onOpenCommandHUD = onOpenCommandHUD
@@ -172,6 +175,7 @@ final class SpeechInputController {
         self.onDismissVoicePanel = onDismissVoicePanel
         self.onSyncOverlay = onSyncOverlay
         self.onVoicePermissionIssue = onVoicePermissionIssue
+        self.settingsProvider = settingsProvider
     }
 
     /// `true` when launched as `Bib.app` through LaunchServices, so TCC prompts are attributed to Bib.
@@ -182,6 +186,11 @@ final class SpeechInputController {
     // MARK: - Hotkey & Mic Entry Points
 
     func handleOptionSpaceDown() {
+        let behavior = settingsProvider().hotkeyBehavior
+        if behavior == .toggle {
+            handleMicButtonTap()
+            return
+        }
         captureForegroundTargetApp()
         pendingLassoRect = nil
         let now = Self.nowMs()
@@ -190,7 +199,8 @@ final class SpeechInputController {
 
         guard case .pressingHotkey = stateMachine.phase else { return }
         holdTimerTask?.cancel()
-        let delayMs = stateMachine.holdThresholdMs
+        // In explicit Hold mode, start listening immediately instead of waiting for tap threshold.
+        let delayMs = behavior == .hold ? 15 : stateMachine.holdThresholdMs
         holdTimerTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .milliseconds(delayMs))
             guard !Task.isCancelled, let self else { return }
@@ -205,6 +215,9 @@ final class SpeechInputController {
     }
 
     func handleOptionSpaceUp() {
+        if settingsProvider().hotkeyBehavior == .toggle {
+            return
+        }
         holdTimerTask?.cancel()
         holdTimerTask = nil
         if let rect = stopLassoCursorTrackingAndFinish() {
@@ -511,7 +524,8 @@ final class SpeechInputController {
         }
 
         let whisperAvailable = Self.discoverWhisperCLI() != nil
-        let recognizer = Self.makeSpeechRecognizer()
+        let preferredLocale = settingsProvider().language.localeIdentifier
+        let recognizer = Self.makeSpeechRecognizer(preferredLocaleID: preferredLocale)
         let onDeviceSupported = recognizer?.supportsOnDeviceRecognition ?? false
 
         var speechStatus = Self.currentSpeechStatus()
@@ -543,9 +557,14 @@ final class SpeechInputController {
             return
         }
 
+        if settingsProvider().muteDuringRecording && previousSystemMutedBeforeRecording == nil {
+            previousSystemMutedBeforeRecording = BibAudioDeviceManager.setSystemOutputMuted(true)
+        }
+
+        let preferredLocale = settingsProvider().language.localeIdentifier
         switch backend {
         case .appleOnDevice, .appleServerFallback:
-            guard let recognizer = Self.makeSpeechRecognizer(), recognizer.isAvailable else {
+            guard let recognizer = Self.makeSpeechRecognizer(preferredLocaleID: preferredLocale), recognizer.isAvailable else {
                 if Self.discoverWhisperCLI() != nil {
                     activeBackend = .whisperCLI
                     startWhisperRecording(engine: engine, inputNode: inputNode, format: format, sessionID: sessionID)
@@ -774,6 +793,10 @@ final class SpeechInputController {
         }
         audioEngine = nil
         state.voiceInputLevel.reset()
+        if let wasMuted = previousSystemMutedBeforeRecording {
+            _ = BibAudioDeviceManager.setSystemOutputMuted(wasMuted)
+            previousSystemMutedBeforeRecording = nil
+        }
     }
 
     private func teardownAudioCapture() {
@@ -968,7 +991,11 @@ final class SpeechInputController {
         Int64(ProcessInfo.processInfo.systemUptime * 1000.0)
     }
 
-    private static func makeSpeechRecognizer() -> SFSpeechRecognizer? {
+    private static func makeSpeechRecognizer(preferredLocaleID: String? = nil) -> SFSpeechRecognizer? {
+        if let preferredLocaleID,
+           let preferred = SFSpeechRecognizer(locale: Locale(identifier: preferredLocaleID)) {
+            return preferred
+        }
         if let current = SFSpeechRecognizer(locale: Locale.current), current.supportsOnDeviceRecognition {
             return current
         }

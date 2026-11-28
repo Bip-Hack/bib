@@ -382,4 +382,175 @@ enum PlovEngineHTTPClient {
         request.timeoutInterval = 5.0
         _ = try? await URLSession.shared.data(for: request)
     }
+
+    // MARK: - Settings, Models, Cloud Brain & History APIs
+
+    struct SettingsSyncResponse: Decodable, Sendable {
+        let ok: Bool?
+        let cloud_brain: BibCloudBrainStatus?
+    }
+
+    struct CloudKeyPayload: Encodable {
+        let provider: String
+        let api_key: String
+    }
+
+    struct CloudNetworkPayload: Encodable {
+        let online: Bool
+        let reason: String
+    }
+
+    struct CloudNetworkResponse: Decodable, Sendable {
+        let ok: Bool?
+        let changed: Bool?
+        let cloud_brain: BibCloudBrainStatus?
+    }
+
+    struct CloudTestResponse: Decodable, Sendable {
+        let ok: Bool
+        let online: Bool?
+        let message: String?
+        let error: String?
+        let latency_ms: Double?
+        let rate_limited: Bool?
+        let status: BibCloudBrainStatus?
+    }
+
+    struct MemoryClearResponse: Decodable, Sendable {
+        let ok: Bool?
+        let cleared: Bool?
+        let remaining_actions: Int?
+    }
+
+    static func pushSettings(
+        baseURL: URL,
+        payload: BibSettingsEnginePayload
+    ) async -> SettingsSyncResponse? {
+        let url = baseURL.appendingPathComponent("api/settings")
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 4.0
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try? JSONEncoder().encode(payload)
+        guard let (data, response) = try? await URLSession.shared.data(for: request),
+              let http = response as? HTTPURLResponse,
+              (200..<300).contains(http.statusCode) else {
+            return nil
+        }
+        return try? JSONDecoder().decode(SettingsSyncResponse.self, from: data)
+    }
+
+    static func pushCloudAPIKey(
+        baseURL: URL,
+        provider: BibCloudProvider,
+        apiKey: String
+    ) async -> SettingsSyncResponse? {
+        let url = baseURL.appendingPathComponent("api/cloud/key")
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 4.0
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try? JSONEncoder().encode(
+            CloudKeyPayload(provider: provider.rawValue, api_key: apiKey)
+        )
+        guard let (data, response) = try? await URLSession.shared.data(for: request),
+              let http = response as? HTTPURLResponse,
+              (200..<300).contains(http.statusCode) else {
+            return nil
+        }
+        return try? JSONDecoder().decode(SettingsSyncResponse.self, from: data)
+    }
+
+    static func clearCloudAPIKey(
+        baseURL: URL,
+        provider: BibCloudProvider
+    ) async -> SettingsSyncResponse? {
+        var comps = URLComponents(url: baseURL.appendingPathComponent("api/cloud/key"), resolvingAgainstBaseURL: false)
+        comps?.queryItems = [URLQueryItem(name: "provider", value: provider.rawValue)]
+        guard let url = comps?.url else { return nil }
+        var request = URLRequest(url: url)
+        request.httpMethod = "DELETE"
+        request.timeoutInterval = 4.0
+        guard let (data, response) = try? await URLSession.shared.data(for: request),
+              let http = response as? HTTPURLResponse,
+              (200..<300).contains(http.statusCode) else {
+            return nil
+        }
+        return try? JSONDecoder().decode(SettingsSyncResponse.self, from: data)
+    }
+
+    static func notifyCloudNetwork(
+        baseURL: URL,
+        online: Bool,
+        reason: String
+    ) async -> CloudNetworkResponse? {
+        let url = baseURL.appendingPathComponent("api/cloud/network")
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 3.0
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try? JSONEncoder().encode(
+            CloudNetworkPayload(online: online, reason: reason)
+        )
+        guard let (data, response) = try? await URLSession.shared.data(for: request),
+              let http = response as? HTTPURLResponse,
+              (200..<300).contains(http.statusCode) else {
+            return nil
+        }
+        return try? JSONDecoder().decode(CloudNetworkResponse.self, from: data)
+    }
+
+    static func testCloudConnection(baseURL: URL) async -> CloudTestResponse? {
+        let url = baseURL.appendingPathComponent("api/cloud/test")
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 12.0
+        guard let (data, response) = try? await URLSession.shared.data(for: request),
+              let http = response as? HTTPURLResponse,
+              (200..<300).contains(http.statusCode) else {
+            return nil
+        }
+        return try? JSONDecoder().decode(CloudTestResponse.self, from: data)
+    }
+
+    static func fetchModelsStatus(baseURL: URL) async -> BibModelsStatusResponse? {
+        let url = baseURL.appendingPathComponent("api/models/status")
+        var request = URLRequest(url: url)
+        request.httpMethod = "GET"
+        request.timeoutInterval = 4.0
+        guard let (data, response) = try? await URLSession.shared.data(for: request),
+              let http = response as? HTTPURLResponse,
+              (200..<300).contains(http.statusCode) else {
+            return nil
+        }
+        return try? JSONDecoder().decode(BibModelsStatusResponse.self, from: data)
+    }
+
+    static func fetchHistory(baseURL: URL, limit: Int = 40) async -> BibHistoryResponse? {
+        var comps = URLComponents(url: baseURL.appendingPathComponent("api/history"), resolvingAgainstBaseURL: false)
+        comps?.queryItems = [URLQueryItem(name: "limit", value: String(limit))]
+        guard let url = comps?.url else { return nil }
+        var request = URLRequest(url: url)
+        request.httpMethod = "GET"
+        request.timeoutInterval = 4.0
+        guard let (data, response) = try? await URLSession.shared.data(for: request),
+              let http = response as? HTTPURLResponse,
+              (200..<300).contains(http.statusCode) else {
+            return nil
+        }
+        return try? JSONDecoder().decode(BibHistoryResponse.self, from: data)
+    }
+
+    static func clearClickHouseMemory(baseURL: URL) async -> MemoryClearResponse? {
+        let url = baseURL.appendingPathComponent("api/memory/clear")
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 5.0
+        guard let (data, response) = try? await URLSession.shared.data(for: request),
+              let http = response as? HTTPURLResponse,
+              (200..<300).contains(http.statusCode) else {
+            return nil
+        }
+        return try? JSONDecoder().decode(MemoryClearResponse.self, from: data)
+    }
 }

@@ -30,11 +30,31 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
     private var notchController: BibNotchController?
     private var menuBarController: MenuBarController?
     private var speechInputController: SpeechInputController?
+    private var settingsStore: BibSettingsStore?
+    private var settingsWindowController: BibSettingsWindowController?
     private var engineClient: PlovEngineClient?
     private var globalClickThroughMonitor: Any?
     private var notchProofRunner: NotchProofRunner?
+    private var openSettingsObserver: NSObjectProtocol?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        let settingsStore = BibSettingsStore(engineBaseURL: state.engineBaseURL)
+        self.settingsStore = settingsStore
+
+        // Apply persisted user preferences cleanly at launch.
+        state.isVoiceEnabled = settingsStore.settings.speakReplies
+        state.isSpicyMode = settingsStore.settings.spicyMode
+        switch settingsStore.settings.placement {
+        case .notch:
+            state.dockMode = .notch
+            state.isBuddyVisible = true
+        case .screenEdge:
+            state.dockMode = .floating
+            state.isBuddyVisible = true
+        case .menuBarOnly:
+            state.isBuddyVisible = false
+        }
+
         let overlayManager = OverlayWindowManager(state: state)
         overlayManager.start()
         self.overlayManager = overlayManager
@@ -55,6 +75,9 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
             },
             onVoicePermissionIssue: { [weak self] _ in
                 self?.revealVoicePermissionBanner()
+            },
+            settingsProvider: { [weak settingsStore] in
+                settingsStore?.settings ?? BibSettings()
             }
         )
         self.speechInputController = speechInputController
@@ -132,6 +155,9 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
                 },
                 onToggleVoice: { [weak self] in
                     self?.toggleVoiceOutputAndSync()
+                },
+                onOpenSettings: { [weak self] in
+                    self?.openSettings()
                 }
             )
         )
@@ -145,6 +171,45 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
                 && (self.notchController?.isVisible ?? false)
                 && !(self.glassPanelController?.isShown ?? false)
         }
+
+        let settingsWindowController = BibSettingsWindowController(
+            store: settingsStore,
+            appState: state,
+            onOpenFullHUD: { [weak self] in
+                self?.openFullHUD()
+            }
+        )
+        self.settingsWindowController = settingsWindowController
+
+        settingsStore.onPlacementChanged = { [weak self] placement in
+            self?.applyPlacementSetting(placement)
+        }
+        settingsStore.onSpeakRepliesChanged = { [weak self] enabled in
+            self?.state.applyVoiceStatus(enabled: enabled, speaking: enabled ? nil : false)
+        }
+        settingsStore.onSpicyModeChanged = { [weak self] spicy in
+            self?.state.applyPersonaAndTierStatus(spicyMode: spicy)
+        }
+        settingsStore.onHandoffStatusChanged = { [weak self] handoff, isOnline in
+            self?.state.cloudHandoffStatus = handoff
+            self?.state.networkIsOnline = isOnline
+        }
+        state.onCloudHandoffEvent = { [weak settingsStore] rawStatus in
+            settingsStore?.applyHandoffFromEvent(rawStatus: rawStatus)
+        }
+
+        openSettingsObserver = NotificationCenter.default.addObserver(
+            forName: .bibOpenSettings,
+            object: nil,
+            queue: .main
+        ) { [weak self] notification in
+            let rawTab = notification.userInfo?["tab"] as? String
+            let tab = rawTab.flatMap(BibSettingsTab.init(rawValue:))
+            Task { @MainActor [weak self] in
+                self?.openSettings(tab: tab)
+            }
+        }
+        settingsStore.start()
 
         // Default to Notch Docking when a hardware notch is detected, otherwise floating panel.
         applyActivePresentationMode(showIfNeeded: true)
@@ -223,11 +288,17 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
             onOpenFullHUD: { [weak self] in
                 self?.openFullHUD()
             },
+            onOpenSettings: { [weak self] in
+                self?.openSettings()
+            },
             onReloadBuddy: { [weak self] in
                 self?.webViewBridge?.reload()
             },
             onResetBuddyPosition: { [weak self] in
                 self?.resetBuddyPosition()
+            },
+            settingsProvider: { [weak settingsStore] in
+                settingsStore?.settings ?? BibSettings()
             }
         )
         menuBarController.start()
@@ -267,6 +338,22 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
             runner.start()
         }
 
+        // `BIB_OPEN_SETTINGS=general|voice|models|personality|safety|privacyPartners|history|info`
+        // opens Settings on launch for visual verification and demo screenshots.
+        if let settingsFlag = ProcessInfo.processInfo.environment["BIB_OPEN_SETTINGS"], !settingsFlag.isEmpty {
+            let tab = BibSettingsTab(rawValue: settingsFlag) ?? .general
+            let snapshotPath = ProcessInfo.processInfo.environment["BIB_SETTINGS_SNAPSHOT_PATH"]
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(350))
+                self?.openSettings(tab: tab)
+                if let snapshotPath, !snapshotPath.isEmpty {
+                    try? await Task.sleep(for: .milliseconds(650))
+                    _ = self?.settingsWindowController?.saveSnapshot(to: URL(fileURLWithPath: snapshotPath))
+                    NSApp.terminate(nil)
+                }
+            }
+        }
+
         let engineClient = PlovEngineClient(
             url: state.engineWebSocketURL,
             onEvent: { [weak self] event in
@@ -281,6 +368,9 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
                 self.state.connectionState = connectionState
                 if connectionState == .connected {
                     self.refreshVoiceStateFromEngine()
+                    Task { @MainActor [weak self] in
+                        await self?.settingsStore?.syncEverythingToEngine()
+                    }
                 }
             }
         )
@@ -298,6 +388,12 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
             NSEvent.removeMonitor(globalClickThroughMonitor)
             self.globalClickThroughMonitor = nil
         }
+        if let openSettingsObserver {
+            NotificationCenter.default.removeObserver(openSettingsObserver)
+            self.openSettingsObserver = nil
+        }
+        settingsWindowController?.stop()
+        settingsStore?.stop()
         engineClient?.stop()
         speechInputController?.stop()
         menuBarController?.stop()
@@ -369,6 +465,26 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    private func openSettings(tab: BibSettingsTab? = nil) {
+        settingsWindowController?.show(tab: tab)
+    }
+
+    private func applyPlacementSetting(_ placement: BibPlacement) {
+        switch placement {
+        case .notch:
+            state.dockMode = .notch
+            state.isBuddyVisible = true
+            applyActivePresentationMode(showIfNeeded: true)
+        case .screenEdge:
+            state.dockMode = .floating
+            state.isBuddyVisible = true
+            applyActivePresentationMode(showIfNeeded: true)
+        case .menuBarOnly:
+            state.isBuddyVisible = false
+            applyActivePresentationMode(showIfNeeded: false)
+        }
+    }
+
     private func toggleBuddyVisibility() {
         if state.isBuddyVisible {
             state.isBuddyVisible = false
@@ -378,12 +494,14 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
             state.isBuddyVisible = true
             applyActivePresentationMode(showIfNeeded: true)
         }
+        settingsStore?.absorbExternalPlacement(dockMode: state.dockMode, isBuddyVisible: state.isBuddyVisible)
     }
 
     private func selectDockMode(_ mode: NotchDockMode) {
         state.dockMode = mode
         state.isBuddyVisible = true
         applyActivePresentationMode(showIfNeeded: true)
+        settingsStore?.absorbExternalPlacement(dockMode: state.dockMode, isBuddyVisible: state.isBuddyVisible)
     }
 
     private func toggleSimulateNotch() {
@@ -534,6 +652,7 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
     private func toggleSpicyModeAndSync() {
         let targetSpicy = !state.isSpicyMode
         state.applyPersonaAndTierStatus(spicyMode: targetSpicy)
+        settingsStore?.absorbExternalSpicyState(enabled: targetSpicy)
         let baseURL = state.engineBaseURL
         Task { @MainActor [weak self] in
             guard let self else { return }
@@ -549,6 +668,7 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
     private func toggleVoiceOutputAndSync() {
         let targetEnabled = !state.isVoiceEnabled
         state.applyVoiceStatus(enabled: targetEnabled, speaking: targetEnabled ? nil : false)
+        settingsStore?.absorbExternalVoiceState(enabled: targetEnabled)
         let baseURL = state.engineBaseURL
         Task { @MainActor [weak self] in
             guard let self else { return }

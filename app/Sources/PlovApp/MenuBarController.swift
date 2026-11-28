@@ -30,8 +30,10 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     private let onAdvanceTeachStep: @MainActor () -> Void
     private let onClearBeam: @MainActor () -> Void
     private let onOpenFullHUD: @MainActor () -> Void
+    private let onOpenSettings: @MainActor () -> Void
     private let onReloadBuddy: @MainActor () -> Void
     private let onResetBuddyPosition: @MainActor () -> Void
+    private let settingsProvider: @MainActor () -> BibSettings
 
     private var statusItem: NSStatusItem?
     private let menu = NSMenu()
@@ -86,8 +88,10 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         onAdvanceTeachStep: @escaping @MainActor () -> Void,
         onClearBeam: @escaping @MainActor () -> Void,
         onOpenFullHUD: @escaping @MainActor () -> Void,
+        onOpenSettings: @escaping @MainActor () -> Void = {},
         onReloadBuddy: @escaping @MainActor () -> Void,
-        onResetBuddyPosition: @escaping @MainActor () -> Void
+        onResetBuddyPosition: @escaping @MainActor () -> Void,
+        settingsProvider: @escaping @MainActor () -> BibSettings = { BibSettings() }
     ) {
         self.state = state
         self.onAskPlovik = onAskPlovik
@@ -114,8 +118,10 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         self.onAdvanceTeachStep = onAdvanceTeachStep
         self.onClearBeam = onClearBeam
         self.onOpenFullHUD = onOpenFullHUD
+        self.onOpenSettings = onOpenSettings
         self.onReloadBuddy = onReloadBuddy
         self.onResetBuddyPosition = onResetBuddyPosition
+        self.settingsProvider = settingsProvider
         super.init()
     }
 
@@ -366,6 +372,15 @@ final class MenuBarController: NSObject, NSMenuDelegate {
 
         menu.addItem(.separator())
 
+        let openSettings = NSMenuItem(
+            title: "Settings…",
+            action: #selector(handleOpenSettings),
+            keyEquivalent: ","
+        )
+        openSettings.keyEquivalentModifierMask = [.command]
+        openSettings.target = self
+        menu.addItem(openSettings)
+
         let openHUD = NSMenuItem(
             title: "Open Full HUD in Browser",
             action: #selector(handleOpenFullHUD),
@@ -407,7 +422,12 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         let latencyPart = state.latencyMs.map { " · \($0) ms" } ?? ""
         let voicePart = state.isVoiceEnabled ? "Voice ON" : "Voice OFF"
         let tonePart = state.isSpicyMode ? "Spicy" : "Clean"
-        statusSummaryItem?.title = "\(state.connectionState.rawValue) · \(state.activeModelTier) · \(tonePart) · \(voicePart)\(latencyPart)"
+        let cloudPart: String = switch state.cloudHandoffStatus {
+        case .cloudOnline, .resumedOnline: " · Cloud Online"
+        case .offlineFallback: " · Offline Fallback"
+        default: ""
+        }
+        statusSummaryItem?.title = "\(state.connectionState.rawValue) · \(state.activeModelTier)\(cloudPart) · \(tonePart) · \(voicePart)\(latencyPart)"
 
         talkToBibItem?.title = state.isVoiceListening
             ? "Stop Listening & Send to Bib"
@@ -580,7 +600,8 @@ final class MenuBarController: NSObject, NSMenuDelegate {
 
     @discardableResult
     private func handleKeyUp(keyCode: UInt16) -> Bool {
-        guard keyCode == 49, optionSpaceIsDown else { return false }
+        let pttKeyCode = settingsProvider().pushToTalkHotkey.keyCode
+        guard keyCode == pttKeyCode, optionSpaceIsDown else { return false }
         optionSpaceIsDown = false
         onOptionSpaceUp()
         return true
@@ -590,7 +611,9 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         let flags = NSEvent.ModifierFlags(rawValue: modifierRawValue)
         let primary = flags.intersection([.command, .option, .control, .shift])
 
-        if optionSpaceIsDown && !flags.contains(.option) {
+        let pttMods = settingsProvider().pushToTalkHotkey.modifiers
+        let currentMods = BibShortcutRecorderView.extractModifiers(from: primary)
+        if optionSpaceIsDown && !currentMods.isSuperset(of: pttMods) {
             optionSpaceIsDown = false
             onOptionSpaceUp()
         }
@@ -616,17 +639,25 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     ) -> Bool {
         let primaryFlags = NSEvent.ModifierFlags(rawValue: modifierRawValue)
             .intersection([.command, .option, .control, .shift])
+        let currentMods = BibShortcutRecorderView.extractModifiers(from: primaryFlags)
+        let activeSettings = settingsProvider()
 
-        // Escape key (keyCode 53) clears active screen drawings/teach/lasso/compare overlays cleanly.
-        if keyCode == 53 && primaryFlags.isEmpty && (state.hasActiveAnnotations || state.lassoSession.isVisible || state.activeComparison != nil)
+        // Cmd+, opens Bib Settings from anywhere when Bib is focused.
+        if !isRepeat && primaryFlags == [.command] && characters == "," {
+            onOpenSettings()
+            return true
+        }
+
+        // Configurable Cancel / Clear Overlay hotkey (default Escape).
+        if activeSettings.cancelHotkey.matches(keyCode: keyCode, modifiers: currentMods)
+            && (state.hasActiveAnnotations || state.lassoSession.isVisible || state.activeComparison != nil)
             && !state.isGlassPanelOpen && state.pendingApproval == nil && state.commandAnswer == nil {
             onClearBeam()
             return true
         }
 
-        // Primary summon hotkey: Option+Space (keyCode 49), resilient to Caps Lock / Fn flags.
-        // Quick tap (<220ms) opens the glass panel type bar; hold (>=220ms) starts Push-to-Talk listening.
-        if primaryFlags == [.option] && (keyCode == 49 || characters == " ") {
+        // Configurable Push-to-Talk hotkey (default Option+Space).
+        if activeSettings.pushToTalkHotkey.matches(keyCode: keyCode, modifiers: currentMods) {
             if isRepeat {
                 return true
             }
@@ -634,6 +665,18 @@ final class MenuBarController: NSObject, NSMenuDelegate {
                 optionSpaceIsDown = true
                 onOptionSpaceDown()
             }
+            return true
+        }
+
+        // Configurable Command HUD hotkey (default Option+Cmd+P).
+        if !isRepeat && activeSettings.commandHUDHotkey.matches(keyCode: keyCode, modifiers: currentMods) {
+            onAskPlovik()
+            return true
+        }
+
+        // Configurable Dictation hotkey hook (default Ctrl+Option+Space).
+        if !isRepeat && activeSettings.dictationHotkey.matches(keyCode: keyCode, modifiers: currentMods) {
+            NotificationCenter.default.post(name: .bibDictationHotkeyTriggered, object: nil)
             return true
         }
 
@@ -706,6 +749,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     @objc private func handleAdvanceTeachStep() { onAdvanceTeachStep() }
     @objc private func handleClearBeam() { onClearBeam() }
     @objc private func handleOpenFullHUD() { onOpenFullHUD() }
+    @objc private func handleOpenSettings() { onOpenSettings() }
     @objc private func handleReloadBuddy() { onReloadBuddy() }
     @objc private func handleResetPosition() { onResetBuddyPosition() }
     @objc private func handleQuit() { NSApplication.shared.terminate(nil) }
