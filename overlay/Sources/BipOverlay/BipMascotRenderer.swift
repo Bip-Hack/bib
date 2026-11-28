@@ -113,11 +113,12 @@ struct MascotCatalogEntry: Identifiable {
 enum BipMascotCatalog {
     /// Drop-in point for the bakeoff winner: add its renderer type here…
     static let entries: [MascotCatalogEntry] = [
+        MascotCatalogEntry(DotMascotRenderer.self),
         MascotCatalogEntry(PlaceholderMascotRenderer.self),
     ]
 
     /// …and name it here.
-    static let defaultID = PlaceholderMascotRenderer.id
+    static let defaultID = DotMascotRenderer.id
 
     static func entry(id: String?) -> MascotCatalogEntry {
         let wanted = id?.lowercased()
