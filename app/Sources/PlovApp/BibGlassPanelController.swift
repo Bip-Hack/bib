@@ -92,6 +92,32 @@ final class BibGlassPanelController {
 
     var isShown: Bool { presentation.isVisible }
 
+    /// True while the notch shows the plan card itself, so the panel never presents a second
+    /// approval surface for the same action (the conversation still records it).
+    var approvalIsDockedInNotch: @MainActor () -> Bool = { false }
+
+    /// Where the panel hangs from. `nil` means top center of the active screen; the notch sets
+    /// its own body frame (AppKit global coordinates) so the panel opens out of it.
+    private var anchorFrame: CGRect?
+
+    // MARK: - Notch hook
+
+    /// Opens the panel out of the notch body (AppKit global coordinates). The panel hangs
+    /// under the notch, centered on it and clamped to the screen's visible area.
+    func presentChatPanel(anchoredTo notchFrame: CGRect) {
+        anchorFrame = notchFrame
+        if session.hasTurns || state.pendingApproval != nil {
+            present(focusInput: false)
+        } else {
+            openPrompt(pid: state.capturedTargetPID, appName: state.capturedTargetAppName)
+        }
+    }
+
+    func dismissChatPanel() {
+        dismiss()
+        anchorFrame = nil
+    }
+
     // MARK: - Presentation
 
     /// Opens the type-to-Bib bar (quick tap of ⌥Space, menu "Ask Bib").
@@ -123,7 +149,38 @@ final class BibGlassPanelController {
             session.setBibText(Self.approvalSentence(for: approval))
             session.finishBibTurn()
         }
+        if approvalIsDockedInNotch() {
+            return
+        }
         present(focusInput: false)
+    }
+
+    /// "Nah" / Escape: declines a pending action, otherwise closes the panel.
+    func cancelOrDismiss() {
+        if state.pendingApproval != nil {
+            declinePending()
+        } else {
+            dismiss()
+        }
+    }
+
+    /// "Adjust" on the notch plan card: drops the proposed action and refocuses the input so
+    /// the request can be steered.
+    func adjustPending() {
+        if let approval = state.pendingApproval {
+            let baseURL = state.engineBaseURL
+            let actionId = approval.actionId
+            state.pendingApproval = nil
+            state.clearBeam()
+            session.beginExchange()
+            session.setBibText("Sure, tell me what to change.")
+            session.finishBibTurn()
+            if !actionId.hasPrefix("demo-") {
+                Task { await PlovEngineHTTPClient.cancelAction(baseURL: baseURL, actionId: actionId) }
+            }
+        }
+        session.isKeyboardActive = true
+        present(focusInput: true)
     }
 
     func dismiss() {
@@ -175,7 +232,7 @@ final class BibGlassPanelController {
         autoDismissTask?.cancel()
         orderOutGeneration &+= 1
         let visible = Self.activeVisibleFrame()
-        let targetFrame = metrics.windowFrame(visibleFrame: visible)
+        let targetFrame = anchoredWindowFrame(visibleFrame: visible)
         if panel.frame != targetFrame {
             panel.setFrame(targetFrame, display: false)
             hostingView.rootView = makeRootView(visibleScreenHeight: visible.height)
@@ -314,6 +371,18 @@ final class BibGlassPanelController {
         }
     }
 
+    /// Default top-center placement, or hanging just under the notch body when anchored.
+    private func anchoredWindowFrame(visibleFrame: CGRect) -> CGRect {
+        var frame = metrics.windowFrame(visibleFrame: visibleFrame)
+        guard let anchor = anchorFrame else { return frame }
+        let panelTop = min(anchor.minY - metrics.topGap, visibleFrame.maxY - metrics.topGap)
+        frame.origin.y = (panelTop + metrics.windowMargin - frame.height).rounded()
+        let halfPanel = metrics.expandedWidth / 2
+        let centerX = min(max(anchor.midX, visibleFrame.minX + halfPanel), visibleFrame.maxX - halfPanel)
+        frame.origin.x = (centerX - frame.width / 2).rounded()
+        return frame
+    }
+
     private static func activeVisibleFrame() -> CGRect {
         let mouse = NSEvent.mouseLocation
         let screen = NSScreen.screens.first(where: { $0.frame.contains(mouse) })
@@ -410,7 +479,7 @@ final class BibGlassPanelController {
         return "\(speech) \(plan)"
     }
 
-    private func approvePending() {
+    func approvePending() {
         guard let approval = state.pendingApproval, !state.isApprovalExecuting else { return }
         if approval.actionId.hasPrefix("demo-") {
             state.pendingApproval = nil
@@ -450,7 +519,7 @@ final class BibGlassPanelController {
         }
     }
 
-    private func declinePending() {
+    func declinePending() {
         guard let approval = state.pendingApproval else { return }
         let baseURL = state.engineBaseURL
         let actionId = approval.actionId
