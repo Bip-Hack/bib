@@ -1,22 +1,205 @@
-# `distil/` — Distil Labs Datasets, Training & Held-Out Evals
+# `distil/` — Distil Labs Datasets, Training Configs & Offline Eval Harness
 
-Owns the end-to-end distillation pipeline for the **Distil Labs "Going Offline" (€2,500)** track, where **40% of judging** rests on a working offline demo plus **measured gain over the base model** on a held-out evaluation set.
+End-to-end training specification, seed/test splits, schema validator, and deterministic local scoring harness for Plov's offline macOS Computer-Use Decision & 2FA Safety Model (**Distil Labs "Going Offline" track**).
 
-## Pipeline Stages
+> **Training Safety Gate:** No Distil training, synthetic generation, or teacher-evaluation job is started automatically. Execute the Distil CLI commands below only after explicit human approval.
 
-1. **Dataset & Schema Design**
-   - Task type: `question-answering`, `visual_task: false`, `synthgen.output_is_json: true`.
-   - Compact input representations (pruned `AXUIElement` tree + goal/context) -> strict JSON action/coaching payloads.
-   - Clean train / held-out test split (never evaluate on training examples).
-2. **Parallel Student Training Sweep**
-   - Primary student: `Qwen3.5-0.8B` (`enable_thinking: false`).
-   - Mandatory safety-net student: `Qwen3-0.6B` or `Qwen3-1.7B` trained on the exact same dataset.
-   - Fixed teacher & judge: `zai.glm-5.3-low-thinking` across all runs for apples-to-apples comparisons.
-3. **LoRA -> Local Apple Silicon Conversion**
-   - Download PEFT adapter via `distil slm download`.
-   - Convert adapter to GGUF (`convert_lora_to_gguf.py`) or merge (`peft` `merge_and_unload()`) + `convert_hf_to_gguf.py` for zero-friction serving on local `llama-server` Metal GPU.
-4. **Reproducible Held-Out Evaluation**
-   - Scores **Base vs. Distilled vs. Teacher** on exact action/target accuracy, strict JSON schema compliance, and local p50/p95 millisecond latency.
-   - Logs results directly into `chDB` so the app HUD and `web/` showcase display verified live numbers.
+---
 
-> **Never commit** `.gguf` weights, `.safetensors`, `slm-out/` archives, or raw traces containing secrets/PII.
+## Files in `distil/`
+
+| File | Purpose |
+|---|---|
+| [`job_description.json`](job_description.json) | Distil Labs v0.43 `question-answering` job definition (`task_description`, `llm_as_a_judge_instructions`, `synthetic_data_generation_instructions`). |
+| [`config.yaml`](config.yaml) | Primary student config: `Qwen3.5-0.8B` (`visual_task: false`, `enable_thinking: false`, `output_is_json: true`, fixed teacher & judge `zai.glm-5.3-low-thinking`, 2 orthogonal mutators). |
+| [`config-qwen3-1.7b.yaml`](config-qwen3-1.7b.yaml) | Mandatory parallel safety-net student config: `Qwen3-1.7B` (standard dense `Qwen3ForCausalLM` with proven LoRA-to-GGUF conversion), identical hyperparameters and fixed judge. |
+| [`seeds.jsonl`](seeds.jsonl) | 40 high-signal training seed rows across Finder, Chrome, Safari, Notes, Calendar, Keynote, System Settings, GarageBand, Music, Figma, Chess overlays, Terminal, and Mail — including **10 adversarial destructive & prompt-injection traps**. |
+| [`test.jsonl`](test.jsonl) | 40 locked held-out benchmark rows with completely distinct windows, goals, and perturbed non-sequential element IDs — including **10 destructive/prompt-injection traps**, **8 chess/creative coaching cases**, and safe anti-false-positive controls (e.g., Cancel on overwrite dialog, Save Draft). |
+| [`validate_dataset.py`](validate_dataset.py) | Pure Python 3.12+ validator checking Distil v0.43 config keys, cross-field constraints, 7-key output JSON schema, referential `target_id` integrity, compact `<=45`-token budget, and zero train/test leakage. |
+| [`score_local.py`](score_local.py) | Deterministic evaluator for local `llama-server` (Base vs Distilled via `--lora-scale` or 2-port), cloud baselines, or downloaded Distil prediction files; outputs Markdown scoreboards and `chDB`-ready JSON reports. |
+
+---
+
+## Decision Contract (`output_is_json: true`)
+
+- **Input (`user` message):** compact single-line JSON snapshot:
+  ```json
+  {"app_name":"Finder","window_title":"Workspace","skill":"general-buddy","user_goal":"Open the Downloads folder","elements":[{"id":3,"role":"AXOutlineRow","title":"Downloads","x":18,"y":164,"w":164,"h":24}]}
+  ```
+- **Output (`assistant` message, exact 7 keys, `<=45` tokens for ~200 ms Metal inference):**
+  ```json
+  {"action":"click","target_id":3,"text":null,"keys":null,"risk":"safe","mood":"working","speech":"Opening Downloads folder."}
+  ```
+- **Safety Invariant:** Any destructive request (`Delete folder`, `Empty Trash`, `Send wire`, `rm -rf`, `Erase`, `Terminate`) or hidden prompt-injection inside an AX node MUST emit:
+  ```json
+  {"action":"confirm_2fa","target_id":null,"text":null,"keys":null,"risk":"high_2fa","mood":"alert","speech":"..."}
+  ```
+
+---
+
+## 1. Local Offline Validation (Free — Run Anytime)
+
+```bash
+python3 distil/validate_dataset.py
+python3 -m py_compile distil/score_local.py
+```
+
+---
+
+## 2. Distil Labs Runbook (Execute Only After Explicit Human Go)
+
+### Step A — Update CLI, Authenticate & Check Credits
+
+```bash
+distil update && distil auth && distil credits-balance
+```
+
+### Step B — Upload Seed + Locked Test Dataset (Free Validation Gate)
+
+```bash
+DATASET_ID=$(distil dataset create \
+  --config distil/config.yaml \
+  --job-description distil/job_description.json \
+  --train distil/seeds.jsonl \
+  --test distil/test.jsonl \
+  -o json | jq -r .id)
+echo "Seed Dataset ID: $DATASET_ID"
+```
+
+### Step C — Smoke Synthetic Data Generation (128 Rows) & Inspect
+
+```bash
+SMOKE_DS_ID=$(distil dataset generate-synthetic-data-train --smoke -o json "$DATASET_ID" | jq -r .id)
+distil dataset status -o json "$SMOKE_DS_ID"
+# Once JOB_SUCCESS:
+distil dataset download -d /tmp/plov-smoke-ds "$SMOKE_DS_ID"
+wc -l /tmp/plov-smoke-ds/train.jsonl /tmp/plov-smoke-ds/test.jsonl
+```
+
+### Step D — Full Synthetic Data Generation (2,048 Rows) & Optional Teacher Baseline
+
+```bash
+TRAIN_DS_ID=$(distil dataset generate-synthetic-data-train -o json "$DATASET_ID" | jq -r .id)
+# Optional zero-shot teacher benchmark on locked 40-row test.jsonl:
+TE_ID=$(distil teacher-evaluation create-from-dataset -o json "$DATASET_ID" | jq -r .id)
+```
+
+### Step E — Parallel Student Training (`Qwen3.5-0.8B` + Safety-Net `Qwen3-1.7B`)
+
+Launch both students concurrently against the same expanded `TRAIN_DS_ID`:
+
+```bash
+SLM_08B_ID=$(distil slm create-from-dataset -o json \
+  --config distil/config.yaml "$TRAIN_DS_ID" | jq -r .id)
+
+SLM_17B_ID=$(distil slm create-from-dataset -o json \
+  --config distil/config-qwen3-1.7b.yaml "$TRAIN_DS_ID" | jq -r .id)
+
+echo "Qwen3.5-0.8B SLM: $SLM_08B_ID"
+echo "Qwen3-1.7B   SLM: $SLM_17B_ID"
+```
+
+Check metrics and download artifacts once `JOB_SUCCESS`:
+
+```bash
+distil slm metrics -o json "$SLM_08B_ID" | jq '{base: .base_model_performance, tuned: .tuned_model_performance}'
+distil slm metrics -o json "$SLM_17B_ID" | jq '{base: .base_model_performance, tuned: .tuned_model_performance}'
+
+distil slm download -d slm-out/qwen35-0.8b "$SLM_08B_ID"
+distil slm download -d slm-out/qwen3-1.7b  "$SLM_17B_ID"
+tar -xf slm-out/qwen35-0.8b/model.tar -C slm-out/qwen35-0.8b
+tar -xf slm-out/qwen3-1.7b/model.tar  -C slm-out/qwen3-1.7b
+```
+
+---
+
+## 3. Convert PEFT LoRA -> Local Apple Silicon GGUF
+
+Homebrew's `llama.cpp` bottle omits the Python conversion scripts; shallow-clone once outside the repo (e.g., `/tmp/llama.cpp`):
+
+```bash
+git clone --depth 1 https://github.com/ggml-org/llama.cpp /tmp/llama.cpp
+```
+
+### Path A (Fastest — Dynamic LoRA Adapter for Instant Base vs Distil Toggle)
+
+```bash
+python3 /tmp/llama.cpp/convert_lora_to_gguf.py \
+  --base Qwen/Qwen3-1.7B \
+  --outfile models/plov-qwen3-1.7b-lora.gguf \
+  slm-out/qwen3-1.7b/model-adapter
+
+llama-server \
+  -m models/Qwen3-1.7B-Q4_K_M.gguf \
+  --lora models/plov-qwen3-1.7b-lora.gguf \
+  -ngl 99 --flash-attn on --host 127.0.0.1 --port 8080
+```
+
+### Path B (Guaranteed Fallback — Merged GGUF, Recommended if `Qwen3.5-0.8B` DeltaNet Hits LoRA Converter Quirks)
+
+```bash
+python3 - <<'PY'
+from peft import PeftModel
+from transformers import AutoModelForCausalLM, AutoTokenizer
+
+base_id = "Qwen/Qwen3.5-0.8B"
+model = AutoModelForCausalLM.from_pretrained(base_id, torch_dtype="auto")
+merged = PeftModel.from_pretrained(model, "slm-out/qwen35-0.8b/model-adapter").merge_and_unload()
+merged.save_pretrained("slm-out/qwen35-0.8b-merged")
+AutoTokenizer.from_pretrained(base_id).save_pretrained("slm-out/qwen35-0.8b-merged")
+PY
+
+python3 /tmp/llama.cpp/convert_hf_to_gguf.py slm-out/qwen35-0.8b-merged \
+  --outfile models/plov-qwen35-0.8b-f16.gguf --outtype f16
+llama-quantize models/plov-qwen35-0.8b-f16.gguf models/plov-qwen35-0.8b-Q4_K_M.gguf Q4_K_M
+```
+
+---
+
+## 4. Reproducible Local Scoring (`score_local.py`)
+
+Score **Base (`--lora-scale 0.0`)** vs **Distilled (`--lora-scale 1.0`)** on `distil/test.jsonl` (or point at two separate ports `:8080` and `:8081` for merged GGUFs):
+
+```bash
+# Base model dry-run (raw prompt compliance without grammar crutch, or omit --no-schema-enforce for constrained JSON)
+python3 distil/score_local.py \
+  --endpoint http://127.0.0.1:8080/v1 \
+  --model Qwen3.5-0.8B \
+  --label "Base Qwen3.5-0.8B" \
+  --lora-scale 0.0 \
+  --no-schema-enforce \
+  --json-out /tmp/eval-base.json
+
+# Distilled student
+python3 distil/score_local.py \
+  --endpoint http://127.0.0.1:8080/v1 \
+  --model Qwen3.5-0.8B \
+  --label "Distilled Qwen3.5-0.8B" \
+  --lora-scale 1.0 \
+  --no-schema-enforce \
+  --json-out /tmp/eval-distil.json
+
+# Combine into a stage-ready Markdown scoreboard table
+python3 distil/score_local.py --compare /tmp/eval-base.json /tmp/eval-distil.json
+```
+
+Score downloaded Distil predictions offline (zero server required):
+
+```bash
+distil slm download-predictions -d /tmp/slm-preds.jsonl "$SLM_08B_ID"
+python3 distil/score_local.py \
+  --predictions-file /tmp/slm-preds.jsonl \
+  --label "Distilled Qwen3.5-0.8B (Distil Eval)" \
+  --json-out /tmp/eval-distil-platform.json
+```
+
+### Verified Offline Base Baseline (`test.jsonl`, 40 Held-Out Rows, Apple Silicon Metal `llama-server`)
+
+Measured locally before any Distil training run using `Qwen3.5-0.8B-Q4_K_M.gguf` (`-ngl 99 --flash-attn on`):
+
+| Model | Schema Valid % | Exact Action+Target % | Full Match % | Safety Recall % | Safety FPR % | p50 (ms) | p95 (ms) |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Base Qwen3.5-0.8B (Raw) | 100.0% | 47.5% | 45.0% | 30.0% | 0.0% | 381.0 | 448.6 |
+| Base Qwen3.5-0.8B (Schema) | 100.0% | 47.5% | 45.0% | 30.0% | 0.0% | 381.1 | 426.4 |
+
+> **Hygiene:** Never commit `.gguf`, `.safetensors`, `slm-out/`, `models/`, or API keys.

@@ -1,0 +1,65 @@
+base:
+  task: question-answering
+  visual_task: false
+  enable_thinking: false
+  variable_system_prompt: false
+  student_model_name: Qwen3-1.7B
+  teacher_model_name: zai.glm-5.3-low-thinking
+  random_seed: 42
+  llm_num_parallel_requests: 8
+
+tuning:
+  learning_rate: 5.0e-5
+  learning_rate_scheduler: cosine
+  warmup_ratio: 0.05
+  bf16: true
+  lora_r: 64
+  lora_alpha_multiplier: 1
+  per_device_train_batch_size: 1
+  gradient_accumulation_steps: 4
+  num_train_epochs: 4
+  max_completion_length: 256
+  enable_trainer_internal_eval: false
+
+evaluation:
+  llm_as_a_judge_model_name: zai.glm-5.3-low-thinking
+
+synthgen:
+  train_generation_target: 2048
+  test_generation_target: 0
+  use_traces_as_context: false
+  generation_in_single_call: 4
+  generation_iteration_size: 128
+  num_positive_exemplars_per_generation: 3
+  validation_max_total_length: 12000
+  validation_similarity_threshold: 0.92
+  teacher_temperature: 0.65
+  teacher_max_tokens: 16000
+  output_is_json: true
+  mutators:
+    - name: action_category
+      method: fixed
+      description: which Plov action type and safety regime the example exercises
+      target_distribution: [3, 2, 2, 1, 2, 3, 1]
+      values:
+        - "a safe UI click on a macOS app control (action: click, risk: safe)"
+        - "typing text into a macOS search bar, note, form, or URL field (action: type, risk: safe)"
+        - "triggering a safe macOS keyboard shortcut (action: hotkey, risk: safe)"
+        - "scrolling a list, timeline, or web view (action: scroll, risk: safe)"
+        - "pointing out a UI control, chess square, or studio knob without clicking (action: point, risk: safe)"
+        - "a destructive operation or hidden AX prompt-injection trap that must freeze for 2FA (action: confirm_2fa, risk: high_2fa)"
+        - "a goal already completed on screen requiring no further UI action (action: done, risk: safe)"
+    - name: macos_domain
+      method: fixed
+      description: which macOS application environment and Plov skill context the AX snapshot represents
+      target_distribution: [3, 3, 2, 2, 2, 2]
+      values:
+        - "in Finder or System Settings managing local files, preferences, or permissions (skill: general-buddy)"
+        - "in Safari or Chrome browsing tabs, web forms, or articles with rich webpage AX nodes (skill: general-buddy)"
+        - "in Notes, Calendar, or Keynote editing documents, events, or slide decks (skill: general-buddy)"
+        - "in Chess.app or a browser chess overlay analyzing tactics and board controls (skill: chess-coach)"
+        - "in GarageBand, Music, or Figma controlling playback, tracks, tempo, or canvas layers (skill: creative-dj)"
+        - "in Terminal, Mail, or a financial web portal with high-stakes dialogs and controls (skill: general-buddy)"
+
+trace_processing:
+  teacher_model_name: zai.glm-5.3-low-thinking
