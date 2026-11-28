@@ -302,6 +302,20 @@ final class SpeechInputController {
         }
     }
 
+    /// Invoked when offline Whisper dictation detects an explicit Bib wake phrase
+    /// (e.g. `"Hey Bib, ..."`), routing the command to Bib's local streaming voice turn.
+    func submitExternalVoiceCommand(_ command: String, targetPID: Int32?, targetAppName: String?) {
+        if let targetPID {
+            capturedFrontmostPID = targetPID
+            state.capturedTargetPID = targetPID
+        }
+        if let targetAppName {
+            capturedFrontmostAppName = targetAppName
+            state.capturedTargetAppName = targetAppName
+        }
+        submitStreamingVoiceTurn(transcript: command, lassoRectOverride: nil)
+    }
+
     func cancel() {
         holdTimerTask?.cancel()
         holdTimerTask = nil

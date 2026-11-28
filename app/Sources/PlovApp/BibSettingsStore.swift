@@ -415,6 +415,8 @@ final class BibSettingsStore {
         let f8b = ggufFiles.first { let n = $0.lastPathComponent.lowercased(); return (n.contains("8b") || n.contains("9b")) && !n.contains("0.8b") }
 
         let whisperDirs = [
+            DictationModelManager.defaultModelsDirectory(),
+            home.appendingPathComponent(".cache/whisper.cpp"),
             home.appendingPathComponent(".cache/whisper"),
             home.appendingPathComponent(".cache/plov-models"),
             home.appendingPathComponent(".cache/plov/models")

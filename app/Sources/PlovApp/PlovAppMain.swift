@@ -32,6 +32,8 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
     private var speechInputController: SpeechInputController?
     private var settingsStore: BibSettingsStore?
     private var settingsWindowController: BibSettingsWindowController?
+    private var dictationController: DictationController?
+    private var dictationModelObserver: NSObjectProtocol?
     private var engineClient: PlovEngineClient?
     private var globalClickThroughMonitor: Any?
     private var notchProofRunner: NotchProofRunner?
@@ -83,6 +85,37 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
         self.speechInputController = speechInputController
         state.onVoiceSpeakingDidChange = { [weak self] isSpeaking in
             self?.speechInputController?.notifyPlaybackStateChanged(isSpeaking: isSpeaking)
+        }
+
+        let dictationController = DictationController(
+            state: state,
+            onCancelVoiceAgent: { [weak self] in
+                self?.speechInputController?.cancel()
+            },
+            onSubmitBibCommand: { [weak self] command, pid, appName in
+                self?.speechInputController?.submitExternalVoiceCommand(
+                    command,
+                    targetPID: pid,
+                    targetAppName: appName
+                )
+            },
+            onVoicePermissionIssue: { [weak self] _ in
+                self?.revealVoicePermissionBanner()
+            },
+            isOfflineOnlyProvider: { [weak settingsStore] in
+                settingsStore?.settings.offlineOnly ?? false
+            }
+        )
+        self.dictationController = dictationController
+        state.dictationSettingsHook = dictationController
+        dictationModelObserver = NotificationCenter.default.addObserver(
+            forName: .bibDictationModelStatusDidChange,
+            object: nil,
+            queue: .main
+        ) { [weak settingsStore] _ in
+            Task { @MainActor [weak settingsStore] in
+                await settingsStore?.refreshModelsStatus()
+            }
         }
 
         let glassPanelController = BibGlassPanelController(
@@ -232,7 +265,17 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
                 self?.speechInputController?.handleLassoHotkeyUp()
             },
             onTalkMicTapped: { [weak self] in
+                self?.dictationController?.cancel()
                 self?.speechInputController?.handleMicButtonTap()
+            },
+            onDictationKeyEdge: { [weak self] isPressed in
+                self?.dictationController?.handleHotkeyEdge(isPressed: isPressed)
+            },
+            onDictationMenuToggle: { [weak self] in
+                self?.dictationController?.handleMenuToggle()
+            },
+            onDictationCancel: { [weak self] in
+                self?.dictationController?.cancel()
             },
             onToggleVoiceOutput: { [weak self] in
                 self?.toggleVoiceOutputAndSync()
@@ -392,9 +435,14 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
             NotificationCenter.default.removeObserver(openSettingsObserver)
             self.openSettingsObserver = nil
         }
+        if let dictationModelObserver {
+            NotificationCenter.default.removeObserver(dictationModelObserver)
+            self.dictationModelObserver = nil
+        }
         settingsWindowController?.stop()
         settingsStore?.stop()
         engineClient?.stop()
+        dictationController?.stop()
         speechInputController?.stop()
         menuBarController?.stop()
         glassPanelController?.stop()

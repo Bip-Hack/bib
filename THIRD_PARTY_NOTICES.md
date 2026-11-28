@@ -2,7 +2,7 @@
 
 Bib includes code adapted from, and packages built by, the following open-source projects.
 Each is used under the MIT License, whose full text is reproduced below as the license requires.
-Base models (Qwen) and the Phonon voice model are downloaded at runtime and are not redistributed in this repository; they are licensed under Apache-2.0 by their authors.
+Base models (Qwen), Whisper weights (`ggml-large-v3-turbo`), and the Phonon voice model are downloaded at runtime and are not redistributed in this repository; Qwen and Phonon are licensed under Apache-2.0 and Whisper weights under MIT by their authors.
 
 ## codenotch
 
@@ -14,6 +14,66 @@ Bib's notch (`app/Sources/PlovApp/Notch/` and the edge, placement and drag maths
 MIT License
 
 Copyright (c) 2026 Vinz
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+## Handy
+
+Source: https://github.com/cjpais/Handy
+
+Bib's local Whisper dictation subsystem (`app/Sources/PlovCore/DictationCoordinatorStateMachine.swift`, `SmoothedVoiceActivityDetector.swift`, `DictationTextProcessor.swift`, `PasteTransactionState.swift`, and `app/Sources/PlovApp/ReliablePasteController.swift`, `DictationModelManager.swift`, `DictationWhisperEngine.swift`, `DictationHistoryStore.swift`, `DictationController.swift`) ports Handy's architecture to Swift, including push-to-talk / toggle / hold-or-toggle coordination with release grace and busy-pipeline parity, smoothed pre-roll/hangover VAD, receipt-sequenced `NSPasteboard` promise paste with concealment markers and guarded clipboard restoration, isolated worker supervision with idle unload, model download management, and filler/stutter/custom-word transcript post-processing.
+
+```
+MIT License
+
+Copyright (c) 2025 CJ Pais
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+## whisper.cpp
+
+Source: https://github.com/ggml-org/whisper.cpp
+
+Bib uses `whisper-server` / `whisper-cli` and `ggml-large-v3-turbo` weights (`ggerganov/whisper.cpp`) for local Apple Silicon Metal dictation inference.
+
+```
+MIT License
+
+Copyright (c) 2023-2025 The ggml authors
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal

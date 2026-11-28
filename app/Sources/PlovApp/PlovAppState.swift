@@ -95,6 +95,15 @@ final class PlovAppState {
     var voicePermissionIssue: VoicePermissionIssue?
     /// Lock-backed live mic level written by the audio tap; read by the listening meter.
     let voiceInputLevel = VoiceInputLevel()
+    /// Lock-backed live mic level for offline Whisper dictation.
+    let dictationInputLevel = VoiceInputLevel()
+    var dictationSettings: DictationSettings = .default
+    var dictationPhase: DictationPhase = .idle
+    var dictationModelStatus: DictationModelStatus = .notDownloaded(variant: .largeV3TurboQ5_0)
+    var isDictationRecording: Bool = false
+    var lastDictationLatencyMs: Int?
+    /// Exposed settings/model/history hook for external settings screens and `bib-settings-cloud`.
+    var dictationSettingsHook: (any DictationSettingsHook)?
     var isVoiceEnabled: Bool = true
     var voiceMode: String = "auto"
     var voiceProvider: String = "offline_phonon"

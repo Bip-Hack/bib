@@ -12,6 +12,9 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     private let onLassoHotkeyDown: @MainActor () -> Void
     private let onLassoHotkeyUp: @MainActor () -> Void
     private let onTalkMicTapped: @MainActor () -> Void
+    private let onDictationKeyEdge: @MainActor (Bool) -> Void
+    private let onDictationMenuToggle: @MainActor () -> Void
+    private let onDictationCancel: @MainActor () -> Void
     private let onToggleVoiceOutput: @MainActor () -> Void
     private let onToggleSpicyMode: @MainActor () -> Void
     private let onToggleCompareMode: @MainActor () -> Void
@@ -39,6 +42,9 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     private let menu = NSMenu()
     private var statusSummaryItem: NSMenuItem?
     private var talkToBibItem: NSMenuItem?
+    private var dictationToggleItem: NSMenuItem?
+    private var dictationSubmenuRootItem: NSMenuItem?
+    private let dictationSubmenu = NSMenu()
     private var toggleVoiceItem: NSMenuItem?
     private var toggleSpicyItem: NSMenuItem?
     private var toggleCompareItem: NSMenuItem?
@@ -61,6 +67,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     private var localFlagsMonitor: Any?
     private var optionSpaceIsDown: Bool = false
     private var ctrlOptionLassoIsDown: Bool = false
+    private var dictationHotkeyIsDown: Bool = false
 
     init(
         state: PlovAppState,
@@ -70,6 +77,9 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         onLassoHotkeyDown: @escaping @MainActor () -> Void = {},
         onLassoHotkeyUp: @escaping @MainActor () -> Void = {},
         onTalkMicTapped: @escaping @MainActor () -> Void,
+        onDictationKeyEdge: @escaping @MainActor (Bool) -> Void = { _ in },
+        onDictationMenuToggle: @escaping @MainActor () -> Void = {},
+        onDictationCancel: @escaping @MainActor () -> Void = {},
         onToggleVoiceOutput: @escaping @MainActor () -> Void,
         onToggleSpicyMode: @escaping @MainActor () -> Void = {},
         onToggleCompareMode: @escaping @MainActor () -> Void = {},
@@ -100,6 +110,9 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         self.onLassoHotkeyDown = onLassoHotkeyDown
         self.onLassoHotkeyUp = onLassoHotkeyUp
         self.onTalkMicTapped = onTalkMicTapped
+        self.onDictationKeyEdge = onDictationKeyEdge
+        self.onDictationMenuToggle = onDictationMenuToggle
+        self.onDictationCancel = onDictationCancel
         self.onToggleVoiceOutput = onToggleVoiceOutput
         self.onToggleSpicyMode = onToggleSpicyMode
         self.onToggleCompareMode = onToggleCompareMode
@@ -151,6 +164,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         localFlagsMonitor = nil
         optionSpaceIsDown = false
         ctrlOptionLassoIsDown = false
+        dictationHotkeyIsDown = false
         if let statusItem {
             NSStatusBar.system.removeStatusItem(statusItem)
             self.statusItem = nil
@@ -200,6 +214,24 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         talkToBib.target = self
         menu.addItem(talkToBib)
         talkToBibItem = talkToBib
+
+        let dictationToggle = NSMenuItem(
+            title: "Dictate (Hold Right ⌥)",
+            action: #selector(handleDictationMenuToggle),
+            keyEquivalent: ""
+        )
+        dictationToggle.target = self
+        menu.addItem(dictationToggle)
+        dictationToggleItem = dictationToggle
+
+        let dictationRoot = NSMenuItem(
+            title: "Dictation (Whisper Turbo)",
+            action: nil,
+            keyEquivalent: ""
+        )
+        dictationRoot.submenu = dictationSubmenu
+        menu.addItem(dictationRoot)
+        dictationSubmenuRootItem = dictationRoot
 
         let toggleVoice = NSMenuItem(
             title: "Voice Output: ON (Phonon)",
@@ -434,6 +466,14 @@ final class MenuBarController: NSObject, NSMenuDelegate {
             : "Talk to Bib (Hold ⌥Space)"
         talkToBibItem?.state = state.isVoiceListening ? .on : .off
 
+        let dSettings = state.dictationSettings
+        let modeVerb = dSettings.activationMode == .toggle ? "Press" : "Hold"
+        dictationToggleItem?.title = state.isDictationRecording
+            ? "Stop Dictation & Insert Text"
+            : "Dictate (\(modeVerb) \(dSettings.hotkey.shortBadge) · \(dSettings.language.shortBadge))"
+        dictationToggleItem?.state = state.isDictationRecording ? .on : .off
+        rebuildDictationSubmenu()
+
         if state.isVoiceEnabled {
             let speakingSuffix = state.isVoiceSpeaking ? " · Speaking..." : ""
             toggleVoiceItem?.title = "Voice Output: ON (\(state.voiceProviderShortLabel))\(speakingSuffix)"
@@ -583,16 +623,28 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         }
 
         globalFlagsMonitor = NSEvent.addGlobalMonitorForEvents(matching: .flagsChanged) { [weak self] event in
+            let rawFlags = event.modifierFlags.rawValue
             let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask).rawValue
+            let keyCode = event.keyCode
             Task { @MainActor [weak self] in
-                self?.handleFlagsChanged(modifierRawValue: flags)
+                self?.handleFlagsChanged(
+                    modifierRawValue: flags,
+                    deviceRawFlags: rawFlags,
+                    keyCode: keyCode
+                )
             }
         }
 
         localFlagsMonitor = NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { [weak self] event in
+            let rawFlags = event.modifierFlags.rawValue
             let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask).rawValue
+            let keyCode = event.keyCode
             MainActor.assumeIsolated {
-                self?.handleFlagsChanged(modifierRawValue: flags)
+                self?.handleFlagsChanged(
+                    modifierRawValue: flags,
+                    deviceRawFlags: rawFlags,
+                    keyCode: keyCode
+                )
             }
             return event
         }
@@ -600,14 +652,28 @@ final class MenuBarController: NSObject, NSMenuDelegate {
 
     @discardableResult
     private func handleKeyUp(keyCode: UInt16) -> Bool {
-        let pttKeyCode = settingsProvider().pushToTalkHotkey.keyCode
-        guard keyCode == pttKeyCode, optionSpaceIsDown else { return false }
-        optionSpaceIsDown = false
-        onOptionSpaceUp()
-        return true
+        let activeSettings = settingsProvider()
+        if keyCode == activeSettings.pushToTalkHotkey.keyCode, optionSpaceIsDown {
+            optionSpaceIsDown = false
+            onOptionSpaceUp()
+            return true
+        }
+        let presetHotkey = state.dictationSettings.hotkey
+        let matchesPreset = !presetHotkey.isModifierOnly && keyCode == presetHotkey.keyCode
+        let matchesSettingsCombo = keyCode == activeSettings.dictationHotkey.keyCode
+        if dictationHotkeyIsDown && (matchesPreset || matchesSettingsCombo) {
+            dictationHotkeyIsDown = false
+            onDictationKeyEdge(false)
+            return true
+        }
+        return false
     }
 
-    private func handleFlagsChanged(modifierRawValue: UInt) {
+    private func handleFlagsChanged(
+        modifierRawValue: UInt,
+        deviceRawFlags: UInt,
+        keyCode: UInt16
+    ) {
         let flags = NSEvent.ModifierFlags(rawValue: modifierRawValue)
         let primary = flags.intersection([.command, .option, .control, .shift])
 
@@ -618,10 +684,61 @@ final class MenuBarController: NSObject, NSMenuDelegate {
             onOptionSpaceUp()
         }
 
+        // Release keyed dictation shortcut if its modifier was released before the key itself.
+        let dictationHotkey = state.dictationSettings.hotkey
+        if dictationHotkeyIsDown && !dictationHotkey.isModifierOnly {
+            let modifierHeld: Bool = switch dictationHotkey {
+            case .optionD: flags.contains(.option)
+            case .controlShiftSpace: flags.contains(.control) && flags.contains(.shift)
+            default: false
+            }
+            if !modifierHeld {
+                dictationHotkeyIsDown = false
+                onDictationKeyEdge(false)
+            }
+        }
+
+        // Modifier-only dictation hotkeys (Right ⌥, Fn/Globe, Right ⌘).
+        // Checking exact keyCode + device-dependent modifier bits ensures Left Option never
+        // triggers Right Option, and Control+Option lasso never collides with Dictation.
+        if state.dictationSettings.isEnabled && dictationHotkey.isModifierOnly {
+            let isMatchDown: Bool = switch dictationHotkey {
+            case .rightOption:
+                // NX_DEVICERALTKEYMASK = 0x00000040
+                keyCode == 61 && primary == [.option] && ((deviceRawFlags & 0x0000_0040) != 0)
+            case .fnGlobe:
+                keyCode == 63 && primary.isEmpty && flags.contains(.function)
+            case .rightCommand:
+                // NX_DEVICERCMDKEYMASK = 0x00000010
+                keyCode == 54 && primary == [.command] && ((deviceRawFlags & 0x0000_0010) != 0)
+            default:
+                false
+            }
+
+            let isStillDown: Bool = switch dictationHotkey {
+            case .rightOption:
+                flags.contains(.option) && ((deviceRawFlags & 0x0000_0040) != 0) && primary == [.option]
+            case .fnGlobe:
+                flags.contains(.function) && primary.isEmpty
+            case .rightCommand:
+                flags.contains(.command) && ((deviceRawFlags & 0x0000_0010) != 0) && primary == [.command]
+            default:
+                false
+            }
+
+            if isMatchDown && !dictationHotkeyIsDown && !optionSpaceIsDown && !ctrlOptionLassoIsDown {
+                dictationHotkeyIsDown = true
+                onDictationKeyEdge(true)
+            } else if dictationHotkeyIsDown && !isStillDown {
+                dictationHotkeyIsDown = false
+                onDictationKeyEdge(false)
+            }
+        }
+
         // HeyClicky-style Spatial Lasso + Push-to-Talk chord: hold Control+Option (⌃⌥)
         // and glide cursor around any UI element while speaking.
         let isExactCtrlOption = primary == [.control, .option]
-        if isExactCtrlOption && !ctrlOptionLassoIsDown && !optionSpaceIsDown {
+        if isExactCtrlOption && !ctrlOptionLassoIsDown && !optionSpaceIsDown && !dictationHotkeyIsDown {
             ctrlOptionLassoIsDown = true
             onLassoHotkeyDown()
         } else if ctrlOptionLassoIsDown && !isExactCtrlOption {
@@ -648,18 +765,56 @@ final class MenuBarController: NSObject, NSMenuDelegate {
             return true
         }
 
-        // Configurable Cancel / Clear Overlay hotkey (default Escape).
-        if activeSettings.cancelHotkey.matches(keyCode: keyCode, modifiers: currentMods)
-            && (state.hasActiveAnnotations || state.lassoSession.isVisible || state.activeComparison != nil)
-            && !state.isGlassPanelOpen && state.pendingApproval == nil && state.commandAnswer == nil {
-            onClearBeam()
-            return true
+        // Configurable Cancel / Clear Overlay hotkey (default Escape): cancels active dictation first,
+        // or clears screen overlays.
+        if activeSettings.cancelHotkey.matches(keyCode: keyCode, modifiers: currentMods) {
+            if state.isDictationRecording || state.dictationPhase.isBusy {
+                dictationHotkeyIsDown = false
+                onDictationCancel()
+                return true
+            }
+            if (state.hasActiveAnnotations || state.lassoSession.isVisible || state.activeComparison != nil)
+                && !state.isGlassPanelOpen && state.pendingApproval == nil && state.commandAnswer == nil {
+                onClearBeam()
+                return true
+            }
+        }
+
+        // Keyed dictation shortcuts: supports both the dictation preset (Option+D, Ctrl+Shift+Space)
+        // and the custom Dictation shortcut recorded in Settings > General > Shortcuts.
+        let dictationHotkey = state.dictationSettings.hotkey
+        if state.dictationSettings.isEnabled {
+            let matchesPresetKeyed: Bool = switch dictationHotkey {
+            case .optionD:
+                primaryFlags == [.option] && (keyCode == 2 || characters == "d")
+            case .controlShiftSpace:
+                primaryFlags == [.control, .shift] && (keyCode == 49 || characters == " ")
+            default:
+                false
+            }
+            let matchesSettingsRecorder = activeSettings.dictationHotkey.matches(
+                keyCode: keyCode,
+                modifiers: currentMods
+            )
+            if matchesPresetKeyed || matchesSettingsRecorder {
+                if isRepeat { return true }
+                if !dictationHotkeyIsDown {
+                    dictationHotkeyIsDown = true
+                    onDictationKeyEdge(true)
+                }
+                return true
+            }
         }
 
         // Configurable Push-to-Talk hotkey (default Option+Space).
         if activeSettings.pushToTalkHotkey.matches(keyCode: keyCode, modifiers: currentMods) {
             if isRepeat {
                 return true
+            }
+            if dictationHotkeyIsDown {
+                // User pressed Right Option + Space intending Bib voice agent; cancel dictation.
+                dictationHotkeyIsDown = false
+                onDictationCancel()
             }
             if !optionSpaceIsDown {
                 optionSpaceIsDown = true
@@ -724,10 +879,270 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         }
     }
 
+    // MARK: - Dictation Submenu (Whisper Large v3 Turbo)
+
+    private func rebuildDictationSubmenu() {
+        dictationSubmenu.removeAllItems()
+        let settings = state.dictationSettings
+        let hook = state.dictationSettingsHook
+
+        // Status header
+        let modelStatusText: String = switch state.dictationModelStatus {
+        case .ready(let variant, _):
+            "Model Ready: \(variant.shortLabel)"
+        case .downloading(let variant, let progress, _, _):
+            "Downloading \(variant.shortLabel) (\(Int((progress * 100).rounded()))%)"
+        case .notDownloaded(let variant):
+            "Model Not Downloaded: \(variant.shortLabel) (downloads on first use)"
+        case .error(let msg):
+            "Model Error: \(msg)"
+        }
+        let latencyPart = state.lastDictationLatencyMs.map { " · Last: \($0) ms" } ?? ""
+        let header = NSMenuItem(title: "\(modelStatusText)\(latencyPart)", action: nil, keyEquivalent: "")
+        header.isEnabled = false
+        dictationSubmenu.addItem(header)
+        dictationSubmenu.addItem(.separator())
+
+        // Hotkey submenu
+        let hotkeyMenu = NSMenu()
+        for option in DictationHotkey.allCases {
+            let item = NSMenuItem(title: option.displayName, action: #selector(handleSelectDictationHotkey(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = option.rawValue
+            item.state = settings.hotkey == option ? .on : .off
+            hotkeyMenu.addItem(item)
+        }
+        let hotkeyRoot = NSMenuItem(title: "Hotkey: \(settings.hotkey.shortBadge)", action: nil, keyEquivalent: "")
+        hotkeyRoot.submenu = hotkeyMenu
+        dictationSubmenu.addItem(hotkeyRoot)
+
+        // Activation mode submenu
+        let modeMenu = NSMenu()
+        for mode in DictationActivationMode.allCases {
+            let item = NSMenuItem(title: mode.displayName, action: #selector(handleSelectDictationMode(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = mode.rawValue
+            item.state = settings.activationMode == mode ? .on : .off
+            modeMenu.addItem(item)
+        }
+        let modeRoot = NSMenuItem(title: "Mode: \(settings.activationMode.displayName)", action: nil, keyEquivalent: "")
+        modeRoot.submenu = modeMenu
+        dictationSubmenu.addItem(modeRoot)
+
+        // Language submenu (Auto / DE / EN / TR)
+        let langMenu = NSMenu()
+        for lang in DictationLanguage.allCases {
+            let item = NSMenuItem(title: lang.displayName, action: #selector(handleSelectDictationLanguage(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = lang.rawValue
+            item.state = settings.language == lang ? .on : .off
+            langMenu.addItem(item)
+        }
+        let langRoot = NSMenuItem(title: "Language: \(settings.language.displayName)", action: nil, keyEquivalent: "")
+        langRoot.submenu = langMenu
+        dictationSubmenu.addItem(langRoot)
+
+        // Model variant submenu
+        let modelMenu = NSMenu()
+        let descriptors = hook?.availableModels() ?? []
+        for variant in WhisperModelVariant.allCases {
+            let installed = descriptors.first(where: { $0.variant == variant })?.isInstalled ?? false
+            let suffix = installed ? " ✓" : " (Download)"
+            let item = NSMenuItem(title: "\(variant.displayName)\(suffix)", action: #selector(handleSelectDictationModel(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = variant.rawValue
+            item.state = settings.modelVariant == variant ? .on : .off
+            modelMenu.addItem(item)
+        }
+        modelMenu.addItem(.separator())
+        if state.dictationModelStatus.isDownloading {
+            let cancelDl = NSMenuItem(title: "Cancel Model Download", action: #selector(handleCancelDictationDownload), keyEquivalent: "")
+            cancelDl.target = self
+            modelMenu.addItem(cancelDl)
+        } else {
+            let downloadNow = NSMenuItem(
+                title: "Download \(settings.modelVariant.shortLabel) Now",
+                action: #selector(handleDownloadDictationModelNow),
+                keyEquivalent: ""
+            )
+            downloadNow.target = self
+            modelMenu.addItem(downloadNow)
+        }
+        let unloadItem = NSMenuItem(title: "Unload Whisper from GPU Memory", action: #selector(handleUnloadDictationModel), keyEquivalent: "")
+        unloadItem.target = self
+        modelMenu.addItem(unloadItem)
+        let modelRoot = NSMenuItem(title: "Model: \(settings.modelVariant.shortLabel)", action: nil, keyEquivalent: "")
+        modelRoot.submenu = modelMenu
+        dictationSubmenu.addItem(modelRoot)
+
+        // Paste method submenu
+        let pasteMenu = NSMenu()
+        for method in DictationPasteMethod.allCases {
+            let item = NSMenuItem(title: method.displayName, action: #selector(handleSelectDictationPasteMethod(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = method.rawValue
+            item.state = settings.pasteMethod == method ? .on : .off
+            pasteMenu.addItem(item)
+        }
+        pasteMenu.addItem(.separator())
+        let restoreItem = NSMenuItem(
+            title: "Restore Previous Clipboard After Paste",
+            action: #selector(handleToggleDictationClipboardRestore),
+            keyEquivalent: ""
+        )
+        restoreItem.target = self
+        restoreItem.state = settings.clipboardHandling == .restorePrevious ? .on : .off
+        pasteMenu.addItem(restoreItem)
+
+        let trailingSpaceItem = NSMenuItem(
+            title: "Append Trailing Space",
+            action: #selector(handleToggleDictationTrailingSpace),
+            keyEquivalent: ""
+        )
+        trailingSpaceItem.target = self
+        trailingSpaceItem.state = settings.appendTrailingSpace ? .on : .off
+        pasteMenu.addItem(trailingSpaceItem)
+
+        let autoSubmitItem = NSMenuItem(
+            title: "Press Return After Paste",
+            action: #selector(handleToggleDictationAutoSubmit),
+            keyEquivalent: ""
+        )
+        autoSubmitItem.target = self
+        autoSubmitItem.state = settings.autoSubmitReturn ? .on : .off
+        pasteMenu.addItem(autoSubmitItem)
+
+        let pasteRoot = NSMenuItem(title: "Insert Method: \(settings.pasteMethod.displayName)", action: nil, keyEquivalent: "")
+        pasteRoot.submenu = pasteMenu
+        dictationSubmenu.addItem(pasteRoot)
+
+        dictationSubmenu.addItem(.separator())
+
+        // Feature toggles
+        let vadItem = NSMenuItem(
+            title: "Voice Activity Detection (Trim Silence)",
+            action: #selector(handleToggleDictationVAD),
+            keyEquivalent: ""
+        )
+        vadItem.target = self
+        vadItem.state = settings.vadEnabled ? .on : .off
+        dictationSubmenu.addItem(vadItem)
+
+        let wakeItem = NSMenuItem(
+            title: "Route \"Hey Bib, ...\" to Bib Agent",
+            action: #selector(handleToggleDictationWakeWord),
+            keyEquivalent: ""
+        )
+        wakeItem.target = self
+        wakeItem.state = settings.bibWakeWordRoutingEnabled ? .on : .off
+        dictationSubmenu.addItem(wakeItem)
+
+        let fillerItem = NSMenuItem(
+            title: "Filter Filler Words (uh, um, ähm)",
+            action: #selector(handleToggleDictationFillers),
+            keyEquivalent: ""
+        )
+        fillerItem.target = self
+        fillerItem.state = settings.filterFillerWords ? .on : .off
+        dictationSubmenu.addItem(fillerItem)
+
+        dictationSubmenu.addItem(.separator())
+
+        // Recent Dictations history submenu
+        let historyMenu = NSMenu()
+        let entries = hook?.history ?? []
+        if entries.isEmpty {
+            let emptyItem = NSMenuItem(title: "No dictations yet", action: nil, keyEquivalent: "")
+            emptyItem.isEnabled = false
+            historyMenu.addItem(emptyItem)
+        } else {
+            for entry in entries.prefix(12) {
+                let appPrefix = entry.targetAppName.map { "[\($0)] " } ?? ""
+                let title = "\(appPrefix)\(entry.menuPreview(maxLength: 46)) (\(entry.endToEndMs) ms)"
+                let item = NSMenuItem(title: title, action: #selector(handleCopyDictationHistoryEntry(_:)), keyEquivalent: "")
+                item.target = self
+                item.representedObject = entry.id.uuidString
+                historyMenu.addItem(item)
+            }
+            historyMenu.addItem(.separator())
+            let clearItem = NSMenuItem(title: "Clear Dictation History", action: #selector(handleClearDictationHistory), keyEquivalent: "")
+            clearItem.target = self
+            historyMenu.addItem(clearItem)
+        }
+        let historyRoot = NSMenuItem(
+            title: "Recent Dictations (\(entries.count))",
+            action: nil,
+            keyEquivalent: ""
+        )
+        historyRoot.submenu = historyMenu
+        dictationSubmenu.addItem(historyRoot)
+    }
+
     // MARK: - Menu Actions
 
     @objc private func handleAskPlovik() { onAskPlovik() }
     @objc private func handleTalkMicTapped() { onTalkMicTapped() }
+    @objc private func handleDictationMenuToggle() { onDictationMenuToggle() }
+    @objc private func handleSelectDictationHotkey(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String, let hotkey = DictationHotkey(rawValue: raw) else { return }
+        state.dictationSettingsHook?.updateSettings { $0.hotkey = hotkey }
+    }
+    @objc private func handleSelectDictationMode(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String, let mode = DictationActivationMode(rawValue: raw) else { return }
+        state.dictationSettingsHook?.updateSettings { $0.activationMode = mode }
+    }
+    @objc private func handleSelectDictationLanguage(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String, let lang = DictationLanguage(rawValue: raw) else { return }
+        state.dictationSettingsHook?.updateSettings { $0.language = lang }
+    }
+    @objc private func handleSelectDictationModel(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String, let variant = WhisperModelVariant(rawValue: raw) else { return }
+        state.dictationSettingsHook?.updateSettings { $0.modelVariant = variant }
+    }
+    @objc private func handleDownloadDictationModelNow() {
+        Task { @MainActor [weak self] in
+            _ = try? await self?.state.dictationSettingsHook?.ensureSelectedModelDownloaded()
+        }
+    }
+    @objc private func handleCancelDictationDownload() {
+        state.dictationSettingsHook?.cancelModelDownload()
+    }
+    @objc private func handleUnloadDictationModel() {
+        Task { @MainActor [weak self] in
+            await self?.state.dictationSettingsHook?.unloadWhisperEngine()
+        }
+    }
+    @objc private func handleSelectDictationPasteMethod(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String, let method = DictationPasteMethod(rawValue: raw) else { return }
+        state.dictationSettingsHook?.updateSettings { $0.pasteMethod = method }
+    }
+    @objc private func handleToggleDictationClipboardRestore() {
+        state.dictationSettingsHook?.updateSettings {
+            $0.clipboardHandling = $0.clipboardHandling == .restorePrevious ? .keepTranscript : .restorePrevious
+        }
+    }
+    @objc private func handleToggleDictationTrailingSpace() {
+        state.dictationSettingsHook?.updateSettings { $0.appendTrailingSpace.toggle() }
+    }
+    @objc private func handleToggleDictationAutoSubmit() {
+        state.dictationSettingsHook?.updateSettings { $0.autoSubmitReturn.toggle() }
+    }
+    @objc private func handleToggleDictationVAD() {
+        state.dictationSettingsHook?.updateSettings { $0.vadEnabled.toggle() }
+    }
+    @objc private func handleToggleDictationWakeWord() {
+        state.dictationSettingsHook?.updateSettings { $0.bibWakeWordRoutingEnabled.toggle() }
+    }
+    @objc private func handleToggleDictationFillers() {
+        state.dictationSettingsHook?.updateSettings { $0.filterFillerWords.toggle() }
+    }
+    @objc private func handleCopyDictationHistoryEntry(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String, let id = UUID(uuidString: raw) else { return }
+        state.dictationSettingsHook?.copyHistoryEntry(id)
+    }
+    @objc private func handleClearDictationHistory() {
+        state.dictationSettingsHook?.clearHistory()
+    }
     @objc private func handleToggleVoiceOutput() { onToggleVoiceOutput() }
     @objc private func handleToggleSpicyMode() { onToggleSpicyMode() }
     @objc private func handleToggleCompareMode() { onToggleCompareMode() }
