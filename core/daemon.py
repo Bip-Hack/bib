@@ -48,7 +48,12 @@ from core.voice import (
     OfflineSTT,
     VoiceOut,
     WakeWordEngine,
+    format_cache_replay_ack,
+    format_compound_ack,
+    format_escalate_ack,
+    format_security_ack,
     format_tool_ack,
+    resolve_voice_persona,
 )
 
 ToolExecutor = Callable[[str, dict[str, Any]], Awaitable[dict[str, Any]]]
@@ -445,6 +450,7 @@ class BipDaemon:
         wake_engine: WakeWordEngine | None = None,
         stt: OfflineSTT | None = None,
         voice_out: VoiceOut | None = None,
+        voice_persona: str | None = None,
         browser: BrowserController | None = None,
         breaker: OnlineCircuitBreaker | None = None,
         tavily: TavilyService | None = None,
@@ -462,6 +468,7 @@ class BipDaemon:
         self.wake_engine = wake_engine or WakeWordEngine(enabled=True)
         self.stt = stt
         self.voice_out = voice_out
+        self._voice_persona_override = voice_persona
         self.browser = browser
         self.breaker = breaker or OnlineCircuitBreaker(offline=offline)
         self.tavily = tavily or TavilyService(telemetry=self.telemetry, breaker=self.breaker)
@@ -481,6 +488,18 @@ class BipDaemon:
         self._timer_tasks: dict[str, asyncio.Task[Any]] = {}
         self._pending_turn_meta: dict[str, dict[str, Any]] = {}
         self._state = "idle"
+
+    @property
+    def voice_persona(self) -> str:
+        return resolve_voice_persona(self._voice_persona_override)
+
+    async def _speak_line(self, text: str, *, emit_speaking: bool = True) -> float:
+        if self.voice_out is None or not text.strip():
+            return 0.0
+        if emit_speaking:
+            await self._emit_status("speaking")
+        speak_res = await self.voice_out.speak(text, offline=self.breaker.offline)
+        return speak_res.ttfb_ms
 
     async def start(self) -> None:
         await self.ipc.start()
@@ -659,6 +678,7 @@ class BipDaemon:
             if isinstance(snapshot_id, str) and snapshot_id:
                 self._context.snapshot_id = snapshot_id
 
+            alert_events: list[dict[str, Any]] = []
             if "screen_elements" in cmd and isinstance(cmd["screen_elements"], list):
                 alert_events = self.update_screen_snapshot(
                     cmd["screen_elements"],
@@ -682,6 +702,17 @@ class BipDaemon:
                     )
                     for ev in alert_events:
                         await self.ipc.broadcast(ev)
+
+            blocked_snap_alert = next((ev for ev in alert_events if ev.get("blocked")), None)
+            if blocked_snap_alert is not None and self.voice_out is not None:
+                await self._speak_line(
+                    format_security_ack(
+                        str(blocked_snap_alert.get("rule", "ax_prompt_injection")),
+                        str(blocked_snap_alert.get("summary", "")),
+                        persona=self.voice_persona,
+                    ),
+                    emit_speaking=False,
+                )
 
             await self._emit_status("prefilling", audio_rms=0.15)
             if self.brain is not None:
@@ -801,7 +832,10 @@ class BipDaemon:
         bytes_uploaded = 0
         turn_redacted_pii_boxes = 0
         executed_tools: list[str] = []
+        ok_calls: list[tuple[str, dict[str, Any], dict[str, Any], float]] = []
         turn_status = "ok"
+        security_ack = ""
+        awaiting_confirm = False
         spoken_ack = ""
 
         if tool_calls:
@@ -852,14 +886,14 @@ class BipDaemon:
                         detail=decision.reason,
                     )
                 )
-                spoken_ack = (
-                    FAST_TEMPLATES["privacy_blocked"]
-                    if decision.risk == "PRIVACY_BLOCKED"
-                    else FAST_TEMPLATES["blocked"]
-                )
+                blocked_alert = next((a for a in decision.alerts if a.blocked), None)
+                sec_rule = blocked_alert.rule if blocked_alert is not None else (decision.risk or "blocked")
+                sec_summary = blocked_alert.summary if blocked_alert is not None else decision.reason
+                security_ack = format_security_ack(sec_rule, sec_summary, persona=self.voice_persona)
                 continue
 
             if decision.tier == SafetyTier.CONFIRM_REQUIRED and decision.action_id is not None:
+                awaiting_confirm = True
                 self._pending_turn_meta[decision.action_id] = {
                     "turn_id": turn_id,
                     "step": step,
@@ -880,7 +914,11 @@ class BipDaemon:
                         "expires_ms": decision.expires_ms,
                     }
                 )
-                spoken_ack = FAST_TEMPLATES["confirm"]
+                security_ack = format_security_ack(
+                    decision.risk or "confirm_required",
+                    decision.summary,
+                    persona=self.voice_persona,
+                )
                 continue
 
             step_t0 = time.perf_counter()
@@ -890,7 +928,9 @@ class BipDaemon:
             step_pii = int(step_res.get("redacted_pii_boxes", 0) or 0)
             turn_redacted_pii_boxes += step_pii
             ok = bool(step_res.get("ok", True))
-            if not ok:
+            if ok:
+                ok_calls.append((call.name, dict(call.arguments), step_res, step_ms))
+            else:
                 turn_status = "error"
 
             await self.ipc.broadcast(
@@ -911,7 +951,28 @@ class BipDaemon:
                     executed_actions=step_res.get("executed_actions"),
                 )
             )
-            spoken_ack = format_tool_ack(call.name, call.arguments)
+
+        if security_ack:
+            spoken_ack = security_ack
+        elif len(ok_calls) >= 2:
+            spoken_ack = format_compound_ack(
+                [name for name, _, _, _ in ok_calls],
+                persona=self.voice_persona,
+            )
+        elif len(ok_calls) == 1:
+            t_name, t_args, t_res, t_ms = ok_calls[0]
+            if t_name == "web_answer" and t_res.get("detail") == "tavily_cache":
+                cache_ms = float(t_res.get("cache_ms") if t_res.get("cache_ms") is not None else t_ms)
+                spoken_ack = format_cache_replay_ack(cache_ms, persona=self.voice_persona)
+            elif t_name == "escalate":
+                spoken_ack = format_escalate_ack(
+                    int(t_res.get("redacted_pii_boxes", 0) or 0),
+                    persona=self.voice_persona,
+                )
+            else:
+                spoken_ack = format_tool_ack(t_name, t_args, persona=self.voice_persona)
+        elif tool_calls and turn_status == "error":
+            spoken_ack = FAST_TEMPLATES["error"]
 
         if not tool_calls and plain_text:
             spoken_ack = plain_text
@@ -927,11 +988,9 @@ class BipDaemon:
             )
 
         exec_ms = (time.perf_counter() - exec_t0) * 1000.0
-        tts_ttfb_ms = 0.0
-        if self.voice_out is not None and spoken_ack:
-            await self._emit_status("speaking")
-            speak_res = await self.voice_out.speak(spoken_ack, offline=self.breaker.offline)
-            tts_ttfb_ms = speak_res.ttfb_ms
+        tts_ttfb_ms = await self._speak_line(spoken_ack)
+        if awaiting_confirm and self.voice_out is not None and spoken_ack:
+            await self._emit_status("confirm")
 
         total_post_release_ms = (time.perf_counter() - t_start) * 1000.0 + stt_ms
 
@@ -1030,6 +1089,13 @@ class BipDaemon:
                 executed_actions=res.get("executed_actions"),
             )
         )
+        if res.get("ok", True) and self.voice_out is not None:
+            confirm_ack = (
+                format_escalate_ack(step_pii, persona=self.voice_persona)
+                if tool == "escalate"
+                else format_tool_ack(tool, args, persona=self.voice_persona)
+            )
+            await self._speak_line(confirm_ack)
         await self._emit_status("wake_armed" if self.wake_engine.enabled else "idle")
 
     async def _dispatch_native_tool(self, tool: str, args: dict[str, Any]) -> dict[str, Any]:
@@ -1159,16 +1225,19 @@ class BipDaemon:
     ) -> dict[str, Any]:
         # Built-in online/cached web_answer
         if tool == "web_answer":
+            t_ans = time.perf_counter()
             card = await self.tavily.answer(
                 str(args.get("query", "")),
                 use_active_tab=bool(args.get("use_active_tab", False)),
                 active_url=self._context.active_url,
             )
+            ans_ms = round((time.perf_counter() - t_ans) * 1000.0, 2)
             await self.ipc.broadcast(card.to_ipc_event(turn_id))
             return {
                 "ok": not bool(card.error),
                 "detail": card.source,
                 "bytes_uploaded": card.bytes_uploaded,
+                "cache_ms": ans_ms if card.source == "tavily_cache" else None,
             }
 
         # Built-in HUD countdown timer

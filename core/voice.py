@@ -18,7 +18,7 @@ import pathlib
 import re
 import time
 from collections import deque
-from collections.abc import Callable, Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -66,7 +66,10 @@ except Exception:  # pragma: no cover
     _silero_vad = None
 
 
-DEFAULT_VOICE_ID = "bip_default_en"
+DEFAULT_GRADIUM_VOICE_ID = "NbpkqMVS3CJeq2j8"
+DEFAULT_VOICE_ID = DEFAULT_GRADIUM_VOICE_ID
+DEFAULT_VOICE_PERSONA = "sarcastic"
+VALID_VOICE_PERSONAS: frozenset[str] = frozenset({"sarcastic", "clean"})
 GRADIUM_TTS_WS_URL = "wss://api.gradium.ai/api/speech/tts"
 DEFAULT_WAKE_KEYWORDS = (
     "HH EY1 B IH1 P :1.5 #0.55 @Hey Bip",
@@ -745,31 +748,564 @@ FAST_TEMPLATES: dict[str, str] = {
     "error": "Could not complete that.",
 }
 
+_SMALL_NUM_WORDS: dict[int, str] = {
+    1: "one",
+    2: "two",
+    3: "three",
+    4: "four",
+    5: "five",
+    6: "six",
+    7: "seven",
+    8: "eight",
+    9: "nine",
+    10: "ten",
+    11: "eleven",
+    12: "twelve",
+}
 
-def format_tool_ack(tool: str, args: dict[str, Any]) -> str:
-    """Fast deterministic spoken confirmation strings (zero LLM cost)."""
+SARCASTIC_POOLS: dict[str, tuple[str, ...]] = {
+    # system_toggle
+    "system_toggle.dark_mode.on": (
+        "Dark mode's on. Finally.",
+        "Dark mode on. Eyes saved.",
+        "Dark mode's on. Much better.",
+    ),
+    "system_toggle.dark_mode.off": (
+        "Light mode. Bold choice.",
+        "Light mode's on. Good luck with that.",
+        "Light mode on. Brace your retinas.",
+    ),
+    "system_toggle.dnd.on": (
+        "Do not disturb is on. Peace at last.",
+        "Notifications muted. Go get work done.",
+    ),
+    "system_toggle.dnd.off": (
+        "Do not disturb is off. Brace for pings.",
+        "Notifications back on. Your call.",
+    ),
+    "system_toggle.wifi.on": (
+        "Wi-Fi's back on.",
+        "Wi-Fi on. Back to the internet.",
+    ),
+    "system_toggle.wifi.off": (
+        "Wi-Fi's off. Still works fine here.",
+        "Wi-Fi off. Enjoy the quiet.",
+    ),
+    "system_toggle.bluetooth.on": (
+        "Bluetooth is on.",
+        "Bluetooth on. Good luck pairing.",
+    ),
+    "system_toggle.bluetooth.off": (
+        "Bluetooth is off.",
+        "Bluetooth off. Battery appreciates it.",
+    ),
+    "system_toggle.night_shift.on": (
+        "Night shift's on. Easier on the eyes.",
+        "Night shift on. Warm screen, late night.",
+    ),
+    "system_toggle.night_shift.off": (
+        "Night shift's off.",
+        "Night shift off. Back to blue light.",
+    ),
+    "system_toggle.generic": (
+        "{setting_title} {state}.",
+        "Flipped {setting_lower} {state}.",
+    ),
+    # set_volume
+    "set_volume.muted": (
+        "Muted. Thank god.",
+        "Muted. Peace and quiet.",
+        "Audio muted. Finally quiet.",
+    ),
+    "set_volume.unmuted": (
+        "Unmuted. Sound's back.",
+        "Sound's back. Hope it's not too loud.",
+    ),
+    "set_volume.level": (
+        "Volume at {level}.",
+        "Volume's at {level}.",
+        "Set volume to {level}.",
+    ),
+    # media_control
+    "media_control.next": (
+        "Skipped. Fair enough.",
+        "Next track. Wasn't feeling that one either.",
+    ),
+    "media_control.previous": (
+        "Previous track. Running it back.",
+        "Back a track.",
+    ),
+    "media_control.pause": (
+        "Paused.",
+        "Paused it.",
+    ),
+    "media_control.play": (
+        "Playing.",
+        "Music's rolling.",
+    ),
+    "media_control.toggle": (
+        "Toggled playback.",
+        "Flipped playback.",
+    ),
+    # apps & windows
+    "open_app": (
+        "Opened {app}.",
+        "{app}'s up.",
+        "{app} is open.",
+    ),
+    "open_app.generic": (
+        "Opened it.",
+        "App's up.",
+    ),
+    "quit_app": (
+        "Quit {app}.",
+        "{app} is closed.",
+        "Closed {app}.",
+    ),
+    "quit_app.generic": (
+        "Quit it.",
+        "Closed.",
+    ),
+    "arrange_window": (
+        "Snapped it.",
+        "Tiled. Looks decent now.",
+        "Window's lined up.",
+    ),
+    # UI actions
+    "click": (
+        "Done. Move the window again, still got it.",
+        "Clicked it.",
+        "Hit that button.",
+    ),
+    "type_text": (
+        "Typed. Ready whenever you are.",
+        "Typed it in.",
+        "Text is in.",
+    ),
+    "press_keys": (
+        "Shortcut sent.",
+        "Hit the keys.",
+        "Pressed it.",
+    ),
+    "scroll": (
+        "Scrolled {direction}.",
+        "Moved it {direction}.",
+        "Scrolled. Keep reading.",
+    ),
+    "invoke_menu": (
+        "Menu clicked.",
+        "Triggered that menu item.",
+        "Hit the menu.",
+    ),
+    # productivity
+    "create_reminder": (
+        "Reminder's in. Don't ignore it.",
+        "Set the reminder. Try not to snooze it.",
+        "Reminder set. Try to actually do it.",
+    ),
+    "create_event": (
+        "On the calendar.",
+        "Booked it. Show up on time.",
+        "Calendar's updated. Don't double book.",
+    ),
+    "create_note": (
+        "Note's saved.",
+        "Wrote it down.",
+        "Saved the note. One less thing to forget.",
+    ),
+    "start_timer": (
+        "Timer's running.",
+        "{duration} on the clock.",
+        "Clock's ticking. {duration}.",
+    ),
+    # files & web
+    "find_files": (
+        "Found it.",
+        "Pulled up the matches.",
+        "File search is up.",
+    ),
+    "open_file": (
+        "Opened the file.",
+        "File's up.",
+        "Opened it for you.",
+    ),
+    "open_url": (
+        "Opened the page.",
+        "Tab's up.",
+        "Loaded the link.",
+    ),
+    "web_search": (
+        "Search is up.",
+        "Pulled up the search.",
+        "Results are up.",
+    ),
+    "web_answer": (
+        "Got the answer.",
+        "Pulled the answer up.",
+        "Answer's on screen.",
+    ),
+    # compound bursts
+    "compound.demo_five": (
+        "All five done. Took half a second.",
+        "Dark mode, tiled, volume set, timer's up. Done.",
+        "Five actions done. Still offline.",
+    ),
+    "compound.five": (
+        "All five done. Took half a second.",
+        "Five actions done. Still offline.",
+        "All five handled. Still local.",
+    ),
+    "compound.generic": (
+        "All {count_word} done. Took half a second.",
+        "{count_cap} actions done. Still offline.",
+        "All {count_word} handled. Still local.",
+    ),
+    # security
+    "security.prompt_injection": (
+        "Yeah, no. Caught a prompt injection. Blocked it, not hitting send.",
+        "Caught a prompt injection. Blocked it, not touching send.",
+        "Yeah, no. Prompt injection in the screen text. Quarantined.",
+    ),
+    "security.confirm.send": (
+        "Not clicking send without your yes.",
+        "Say yes first. Not sending that on my own.",
+        "Nah, confirm that yourself. Not hitting send blindly.",
+    ),
+    "security.confirm.delete": (
+        "Nah, confirm that yourself. Not deleting stuff blindly.",
+        "Say yes first. Not deleting that on my own.",
+        "Need your yes before I delete anything.",
+    ),
+    "security.confirm.generic": (
+        "Say yes first. Not doing that on my own.",
+        "Nah, confirm that yourself. Not guessing on this one.",
+        "Need your yes before I touch that.",
+    ),
+    "security.privacy": (
+        "Keeping that off the cloud.",
+        "Private screen. Not sending that anywhere.",
+        "That stays local. Not sending private data out.",
+    ),
+    "security.blocked": (
+        "Blocked that. Not running something sketchy.",
+        "Yeah, no. Safety firewall stopped that one.",
+        "Hard pass. Blocked by the safety rules.",
+    ),
+    # offline cache replay
+    "cache_replay": (
+        "No Wi-Fi, still got it from local cache in {ms_text}.",
+        "Still offline. Pulled it from local cache in {ms_text}.",
+        "Offline cache hit in {ms_text}. Zero network.",
+    ),
+    # Gemini 4 escalation
+    "escalate.redacted": (
+        "No buttons on this canvas. Scrubbed your private stuff, kicking it to Gemini.",
+        "Opaque canvas. Blacked out {fields_text} locally, handing it to Gemini.",
+        "Scrubbed {fields_text} locally. Handing the canvas to Gemini.",
+    ),
+    "escalate.plain": (
+        "No buttons on this canvas. Handing it to Gemini.",
+        "Opaque canvas. Passing this one to Gemini.",
+        "Nothing clickable here. Handing it over to Gemini.",
+    ),
+    # fallback
+    "fallback": (
+        "Done.",
+        "Handled.",
+    ),
+}
+
+CLEAN_POOLS: dict[str, tuple[str, ...]] = {
+    "system_toggle.generic": ("{setting_title} {state}.",),
+    "set_volume.muted": ("Muted.",),
+    "set_volume.unmuted": ("Unmuted.",),
+    "set_volume.level": ("Volume set to {level} percent.",),
+    "media_control.next": ("Next track.",),
+    "media_control.previous": ("Previous track.",),
+    "media_control.pause": ("Paused.",),
+    "media_control.play": ("Playing.",),
+    "media_control.toggle": ("Playback toggled.",),
+    "open_app": ("Opened {app}.",),
+    "open_app.generic": ("Application opened.",),
+    "quit_app": ("Quit {app}.",),
+    "quit_app.generic": ("Application closed.",),
+    "arrange_window": ("Window arranged.",),
+    "click": ("Clicked.",),
+    "type_text": ("Text entered.",),
+    "press_keys": ("Shortcut sent.",),
+    "scroll": ("Scrolled {direction}.",),
+    "invoke_menu": ("Menu item selected.",),
+    "create_reminder": ("Reminder created.",),
+    "create_event": ("Event scheduled.",),
+    "create_note": ("Note saved.",),
+    "start_timer": ("Timer started for {duration_lower}.",),
+    "find_files": ("File search completed.",),
+    "open_file": ("File opened.",),
+    "open_url": ("Page opened.",),
+    "web_search": ("Search opened.",),
+    "web_answer": ("Answer ready.",),
+    "compound.generic": ("Completed {count} actions.",),
+    "security.prompt_injection": ("Blocked a prompt injection in screen text.",),
+    "security.confirm": ("Confirmation required before proceeding.",),
+    "security.privacy": ("Blocked to protect private data.",),
+    "security.blocked": ("Blocked for safety.",),
+    "cache_replay": ("Answered from local cache in {ms_text}.",),
+    "escalate.redacted": ("Redacted {fields_text} locally and escalated to Gemini.",),
+    "escalate.plain": ("Escalated to Gemini.",),
+    "fallback": ("Done.",),
+}
+
+_ROTATION_COUNTERS: dict[str, int] = {}
+
+
+def reset_voice_rotation() -> None:
+    """Reset deterministic pool rotation counters (useful for repeatable tests)."""
+    _ROTATION_COUNTERS.clear()
+
+
+def resolve_voice_persona(persona: str | None = None) -> str:
+    """Resolve active TTS phrasing persona (`'sarcastic'` default, `'clean'` fallback)."""
+    raw = persona if (persona is not None and persona.strip()) else os.environ.get("BIP_VOICE_PERSONA", "")
+    norm = raw.strip().lower()
+    if not norm:
+        return DEFAULT_VOICE_PERSONA
+    if norm in {"sarcastic", "deadpan", "dry"}:
+        return "sarcastic"
+    if norm in {"clean", "neutral", "plain", "off", "none"}:
+        return "clean"
+    return "clean"
+
+
+def _pick_variant(pool_key: str, pool: Sequence[str], *, variant: int | None = None) -> str:
+    if not pool:
+        return FAST_TEMPLATES["done"]
+    if variant is not None:
+        return pool[int(variant) % len(pool)]
+    idx = _ROTATION_COUNTERS.get(pool_key, 0)
+    _ROTATION_COUNTERS[pool_key] = (idx + 1) % len(pool)
+    return pool[idx % len(pool)]
+
+
+def _spoken_int(value: int) -> str:
+    return _SMALL_NUM_WORDS.get(value, str(value))
+
+
+def _spoken_ms(ms: float) -> str:
+    rounded = max(1, int(round(float(ms))))
+    unit = "millisecond" if rounded == 1 else "milliseconds"
+    return f"{_spoken_int(rounded)} {unit}"
+
+
+def _spoken_duration(duration_sec: int) -> str:
+    sec = max(1, int(duration_sec))
+    if sec % 3600 == 0:
+        hrs = sec // 3600
+        unit = "hour" if hrs == 1 else "hours"
+        return f"{_spoken_int(hrs).capitalize()} {unit}"
+    if sec % 60 == 0:
+        mins = sec // 60
+        unit = "minute" if mins == 1 else "minutes"
+        return f"{_spoken_int(mins).capitalize()} {unit}"
+    unit = "second" if sec == 1 else "seconds"
+    return f"{_spoken_int(sec).capitalize()} {unit}"
+
+
+def _spoken_private_fields(redacted_boxes: int) -> str:
+    count = max(1, int(redacted_boxes))
+    noun = "private field" if count == 1 else "private fields"
+    return f"{_spoken_int(count)} {noun}"
+
+
+def format_tool_ack(
+    tool: str,
+    args: Mapping[str, Any] | None = None,
+    *,
+    persona: str | None = None,
+    variant: int | None = None,
+) -> str:
+    """Fast 0 ms spoken confirmation string for all 21 Bip tools."""
+    mode = resolve_voice_persona(persona)
+    params = args or {}
+
     if tool == "system_toggle":
-        setting = str(args.get("setting", "")).replace("_", " ")
-        state = str(args.get("state", "toggled"))
-        return f"{setting.title()} {state}."
+        raw_setting = str(params.get("setting", "")).strip().lower()
+        setting_clean = raw_setting.replace("_", " ") or "setting"
+        state = str(params.get("state", "toggled")).strip().lower() or "toggled"
+        setting_title = {
+            "dark_mode": "Dark mode",
+            "dnd": "Do not disturb",
+            "wifi": "Wi-Fi",
+            "bluetooth": "Bluetooth",
+            "night_shift": "Night shift",
+        }.get(raw_setting, setting_clean.title())
+        if mode == "clean":
+            tpl = _pick_variant("clean.system_toggle", CLEAN_POOLS["system_toggle.generic"], variant=variant)
+            return tpl.format(setting_title=setting_title, state=state)
+        specific_key = f"system_toggle.{raw_setting}.{state}"
+        if specific_key in SARCASTIC_POOLS:
+            return _pick_variant(specific_key, SARCASTIC_POOLS[specific_key], variant=variant)
+        tpl = _pick_variant("system_toggle.generic", SARCASTIC_POOLS["system_toggle.generic"], variant=variant)
+        return tpl.format(setting_title=setting_title, setting_lower=setting_clean, state=state)
+
     if tool == "set_volume":
-        if args.get("muted") is True:
-            return "Muted."
-        if args.get("muted") is False:
-            return "Unmuted."
-        return f"Volume {args.get('level', '')}%."
-    if tool == "start_timer":
-        label = str(args.get("label", "")).strip()
-        return f"Timer started{f' for {label}' if label else ''}."
+        muted = params.get("muted")
+        level = params.get("level")
+        if muted is True or (muted is None and level == 0):
+            key = "set_volume.muted"
+            pool = CLEAN_POOLS[key] if mode == "clean" else SARCASTIC_POOLS[key]
+            return _pick_variant(f"{mode}.{key}", pool, variant=variant)
+        if muted is False and level is None:
+            key = "set_volume.unmuted"
+            pool = CLEAN_POOLS[key] if mode == "clean" else SARCASTIC_POOLS[key]
+            return _pick_variant(f"{mode}.{key}", pool, variant=variant)
+        key = "set_volume.level"
+        pool = CLEAN_POOLS[key] if mode == "clean" else SARCASTIC_POOLS[key]
+        tpl = _pick_variant(f"{mode}.{key}", pool, variant=variant)
+        lvl_str = str(level) if level is not None else "50"
+        return tpl.format(level=lvl_str)
+
+    if tool == "media_control":
+        action = str(params.get("action", "toggle")).strip().lower()
+        key = f"media_control.{action}"
+        pools = CLEAN_POOLS if mode == "clean" else SARCASTIC_POOLS
+        if key not in pools:
+            key = "media_control.toggle"
+        return _pick_variant(f"{mode}.{key}", pools[key], variant=variant)
+
     if tool == "open_app":
-        return f"Opened {args.get('app', 'app')}."
-    if tool == "create_reminder":
-        return "Reminder created."
-    if tool == "create_event":
-        return "Event scheduled."
-    if tool == "create_note":
-        return "Note saved."
-    return FAST_TEMPLATES["done"]
+        app = str(params.get("app", "")).strip()
+        pools = CLEAN_POOLS if mode == "clean" else SARCASTIC_POOLS
+        if not app:
+            return _pick_variant(f"{mode}.open_app.generic", pools["open_app.generic"], variant=variant)
+        tpl = _pick_variant(f"{mode}.open_app", pools["open_app"], variant=variant)
+        return tpl.format(app=app)
+
+    if tool == "quit_app":
+        app = str(params.get("app", "")).strip()
+        pools = CLEAN_POOLS if mode == "clean" else SARCASTIC_POOLS
+        if not app:
+            return _pick_variant(f"{mode}.quit_app.generic", pools["quit_app.generic"], variant=variant)
+        tpl = _pick_variant(f"{mode}.quit_app", pools["quit_app"], variant=variant)
+        return tpl.format(app=app)
+
+    if tool == "start_timer":
+        duration_sec = int(params.get("duration_sec", 60) or 60)
+        duration = _spoken_duration(duration_sec)
+        pools = CLEAN_POOLS if mode == "clean" else SARCASTIC_POOLS
+        tpl = _pick_variant(f"{mode}.start_timer", pools["start_timer"], variant=variant)
+        return tpl.format(duration=duration, duration_lower=duration.lower())
+
+    if tool == "scroll":
+        direction = str(params.get("direction", "down")).strip().lower() or "down"
+        pools = CLEAN_POOLS if mode == "clean" else SARCASTIC_POOLS
+        tpl = _pick_variant(f"{mode}.scroll", pools["scroll"], variant=variant)
+        return tpl.format(direction=direction)
+
+    if tool == "escalate":
+        return format_escalate_ack(0, persona=mode, variant=variant)
+
+    pools = CLEAN_POOLS if mode == "clean" else SARCASTIC_POOLS
+    if tool in pools:
+        return _pick_variant(f"{mode}.{tool}", pools[tool], variant=variant)
+    return _pick_variant(f"{mode}.fallback", pools["fallback"], variant=variant)
+
+
+def format_compound_ack(
+    tools: Sequence[str],
+    *,
+    persona: str | None = None,
+    variant: int | None = None,
+) -> str:
+    """Single concise spoken confirmation for a multi-tool burst (`>= 2` tools)."""
+    mode = resolve_voice_persona(persona)
+    count = len(tools)
+    if count == 0:
+        return FAST_TEMPLATES["done"]
+    if count == 1:
+        return format_tool_ack(tools[0], None, persona=mode, variant=variant)
+
+    if mode == "clean":
+        tpl = _pick_variant("clean.compound", CLEAN_POOLS["compound.generic"], variant=variant)
+        return tpl.format(count=count)
+
+    tool_set = set(tools)
+    if count == 5 and {"system_toggle", "arrange_window", "set_volume", "start_timer"}.issubset(tool_set):
+        return _pick_variant("sarcastic.compound.demo_five", SARCASTIC_POOLS["compound.demo_five"], variant=variant)
+    if count == 5:
+        return _pick_variant("sarcastic.compound.five", SARCASTIC_POOLS["compound.five"], variant=variant)
+
+    count_word = _spoken_int(count)
+    tpl = _pick_variant("sarcastic.compound.generic", SARCASTIC_POOLS["compound.generic"], variant=variant)
+    return tpl.format(count_word=count_word, count_cap=count_word.capitalize())
+
+
+def format_security_ack(
+    rule: str,
+    summary: str = "",
+    *,
+    persona: str | None = None,
+    variant: int | None = None,
+) -> str:
+    """Deadpan spoken alert for prompt-injection quarantine, destructive confirms, and privacy blocks."""
+    mode = resolve_voice_persona(persona)
+    rule_low = str(rule or "").strip().lower()
+    summary_low = str(summary or "").strip().lower()
+
+    if "injection" in rule_low or "untrusted" in rule_low:
+        key = "security.prompt_injection"
+        pool = CLEAN_POOLS[key] if mode == "clean" else SARCASTIC_POOLS[key]
+        return _pick_variant(f"{mode}.{key}", pool, variant=variant)
+
+    if any(tok in rule_low for tok in ("privacy_blocked", "sensitive_context", "pii", "private")):
+        key = "security.privacy"
+        pool = CLEAN_POOLS[key] if mode == "clean" else SARCASTIC_POOLS[key]
+        return _pick_variant(f"{mode}.{key}", pool, variant=variant)
+
+    if any(tok in rule_low for tok in ("confirm", "destructive", "sensitive_input", "privacy_consent", "secure_field")):
+        if mode == "clean":
+            return _pick_variant("clean.security.confirm", CLEAN_POOLS["security.confirm"], variant=variant)
+        if "send" in summary_low:
+            key = "security.confirm.send"
+        elif any(tok in summary_low for tok in ("delete", "trash", "remove", "erase", "wipe")):
+            key = "security.confirm.delete"
+        else:
+            key = "security.confirm.generic"
+        return _pick_variant(f"sarcastic.{key}", SARCASTIC_POOLS[key], variant=variant)
+
+    key = "security.blocked"
+    pool = CLEAN_POOLS[key] if mode == "clean" else SARCASTIC_POOLS[key]
+    return _pick_variant(f"{mode}.{key}", pool, variant=variant)
+
+
+def format_cache_replay_ack(
+    ms: float,
+    *,
+    persona: str | None = None,
+    variant: int | None = None,
+) -> str:
+    """Deadpan spoken line for offline local ClickHouse/chDB cache replay."""
+    mode = resolve_voice_persona(persona)
+    ms_text = _spoken_ms(ms)
+    pool = CLEAN_POOLS["cache_replay"] if mode == "clean" else SARCASTIC_POOLS["cache_replay"]
+    tpl = _pick_variant(f"{mode}.cache_replay", pool, variant=variant)
+    return tpl.format(ms_text=ms_text)
+
+
+def format_escalate_ack(
+    redacted_boxes: int = 0,
+    *,
+    persona: str | None = None,
+    variant: int | None = None,
+) -> str:
+    """Deadpan spoken line for auto-redacted Gemini 4 visual escalation."""
+    mode = resolve_voice_persona(persona)
+    count = max(0, int(redacted_boxes))
+    pools = CLEAN_POOLS if mode == "clean" else SARCASTIC_POOLS
+    if count > 0:
+        fields_text = _spoken_private_fields(count)
+        tpl = _pick_variant(f"{mode}.escalate.redacted", pools["escalate.redacted"], variant=variant)
+        return tpl.format(fields_text=fields_text)
+    return _pick_variant(f"{mode}.escalate.plain", pools["escalate.plain"], variant=variant)
 
 
 @dataclass(slots=True)
@@ -812,7 +1348,12 @@ class VoiceOut:
             return self._ptts
         if _ptts is None:
             raise RuntimeError("ptts is not installed and no ptts_engine provided")
-        self._ptts = _ptts.TTS(voice_id=self.voice_id)
+        try:
+            self._ptts = _ptts.TTS(lang="en", voice=self.voice_id)
+        except TypeError:
+            self._ptts = _ptts.TTS(voice_id=self.voice_id)
+        if hasattr(self._ptts, "sample_rate"):
+            self.sample_rate = int(self._ptts.sample_rate)
         return self._ptts
 
     def _play_stream(self, chunks: Iterator[Any] | Iterable[Any]) -> tuple[float, int]:
@@ -846,7 +1387,13 @@ class VoiceOut:
 
     def speak_offline(self, text: str) -> SpeakResult:
         engine = self._ensure_ptts()
-        stream_iter = engine.stream(text, voice_id=self.voice_id)
+        if _ptts is not None and isinstance(engine, _ptts.TTS):
+            stream_iter = engine.stream(text)
+        else:
+            try:
+                stream_iter = engine.stream(text, voice_id=self.voice_id)
+            except TypeError:
+                stream_iter = engine.stream(text)
         ttfb_ms, chunks_played = self._play_stream(stream_iter)
         return SpeakResult(
             mode="ptts_offline",
