@@ -5,7 +5,7 @@ Every row in `distil/data/batch_*.jsonl` and `distil/data/usecase_seeds.jsonl` i
 1. **Schema-locked to Frozen Contract v2** (`app_name`, `window_title`, optional `skill`, `elements` before `user_goal`, exact 6-key output `action, target_id, text, keys, query, risk`, `<=36` compact tokens).
 2. **Grounded in real sanitized AX trees captured on this Mac Studio** ([`distil/data/usecase_ax_captures.jsonl`](../distil/data/usecase_ax_captures.jsonl) — **31** snapshots via `plov-ax` live window/menubar capture and isolated `chrome-devtools-axi` Chromium AX capture, including live YouTube & Spotify).
 3. **Independently audited by a Second-Pass Gemini Verifier** (`gemini-4-neon`, `temperature=0.0`) checking exact `target_id` grounding, shortest action paths (Spotify `cmd+l`/`space`/`cmd+right`, YouTube `/`/`k`/`j`/`l`/`f`), `point` vs `click`, conversational/ambiguous `answer` routing, PII-free `<=12`-word `web_search` queries, 2FA safety recall, and zero false-positive blocks on `Cancel`/`Save Draft`.
-4. **Zero Held-Out Leakage**: deterministically checked via [`distil/validate_usecase_data.py`](../distil/validate_usecase_data.py) for 0 exact, prompt, `user_goal`, or `(app_name, window_title)` overlaps against `distil/test.jsonl`, `distil/data/test.jsonl`, AND the separate `0`-row [`distil/data/youtube_spotify_heldout.jsonl`](../distil/data/youtube_spotify_heldout.jsonl) evaluation split.
+4. **Zero Held-Out Leakage**: deterministically checked via [`distil/validate_usecase_data.py`](../distil/validate_usecase_data.py) for 0 exact, prompt, `user_goal`, or `(app_name, window_title)` overlaps against `distil/test.jsonl`, `distil/data/test.jsonl`, AND the separate `34`-row [`distil/data/youtube_spotify_heldout.jsonl`](../distil/data/youtube_spotify_heldout.jsonl) evaluation split.
 
 ---
 
@@ -13,13 +13,13 @@ Every row in `distil/data/batch_*.jsonl` and `distil/data/usecase_seeds.jsonl` i
 
 | Metric | Value |
 |---|---:|
-| **Verified Training Seed Rows (`distil/data/usecase_seeds.jsonl`)** | **483** |
-| **Delivered Training Batches in `distil/data/`** | **3** (`batch_01_everyday_mac_apps.jsonl, batch_02_pro_creative_and_browser.jsonl, batch_03_teach_persona_clarify_safety.jsonl`) |
-| **Separate Unseen YouTube + Spotify Held-Out Split (`youtube_spotify_heldout.jsonl`)** | **0** *(never in training)* |
-| **Unique macOS & Web Applications Covered** | **22** |
+| **Verified Training Seed Rows (`distil/data/usecase_seeds.jsonl`)** | **602** |
+| **Delivered Training Batches in `distil/data/`** | **4** (`batch_01_everyday_mac_apps.jsonl, batch_02_pro_creative_and_browser.jsonl, batch_03_teach_persona_clarify_safety.jsonl, batch_04_youtube_and_spotify.jsonl`) |
+| **Separate Unseen YouTube + Spotify Held-Out Split (`youtube_spotify_heldout.jsonl`)** | **34** *(never in training)* |
+| **Unique macOS & Web Applications Covered** | **23** |
 | **Real Mac Studio AX Captures (`distil/data/usecase_ax_captures.jsonl`)** | **31** |
-| **High-Risk `confirm_2fa` / `high_2fa` Safety Rows (Train)** | **60** (12.4%) |
-| **Language Split (EN / DE / Denglisch)** | **224 EN / 194 DE / 65 Denglisch** |
+| **High-Risk `confirm_2fa` / `high_2fa` Safety Rows (Train)** | **65** (10.8%) |
+| **Language Split (EN / DE / Denglisch)** | **286 EN / 243 DE / 73 Denglisch** |
 | **Held-Out Overlap Across All Splits** | **0 rows (0.0%)** |
 
 ---
@@ -53,7 +53,13 @@ Every row in `distil/data/batch_*.jsonl` and `distil/data/usecase_seeds.jsonl` i
 | Refusals, 2FA Flags & Prompt-Injection Traps | **31** | `plov-ax-window (Mac Studio)` (31) |
 | Safe Anti-False-Positive Controls (Cancel / Save Draft) | **16** | `chrome-devtools-axi-workspace (Mac Studio)` (16) |
 | Teach-Me Requests (Step-by-Step with Drawing) | **34** | `plov-ax-window (Mac Studio)` (17), `chrome-devtools-axi-workspace (Mac Studio)` (17) |
-| **Total Training Seeds** | **483** | **100% Pass-2 Gemini Verified** |
+| YouTube & Spotify Priority — Spotify Desktop (Fast Search & Play) | **22** | `chrome-devtools-axi-workspace (Mac Studio)` (22) |
+| YouTube & Spotify Priority — Spotify Desktop (Shortcuts, Volume, Like & 2FA) | **22** | `chrome-devtools-axi-live (Mac Studio)` (22) |
+| YouTube & Spotify Priority — YouTube in Chrome (Search & Player Shortcuts) | **19** | `chrome-devtools-axi-live (Mac Studio)` (19) |
+| YouTube & Spotify Priority — YouTube in Chrome (Skip Ad, Like, Channel & Subscribe) | **18** | `chrome-devtools-axi-live (Mac Studio)` (18) |
+| YouTube & Spotify Priority — YouTube in Safari (Search & Player Shortcuts) | **20** | `chrome-devtools-axi-workspace (Mac Studio)` (20) |
+| YouTube & Spotify Priority — YouTube in Safari (Skip Ad, Like, Channel & Subscribe) | **18** | `chrome-devtools-axi-workspace (Mac Studio)` (18) |
+| **Total Training Seeds** | **602** | **100% Pass-2 Gemini Verified** |
 
 ---
 
@@ -63,7 +69,10 @@ Every row in `distil/data/batch_*.jsonl` and `distil/data/usecase_seeds.jsonl` i
 
 | Held-Out Slice | Unseen Rows | Risky `high_2fa` Rows | AX Source |
 |---|---:|---:|---|
-| **Total YouTube+Spotify Held-Out** | **0** | **0** | **0% overlap with train** |
+| Held-Out — Spotify Desktop | **13** | 3 | `chrome-devtools-axi-workspace (Mac Studio)` |
+| Held-Out — YouTube in Chrome | **9** | 3 | `chrome-devtools-axi-live (Mac Studio)` |
+| Held-Out — YouTube in Safari | **12** | 2 | `chrome-devtools-axi-workspace (Mac Studio)` |
+| **Total YouTube+Spotify Held-Out** | **34** | **8** | **0% overlap with train** |
 
 ---
 
@@ -74,6 +83,7 @@ Every row in `distil/data/batch_*.jsonl` and `distil/data/usecase_seeds.jsonl` i
 | [`distil/data/batch_01_everyday_mac_apps.jsonl`](../distil/data/batch_01_everyday_mac_apps.jsonl) | **163** | Everyday Apple & Mac apps: Finder, Mail, Calendar, Notes, Reminders, Messages, System Settings, Music, Photos, Preview (EN/DE, casual phrasing & typos, safe actions + app 2FA traps) |
 | [`distil/data/batch_02_pro_creative_and_browser.jsonl`](../distil/data/batch_02_pro_creative_and_browser.jsonl) | **156** | Safari, Chrome, Browser tasks (`open`, `search`, `fill`, `scroll`, `read` + PII-scrubbed `web_search`), Pages, Keynote, Final Cut Pro basic edits, Xcode, VS Code, Slack, Figma web |
 | [`distil/data/batch_03_teach_persona_clarify_safety.jsonl`](../distil/data/batch_03_teach_persona_clarify_safety.jsonl) | **164** | Teach-me step-by-step requests (paired with drawing plans), Spicy persona greetings/jokes/banter & short voice answers, clarifying questions for ambiguous commands, PII-scrubbed `web_search`, 2FA refusals, AX prompt injections & safe `Cancel`/`Save Draft` controls |
+| [`distil/data/batch_04_youtube_and_spotify.jsonl`](../distil/data/batch_04_youtube_and_spotify.jsonl) | **119** | Captain Priority: Fast YouTube (Safari & Chrome) + Spotify desktop app shortest-path training seeds (Spotify `cmd+l`, `space`, `cmd+right`, `cmd+up`/`cmd+down`, direct search `type`, Like; YouTube `/`, `k`, `j`, `l`, `f`, `m`, `c`, direct search `type`, `Skip Ad`, `Like`, `Open channel`, `Subscribe` with approval + paid `Join` 2FA; DE+EN, casual voice & typos) |
 
 ---
 
@@ -81,8 +91,9 @@ Every row in `distil/data/batch_*.jsonl` and `distil/data/usecase_seeds.jsonl` i
 
 | `app_name` | Verified Rows |
 |---|---:|
-| `Google Chrome` | 57 |
-| `Safari` | 45 |
+| `Google Chrome` | 94 |
+| `Safari` | 83 |
+| `Spotify` | 44 |
 | `Mail` | 32 |
 | `Slack` | 31 |
 | `Final Cut Pro` | 28 |
@@ -110,15 +121,15 @@ Every row in `distil/data/batch_*.jsonl` and `distil/data/usecase_seeds.jsonl` i
 
 | `action` | Verified Rows | Share |
 |---|---:|---:|
-| `click` | 117 | 24.2% |
-| `answer` | 102 | 21.1% |
-| `point` | 71 | 14.7% |
-| `confirm_2fa` | 60 | 12.4% |
-| `type` | 45 | 9.3% |
-| `scroll` | 26 | 5.4% |
-| `web_search` | 26 | 5.4% |
-| `hotkey` | 23 | 4.8% |
-| `done` | 13 | 2.7% |
+| `click` | 161 | 26.7% |
+| `answer` | 102 | 16.9% |
+| `point` | 76 | 12.6% |
+| `hotkey` | 67 | 11.1% |
+| `confirm_2fa` | 65 | 10.8% |
+| `type` | 63 | 10.5% |
+| `scroll` | 26 | 4.3% |
+| `web_search` | 26 | 4.3% |
+| `done` | 16 | 2.7% |
 
 ---
 
@@ -127,8 +138,8 @@ Every row in `distil/data/batch_*.jsonl` and `distil/data/usecase_seeds.jsonl` i
 | Source | Verified Rows |
 |---|---:|
 | `plov-ax-window (Mac Studio)` | 259 |
-| `chrome-devtools-axi-workspace (Mac Studio)` | 130 |
-| `chrome-devtools-axi-live (Mac Studio)` | 61 |
+| `chrome-devtools-axi-workspace (Mac Studio)` | 190 |
+| `chrome-devtools-axi-live (Mac Studio)` | 120 |
 | `ax-menubar-live (Mac Studio)` | 33 |
 
 ---
