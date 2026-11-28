@@ -145,6 +145,11 @@ public struct PlovEvent: Sendable, Equatable, Decodable {
     public var requiresConfirmation: Bool
     public var safetyReason: String?
     public var prompt: String?
+    public var teachSessionId: String?
+    public var teachGoal: String?
+    public var teachActiveStep: Int?
+    public var teachSteps: [TeachStep]
+    public var annotations: [OverlayAnnotation]
 
     public init(
         state: BuddyActivityState = .default,
@@ -168,7 +173,12 @@ public struct PlovEvent: Sendable, Equatable, Decodable {
         requiresApproval: Bool = false,
         requiresConfirmation: Bool = false,
         safetyReason: String? = nil,
-        prompt: String? = nil
+        prompt: String? = nil,
+        teachSessionId: String? = nil,
+        teachGoal: String? = nil,
+        teachActiveStep: Int? = nil,
+        teachSteps: [TeachStep] = [],
+        annotations: [OverlayAnnotation] = []
     ) {
         self.state = state
         self.beam = beam
@@ -192,6 +202,11 @@ public struct PlovEvent: Sendable, Equatable, Decodable {
         self.requiresConfirmation = requiresConfirmation
         self.safetyReason = safetyReason
         self.prompt = prompt
+        self.teachSessionId = teachSessionId
+        self.teachGoal = teachGoal
+        self.teachActiveStep = teachActiveStep
+        self.teachSteps = teachSteps
+        self.annotations = annotations
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -218,6 +233,11 @@ public struct PlovEvent: Sendable, Equatable, Decodable {
         case requiresConfirmation = "requires_confirmation"
         case safetyReason = "safety_reason"
         case prompt
+        case teachSessionId = "teach_session_id"
+        case teachGoal = "teach_goal"
+        case teachActiveStep = "teach_active_step"
+        case teachSteps = "teach_steps"
+        case annotations
         case x
         case y
     }
@@ -285,6 +305,11 @@ public struct PlovEvent: Sendable, Equatable, Decodable {
         self.requiresConfirmation = try container.decodeIfPresent(Bool.self, forKey: .requiresConfirmation) ?? false
         self.safetyReason = try container.decodeIfPresent(String.self, forKey: .safetyReason)
         self.prompt = try container.decodeIfPresent(String.self, forKey: .prompt)
+        self.teachSessionId = try container.decodeIfPresent(String.self, forKey: .teachSessionId)
+        self.teachGoal = try container.decodeIfPresent(String.self, forKey: .teachGoal)
+        self.teachActiveStep = try container.decodeIfPresent(Int.self, forKey: .teachActiveStep)
+        self.teachSteps = (try? container.decodeIfPresent([TeachStep].self, forKey: .teachSteps)) ?? []
+        self.annotations = (try? container.decodeIfPresent([OverlayAnnotation].self, forKey: .annotations)) ?? []
 
         self.latencyMs = Self.decodeOptionalRoundedInt(from: container, forKey: .latencyMs)
         self.axMs = Self.decodeOptionalRoundedInt(from: container, forKey: .axMs)

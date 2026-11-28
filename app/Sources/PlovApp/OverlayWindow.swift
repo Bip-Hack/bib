@@ -72,9 +72,12 @@ final class OverlayWindowManager {
 
         for (index, screen) in screens.enumerated() {
             let window = OverlayWindow(screen: screen)
+            let menuBarHeight = max(0, screen.frame.maxY - screen.visibleFrame.maxY)
+            let topSafeInset = max(screen.safeAreaInsets.top, menuBarHeight)
             let canvas = OverlayCanvasView(
                 screenFrame: screen.frame,
                 primaryScreenHeight: primaryHeight,
+                topSafeInset: topSafeInset,
                 isPrimaryScreen: index == 0,
                 state: state
             )

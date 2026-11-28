@@ -12,13 +12,20 @@ final class KeyableCommandPanel: NSPanel {
     override var canBecomeMain: Bool { false }
 }
 
-/// Loopback HTTP client for driving the local Plov FastAPI engine (`/api/command`, `/api/actions/{id}/approve|cancel`).
+/// Loopback HTTP client for driving the local Plov FastAPI engine (`/api/command`, `/api/teach`, `/api/actions/{id}/approve|cancel`).
 enum PlovEngineHTTPClient {
     struct CommandPayload: Encodable {
         let prompt: String
         let dry_run: Bool
         let confirmed: Bool
         let require_approval: Bool
+        let teach_mode: Bool?
+        let pid: Int32?
+    }
+
+    struct TeachPayload: Encodable {
+        let prompt: String
+        let max_steps: Int
         let pid: Int32?
     }
 
@@ -30,7 +37,8 @@ enum PlovEngineHTTPClient {
         baseURL: URL,
         prompt: String,
         pid: Int32?,
-        requireApproval: Bool = true
+        requireApproval: Bool = true,
+        teachMode: Bool? = nil
     ) async throws -> PlovEvent {
         let url = baseURL.appendingPathComponent("api/command")
         var request = URLRequest(url: url)
@@ -43,6 +51,7 @@ enum PlovEngineHTTPClient {
                 dry_run: false,
                 confirmed: false,
                 require_approval: requireApproval,
+                teach_mode: teachMode,
                 pid: pid
             )
         )
@@ -60,6 +69,59 @@ enum PlovEngineHTTPClient {
             )
         }
         return try JSONDecoder().decode(PlovEvent.self, from: data)
+    }
+
+    static func submitTeach(
+        baseURL: URL,
+        prompt: String,
+        pid: Int32?,
+        maxSteps: Int = 4
+    ) async throws -> PlovEvent {
+        let url = baseURL.appendingPathComponent("api/teach")
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 30.0
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONEncoder().encode(
+            TeachPayload(prompt: prompt, max_steps: maxSteps, pid: pid)
+        )
+
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard let http = response as? HTTPURLResponse else {
+            throw URLError(.badServerResponse)
+        }
+        guard (200..<300).contains(http.statusCode) else {
+            let bodyText = String(data: data, encoding: .utf8) ?? "HTTP \(http.statusCode)"
+            throw NSError(
+                domain: "PlovEngineHTTP",
+                code: http.statusCode,
+                userInfo: [NSLocalizedDescriptionKey: bodyText]
+            )
+        }
+        return try JSONDecoder().decode(PlovEvent.self, from: data)
+    }
+
+    static func advanceTeach(baseURL: URL, sessionId: String) async {
+        let url = baseURL.appendingPathComponent("api/teach/\(sessionId)/advance")
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 5.0
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = Data("{}".utf8)
+        _ = try? await URLSession.shared.data(for: request)
+    }
+
+    static func clearTeach(baseURL: URL, sessionId: String? = nil) async {
+        let path = if let sessionId, !sessionId.isEmpty {
+            "api/teach/\(sessionId)/clear"
+        } else {
+            "api/teach/clear"
+        }
+        let url = baseURL.appendingPathComponent(path)
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 5.0
+        _ = try? await URLSession.shared.data(for: request)
     }
 
     static func approveAction(baseURL: URL, actionId: String, confirmed: Bool = true) async throws -> PlovEvent {
@@ -135,6 +197,9 @@ final class CommandHUDController {
             },
             onCancel: { [weak self] in
                 self?.cancelOrDismiss()
+            },
+            onClearAnnotations: { [weak self] in
+                self?.clearAnnotations()
             }
         )
         let hostingView = NSHostingView(rootView: rootView)
@@ -196,16 +261,27 @@ final class CommandHUDController {
         state.lastErrorMessage = nil
         let targetPID = state.capturedTargetPID
         let baseURL = state.engineBaseURL
+        let teachEnabled = state.isTeachModeEnabled
 
         Task { @MainActor [weak self] in
             guard let self else { return }
             do {
-                let event = try await PlovEngineHTTPClient.submitCommand(
-                    baseURL: baseURL,
-                    prompt: prompt,
-                    pid: targetPID,
-                    requireApproval: true
-                )
+                let event: PlovEvent
+                if teachEnabled {
+                    event = try await PlovEngineHTTPClient.submitTeach(
+                        baseURL: baseURL,
+                        prompt: prompt,
+                        pid: targetPID,
+                        maxSteps: 4
+                    )
+                } else {
+                    event = try await PlovEngineHTTPClient.submitCommand(
+                        baseURL: baseURL,
+                        prompt: prompt,
+                        pid: targetPID,
+                        requireApproval: true
+                    )
+                }
                 self.state.isCommandSubmitting = false
                 self.state.apply(event: event)
                 if self.state.pendingApproval != nil {
@@ -224,6 +300,17 @@ final class CommandHUDController {
                 self.state.isCommandSubmitting = false
                 self.state.lastErrorMessage = error.localizedDescription
                 self.logger.error("Command failed: \(error.localizedDescription, privacy: .public)")
+            }
+        }
+    }
+
+    private func clearAnnotations() {
+        let sessionId = state.teachSession?.sessionId
+        let baseURL = state.engineBaseURL
+        state.clearBeam()
+        if let sessionId, !sessionId.hasPrefix("demo-") {
+            Task {
+                await PlovEngineHTTPClient.clearTeach(baseURL: baseURL, sessionId: sessionId)
             }
         }
     }
@@ -297,6 +384,7 @@ private struct CommandHUDRootView: View {
     let onApprove: @MainActor () -> Void
     let onAskAgain: @MainActor () -> Void
     let onCancel: @MainActor () -> Void
+    let onClearAnnotations: @MainActor () -> Void
 
     @State private var promptText: String = ""
     @FocusState private var isPromptFocused: Bool
@@ -450,7 +538,31 @@ private struct CommandHUDRootView: View {
 
                 Spacer()
 
-                Text("Base Qwen3.5-2B · Local")
+                Button {
+                    state.isTeachModeEnabled.toggle()
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: state.isTeachModeEnabled ? "pencil.and.outline" : "cursorarrow.rays")
+                            .font(.system(size: 10, weight: .bold))
+                        Text(state.isTeachModeEnabled ? "Teach Mode" : "Ask Mode")
+                            .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+                    }
+                    .foregroundStyle(state.isTeachModeEnabled ? Color(red: 0.72, green: 0.94, blue: 1.0) : .white.opacity(0.75))
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(
+                        Capsule(style: .continuous)
+                            .fill(state.isTeachModeEnabled ? Color(red: 0.24, green: 0.56, blue: 1.0).opacity(0.38) : .white.opacity(0.08))
+                            .overlay(
+                                Capsule(style: .continuous)
+                                    .strokeBorder(state.isTeachModeEnabled ? Color(red: 0.45, green: 0.80, blue: 1.0).opacity(0.75) : .white.opacity(0.16), lineWidth: 0.8)
+                            )
+                    )
+                }
+                .buttonStyle(.plain)
+                .help("Toggle multi-step visual Teach Mode")
+
+                Text("Qwen3.5-2B · Local")
                     .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
                     .foregroundStyle(Color(red: 0.62, green: 0.88, blue: 1.0))
                     .padding(.horizontal, 8)
@@ -459,7 +571,12 @@ private struct CommandHUDRootView: View {
             }
 
             HStack(spacing: 10) {
-                TextField("e.g. \"Click Downloads\" or \"Where is Search?\"", text: $promptText)
+                TextField(
+                    state.isTeachModeEnabled
+                        ? "e.g. \"How do I export this as PDF?\""
+                        : "e.g. \"Click Downloads\" or \"How do I export?\"",
+                    text: $promptText
+                )
                     .textFieldStyle(.plain)
                     .font(.system(size: 15, weight: .medium, design: .rounded))
                     .foregroundStyle(.white)
@@ -480,7 +597,7 @@ private struct CommandHUDRootView: View {
                             .controlSize(.small)
                             .frame(width: 22, height: 22)
                     } else {
-                        Image(systemName: "arrow.up.circle.fill")
+                        Image(systemName: state.isTeachModeEnabled ? "pencil.circle.fill" : "arrow.up.circle.fill")
                             .font(.system(size: 24))
                             .foregroundStyle(Color(red: 0.32, green: 0.72, blue: 1.0))
                     }
@@ -489,20 +606,33 @@ private struct CommandHUDRootView: View {
                 .disabled(promptText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || state.isCommandSubmitting)
             }
 
-            HStack {
+            HStack(spacing: 10) {
                 if let errorText = state.lastErrorMessage {
                     Text(errorText)
                         .font(.system(size: 11, weight: .medium, design: .rounded))
                         .foregroundStyle(Color(red: 1.0, green: 0.48, blue: 0.48))
                         .lineLimit(1)
                 } else {
-                    Text("Reads AX tree locally → Points at target → Asks approval before AXPress")
+                    Text(
+                        state.isTeachModeEnabled
+                            ? "Draws 1-4 animated steps over live AX controls · Click through or press Esc"
+                            : "Reads AX tree locally → Points at target → Asks approval before AXPress"
+                    )
                         .font(.system(size: 11, weight: .regular, design: .rounded))
                         .foregroundStyle(.white.opacity(0.58))
                         .lineLimit(1)
                 }
 
                 Spacer()
+
+                if state.hasActiveAnnotations {
+                    Button("Clear Drawings") {
+                        onClearAnnotations()
+                    }
+                    .buttonStyle(.plain)
+                    .font(.system(size: 11, weight: .semibold, design: .rounded))
+                    .foregroundStyle(Color(red: 1.0, green: 0.72, blue: 0.52))
+                }
 
                 Button("Cancel") {
                     onCancel()
