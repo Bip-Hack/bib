@@ -42,6 +42,7 @@ DEFAULT_8B_MODEL_URL = (
 DEFAULT_MIN_FREE_GB = 7.0
 DEFAULT_IDLE_UNLOAD_SEC = 300.0
 DEFAULT_8B_STARTUP_TIMEOUT_SEC = 35.0
+DEFAULT_8B_REASONING_BUDGET = 384
 
 _VALID_ACTIONS = frozenset(
     {
@@ -415,6 +416,8 @@ class ModelRouter:
             else _parse_float_env("PLOV_8B_IDLE_UNLOAD_SEC", DEFAULT_IDLE_UNLOAD_SEC)
         )
         self.startup_timeout_sec = startup_timeout_sec
+        # Bounded thinking keeps an 8B plan under a few seconds on Apple Silicon.
+        self.reasoning_budget = max(0, _parse_int_env("PLOV_8B_REASONING_BUDGET", DEFAULT_8B_REASONING_BUDGET))
         if enable_lazy_spawn is None:
             self.enable_lazy_spawn = not bool(os.environ.get("PYTEST_CURRENT_TEST"))
         else:
@@ -460,6 +463,10 @@ class ModelRouter:
         )
         return check_disk_space_for_8b(primary_dir, min_free_gb=self.min_free_gb)
 
+    def touch_deep_tier(self) -> None:
+        """Mark the deep tier as used (chat turns) so the idle watchdog keeps it loaded."""
+        self._deep_last_used_at = time.monotonic()
+
     def record_tier_usage(self, tier: TierName, reason: str, fallback_reason: str | None = None) -> None:
         self._last_active_tier = tier
         self._last_routing_reason = reason
@@ -496,14 +503,20 @@ class ModelRouter:
                 "--flash-attn",
                 "on",
                 "--offline",
+                # Thinking stays available on the deep tier for planning (teach, multi-step);
+                # fast decisions opt out per request with `enable_thinking: false`.
                 "--reasoning",
-                "off",
+                "on",
+                "--reasoning-format",
+                "deepseek",
                 "--reasoning-budget",
-                "0",
+                str(self.reasoning_budget),
+                "--reasoning-budget-message",
+                "Okay, I have enough. Final answer now.",
                 "--parallel",
                 "1",
                 "-c",
-                "4096",
+                "6144",
                 "--log-disable",
                 stdout=log_file,
                 stderr=log_file,
