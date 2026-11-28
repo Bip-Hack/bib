@@ -719,7 +719,7 @@ def main() -> int:
                 predictions=preds,
                 label=label,
                 model_name=args.trained_model,
-                source=f"file://{Path(args.trained_predictions).resolve()}",
+                source=f"predictions:{Path(args.trained_predictions).name}",
                 schema_enforced=False,
             )
             (out_dir / "eval_trained_offline.json").write_text(json.dumps(rep, indent=2) + "\n", encoding="utf-8")
