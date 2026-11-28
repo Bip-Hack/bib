@@ -1,9 +1,24 @@
-# `web/` — Plov Landing Page & Benchmark Showcase
+# `web/` — Plov Landing Page
 
-Lightweight, high-craft web showcase for judges and teammates featuring:
+Apple-grade dark-obsidian landing page and interactive benchmark showcase for **Plov**, built with React 19, Vite, TypeScript, Tailwind CSS, and Libraries.dev's [`bot-avatars`](https://libraries.dev/bots.html) + [`border-beam`](https://libraries.dev/beam).
 
-- Crisp product overview and interactive Base-vs-Distilled benchmark visualizations (exported from `distil/` + `chDB`).
-- Architecture breakdown and Big Berlin Hack partner integration summary.
-- Direct links to the GitHub repository and 2-minute demo video.
+## Sections
 
-> Keep personal contact info (phone numbers, private emails, WhatsApp) strictly out of all public web pages.
+1. **Interactive Hero** — Live plush 3D `BotAvatar` (`shading="fabric"`, `face="mouth"`, pointer-tracking, click-hop, and `whirl` spin toggle) inside an animated `BorderBeam`, paired with a 1-click **Outfit & F13 Vector Buddy Switcher** (`Plush King`, `Cyber Hacker`, `Cozy Dev`, `Grandmaster`, plus custom 100×100 SVG `path` silhouettes for **Berlin Bear** and **Chess Knight**).
+2. **Cloud vs. Plov Local Speed Race** — Interactive 4-step macOS workflow benchmark backed by Apple M1 Max measurements (`AXUIElement` 33–70 ms, `Qwen3.5-0.8B` Metal 150–240 ms, `chDB` 2.7 ms, `Phonon` TTS <50 ms = ~240–350 ms/step vs. ~3,000 ms/step cloud VLM loop).
+3. **Crimson Safety Freeze & Vonage 2FA Preview** — Interactive `Delete Folder` destructive trap that flips the window's `BorderBeam` to pulsing Crimson, freezes cursor `CGEvent` execution, and presents the Vonage Verify v2 2FA circuit-breaker.
+4. **Architecture & 6-Partner Strip** — Local `127.0.0.1` loopback topology across **Distil Labs**, **F13**, **ClickHouse (`chDB`)**, **Gradium**, **Vonage**, and **Aikido Security**.
+5. **3-Command Quickstart Footer** — Copy-paste commands (`./start-sample.sh` and `swift run --package-path app PlovApp`) + repository link (`https://github.com/Plov-hack/plov`).
+
+## Local Development & Verification
+
+```bash
+npm --prefix web install
+npm --prefix web run typecheck
+npm --prefix web run build
+npm --prefix web run dev
+```
+
+## Deployment
+
+Includes [`vercel.json`](vercel.json) configured for zero-config static Vite SPA deployment (`dist/`). Keep personal contact details strictly out of all public web pages.
