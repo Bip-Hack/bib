@@ -54,4 +54,45 @@ public enum ScreenCoordinateMapper {
         guard screenBounds.contains(localPoint) else { return nil }
         return localPoint
     }
+
+    /// Converts an AppKit global bottom-left point (e.g., `NSEvent.mouseLocation`)
+    /// into CoreGraphics / AXUIElement global top-left coordinates.
+    ///
+    /// Both coordinate systems use macOS display points (independent of 1x/2x Retina backing scale),
+    /// anchored to the primary screen (`NSScreen.screens[0]`).
+    public static func appKitPointToCGGlobal(
+        _ appKitPoint: CGPoint,
+        primaryScreenHeight: CGFloat
+    ) -> CGPoint {
+        CGPoint(
+            x: appKitPoint.x,
+            y: primaryScreenHeight - appKitPoint.y
+        )
+    }
+
+    /// Converts a CoreGraphics / AXUIElement global top-left point into AppKit global
+    /// bottom-left coordinates.
+    public static func cgPointToAppKitGlobal(
+        _ cgPoint: CGPoint,
+        primaryScreenHeight: CGFloat
+    ) -> CGPoint {
+        CGPoint(
+            x: cgPoint.x,
+            y: primaryScreenHeight - cgPoint.y
+        )
+    }
+
+    /// Computes the usable overlay canvas bounds inside a display, keeping drawn badges
+    /// and curved arrows clear of the MacBook notch / menu bar and screen edges.
+    public static func safeOverlayBounds(
+        screenSize: CGSize,
+        topSafeInset: CGFloat = 0,
+        edgeMargin: CGFloat = 12
+    ) -> CGRect {
+        let clampedTop = max(0, topSafeInset) + max(0, edgeMargin)
+        let margin = max(0, edgeMargin)
+        let width = max(0, screenSize.width - margin * 2)
+        let height = max(0, screenSize.height - clampedTop - margin)
+        return CGRect(x: margin, y: clampedTop, width: width, height: height)
+    }
 }
