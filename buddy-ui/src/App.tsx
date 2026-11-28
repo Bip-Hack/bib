@@ -1,115 +1,65 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
+import { useEyeTheme } from './bip/useEyeTheme';
+import { ControlRoom } from './components/ControlRoom';
 import { OverlayView } from './components/OverlayView';
-import { StageView } from './components/StageView';
-import { summonF13Buddy } from './f13';
-import { loadSavedOutfit, OUTFIT_PRESETS, saveOutfit } from './outfits';
-import type { BuddyOutfit, PlovWsEvent } from './types';
+import type { PlovWsEvent } from './types';
 import { usePlovEngine } from './usePlovEngine';
 
 declare global {
   interface Window {
+    /** Bridge the macOS app calls through WKWebView (`BuddyPanel.swift`). */
     plovOverlay?: {
       pushEvent: (event: PlovWsEvent) => void;
-      setPreset: (presetId: string) => void;
       runPrompt: (prompt: string) => void;
-      summonBuddy: (promptOrSvg: string) => Promise<void>;
     };
   }
 }
 
 function useReducedMotion(): boolean {
-  const [reduced, setReduced] = useState(false);
-
+  const [reduced, setReduced] = useState(() => {
+    try {
+      return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    } catch {
+      return false;
+    }
+  });
   useEffect(() => {
     const query = window.matchMedia('(prefers-reduced-motion: reduce)');
-    setReduced(query.matches);
     const onChange = (event: MediaQueryListEvent) => setReduced(event.matches);
     query.addEventListener('change', onChange);
     return () => query.removeEventListener('change', onChange);
   }, []);
-
   return reduced;
 }
 
 export function App() {
-  const isOverlay = useMemo(() => {
-    const params = new URLSearchParams(window.location.search);
-    return params.get('mode') === 'overlay';
-  }, []);
-
-  const reducedMotion = useReducedMotion();
-  const [outfit, setOutfit] = useState<BuddyOutfit>(() => loadSavedOutfit());
-  const outfitRef = useRef<BuddyOutfit>(outfit);
-  outfitRef.current = outfit;
-
+  const isOverlay = useMemo(() => new URLSearchParams(window.location.search).get('mode') === 'overlay', []);
   const engine = usePlovEngine();
+  const reducedMotion = useReducedMotion();
+  const { theme, eye, setTheme } = useEyeTheme();
 
   useEffect(() => {
     document.documentElement.classList.toggle('is-overlay', isOverlay);
     document.body.classList.toggle('is-overlay', isOverlay);
   }, [isOverlay]);
 
-  const handleOutfitChange = useCallback((next: BuddyOutfit) => {
-    setOutfit(next);
-    saveOutfit(next);
-  }, []);
-
+  const { injectOverlayEvent, sendCommand } = engine;
   useEffect(() => {
     window.plovOverlay = {
-      pushEvent: (event) => engine.injectOverlayEvent(event),
-      setPreset: (presetId) => {
-        const match = OUTFIT_PRESETS.find((preset) => preset.id === presetId);
-        if (match) {
-          handleOutfitChange({
-            presetId: match.id,
-            customBuddyId: null,
-            customPath: null,
-            customName: null,
-            ...match.outfit,
-          });
-        }
-      },
+      pushEvent: (event) => injectOverlayEvent(event),
       runPrompt: (prompt) => {
-        void engine.sendCommand(prompt);
-      },
-      summonBuddy: async (promptOrSvg) => {
-        const current = outfitRef.current;
-        const summoned = await summonF13Buddy(promptOrSvg);
-        handleOutfitChange({
-          ...current,
-          presetId: null,
-          type: 'clover',
-          customBuddyId: summoned.id,
-          customPath: summoned.path,
-          customName: summoned.name,
-          color: summoned.color,
-        });
+        void sendCommand(prompt);
       },
     };
     return () => {
       delete window.plovOverlay;
     };
-  }, [engine, handleOutfitChange]);
+  }, [injectOverlayEvent, sendCommand]);
 
   if (isOverlay) {
-    return (
-      <OverlayView
-        engine={engine}
-        outfit={outfit}
-        reducedMotion={reducedMotion}
-        onOutfitChange={handleOutfitChange}
-      />
-    );
+    return <OverlayView engine={engine} eye={eye} reducedMotion={reducedMotion} />;
   }
-
-  return (
-    <StageView
-      engine={engine}
-      outfit={outfit}
-      reducedMotion={reducedMotion}
-      onOutfitChange={handleOutfitChange}
-    />
-  );
+  return <ControlRoom engine={engine} theme={theme} eye={eye} reducedMotion={reducedMotion} onTheme={setTheme} />;
 }
 
 export default App;
