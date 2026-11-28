@@ -518,6 +518,153 @@ struct BibSettingsView: View {
                     isOn: $store.settings.muteDuringRecording
                 )
             }
+
+            dictationVoiceSection
+        }
+    }
+
+    private var dictationVoiceSection: some View {
+        let dictation = appState.dictationSettings
+        let hook = appState.dictationSettingsHook
+        return BibSettingsSectionCard(
+            title: "Local Whisper Dictation",
+            subtitle: "Offline speech-to-text directly into any focused app · zero LLM unless you say \"Hey Bib\""
+        ) {
+            BibSettingsToggleRow(
+                title: "Enable Local Dictation",
+                subtitle: "Hold \(dictation.hotkey.shortBadge) or \(store.settings.dictationHotkey.displayString) to dictate locally",
+                symbolName: "waveform.and.mic",
+                symbolTint: Color(red: 0.42, green: 0.78, blue: 1.0),
+                isOn: Binding(
+                    get: { appState.dictationSettings.isEnabled },
+                    set: { enabled in hook?.updateSettings { $0.isEnabled = enabled } }
+                )
+            )
+
+            if dictation.isEnabled {
+                BibSettingsDivider()
+
+                BibSettingsRow(
+                    title: "Dictation Hotkey Preset",
+                    subtitle: "Modifier-only keys keep working even during macOS Secure Input",
+                    symbolName: "keyboard",
+                    symbolTint: Color(red: 0.62, green: 0.74, blue: 1.0)
+                ) {
+                    Picker("", selection: Binding(
+                        get: { appState.dictationSettings.hotkey },
+                        set: { value in hook?.updateSettings { $0.hotkey = value } }
+                    )) {
+                        ForEach(DictationHotkey.allCases) { option in
+                            Text(option.shortBadge).tag(option)
+                        }
+                    }
+                    .labelsHidden()
+                    .frame(width: 170)
+                }
+
+                BibSettingsDivider()
+
+                BibSettingsRow(
+                    title: "Trigger Mode",
+                    subtitle: "Push-to-talk hold, toggle, or hold-or-tap hybrid",
+                    symbolName: "hand.tap",
+                    symbolTint: Color(red: 0.34, green: 0.84, blue: 0.54)
+                ) {
+                    Picker("", selection: Binding(
+                        get: { appState.dictationSettings.activationMode },
+                        set: { value in hook?.updateSettings { $0.activationMode = value } }
+                    )) {
+                        ForEach(DictationActivationMode.allCases) { mode in
+                            Text(mode.displayName).tag(mode)
+                        }
+                    }
+                    .labelsHidden()
+                    .frame(width: 210)
+                }
+
+                BibSettingsDivider()
+
+                BibSettingsRow(
+                    title: "Dictation Language",
+                    subtitle: "Auto-detect or lock Whisper to DE, EN, or TR",
+                    symbolName: "character.bubble",
+                    symbolTint: Color(red: 0.42, green: 0.78, blue: 1.0)
+                ) {
+                    Picker("", selection: Binding(
+                        get: { appState.dictationSettings.language },
+                        set: { value in hook?.updateSettings { $0.language = value } }
+                    )) {
+                        ForEach(DictationLanguage.allCases) { lang in
+                            Text(lang.displayName).tag(lang)
+                        }
+                    }
+                    .labelsHidden()
+                    .frame(width: 170)
+                }
+
+                BibSettingsDivider()
+
+                BibSettingsRow(
+                    title: "Insert Method",
+                    subtitle: "Receipt-sequenced Cmd+V preserves your clipboard automatically",
+                    symbolName: "doc.on.clipboard",
+                    symbolTint: Color(red: 0.74, green: 0.68, blue: 1.0)
+                ) {
+                    Picker("", selection: Binding(
+                        get: { appState.dictationSettings.pasteMethod },
+                        set: { value in hook?.updateSettings { $0.pasteMethod = value } }
+                    )) {
+                        ForEach(DictationPasteMethod.allCases) { method in
+                            Text(method.displayName).tag(method)
+                        }
+                    }
+                    .labelsHidden()
+                    .frame(width: 230)
+                }
+
+                BibSettingsDivider()
+
+                BibSettingsToggleRow(
+                    title: "Restore Previous Clipboard",
+                    subtitle: "Restores your original clipboard once the focused app reads the paste",
+                    symbolName: "arrow.uturn.backward.circle",
+                    symbolTint: Color(red: 0.34, green: 0.84, blue: 0.54),
+                    isOn: Binding(
+                        get: { appState.dictationSettings.clipboardHandling == .restorePrevious },
+                        set: { restore in
+                            hook?.updateSettings {
+                                $0.clipboardHandling = restore ? .restorePrevious : .keepTranscript
+                            }
+                        }
+                    )
+                )
+
+                BibSettingsDivider()
+
+                BibSettingsToggleRow(
+                    title: "Voice Activity Detection (VAD)",
+                    subtitle: "Trims leading/trailing silence and skips Whisper on noise-only clips",
+                    symbolName: "waveform.path.ecg",
+                    symbolTint: Color(red: 0.42, green: 0.78, blue: 1.0),
+                    isOn: Binding(
+                        get: { appState.dictationSettings.vadEnabled },
+                        set: { enabled in hook?.updateSettings { $0.vadEnabled = enabled } }
+                    )
+                )
+
+                BibSettingsDivider()
+
+                BibSettingsToggleRow(
+                    title: "Route \"Hey Bib, ...\" to Bib Agent",
+                    subtitle: "Starts Bib only when you say the wake phrase; everything else pastes directly",
+                    symbolName: "sparkles",
+                    symbolTint: Color(red: 0.98, green: 0.78, blue: 0.32),
+                    isOn: Binding(
+                        get: { appState.dictationSettings.bibWakeWordRoutingEnabled },
+                        set: { enabled in hook?.updateSettings { $0.bibWakeWordRoutingEnabled = enabled } }
+                    )
+                )
+            }
         }
     }
 
@@ -568,24 +715,94 @@ struct BibSettingsView: View {
 
                 BibSettingsDivider()
 
-                // Whisper large-v3-turbo download state
+                // Whisper large-v3-turbo live model manager row wired to DictationSettingsHook
                 let whisperInfo = store.localModels.first(where: { $0.id == "whisper_large_v3_turbo" })
-                BibSettingsRow(
-                    title: "Whisper large-v3-turbo",
-                    subtitle: whisperSubtitle(info: whisperInfo),
-                    symbolName: "waveform.badge.mic",
-                    symbolTint: Color(red: 0.42, green: 0.78, blue: 1.0)
-                ) {
-                    HStack(spacing: 8) {
-                        if let info = whisperInfo {
-                            Text(info.formattedSize)
+                let dictationHook = appState.dictationSettingsHook
+                let modelStatus = appState.dictationModelStatus
+                let selectedVariant = appState.dictationSettings.modelVariant
+                VStack(alignment: .leading, spacing: 8) {
+                    BibSettingsRow(
+                        title: "Whisper large-v3-turbo",
+                        subtitle: dictationModelRowSubtitle(status: modelStatus, fallbackInfo: whisperInfo),
+                        symbolName: "waveform.badge.mic",
+                        symbolTint: Color(red: 0.42, green: 0.78, blue: 1.0)
+                    ) {
+                        HStack(spacing: 8) {
+                            Text(String(format: "%.0f MB", Double(selectedVariant.expectedBytes) / (1024 * 1024)))
                                 .font(.system(size: 11, design: .monospaced))
                                 .foregroundStyle(.white.opacity(0.45))
+                                .fixedSize()
+                            if case .downloading(_, let progress, _, _) = modelStatus {
+                                BibStatusPill(
+                                    text: "\(Int((progress * 100).rounded()))%",
+                                    tint: Color(red: 0.36, green: 0.78, blue: 1.0)
+                                )
+                                .fixedSize()
+                            } else if modelStatus.isReady {
+                                BibStatusPill(
+                                    text: "Ready",
+                                    tint: Color(red: 0.30, green: 0.84, blue: 0.52)
+                                )
+                                .fixedSize()
+                            } else {
+                                BibStatusPill(
+                                    text: whisperInfo?.statusBadge ?? "Not Downloaded",
+                                    tint: whisperBadgeTint(info: whisperInfo)
+                                )
+                                .fixedSize()
+                            }
                         }
-                        BibStatusPill(
-                            text: whisperInfo?.statusBadge ?? "Not Downloaded",
-                            tint: whisperBadgeTint(info: whisperInfo)
-                        )
+                    }
+
+                    HStack(spacing: 8) {
+                        Picker("Quantization", selection: Binding(
+                            get: { appState.dictationSettings.modelVariant },
+                            set: { variant in dictationHook?.updateSettings { $0.modelVariant = variant } }
+                        )) {
+                            ForEach(WhisperModelVariant.allCases) { variant in
+                                Text(variant.shortLabel).tag(variant)
+                            }
+                        }
+                        .labelsHidden()
+                        .frame(width: 132)
+
+                        Spacer(minLength: 0)
+
+                        if case .downloading = modelStatus {
+                            Button("Cancel") {
+                                dictationHook?.cancelModelDownload()
+                            }
+                            .buttonStyle(BibSettingsSmallButtonStyle(isPrimary: false))
+                        } else if modelStatus.isReady {
+                            Button("Unload GPU") {
+                                Task { await dictationHook?.unloadWhisperEngine() }
+                            }
+                            .buttonStyle(BibSettingsSmallButtonStyle(isPrimary: false))
+                        } else {
+                            Button("Download \(selectedVariant.shortLabel)") {
+                                Task { _ = try? await dictationHook?.ensureSelectedModelDownloaded() }
+                            }
+                            .buttonStyle(BibSettingsSmallButtonStyle(isPrimary: true))
+                            .disabled(store.settings.offlineOnly)
+                        }
+                    }
+                    .padding(.leading, 50)
+                    .padding(.trailing, 14)
+                    .padding(.bottom, 10)
+
+                    if case .downloading(_, let progress, let received, let total) = modelStatus {
+                        HStack(spacing: 8) {
+                            ProgressView(value: progress)
+                                .progressViewStyle(.linear)
+                                .tint(Color(red: 0.36, green: 0.78, blue: 1.0))
+                            Text(verbatim: "\(received / (1024 * 1024)) / \(max(1, total / (1024 * 1024))) MB")
+                                .font(.system(size: 10.5, design: .monospaced))
+                                .foregroundStyle(.white.opacity(0.62))
+                                .fixedSize()
+                        }
+                        .padding(.leading, 50)
+                        .padding(.trailing, 14)
+                        .padding(.bottom, 10)
                     }
                 }
             }
@@ -838,6 +1055,24 @@ struct BibSettingsView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+    }
+
+    private func dictationModelRowSubtitle(
+        status: DictationModelStatus,
+        fallbackInfo: BibLocalModelInfo?
+    ) -> String {
+        switch status {
+        case .ready(let variant, let path):
+            return "\(variant.shortLabel) ready · \(URL(fileURLWithPath: path).lastPathComponent)"
+        case .downloading(let variant, let progress, _, _):
+            return "Downloading \(variant.shortLabel) from ggerganov/whisper.cpp (\(Int((progress * 100).rounded()))%)…"
+        case .notDownloaded(let variant):
+            return store.settings.offlineOnly
+                ? "Offline-Only Mode active · \(variant.filename) not cached locally"
+                : "\(variant.filename) downloads automatically on first dictation"
+        case .error(let msg):
+            return msg
+        }
     }
 
     private func whisperSubtitle(info: BibLocalModelInfo?) -> String {
@@ -1177,6 +1412,62 @@ struct BibSettingsView: View {
                     ForEach(Array(filtered.enumerated()), id: \.element.id) { idx, item in
                         historyRow(item)
                         if idx < filtered.count - 1 {
+                            BibSettingsDivider()
+                        }
+                    }
+                }
+            }
+
+            let dictations = appState.dictationSettingsHook?.history ?? []
+            if !dictations.isEmpty {
+                BibSettingsSectionCard(
+                    title: "Recent Dictations (Whisper)",
+                    trailingHeader: AnyView(
+                        Button("Clear") {
+                            appState.dictationSettingsHook?.clearHistory()
+                        }
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.55))
+                        .buttonStyle(.plain)
+                    )
+                ) {
+                    ForEach(Array(dictations.prefix(10).enumerated()), id: \.element.id) { idx, entry in
+                        HStack(alignment: .center, spacing: 10) {
+                            Image(systemName: entry.routedToBib ? "sparkles" : "waveform")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(Color(red: 0.42, green: 0.78, blue: 1.0))
+                                .frame(width: 18)
+
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(entry.text)
+                                    .font(.system(size: 12.5, weight: .medium))
+                                    .foregroundStyle(.white.opacity(0.92))
+                                    .lineLimit(2)
+                                HStack(spacing: 6) {
+                                    if let appName = entry.targetAppName {
+                                        Text(appName)
+                                            .font(.system(size: 10.5, weight: .medium))
+                                            .foregroundStyle(.white.opacity(0.52))
+                                        Text("·").foregroundStyle(.white.opacity(0.30))
+                                    }
+                                    Text(entry.language.uppercased())
+                                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                                        .foregroundStyle(.white.opacity(0.48))
+                                    Text("·").foregroundStyle(.white.opacity(0.30))
+                                    Text(verbatim: "\(entry.endToEndMs) ms")
+                                        .font(.system(size: 10.5, design: .monospaced))
+                                        .foregroundStyle(.white.opacity(0.46))
+                                }
+                            }
+                            Spacer(minLength: 8)
+                            Button("Copy") {
+                                appState.dictationSettingsHook?.copyHistoryEntry(entry.id)
+                            }
+                            .buttonStyle(BibSettingsSmallButtonStyle(isPrimary: false))
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 9)
+                        if idx < min(10, dictations.count) - 1 {
                             BibSettingsDivider()
                         }
                     }
