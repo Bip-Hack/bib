@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>BIP — live Loaf prototype</title>
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.module.js",
+  "three/examples/jsm/": "https://cdn.jsdelivr.net/npm/three@0.187.0/examples/jsm/"
+} }
+</script>
+<style>
+  :root { --bone:#F2EFE8; --mute:#8E8B85; --line:rgba(255,255,255,.08); }
+  * { box-sizing: border-box; }
+  html, body { margin:0; height:100%; background:#050506; color:var(--bone);
+    font: 500 14px/1.4 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif; }
+  body { background: radial-gradient(120% 80% at 50% 38%, #141417 0%, #070708 55%, #050506 100%); overflow:hidden; }
+  #stage { position:fixed; inset:0; }
+  .bar { position:fixed; left:50%; bottom:28px; transform:translateX(-50%); display:flex; gap:6px; padding:6px;
+    border:1px solid var(--line); border-radius:999px; background:rgba(12,12,15,.7); backdrop-filter: blur(14px); }
+  .bar button { all:unset; cursor:pointer; padding:8px 14px; border-radius:999px; color:var(--mute); text-transform:capitalize; }
+  .bar button:hover { color:var(--bone); }
+  .bar button[aria-pressed="true"] { background:#1c1c20; color:var(--bone); }
+  .colors { position:fixed; right:28px; top:28px; display:flex; gap:10px; align-items:center; color:var(--mute); }
+  .colors button { all:unset; cursor:pointer; width:16px; height:16px; border-radius:50%; box-shadow:0 0 0 1px var(--line); }
+  .colors button[aria-pressed="true"] { box-shadow:0 0 0 2px #050506, 0 0 0 3px var(--bone); }
+  .mark { position:fixed; left:28px; top:24px; font-weight:700; letter-spacing:.02em; }
+</style>
+</head>
+<body>
+<div id="stage"></div>
+<div class="mark">BIP</div>
+<div class="colors"><span>eyes</span></div>
+<div class="bar" id="bar"></div>
+<script type="module">
+  import { createBipLoaf as createBip, BIP_STATES, BIP_EYE_COLORS } from './bip-loaf.js';
+  const q = new URLSearchParams(location.search);
+  const bip = createBip(document.getElementById('stage'), { floor: true, state: q.get('state') || 'deadpan', eyeColor: BIP_EYE_COLORS[q.get('color')] || BIP_EYE_COLORS.porcelain });
+  window.bip = bip;
+
+  const bar = document.getElementById('bar');
+  for (const s of BIP_STATES) {
+    const b = document.createElement('button');
+    b.textContent = s; b.setAttribute('aria-pressed', s === bip.state);
+    b.onclick = () => { bip.setState(s); [...bar.children].forEach(c => c.setAttribute('aria-pressed', c === b)); };
+    bar.appendChild(b);
+  }
+  const colors = document.querySelector('.colors');
+  Object.entries(BIP_EYE_COLORS).forEach(([name, hex], i) => {
+    const b = document.createElement('button'); b.title = name; b.style.background = hex;
+    b.setAttribute('aria-pressed', i === 0);
+    b.onclick = () => { bip.setEyeColor(hex); [...colors.querySelectorAll('button')].forEach(c => c.setAttribute('aria-pressed', c === b)); };
+    colors.appendChild(b);
+  });
+  document.getElementById('stage').addEventListener('click', () => bip.nudge());
+  // Speaking demo voice level
+  setInterval(() => bip.setLevel(Math.random()), 90);
+
+  // Auto-play a little scene when nobody is touching the controls (?demo=0 turns it off).
+  const press = (s) => [...bar.children].forEach(c => c.setAttribute('aria-pressed', c.textContent === s));
+  const story = [['deadpan', 2600], ['listening', 2400], ['thinking', 2200], ['speaking', 2600], ['happy', 1800], ['smug', 2600], ['approval', 2000], ['alarm', 2200], ['deadpan', 1800], ['sleep', 2400]];
+  let step = 0, timer = 0, idleSince = performance.now();
+  const demoOn = q.get('demo') !== '0';
+  function tick() {
+    if (!demoOn) return;
+    if (performance.now() - idleSince > 3500) { const [s, d] = story[step++ % story.length]; bip.setState(s); press(s); timer = setTimeout(tick, d); }
+    else timer = setTimeout(tick, 600);
+  }
+  bar.addEventListener('click', () => { idleSince = performance.now(); });
+  idleSince = performance.now() - 3500; tick();
+</script>
+</body>
+</html>
