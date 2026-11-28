@@ -8,7 +8,7 @@ Base models (Qwen) and the Phonon voice model are downloaded at runtime and are 
 
 Source: https://github.com/vinzdg/codenotch
 
-Bib's notch docking in `app/` is modeled on codenotch's notch window architecture, notch shape and edge placement.
+Bib's notch (`app/Sources/PlovApp/Notch/` and the edge, placement and drag maths in `app/Sources/PlovCore/NotchGeometry.swift`) adapts codenotch's notch window architecture, `SideNotchShape` flare geometry, `NotchPlacement` edge maths, sticky-edge dragging, follow spring, hit-testing hosting view, tooltip silhouette and `NotchMotion` springs.
 
 ```
 MIT License

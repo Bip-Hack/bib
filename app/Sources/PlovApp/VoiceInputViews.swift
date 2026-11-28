@@ -86,6 +86,8 @@ struct VoicePermissionBanner: View {
     let state: PlovAppState
     let issue: VoicePermissionIssue
     var isRunningFromAppBundle: Bool = SpeechInputController.isRunningFromAppBundle
+    /// False when a host (Bib's notch card) already draws the surface.
+    var showsBackground: Bool = true
 
     private static let accent = Color(red: 1.0, green: 0.66, blue: 0.18)
 
@@ -131,19 +133,21 @@ struct VoicePermissionBanner: View {
             .buttonStyle(.plain)
             .help("Dismiss")
         }
-        .padding(12)
-        .background(
-            ZStack {
-                VisualEffectBlurView(material: .hudWindow)
-                PlovGlass.obsidianTint.opacity(0.62)
+        .padding(showsBackground ? 12 : 14)
+        .background {
+            if showsBackground {
+                ZStack {
+                    VisualEffectBlurView(material: .hudWindow)
+                    PlovGlass.obsidianTint.opacity(0.62)
+                }
+                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .strokeBorder(PlovGlass.specularStroke(accent: Self.accent), lineWidth: 1)
+                )
+                .shadow(color: .black.opacity(0.38), radius: 16, y: 6)
             }
-        )
-        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .strokeBorder(PlovGlass.specularStroke(accent: Self.accent), lineWidth: 1)
-        )
-        .shadow(color: .black.opacity(0.38), radius: 16, y: 6)
+        }
         .task(id: issue) {
             await clearWhenGranted()
         }

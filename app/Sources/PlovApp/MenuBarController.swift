@@ -21,6 +21,8 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     private let onSelectDockMode: @MainActor (NotchDockMode) -> Void
     private let onToggleSimulateNotch: @MainActor () -> Void
     private let onToggleNotchExpand: @MainActor () -> Void
+    private let onSelectNotchEdge: @MainActor (NotchEdge) -> Void
+    private let currentNotchEdge: @MainActor () -> NotchEdge
     private let onCycleDemoBeam: @MainActor () -> Void
     private let onPreviewTeachGuide: @MainActor () -> Void
     private let onPreviewLassoDemo: @MainActor () -> Void
@@ -44,6 +46,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     private var dockInNotchItem: NSMenuItem?
     private var floatingWindowItem: NSMenuItem?
     private var simulateNotchItem: NSMenuItem?
+    private var notchEdgeItems: [NotchEdge: NSMenuItem] = [:]
     private var demoBeamItem: NSMenuItem?
     private var nextTeachStepItem: NSMenuItem?
     private var clearBeamItem: NSMenuItem?
@@ -74,6 +77,8 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         onSelectDockMode: @escaping @MainActor (NotchDockMode) -> Void,
         onToggleSimulateNotch: @escaping @MainActor () -> Void,
         onToggleNotchExpand: @escaping @MainActor () -> Void,
+        onSelectNotchEdge: @escaping @MainActor (NotchEdge) -> Void = { _ in },
+        currentNotchEdge: @escaping @MainActor () -> NotchEdge = { .top },
         onCycleDemoBeam: @escaping @MainActor () -> Void,
         onPreviewTeachGuide: @escaping @MainActor () -> Void,
         onPreviewLassoDemo: @escaping @MainActor () -> Void = {},
@@ -100,6 +105,8 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         self.onSelectDockMode = onSelectDockMode
         self.onToggleSimulateNotch = onToggleSimulateNotch
         self.onToggleNotchExpand = onToggleNotchExpand
+        self.onSelectNotchEdge = onSelectNotchEdge
+        self.currentNotchEdge = currentNotchEdge
         self.onCycleDemoBeam = onCycleDemoBeam
         self.onPreviewTeachGuide = onPreviewTeachGuide
         self.onPreviewLassoDemo = onPreviewLassoDemo
@@ -246,7 +253,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         toggleBuddyItem = toggleBuddy
 
         let toggleNotchExpand = NSMenuItem(
-            title: "Expand Notch Buddy",
+            title: "Open Bib's Notch",
             action: #selector(handleToggleNotchExpand),
             keyEquivalent: "n"
         )
@@ -265,6 +272,22 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         dockInNotch.target = self
         menu.addItem(dockInNotch)
         dockInNotchItem = dockInNotch
+
+        let edgeMenu = NSMenu()
+        for edge in NotchEdge.allCases {
+            let item = NSMenuItem(
+                title: edge.title,
+                action: #selector(handleSelectNotchEdge(_:)),
+                keyEquivalent: ""
+            )
+            item.target = self
+            item.representedObject = edge.rawValue
+            edgeMenu.addItem(item)
+            notchEdgeItems[edge] = item
+        }
+        let edgeParent = NSMenuItem(title: "Notch Edge", action: nil, keyEquivalent: "")
+        edgeParent.submenu = edgeMenu
+        menu.addItem(edgeParent)
 
         let floatingWindow = NSMenuItem(
             title: "Floating Window",
@@ -416,22 +439,21 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         toggleCompareItem?.state = state.isCompareModeEnabled ? .on : .off
         resetCompareItem?.isHidden = sb.rounds == 0
 
-        let buddyKindLabel = state.dockMode == .notch ? "Notch Buddy" : "Floating Buddy"
+        let buddyKindLabel = state.dockMode == .notch ? "Bib's Notch" : "Floating Bib"
         toggleBuddyItem?.title = state.isBuddyVisible ? "Hide \(buddyKindLabel)" : "Show \(buddyKindLabel)"
 
         toggleNotchExpandItem?.isHidden = state.dockMode != .notch || !state.isBuddyVisible
         toggleNotchExpandItem?.title = state.notchState == .expanded
-            ? "Collapse Notch Buddy"
-            : "Expand Notch Buddy"
+            ? "Fold Bib's Notch"
+            : "Open Bib's Notch"
 
-        let notchSubtitle: String = switch state.notchGeometry.kind {
-        case .hardware: "Dock in Notch"
-        case .simulated: "Dock in Notch (Simulated)"
-        case .topEdgePill: "Dock in Notch (Top Pill)"
-        }
-        dockInNotchItem?.title = notchSubtitle
+        dockInNotchItem?.title = state.hasHardwareNotch ? "Dock in Notch" : "Dock on Screen Edge"
         dockInNotchItem?.state = state.dockMode == .notch ? .on : .off
         floatingWindowItem?.state = state.dockMode == .floating ? .on : .off
+        let activeEdge = currentNotchEdge()
+        for (edge, item) in notchEdgeItems {
+            item.state = (state.dockMode == .notch && edge == activeEdge) ? .on : .off
+        }
 
         simulateNotchItem?.state = state.simulateNotch ? .on : .off
         simulateNotchItem?.isHidden = state.hasHardwareNotch
@@ -673,6 +695,10 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     @objc private func handleSelectFloatingWindow() { onSelectDockMode(.floating) }
     @objc private func handleToggleSimulateNotch() { onToggleSimulateNotch() }
     @objc private func handleToggleNotchExpand() { onToggleNotchExpand() }
+    @objc private func handleSelectNotchEdge(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String, let edge = NotchEdge(rawValue: raw) else { return }
+        onSelectNotchEdge(edge)
+    }
     @objc private func handleCycleDemoBeam() { onCycleDemoBeam() }
     @objc private func handlePreviewTeachGuide() { onPreviewTeachGuide() }
     @objc private func handlePreviewLassoDemo() { onPreviewLassoDemo() }

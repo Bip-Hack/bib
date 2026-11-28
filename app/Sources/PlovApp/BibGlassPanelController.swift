@@ -99,13 +99,16 @@ final class BibGlassPanelController {
     /// Where the panel hangs from. `nil` means top center of the active screen; the notch sets
     /// its own body frame (AppKit global coordinates) so the panel opens out of it.
     private var anchorFrame: CGRect?
+    /// The screen edge the notch sits on; the panel opens away from it.
+    private var anchorEdge: NotchEdge = .top
 
     // MARK: - Notch hook
 
     /// Opens the panel out of the notch body (AppKit global coordinates). The panel hangs
     /// under the notch, centered on it and clamped to the screen's visible area.
-    func presentChatPanel(anchoredTo notchFrame: CGRect) {
+    func presentChatPanel(anchoredTo notchFrame: CGRect, edge: NotchEdge = .top) {
         anchorFrame = notchFrame
+        anchorEdge = edge
         if session.hasTurns || state.pendingApproval != nil {
             present(focusInput: false)
         } else {
@@ -371,15 +374,42 @@ final class BibGlassPanelController {
         }
     }
 
-    /// Default top-center placement, or hanging just under the notch body when anchored.
+    /// Default top-center placement, or opening out of the notch body when anchored:
+    /// under it on the top edge, beside it on a side edge, above it on the bottom edge.
     private func anchoredWindowFrame(visibleFrame: CGRect) -> CGRect {
         var frame = metrics.windowFrame(visibleFrame: visibleFrame)
         guard let anchor = anchorFrame else { return frame }
-        let panelTop = min(anchor.minY - metrics.topGap, visibleFrame.maxY - metrics.topGap)
-        frame.origin.y = (panelTop + metrics.windowMargin - frame.height).rounded()
+        let gap = metrics.topGap
+        let margin = metrics.windowMargin
         let halfPanel = metrics.expandedWidth / 2
-        let centerX = min(max(anchor.midX, visibleFrame.minX + halfPanel), visibleFrame.maxX - halfPanel)
-        frame.origin.x = (centerX - frame.width / 2).rounded()
+        let topLimit = visibleFrame.maxY - gap
+        // The panel grows down from its top edge inside the window; keep room below
+        // it for a full compact conversation (the expanded view may run past it).
+        let compactHeight = metrics.maxHeight(isExpanded: false, visibleScreenHeight: visibleFrame.height)
+        func placeTop(_ panelTop: CGFloat) {
+            let lowest = visibleFrame.minY + compactHeight + gap
+            let top = max(min(panelTop, topLimit), min(lowest, topLimit))
+            frame.origin.y = (top + margin - frame.height).rounded()
+        }
+        func centerX(on x: CGFloat) {
+            let clamped = min(max(x, visibleFrame.minX + halfPanel), visibleFrame.maxX - halfPanel)
+            frame.origin.x = (clamped - frame.width / 2).rounded()
+        }
+        switch anchorEdge {
+        case .top:
+            placeTop(anchor.minY - gap)
+            centerX(on: anchor.midX)
+        case .bottom:
+            // Room for a full conversation above the notch, so it never grows over it.
+            placeTop(anchor.maxY + gap + compactHeight)
+            centerX(on: anchor.midX)
+        case .left:
+            placeTop(anchor.maxY)
+            centerX(on: anchor.maxX + gap + halfPanel)
+        case .right:
+            placeTop(anchor.maxY)
+            centerX(on: anchor.minX - gap - halfPanel)
+        }
         return frame
     }
 
@@ -731,4 +761,8 @@ final class BibGlassPanelController {
         state.isVoiceSpeaking = false
         demoTask = nil
     }
+}
+
+extension BibGlassPanelController: BibChatPanelPresenting {
+    var isChatPanelShown: Bool { isShown }
 }

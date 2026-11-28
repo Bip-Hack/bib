@@ -377,7 +377,7 @@ struct VisualEffectBlurView: NSViewRepresentable {
 }
 
 /// Shared Buddy content surface (transparent `WKWebView` + native Apple Glass fallback card)
-/// hosted by both the floating `BuddyPanel` and the expanded `NotchBuddyView`.
+/// hosted by the floating `BuddyPanel` (`PLOV_DOCK_MODE=floating`).
 struct BuddyContentSurfaceView: View {
     let state: PlovAppState
     let bridge: BuddyWebViewBridge
