@@ -68,6 +68,10 @@ final class PlovAppState {
     var teachSession: TeachSessionState?
     var standaloneAnnotations: [OverlayAnnotation] = []
 
+    // User-to-AI Spatial Lasso & Flying Cursor Buddy state
+    var lassoSession = SpatialLassoSession()
+    var flightNonce: Int = 0
+
     // Interactive Ask HUD + Approval Card + Answer Card state
     var isCommandHUDOpen: Bool = false
     var isCommandSubmitting: Bool = false
@@ -124,6 +128,8 @@ final class PlovAppState {
     let engineBaseURL: URL
 
     private var doneFadeTask: Task<Void, Never>?
+    private var lassoFadeCleanupTask: Task<Void, Never>?
+    private var progressiveBeatTimerTask: Task<Void, Never>?
 
     var hasHardwareNotch: Bool {
         notchGeometry.hasHardwareNotch
@@ -135,7 +141,7 @@ final class PlovAppState {
 
     var activeAnnotations: [OverlayAnnotation] {
         if let teachSession, !teachSession.annotations.isEmpty {
-            return teachSession.annotations
+            return teachSession.visibleAnnotations
         }
         return standaloneAnnotations
     }
@@ -145,10 +151,10 @@ final class PlovAppState {
     }
 
     var isActivityActive: Bool {
-        if isPaused && !beamMode.isVisible && !hasActiveAnnotations && pendingApproval == nil && commandAnswer == nil && !isCommandHUDOpen {
+        if isPaused && !beamMode.isVisible && !hasActiveAnnotations && !lassoSession.isVisible && pendingApproval == nil && commandAnswer == nil && !isCommandHUDOpen {
             return false
         }
-        if beamMode.isVisible || hasActiveAnnotations || buddyState == .working || isVoiceListening || pendingApproval != nil || commandAnswer != nil || isCommandHUDOpen {
+        if beamMode.isVisible || hasActiveAnnotations || lassoSession.isVisible || buddyState == .working || isVoiceListening || pendingApproval != nil || commandAnswer != nil || isCommandHUDOpen {
             return true
         }
         if let speech, !speech.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -270,15 +276,65 @@ final class PlovAppState {
             return
         }
 
+        // Voice-synced progressive Teach Mode beat reveal: reveal the newly spoken step & swoop Bib to it.
+        if event.eventType == "teach_beat" || event.action == "teach_beat" {
+            progressiveBeatTimerTask?.cancel()
+            if var session = teachSession,
+               (event.teachSessionId == nil || event.teachSessionId == session.sessionId) {
+                let beat = event.narrationBeat ?? max(0, (event.revealedBeatCount ?? 1) - 1)
+                let sentence = event.narrationSentence ?? event.speech
+                if session.revealBeat(beat, sentence: sentence) {
+                    teachSession = session
+                }
+                if let stepRect = event.targetRect ?? session.narratedStep?.rect {
+                    targetRect = stepRect
+                    flightNonce &+= 1
+                }
+                if let label = event.targetLabel, !label.isEmpty {
+                    actionLabel = label
+                }
+                if let sentence, !sentence.isEmpty {
+                    speech = sentence
+                }
+                syncNotchActivity()
+            }
+            return
+        }
+
+        // User-to-AI Spatial Lasso matched an AX element: lock onto it and fly Bib directly there.
+        if event.eventType == "lasso_matched" || event.action == "lasso_matched" {
+            if let matchedLabel = event.lassoMatchedLabel ?? event.targetLabel, !matchedLabel.isEmpty {
+                lassoSession.setMatchedLabel(matchedLabel)
+                actionLabel = matchedLabel
+            }
+            if let rect = event.targetRect {
+                targetRect = rect
+                beamMode = .active
+                flightNonce &+= 1
+            }
+            if let speechText = event.speech, !speechText.isEmpty {
+                speech = speechText
+            }
+            syncNotchActivity()
+            return
+        }
+
         doneFadeTask?.cancel()
         isDemoPreviewActive = false
         if event.state == .working || event.beam.isVisible || !event.teachSteps.isEmpty || !event.annotations.isEmpty {
             isPaused = false
         }
 
+        let previousTargetRect = targetRect
         buddyState = event.state
         beamMode = event.beam
         targetRect = event.targetRect
+        if let newRect = event.targetRect, newRect != previousTargetRect {
+            flightNonce &+= 1
+        }
+        if let matchedLabel = event.lassoMatchedLabel, !matchedLabel.isEmpty {
+            lassoSession.setMatchedLabel(matchedLabel)
+        }
         windowRect = event.windowRect
         let rawAction = (event.targetLabel?.isEmpty == false ? event.targetLabel : nil) ?? event.action
         actionLabel = (rawAction?.lowercased() == "noop") ? nil : rawAction
@@ -292,29 +348,42 @@ final class PlovAppState {
         }
 
         if event.action == "teach_cleared" || event.action == "cancelled" {
+            progressiveBeatTimerTask?.cancel()
             teachSession = nil
             standaloneAnnotations = []
         } else if !event.teachSteps.isEmpty {
+            progressiveBeatTimerTask?.cancel()
             let activeIndex = event.teachActiveStep
                 ?? event.teachSteps.firstIndex(where: { $0.status == .active })
                 ?? (event.teachSteps.allSatisfy { $0.status == .completed } ? event.teachSteps.count : 0)
+            let isProgressive = event.progressiveReveal
             let session = TeachSessionState(
                 sessionId: event.teachSessionId ?? event.actionId ?? "teach-local",
                 goal: event.teachGoal ?? event.speech ?? "Visual Guide",
                 steps: event.teachSteps,
                 activeStepIndex: activeIndex,
-                annotations: event.annotations.isEmpty ? nil : event.annotations
+                annotations: event.annotations.isEmpty ? nil : event.annotations,
+                revealedBeatCount: event.revealedBeatCount,
+                currentNarrationBeat: event.narrationBeat,
+                narrationSentence: event.narrationSentence ?? event.speech,
+                isProgressiveReveal: isProgressive
             )
             teachSession = session
             standaloneAnnotations = []
+            flightNonce &+= 1
             if session.isCompleted {
                 beamMode = .done
                 scheduleDoneAutoFade(delayMs: 2600)
+            } else if isProgressive && !isVoiceEnabled && session.steps.count > 1 {
+                // When muted, gracefully reveal subsequent beats on a crisp visual cadence.
+                startFallbackProgressiveBeatReveal(sessionId: session.sessionId, intervalMs: 1250)
             }
         } else if !event.annotations.isEmpty {
+            progressiveBeatTimerTask?.cancel()
             teachSession = nil
             standaloneAnnotations = event.annotations
         } else if event.beam == .idle {
+            progressiveBeatTimerTask?.cancel()
             teachSession = nil
             standaloneAnnotations = []
         }
@@ -379,6 +448,8 @@ final class PlovAppState {
 
     func clearBeam() {
         doneFadeTask?.cancel()
+        progressiveBeatTimerTask?.cancel()
+        lassoFadeCleanupTask?.cancel()
         isDemoPreviewActive = false
         beamMode = .idle
         buddyState = isPaused ? .sleeping : .default
@@ -391,6 +462,97 @@ final class PlovAppState {
         commandAnswer = nil
         teachSession = nil
         standaloneAnnotations = []
+        lassoSession.reset()
+        syncNotchActivity()
+    }
+
+    // MARK: - User-to-AI Spatial Lasso State Helpers
+
+    func beginLasso(atCGPoint cgPoint: CGPoint) {
+        lassoFadeCleanupTask?.cancel()
+        lassoSession.begin(at: cgPoint, timestamp: Date().timeIntervalSinceReferenceDate)
+    }
+
+    func appendLasso(cgPoint: CGPoint) {
+        let wasVisible = lassoSession.isVisible
+        lassoSession.append(cgPoint: cgPoint, timestamp: Date().timeIntervalSinceReferenceDate)
+        if !wasVisible && lassoSession.isVisible {
+            isPaused = false
+            syncNotchActivity()
+        }
+    }
+
+    @discardableResult
+    func finishLasso() -> TargetRect? {
+        let now = Date().timeIntervalSinceReferenceDate
+        let rect = lassoSession.finish(at: now)
+        if rect != nil {
+            let cleanupMs = Int(((lassoSession.fadeOutDuration + 0.14) * 1000.0).rounded())
+            lassoFadeCleanupTask?.cancel()
+            lassoFadeCleanupTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(cleanupMs))
+                guard !Task.isCancelled, let self else { return }
+                if case .resolving = self.lassoSession.phase {
+                    self.lassoSession.reset()
+                    self.syncNotchActivity()
+                }
+            }
+        } else {
+            syncNotchActivity()
+        }
+        return rect
+    }
+
+    func clearLasso() {
+        lassoFadeCleanupTask?.cancel()
+        lassoSession.reset()
+        syncNotchActivity()
+    }
+
+    /// Launches a local visual preview of User-to-AI Spatial Lasso drawing a glowing loop
+    /// around a desktop control and swooping Bib straight onto the matched target.
+    func startDemoLassoPreview() {
+        doneFadeTask?.cancel()
+        progressiveBeatTimerTask?.cancel()
+        lassoFadeCleanupTask?.cancel()
+        isDemoPreviewActive = true
+        isPaused = false
+        teachSession = nil
+        standaloneAnnotations = []
+
+        let bounds = NSScreen.screens.first?.frame ?? CGRect(x: 0, y: 0, width: 1440, height: 900)
+        let cx = bounds.width * 0.50
+        let cy = bounds.height * 0.42
+        let rx: CGFloat = 104
+        let ry: CGFloat = 58
+        let target = TargetRect(
+            x: Double((cx - 82).rounded()),
+            y: Double((cy - 24).rounded()),
+            width: 164,
+            height: 48
+        )
+
+        let now = Date().timeIntervalSinceReferenceDate
+        lassoSession.begin(at: CGPoint(x: cx + rx, y: cy), timestamp: now)
+        let sampleCount = 34
+        for i in 1...sampleCount {
+            let frac = CGFloat(i) / CGFloat(sampleCount)
+            let theta = frac * .pi * 2.08
+            let wobble = 1.0 + 0.05 * sin(theta * 3.0)
+            let px = cx + cos(theta) * rx * wobble
+            let py = cy + sin(theta) * ry * wobble
+            lassoSession.append(cgPoint: CGPoint(x: px, y: py), timestamp: now + Double(i) * 0.015)
+        }
+        lassoSession.setMatchedLabel("Export as PDF")
+
+        beamMode = .active
+        buddyState = .working
+        targetRect = target
+        actionLabel = "Circled · Export as PDF"
+        speech = "That's the Export as PDF button — it saves your document locally with zero cloud upload."
+        latencyMs = 218
+        modelName = "Qwen3.5-2B-Q4_K_M"
+        flightNonce &+= 1
         syncNotchActivity()
     }
 
@@ -488,16 +650,63 @@ final class PlovAppState {
             sessionId: "demo-teach-local",
             goal: "Export document as PDF",
             steps: steps,
-            activeStepIndex: 0
+            activeStepIndex: 0,
+            revealedBeatCount: 1,
+            currentNarrationBeat: 0,
+            narrationSentence: "First, click File to open the document menu.",
+            isProgressiveReveal: true
         )
         applyUpdatedTeachSession(session)
+        startFallbackProgressiveBeatReveal(
+            sessionId: session.sessionId,
+            intervalMs: 1350,
+            customSentences: [
+                "First, click File to open the document menu.",
+                "Next, choose Export as PDF from the submenu.",
+                "Finally, click Save to export your PDF locally."
+            ]
+        )
+    }
+
+    private func startFallbackProgressiveBeatReveal(
+        sessionId: String,
+        intervalMs: Int = 1300,
+        customSentences: [String]? = nil
+    ) {
+        progressiveBeatTimerTask?.cancel()
+        progressiveBeatTimerTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(intervalMs))
+                guard !Task.isCancelled else { return }
+                guard var session = self.teachSession, session.sessionId == sessionId else { return }
+                let nextBeat = session.revealedBeatCount
+                guard nextBeat < session.steps.count else { return }
+                let sentence: String
+                if let customSentences, customSentences.indices.contains(nextBeat) {
+                    sentence = customSentences[nextBeat]
+                } else {
+                    let step = session.steps[nextBeat]
+                    let prefix = nextBeat == session.steps.count - 1 ? "Finally" : "Next"
+                    sentence = "\(prefix), \(step.title)."
+                }
+                session.revealBeat(nextBeat, sentence: sentence)
+                self.teachSession = session
+                self.targetRect = session.steps[nextBeat].rect
+                self.speech = sentence
+                self.flightNonce &+= 1
+                self.syncNotchActivity()
+            }
+        }
     }
 
     private func applyUpdatedTeachSession(_ session: TeachSessionState) {
         doneFadeTask?.cancel()
         teachSession = session
         standaloneAnnotations = []
+        flightNonce &+= 1
         if session.isCompleted {
+            progressiveBeatTimerTask?.cancel()
             beamMode = .done
             buddyState = .default
             targetRect = session.steps.last?.rect
@@ -509,7 +718,7 @@ final class PlovAppState {
             buddyState = .default
             targetRect = current.rect
             actionLabel = "Step \(current.step)/\(session.totalCount) · \(current.title)"
-            speech = "Step \(current.step) of \(session.totalCount): \(current.title)."
+            speech = session.narrationSentence ?? "Step \(current.step) of \(session.totalCount): \(current.title)."
         }
         syncNotchActivity()
     }
@@ -600,6 +809,7 @@ final class PlovAppState {
         }
 
         isPaused = false
+        flightNonce &+= 1
         syncNotchActivity()
     }
 

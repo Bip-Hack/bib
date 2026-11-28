@@ -141,6 +141,12 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
             onOptionSpaceUp: { [weak self] in
                 self?.speechInputController?.handleOptionSpaceUp()
             },
+            onLassoHotkeyDown: { [weak self] in
+                self?.speechInputController?.handleLassoHotkeyDown()
+            },
+            onLassoHotkeyUp: { [weak self] in
+                self?.speechInputController?.handleLassoHotkeyUp()
+            },
             onTalkMicTapped: { [weak self] in
                 self?.speechInputController?.handleMicButtonTap()
             },
@@ -167,6 +173,9 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
             },
             onPreviewTeachGuide: { [weak self] in
                 self?.startDemoTeachPreviewAndSync()
+            },
+            onPreviewLassoDemo: { [weak self] in
+                self?.startDemoLassoPreviewAndSync()
             },
             onAdvanceTeachStep: { [weak self] in
                 self?.advanceTeachStepAndSync()
@@ -419,6 +428,11 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
 
     private func startDemoTeachPreviewAndSync() {
         state.startDemoTeachPreview()
+        syncStateToWebView()
+    }
+
+    private func startDemoLassoPreviewAndSync() {
+        state.startDemoLassoPreview()
         syncStateToWebView()
     }
 
