@@ -19,8 +19,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal
 
+import base64
 import httpx
-from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
@@ -38,7 +39,7 @@ try:
         serialize_teach_prompt,
     )
     from .telemetry import TelemetryStore
-    from .voice import HybridVoiceDaemon, VoiceMode
+    from .voice import HybridVoiceDaemon, SentenceChunker, VoiceMode
     from .vonage_2fa import TwoFAChannel, Vonage2FAGate
 except ImportError:
     from agent_desktop import AgentDesktopAdapter
@@ -53,7 +54,7 @@ except ImportError:
         serialize_teach_prompt,
     )
     from telemetry import TelemetryStore
-    from voice import HybridVoiceDaemon, VoiceMode
+    from voice import HybridVoiceDaemon, SentenceChunker, VoiceMode
     from vonage_2fa import TwoFAChannel, Vonage2FAGate
 
 # ---------------------------------------------------------------------------
@@ -318,6 +319,14 @@ CONVERSATIONAL_SYSTEM_PROMPT = (
     "(English or German). Use the active screen summary only when relevant to the question."
 )
 
+# Static system prompt for streaming voice turns (maximize llama-server KV cache hit).
+VOICE_CONVERSATION_SYSTEM_PROMPT = (
+    "You are Bib, a fast, friendly macOS voice buddy running 100% offline on Apple Silicon. "
+    "Always refer to yourself as Bib. "
+    "Answer naturally in 1 to 2 crisp spoken sentences with plain text only (no markdown, bullets, or code blocks). "
+    "Match the user's language."
+)
+
 # ---------------------------------------------------------------------------
 # Pydantic Contracts
 # ---------------------------------------------------------------------------
@@ -344,6 +353,7 @@ class CommandRequest(BaseModel):
     app: str | None = None
     voice_enabled: bool | None = None
     twofa_request_id: str | None = None
+    stream: bool = False
 
 
 class TeachRequest(BaseModel):
@@ -384,6 +394,24 @@ class VoiceSpeakRequest(BaseModel):
     text: str = Field(..., min_length=1, max_length=1000)
     play: bool = True
     return_audio: bool = False
+
+
+class VoiceStreamTurnRequest(BaseModel):
+    prompt: str = Field(..., min_length=1, max_length=1000)
+    include_screen: bool = False
+    pid: int | None = None
+    app: str | None = None
+    voice_enabled: bool | None = None
+    play: bool = True
+    stream: bool = True
+    max_tokens: int = Field(default=110, ge=16, le=300)
+    speech_end_epoch_ms: float | None = None
+
+
+class VoiceTranscribeRequest(BaseModel):
+    audio_b64: str = Field(..., min_length=4)
+    sample_rate: int = Field(default=16000, ge=8000, le=48000)
+    language: str = "auto"
 
 
 class TwoFAStartRequest(BaseModel):
@@ -777,6 +805,64 @@ async def generate_local_answer(
     body = resp.json()
     content = str(body["choices"][0]["message"].get("content") or "").strip()
     return content, elapsed_ms
+
+
+async def iter_local_voice_tokens(
+    client: httpx.AsyncClient,
+    prompt: str,
+    *,
+    screen_context: str | None = None,
+    max_tokens: int = 110,
+):
+    """Stream conversational tokens 100% locally from warm llama-server (`stream: true`)."""
+    user_message = (
+        f"Screen context: {screen_context}\nUser: {prompt.strip()}"
+        if screen_context
+        else prompt.strip()
+    )
+    payload: dict[str, Any] = {
+        "model": "local",
+        "temperature": 0.25,
+        "max_tokens": max_tokens,
+        "stream": True,
+        "cache_prompt": True,
+        "chat_template_kwargs": {"enable_thinking": False},
+        "messages": [
+            {"role": "system", "content": VOICE_CONVERSATION_SYSTEM_PROMPT},
+            {"role": "user", "content": user_message},
+        ],
+    }
+
+    async with client.stream(
+        "POST",
+        f"{LLAMA_BASE_URL}/v1/chat/completions",
+        json=payload,
+        timeout=30.0,
+    ) as resp:
+        if resp.status_code != 200:
+            err_body = (await resp.aread()).decode("utf-8", errors="replace")[:240]
+            raise HTTPException(
+                status_code=503,
+                detail=f"Local llama-server returned {resp.status_code}: {err_body}",
+            )
+        async for raw_line in resp.aiter_lines():
+            line = raw_line.strip()
+            if not line or not line.startswith("data:"):
+                continue
+            data_str = line[5:].strip()
+            if data_str == "[DONE]":
+                break
+            try:
+                chunk = json.loads(data_str)
+            except json.JSONDecodeError:
+                continue
+            choices = chunk.get("choices") or []
+            if not choices:
+                continue
+            delta = choices[0].get("delta") or {}
+            token_text = delta.get("content")
+            if isinstance(token_text, str) and token_text:
+                yield token_text
 
 
 def _format_elements_for_prompt(ax_data: dict[str, Any], limit: int = MAX_CONTRACT_ELEMENTS) -> str:
@@ -1281,9 +1367,21 @@ async def _run_teach_pipeline(
     }
 
 
-@app.post("/api/command")
-async def run_command_endpoint(req: CommandRequest) -> dict[str, Any]:
+@app.post("/api/command", response_model=None)
+async def run_command_endpoint(req: CommandRequest) -> Any:
     assert http_client is not None
+    if req.stream and req.teach_mode is not True:
+        stream_req = VoiceStreamTurnRequest(
+            prompt=req.prompt,
+            include_screen=False,
+            pid=req.pid,
+            app=req.app,
+            voice_enabled=req.voice_enabled,
+            play=True,
+            stream=True,
+        )
+        return await stream_voice_turn(stream_req)
+
     if req.teach_mode is True or (req.teach_mode is None and is_teach_prompt(req.prompt)):
         return await _run_teach_pipeline(
             prompt=req.prompt,
@@ -2039,6 +2137,391 @@ async def speak_text(req: VoiceSpeakRequest) -> dict[str, Any]:
     )
 
 
+@app.post("/api/voice/stop")
+async def stop_voice_playback() -> dict[str, Any]:
+    """Immediately stop active Phonon playback and cancel queued sentences (barge-in)."""
+    gen = voice_daemon.stop_playback()
+    status = voice_daemon.get_status()
+    await _broadcast_voice_state(status)
+    return {"ok": True, "stopped": True, "generation": gen, **status}
+
+
+@app.post("/api/voice/transcribe")
+async def transcribe_voice_audio(request: Request) -> dict[str, Any]:
+    """Transcribe browser or client mic audio 100% locally via whisper-cli (with Gradium ASR fallback)."""
+    content_type = (request.headers.get("content-type") or "").lower()
+    language = "auto"
+    sample_rate = 16000
+    audio_bytes = b""
+
+    if "application/json" in content_type:
+        body = await request.json()
+        parsed = VoiceTranscribeRequest.model_validate(body)
+        try:
+            audio_bytes = base64.b64decode(parsed.audio_b64)
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"Invalid base64 audio payload: {exc}")
+        sample_rate = parsed.sample_rate
+        language = parsed.language
+    else:
+        audio_bytes = await request.body()
+        lang_q = request.query_params.get("language")
+        if lang_q:
+            language = lang_q
+
+    if not audio_bytes:
+        raise HTTPException(status_code=400, detail="Empty audio payload.")
+
+    local_res = await voice_daemon.transcribe_local_whisper(audio_bytes, language=language)
+    if local_res.get("ok"):
+        return local_res
+
+    if voice_daemon.online_configured:
+        pcm_payload = audio_bytes[44:] if audio_bytes[:4] == b"RIFF" and len(audio_bytes) > 44 else audio_bytes
+        online_res = await voice_daemon.transcribe_gradium_asr(
+            pcm_payload,
+            sample_rate=sample_rate,
+        )
+        if online_res.get("ok"):
+            return online_res
+
+    return local_res
+
+
+async def _iter_voice_stream_turn(req: VoiceStreamTurnRequest):
+    """Run one streaming voice conversation turn: Qwen3.5-2B SSE -> SentenceChunker -> Phonon TTS."""
+    assert http_client is not None
+    turn_id = f"vturn_{uuid.uuid4().hex[:10]}"
+    turn_start = time.perf_counter()
+    turn_start_epoch_ms = time.time() * 1000.0
+    model_info = _resolve_default_model_info()
+    model_used = model_info["model_name"]
+
+    should_speak = (
+        req.voice_enabled if req.voice_enabled is not None else voice_daemon.enabled
+    ) and req.play
+
+    audio_events: list[dict[str, Any]] = []
+    first_audio_ms: float | None = None
+    first_audio_provider: str | None = None
+
+    def _on_audio_start(idx: int, sentence: str, provider: str, synth_ms: float) -> None:
+        nonlocal first_audio_ms, first_audio_provider
+        elapsed_ms = round((time.perf_counter() - turn_start) * 1000.0, 2)
+        if first_audio_ms is None:
+            first_audio_ms = elapsed_ms
+            first_audio_provider = provider
+        audio_events.append(
+            {
+                "type": "audio_started",
+                "turn_id": turn_id,
+                "index": idx,
+                "sentence": sentence,
+                "provider": provider,
+                "synth_ms": synth_ms,
+                "first_audio_ms": first_audio_ms,
+                "elapsed_ms": elapsed_ms,
+            }
+        )
+
+    speech_session = voice_daemon.begin_streaming_session(
+        play=should_speak,
+        on_audio_start=_on_audio_start,
+    )
+
+    await hub.broadcast(
+        {
+            "type": "status",
+            "state": "working",
+            "beam": "active",
+            "action": "voice_streaming",
+            "target_rect": None,
+            "latency_ms": 0,
+            "speech": "Bib is thinking...",
+            "model": model_used,
+            "risk": "safe",
+            "prompt": req.prompt,
+            "timestamp": _utc_now(),
+        }
+    )
+
+    screen_context: str | None = None
+    app_name = req.app or "Voice"
+    if req.include_screen:
+        try:
+            ax_data = await ax_adapter.snapshot_async(
+                app=req.app,
+                max_nodes=80,
+                pid=req.pid,
+            )
+            if ax_data.get("ok"):
+                screen_context = _build_answer_context_summary(ax_data)
+                app_name = str((ax_data.get("app") or {}).get("name") or app_name)
+        except Exception:
+            screen_context = None
+
+    yield {
+        "type": "start",
+        "turn_id": turn_id,
+        "prompt": req.prompt,
+        "model": model_used,
+        "voice_enabled": should_speak,
+    }
+
+    chunker = SentenceChunker()
+    accumulated = ""
+    sentences: list[str] = []
+    first_token_ms: float | None = None
+    first_sentence_ms: float | None = None
+    emitted_audio_idx = 0
+    delta_count = 0
+
+    try:
+        async for token_delta in iter_local_voice_tokens(
+            http_client,
+            req.prompt,
+            screen_context=screen_context,
+            max_tokens=req.max_tokens,
+        ):
+            if speech_session.is_cancelled:
+                break
+            now_ms = round((time.perf_counter() - turn_start) * 1000.0, 2)
+            if first_token_ms is None:
+                first_token_ms = now_ms
+            accumulated += token_delta
+            delta_count += 1
+
+            yield {
+                "type": "delta",
+                "turn_id": turn_id,
+                "delta": token_delta,
+                "text": accumulated,
+                "elapsed_ms": now_ms,
+            }
+
+            if delta_count == 1 or delta_count % 6 == 0:
+                await hub.broadcast(
+                    {
+                        "type": "status",
+                        "state": "working",
+                        "beam": "active",
+                        "action": "voice_streaming",
+                        "target_rect": None,
+                        "latency_ms": now_ms,
+                        "speech": accumulated.strip(),
+                        "text": accumulated.strip(),
+                        "model": model_used,
+                        "risk": "safe",
+                        "prompt": req.prompt,
+                        "timestamp": _utc_now(),
+                    },
+                    update_last_event=False,
+                )
+
+            ready_sentences = chunker.feed(token_delta)
+            for sentence in ready_sentences:
+                sent_idx = len(sentences)
+                sentences.append(sentence)
+                if first_sentence_ms is None:
+                    first_sentence_ms = round((time.perf_counter() - turn_start) * 1000.0, 2)
+                if should_speak:
+                    speech_session.enqueue(sentence)
+                yield {
+                    "type": "sentence",
+                    "turn_id": turn_id,
+                    "index": sent_idx,
+                    "sentence": sentence,
+                    "first_sentence_ms": first_sentence_ms,
+                    "elapsed_ms": round((time.perf_counter() - turn_start) * 1000.0, 2),
+                }
+
+            while emitted_audio_idx < len(audio_events):
+                yield audio_events[emitted_audio_idx]
+                emitted_audio_idx += 1
+
+        # Flush any trailing text after the final token.
+        if not speech_session.is_cancelled:
+            for sentence in chunker.flush():
+                sent_idx = len(sentences)
+                sentences.append(sentence)
+                if first_sentence_ms is None:
+                    first_sentence_ms = round((time.perf_counter() - turn_start) * 1000.0, 2)
+                if should_speak:
+                    speech_session.enqueue(sentence)
+                yield {
+                    "type": "sentence",
+                    "turn_id": turn_id,
+                    "index": sent_idx,
+                    "sentence": sentence,
+                    "first_sentence_ms": first_sentence_ms,
+                    "elapsed_ms": round((time.perf_counter() - turn_start) * 1000.0, 2),
+                }
+        speech_session.finish()
+    except HTTPException as exc:
+        speech_session.cancel()
+        await hub.broadcast(
+            {
+                "type": "error",
+                "state": "default",
+                "beam": "alert",
+                "action": "error",
+                "target_rect": None,
+                "latency_ms": round((time.perf_counter() - turn_start) * 1000.0, 2),
+                "speech": "Local model server offline.",
+                "model": model_used,
+                "risk": "low",
+                "error": str(exc.detail),
+                "timestamp": _utc_now(),
+            }
+        )
+        yield {"type": "error", "turn_id": turn_id, "error": str(exc.detail)}
+        return
+    except Exception as exc:
+        speech_session.cancel()
+        await hub.broadcast(
+            {
+                "type": "error",
+                "state": "default",
+                "beam": "alert",
+                "action": "error",
+                "target_rect": None,
+                "latency_ms": round((time.perf_counter() - turn_start) * 1000.0, 2),
+                "speech": "Could not stream reply from local llama-server.",
+                "model": model_used,
+                "risk": "low",
+                "error": str(exc),
+                "timestamp": _utc_now(),
+            }
+        )
+        yield {"type": "error", "turn_id": turn_id, "error": str(exc)}
+        return
+
+    if should_speak and sentences and not speech_session.is_cancelled and first_audio_ms is None:
+        await speech_session.wait_first_audio(timeout=5.0)
+        if first_audio_ms is None and speech_session.first_audio_perf_ts is not None:
+            first_audio_ms = round((speech_session.first_audio_perf_ts - turn_start) * 1000.0, 2)
+            first_audio_provider = speech_session.first_audio_provider
+
+    while emitted_audio_idx < len(audio_events):
+        yield audio_events[emitted_audio_idx]
+        emitted_audio_idx += 1
+
+    total_llm_ms = round((time.perf_counter() - turn_start) * 1000.0, 2)
+    full_text = accumulated.strip()
+    end_of_speech_to_first_audio_ms = first_audio_ms
+    if (
+        first_audio_ms is not None
+        and req.speech_end_epoch_ms is not None
+        and 0.0 <= (turn_start_epoch_ms - req.speech_end_epoch_ms) <= 30_000.0
+    ):
+        end_of_speech_to_first_audio_ms = round(
+            (turn_start_epoch_ms - req.speech_end_epoch_ms) + first_audio_ms,
+            2,
+        )
+
+    print(
+        f"[plov-voice] stream-turn id={turn_id} first_token_ms={first_token_ms} "
+        f"first_sentence_ms={first_sentence_ms} first_audio_ms={first_audio_ms} "
+        f"eos_to_first_audio_ms={end_of_speech_to_first_audio_ms} "
+        f"total_llm_ms={total_llm_ms} sentences={len(sentences)} "
+        f"provider={first_audio_provider or voice_daemon.get_status()['active_provider']}"
+    )
+
+    try:
+        telemetry_store.log_action(
+            app_name=app_name,
+            prompt=req.prompt,
+            action="answer",
+            target_id=None,
+            ax_ms=0.0,
+            llm_ms=total_llm_ms,
+            total_ms=first_audio_ms if first_audio_ms is not None else total_llm_ms,
+            model_mode="local",
+            ax_backend="voice_stream",
+            success=bool(full_text) and not speech_session.is_cancelled,
+            bytes_sent_cloud=0,
+        )
+    except Exception as exc:
+        print(f"[plov-telemetry] failed to log voice stream turn: {exc}")
+
+    final_event: dict[str, Any] = {
+        "type": "result",
+        "state": "default",
+        "beam": "done",
+        "action": "answer",
+        "action_id": turn_id,
+        "target_rect": None,
+        "window_rect": None,
+        "text": full_text,
+        "speech": full_text,
+        "mood": "happy",
+        "risk": "safe",
+        "risk_level": "safe",
+        "dry_run": False,
+        "executed": False,
+        "requires_approval": False,
+        "requires_confirmation": False,
+        "app": app_name,
+        "model": model_used,
+        "prompt": req.prompt,
+        "latency_ms": first_audio_ms if first_audio_ms is not None else total_llm_ms,
+        "llm_ms": total_llm_ms,
+        "first_token_ms": first_token_ms,
+        "first_sentence_ms": first_sentence_ms,
+        "first_audio_ms": first_audio_ms,
+        "end_of_speech_to_first_audio_ms": end_of_speech_to_first_audio_ms,
+        "sentences": len(sentences),
+        "voice_provider": first_audio_provider or voice_daemon.get_status()["active_provider"],
+        "cancelled": speech_session.is_cancelled,
+        "timestamp": _utc_now(),
+    }
+    await hub.broadcast(final_event)
+
+    yield {
+        "type": "done",
+        "ok": True,
+        "turn_id": turn_id,
+        "text": full_text,
+        "speech": full_text,
+        "sentences": sentences,
+        "sentences_count": len(sentences),
+        "first_token_ms": first_token_ms,
+        "first_sentence_ms": first_sentence_ms,
+        "first_audio_ms": first_audio_ms,
+        "end_of_speech_to_first_audio_ms": end_of_speech_to_first_audio_ms,
+        "total_llm_ms": total_llm_ms,
+        "provider": first_audio_provider or voice_daemon.get_status()["active_provider"],
+        "model": model_used,
+        "cancelled": speech_session.is_cancelled,
+    }
+
+
+@app.post("/api/voice/stream-turn", response_model=None)
+async def stream_voice_turn(req: VoiceStreamTurnRequest) -> Any:
+    """Instant streaming voice conversation turn: local Qwen3.5-2B tokens -> first-sentence Phonon TTS."""
+    if not req.stream:
+        final_payload: dict[str, Any] = {"ok": False}
+        async for evt in _iter_voice_stream_turn(req):
+            if evt.get("type") in ("done", "error"):
+                final_payload = evt
+        if final_payload.get("type") == "error":
+            raise HTTPException(status_code=503, detail=str(final_payload.get("error", "Voice stream failed")))
+        return final_payload
+
+    async def _sse_generator():
+        async for evt in _iter_voice_stream_turn(req):
+            yield f"data: {json.dumps(evt, ensure_ascii=False)}\n\n"
+
+    return StreamingResponse(
+        _sse_generator(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
 # ---------------------------------------------------------------------------
 # Vonage Verify v2 2FA Safety Gate Endpoints
 # ---------------------------------------------------------------------------
@@ -2189,6 +2672,24 @@ async def websocket_endpoint(ws: WebSocket) -> None:
                     explicit = not msg["muted"]
                 status = voice_daemon.toggle_enabled(explicit)
                 await _broadcast_voice_state(status)
+            elif msg_type == "voice_stop":
+                voice_daemon.stop_playback()
+                await _broadcast_voice_state()
+            elif msg_type == "voice_listening":
+                listening = bool(msg.get("listening", False))
+                transcript = str(msg.get("transcript") or "").strip()
+                if listening:
+                    voice_daemon.stop_playback()
+                await hub.broadcast(
+                    {
+                        "type": "voice_listening",
+                        "listening": listening,
+                        "transcript": transcript,
+                        "speech": transcript or ("Bib is listening..." if listening else ""),
+                        "timestamp": _utc_now(),
+                    },
+                    update_last_event=False,
+                )
             elif msg_type == "state":
                 state = msg.get("state", "default")
                 beam = msg.get("beam", "idle")

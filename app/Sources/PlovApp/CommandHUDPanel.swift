@@ -37,6 +37,27 @@ enum PlovEngineHTTPClient {
         let enabled: Bool?
     }
 
+    struct VoiceStreamTurnPayload: Encodable {
+        let prompt: String
+        let include_screen: Bool
+        let voice_enabled: Bool?
+        let play: Bool
+        let stream: Bool
+        let speech_end_epoch_ms: Double?
+    }
+
+    struct VoiceStreamChunk: Decodable, Sendable {
+        let type: String
+        let delta: String?
+        let text: String?
+        let sentence: String?
+        let provider: String?
+        let first_audio_ms: Double?
+        let first_token_ms: Double?
+        let total_llm_ms: Double?
+        let error: String?
+    }
+
     struct VoiceStatusResponse: Decodable, Sendable {
         let enabled: Bool?
         let voice_enabled: Bool?
@@ -90,6 +111,63 @@ enum PlovEngineHTTPClient {
             return nil
         }
         return try? JSONDecoder().decode(VoiceStatusResponse.self, from: data)
+    }
+
+    static func stopVoicePlayback(baseURL: URL) async {
+        let url = baseURL.appendingPathComponent("api/voice/stop")
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 3.0
+        _ = try? await URLSession.shared.data(for: request)
+    }
+
+    static func streamVoiceTurn(
+        baseURL: URL,
+        prompt: String,
+        voiceEnabled: Bool?,
+        speechEndEpochMs: Double?,
+        onEvent: @escaping @MainActor (VoiceStreamChunk) -> Void
+    ) async throws {
+        let url = baseURL.appendingPathComponent("api/voice/stream-turn")
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 45.0
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+        request.httpBody = try JSONEncoder().encode(
+            VoiceStreamTurnPayload(
+                prompt: prompt,
+                include_screen: false,
+                voice_enabled: voiceEnabled,
+                play: true,
+                stream: true,
+                speech_end_epoch_ms: speechEndEpochMs
+            )
+        )
+
+        let (bytes, response) = try await URLSession.shared.bytes(for: request)
+        guard let http = response as? HTTPURLResponse else {
+            throw URLError(.badServerResponse)
+        }
+        guard (200..<300).contains(http.statusCode) else {
+            throw NSError(
+                domain: "PlovEngineHTTP",
+                code: http.statusCode,
+                userInfo: [NSLocalizedDescriptionKey: "Voice stream returned HTTP \(http.statusCode)"]
+            )
+        }
+
+        let decoder = JSONDecoder()
+        for try await line in bytes.lines {
+            try Task.checkCancellation()
+            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard trimmed.hasPrefix("data:") else { continue }
+            let jsonText = trimmed.dropFirst(5).trimmingCharacters(in: .whitespaces)
+            guard !jsonText.isEmpty, jsonText != "[DONE]" else { continue }
+            if let chunk = try? decoder.decode(VoiceStreamChunk.self, from: Data(jsonText.utf8)) {
+                await onEvent(chunk)
+            }
+        }
     }
 
     static func submitCommand(
@@ -225,7 +303,8 @@ final class CommandHUDController {
 
     init(
         state: PlovAppState,
-        onToggleVoiceOutput: @escaping @MainActor () -> Void
+        onToggleVoiceOutput: @escaping @MainActor () -> Void,
+        onTalkMicTapped: @escaping @MainActor () -> Void
     ) {
         self.state = state
 
@@ -249,6 +328,7 @@ final class CommandHUDController {
         let rootView = CommandHUDRootView(
             state: state,
             onToggleVoiceOutput: onToggleVoiceOutput,
+            onTalkMicTapped: onTalkMicTapped,
             onSubmitPrompt: { [weak self] prompt in
                 self?.submitPrompt(prompt)
             },
@@ -444,6 +524,7 @@ private struct CommandHUDVisualEffect: NSViewRepresentable {
 private struct CommandHUDRootView: View {
     let state: PlovAppState
     let onToggleVoiceOutput: @MainActor () -> Void
+    let onTalkMicTapped: @MainActor () -> Void
     let onSubmitPrompt: @MainActor (String) -> Void
     let onApprove: @MainActor () -> Void
     let onAskAgain: @MainActor () -> Void
@@ -792,6 +873,41 @@ private struct CommandHUDRootView: View {
                                     .strokeBorder(.white.opacity(0.12), lineWidth: 0.8)
                             )
                     )
+
+                Button {
+                    onTalkMicTapped()
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: state.isVoiceListening ? "waveform" : "mic.fill")
+                            .font(.system(size: 12, weight: .bold))
+                        if state.isVoiceListening {
+                            Text("Listening")
+                                .font(.system(size: 11, weight: .semibold, design: .rounded))
+                        }
+                    }
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, state.isVoiceListening ? 10 : 8)
+                    .frame(height: 32)
+                    .background(
+                        Capsule(style: .continuous)
+                            .fill(
+                                state.isVoiceListening
+                                    ? Color(red: 0.10, green: 0.62, blue: 0.96).opacity(0.85)
+                                    : Color.white.opacity(0.11)
+                            )
+                            .overlay(
+                                Capsule(style: .continuous)
+                                    .strokeBorder(
+                                        state.isVoiceListening
+                                            ? Color(red: 0.52, green: 0.88, blue: 1.0)
+                                            : Color.white.opacity(0.18),
+                                        lineWidth: 0.9
+                                    )
+                            )
+                    )
+                }
+                .buttonStyle(.plain)
+                .help(state.isVoiceListening ? "Stop listening and send to Bib" : "Talk to Bib (or hold ⌥Space)")
 
                 Button {
                     onSubmitPrompt(promptText)

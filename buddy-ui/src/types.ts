@@ -78,6 +78,9 @@ export interface PlovWsEvent {
   voice_provider?: string;
   voice_online_configured?: boolean;
   voice_speaking?: boolean;
+  listening?: boolean;
+  transcript?: string;
+  first_audio_ms?: number;
 }
 
 export interface PlovCommandResponse {

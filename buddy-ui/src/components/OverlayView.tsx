@@ -3,8 +3,10 @@ import { BorderBeam } from 'border-beam';
 import {
   ArrowUp,
   Database,
+  Mic,
   Plane,
   Radio,
+  Square,
   Terminal,
   Volume2,
   VolumeX,
@@ -141,6 +143,22 @@ export function OverlayView({
                 </div>
 
                 <div className="overlay-actions">
+                  <button
+                    type="button"
+                    className={`overlay-chip voice-talk-chip ${
+                      engine.voiceListening ? 'is-listening' : ''
+                    }`}
+                    onClick={() => void engine.toggleVoiceTalk()}
+                    aria-pressed={engine.voiceListening}
+                    title={
+                      engine.voiceListening
+                        ? 'Stop listening and send to Bib'
+                        : 'Talk to Bib (or hold ⌥Space)'
+                    }
+                  >
+                    {engine.voiceListening ? <Square size={10.5} /> : <Mic size={11.5} />}
+                    <span>{engine.voiceListening ? 'Send' : 'Talk'}</span>
+                  </button>
                   <button
                     type="button"
                     className={`overlay-chip ${promptOpen ? 'is-active' : ''}`}

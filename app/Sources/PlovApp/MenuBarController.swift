@@ -7,6 +7,9 @@ import PlovCore
 final class MenuBarController: NSObject, NSMenuDelegate {
     private let state: PlovAppState
     private let onAskPlovik: @MainActor () -> Void
+    private let onOptionSpaceDown: @MainActor () -> Void
+    private let onOptionSpaceUp: @MainActor () -> Void
+    private let onTalkMicTapped: @MainActor () -> Void
     private let onToggleVoiceOutput: @MainActor () -> Void
     private let onToggleBuddy: @MainActor () -> Void
     private let onSelectDockMode: @MainActor (NotchDockMode) -> Void
@@ -23,6 +26,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     private var statusItem: NSStatusItem?
     private let menu = NSMenu()
     private var statusSummaryItem: NSMenuItem?
+    private var talkToBibItem: NSMenuItem?
     private var toggleVoiceItem: NSMenuItem?
     private var toggleBuddyItem: NSMenuItem?
     private var toggleNotchExpandItem: NSMenuItem?
@@ -35,10 +39,18 @@ final class MenuBarController: NSObject, NSMenuDelegate {
 
     private var globalKeyMonitor: Any?
     private var localKeyMonitor: Any?
+    private var globalKeyUpMonitor: Any?
+    private var localKeyUpMonitor: Any?
+    private var globalFlagsMonitor: Any?
+    private var localFlagsMonitor: Any?
+    private var optionSpaceIsDown: Bool = false
 
     init(
         state: PlovAppState,
         onAskPlovik: @escaping @MainActor () -> Void,
+        onOptionSpaceDown: @escaping @MainActor () -> Void,
+        onOptionSpaceUp: @escaping @MainActor () -> Void,
+        onTalkMicTapped: @escaping @MainActor () -> Void,
         onToggleVoiceOutput: @escaping @MainActor () -> Void,
         onToggleBuddy: @escaping @MainActor () -> Void,
         onSelectDockMode: @escaping @MainActor (NotchDockMode) -> Void,
@@ -54,6 +66,9 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     ) {
         self.state = state
         self.onAskPlovik = onAskPlovik
+        self.onOptionSpaceDown = onOptionSpaceDown
+        self.onOptionSpaceUp = onOptionSpaceUp
+        self.onTalkMicTapped = onTalkMicTapped
         self.onToggleVoiceOutput = onToggleVoiceOutput
         self.onToggleBuddy = onToggleBuddy
         self.onSelectDockMode = onSelectDockMode
@@ -75,14 +90,25 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     }
 
     func stop() {
-        if let globalKeyMonitor {
-            NSEvent.removeMonitor(globalKeyMonitor)
-            self.globalKeyMonitor = nil
+        for monitor in [
+            globalKeyMonitor,
+            localKeyMonitor,
+            globalKeyUpMonitor,
+            localKeyUpMonitor,
+            globalFlagsMonitor,
+            localFlagsMonitor,
+        ] {
+            if let monitor {
+                NSEvent.removeMonitor(monitor)
+            }
         }
-        if let localKeyMonitor {
-            NSEvent.removeMonitor(localKeyMonitor)
-            self.localKeyMonitor = nil
-        }
+        globalKeyMonitor = nil
+        localKeyMonitor = nil
+        globalKeyUpMonitor = nil
+        localKeyUpMonitor = nil
+        globalFlagsMonitor = nil
+        localFlagsMonitor = nil
+        optionSpaceIsDown = false
         if let statusItem {
             NSStatusBar.system.removeStatusItem(statusItem)
             self.statusItem = nil
@@ -116,13 +142,22 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         menu.addItem(.separator())
 
         let askPlovik = NSMenuItem(
-            title: "Ask Bib... (⌥Space / ⌥⌘P)",
+            title: "Ask Bib... (Tap ⌥Space / ⌥⌘P)",
             action: #selector(handleAskPlovik),
             keyEquivalent: "p"
         )
         askPlovik.keyEquivalentModifierMask = [.option, .command]
         askPlovik.target = self
         menu.addItem(askPlovik)
+
+        let talkToBib = NSMenuItem(
+            title: "Talk to Bib (Hold ⌥Space)",
+            action: #selector(handleTalkMicTapped),
+            keyEquivalent: ""
+        )
+        talkToBib.target = self
+        menu.addItem(talkToBib)
+        talkToBibItem = talkToBib
 
         let toggleVoice = NSMenuItem(
             title: "Voice Output: ON (Phonon)",
@@ -266,6 +301,11 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         let voicePart = state.isVoiceEnabled ? "Voice ON" : "Voice OFF"
         statusSummaryItem?.title = "\(state.connectionState.rawValue) · \(voicePart) · \(state.beamMode.label)\(latencyPart)"
 
+        talkToBibItem?.title = state.isVoiceListening
+            ? "Stop Listening & Send to Bib"
+            : "Talk to Bib (Hold ⌥Space)"
+        talkToBibItem?.state = state.isVoiceListening ? .on : .off
+
         if state.isVoiceEnabled {
             let speakingSuffix = state.isVoiceSpeaking ? " · Speaking..." : ""
             toggleVoiceItem?.title = "Voice Output: ON (\(state.voiceProviderShortLabel))\(speakingSuffix)"
@@ -357,8 +397,14 @@ final class MenuBarController: NSObject, NSMenuDelegate {
             let chars = event.charactersIgnoringModifiers?.lowercased() ?? ""
             let keyCode = event.keyCode
             let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask).rawValue
+            let isRepeat = event.isARepeat
             Task { @MainActor [weak self] in
-                self?.dispatchShortcut(characters: chars, keyCode: keyCode, modifierRawValue: flags)
+                self?.dispatchShortcut(
+                    characters: chars,
+                    keyCode: keyCode,
+                    modifierRawValue: flags,
+                    isRepeat: isRepeat
+                )
             }
         }
 
@@ -366,15 +412,73 @@ final class MenuBarController: NSObject, NSMenuDelegate {
             let chars = event.charactersIgnoringModifiers?.lowercased() ?? ""
             let keyCode = event.keyCode
             let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask).rawValue
+            let isRepeat = event.isARepeat
             let handled = MainActor.assumeIsolated {
-                self?.dispatchShortcut(characters: chars, keyCode: keyCode, modifierRawValue: flags) ?? false
+                self?.dispatchShortcut(
+                    characters: chars,
+                    keyCode: keyCode,
+                    modifierRawValue: flags,
+                    isRepeat: isRepeat
+                ) ?? false
             }
             return handled ? nil : event
+        }
+
+        globalKeyUpMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyUp) { [weak self] event in
+            let keyCode = event.keyCode
+            Task { @MainActor [weak self] in
+                self?.handleKeyUp(keyCode: keyCode)
+            }
+        }
+
+        localKeyUpMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyUp) { [weak self] event in
+            let keyCode = event.keyCode
+            let handled = MainActor.assumeIsolated {
+                self?.handleKeyUp(keyCode: keyCode) ?? false
+            }
+            return handled ? nil : event
+        }
+
+        globalFlagsMonitor = NSEvent.addGlobalMonitorForEvents(matching: .flagsChanged) { [weak self] event in
+            let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask).rawValue
+            Task { @MainActor [weak self] in
+                self?.handleFlagsChanged(modifierRawValue: flags)
+            }
+        }
+
+        localFlagsMonitor = NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { [weak self] event in
+            let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask).rawValue
+            MainActor.assumeIsolated {
+                self?.handleFlagsChanged(modifierRawValue: flags)
+            }
+            return event
         }
     }
 
     @discardableResult
-    private func dispatchShortcut(characters: String, keyCode: UInt16, modifierRawValue: UInt) -> Bool {
+    private func handleKeyUp(keyCode: UInt16) -> Bool {
+        guard keyCode == 49, optionSpaceIsDown else { return false }
+        optionSpaceIsDown = false
+        onOptionSpaceUp()
+        return true
+    }
+
+    private func handleFlagsChanged(modifierRawValue: UInt) {
+        guard optionSpaceIsDown else { return }
+        let flags = NSEvent.ModifierFlags(rawValue: modifierRawValue)
+        if !flags.contains(.option) {
+            optionSpaceIsDown = false
+            onOptionSpaceUp()
+        }
+    }
+
+    @discardableResult
+    private func dispatchShortcut(
+        characters: String,
+        keyCode: UInt16,
+        modifierRawValue: UInt,
+        isRepeat: Bool
+    ) -> Bool {
         let primaryFlags = NSEvent.ModifierFlags(rawValue: modifierRawValue)
             .intersection([.command, .option, .control, .shift])
 
@@ -386,12 +490,19 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         }
 
         // Primary summon hotkey: Option+Space (keyCode 49), resilient to Caps Lock / Fn flags.
+        // Quick tap (<220ms) opens CommandHUD; hold (>=220ms) starts Push-to-Talk listening.
         if primaryFlags == [.option] && (keyCode == 49 || characters == " ") {
-            onAskPlovik()
+            if isRepeat {
+                return true
+            }
+            if !optionSpaceIsDown {
+                optionSpaceIsDown = true
+                onOptionSpaceDown()
+            }
             return true
         }
 
-        guard primaryFlags == [.option, .command] else { return false }
+        guard !isRepeat, primaryFlags == [.option, .command] else { return false }
 
         switch characters {
         case "p":
@@ -426,6 +537,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     // MARK: - Menu Actions
 
     @objc private func handleAskPlovik() { onAskPlovik() }
+    @objc private func handleTalkMicTapped() { onTalkMicTapped() }
     @objc private func handleToggleVoiceOutput() { onToggleVoiceOutput() }
     @objc private func handleToggleBuddy() { onToggleBuddy() }
     @objc private func handleSelectNotchDock() { onSelectDockMode(.notch) }

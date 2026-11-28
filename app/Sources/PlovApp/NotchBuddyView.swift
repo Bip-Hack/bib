@@ -180,6 +180,7 @@ struct NotchBuddyView: View {
     let onExpand: @MainActor () -> Void
     let onCollapse: @MainActor () -> Void
     let onToggleVoice: @MainActor () -> Void
+    let onTalkMicTapped: @MainActor () -> Void
     let onTogglePauseOrStop: @MainActor () -> Void
     let onAdvanceTeachStep: @MainActor () -> Void
     let onClearAnnotations: @MainActor () -> Void
@@ -434,6 +435,17 @@ struct NotchBuddyView: View {
                     }
 
                     NotchIconButton(
+                        systemName: state.isVoiceListening ? "waveform" : "mic.fill",
+                        tint: state.isVoiceListening
+                            ? Color(red: 0.14, green: 0.72, blue: 1.0)
+                            : Color(red: 0.31, green: 0.56, blue: 1.0),
+                        helpText: state.isVoiceListening
+                            ? "Stop Listening & Send to Bib"
+                            : "Talk to Bib (Click Mic or Hold ⌥Space)",
+                        action: onTalkMicTapped
+                    )
+
+                    NotchIconButton(
                         systemName: state.isVoiceEnabled ? "speaker.wave.2.fill" : "speaker.slash.fill",
                         tint: state.isVoiceEnabled
                             ? (state.isVoiceSpeaking
@@ -489,6 +501,7 @@ struct NotchBuddyView: View {
                 state: state,
                 bridge: bridge,
                 onToggleVoiceOutput: onToggleVoice,
+                onTalkMicTapped: onTalkMicTapped,
                 onToggleDemo: onToggleDemo,
                 onOpenFullHUD: onOpenFullHUD
             )
@@ -623,6 +636,17 @@ struct NotchBuddyView: View {
             }
 
             NotchIconButton(
+                systemName: state.isVoiceListening ? "waveform" : "mic.fill",
+                tint: state.isVoiceListening
+                    ? Color(red: 0.14, green: 0.72, blue: 1.0)
+                    : Color(red: 0.31, green: 0.56, blue: 1.0),
+                helpText: state.isVoiceListening
+                    ? "Stop Listening & Send to Bib"
+                    : "Talk to Bib (Click Mic or Hold ⌥Space)",
+                action: onTalkMicTapped
+            )
+
+            NotchIconButton(
                 systemName: state.isVoiceEnabled ? "speaker.wave.2.fill" : "speaker.slash.fill",
                 tint: state.isVoiceEnabled
                     ? (state.isVoiceSpeaking
@@ -748,7 +772,10 @@ struct NotchBuddyView: View {
             return state.beamMode.label
         }
         if state.isVoiceListening {
-            return "Listening..."
+            if !state.liveTranscript.isEmpty {
+                return state.liveTranscript
+            }
+            return "Bib listening..."
         }
         if state.isPaused {
             return "Bib · Paused"
