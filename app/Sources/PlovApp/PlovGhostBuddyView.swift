@@ -157,11 +157,13 @@ struct PlovGhostBuddyView: View {
         return true
     }
 
-    private var timelineInterval: Double {
-        if posture == .point || posture == .alert || posture == .happy || posture == .speaking || tracksGlobalCursor {
-            return 1.0 / 60.0
+    /// `nil` follows the display refresh (60-120 Hz). Only the tiny idle menu-bar sizes stay at
+    /// 30 fps; anything large enough to read motion runs at full rate so the float never steps.
+    private var timelineInterval: Double? {
+        if size < 26 && posture == .idle && !tracksGlobalCursor {
+            return 1.0 / 30.0
         }
-        return 1.0 / 30.0
+        return nil
     }
 
     private func globalCursorEyeOffset() -> GhostEyeOffset {
