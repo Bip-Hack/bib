@@ -351,21 +351,23 @@ final class MenuBarController: NSObject, NSMenuDelegate {
 
     @discardableResult
     private func dispatchShortcut(characters: String, keyCode: UInt16, modifierRawValue: UInt) -> Bool {
-        let flags = NSEvent.ModifierFlags(rawValue: modifierRawValue)
+        let primaryFlags = NSEvent.ModifierFlags(rawValue: modifierRawValue)
+            .intersection([.command, .option, .control, .shift])
 
         // Escape key (keyCode 53) clears active screen drawings/teach annotations cleanly.
-        if keyCode == 53 && flags.isEmpty && state.hasActiveAnnotations && !state.isCommandHUDOpen {
+        if keyCode == 53 && primaryFlags.isEmpty && state.hasActiveAnnotations
+            && !state.isCommandHUDOpen && state.pendingApproval == nil && state.commandAnswer == nil {
             onClearBeam()
             return true
         }
 
-        // Primary summon hotkey: Option+Space (keyCode 49)
-        if flags == [.option] && (keyCode == 49 || characters == " ") {
+        // Primary summon hotkey: Option+Space (keyCode 49), resilient to Caps Lock / Fn flags.
+        if primaryFlags == [.option] && (keyCode == 49 || characters == " ") {
             onAskPlovik()
             return true
         }
 
-        guard flags == [.option, .command] else { return false }
+        guard primaryFlags == [.option, .command] else { return false }
 
         switch characters {
         case "p":

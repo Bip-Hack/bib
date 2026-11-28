@@ -144,6 +144,7 @@ public struct PlovEvent: Sendable, Equatable, Decodable {
     public var requiresApproval: Bool
     public var requiresConfirmation: Bool
     public var safetyReason: String?
+    public var prompt: String?
     public var teachSessionId: String?
     public var teachGoal: String?
     public var teachActiveStep: Int?
@@ -172,6 +173,7 @@ public struct PlovEvent: Sendable, Equatable, Decodable {
         requiresApproval: Bool = false,
         requiresConfirmation: Bool = false,
         safetyReason: String? = nil,
+        prompt: String? = nil,
         teachSessionId: String? = nil,
         teachGoal: String? = nil,
         teachActiveStep: Int? = nil,
@@ -199,6 +201,7 @@ public struct PlovEvent: Sendable, Equatable, Decodable {
         self.requiresApproval = requiresApproval
         self.requiresConfirmation = requiresConfirmation
         self.safetyReason = safetyReason
+        self.prompt = prompt
         self.teachSessionId = teachSessionId
         self.teachGoal = teachGoal
         self.teachActiveStep = teachActiveStep
@@ -229,6 +232,7 @@ public struct PlovEvent: Sendable, Equatable, Decodable {
         case requiresApproval = "requires_approval"
         case requiresConfirmation = "requires_confirmation"
         case safetyReason = "safety_reason"
+        case prompt
         case teachSessionId = "teach_session_id"
         case teachGoal = "teach_goal"
         case teachActiveStep = "teach_active_step"
@@ -279,8 +283,19 @@ public struct PlovEvent: Sendable, Equatable, Decodable {
         self.windowRect = try container.decodeIfPresent(TargetRect.self, forKey: .windowRect)
         self.targetLabel = try container.decodeIfPresent(String.self, forKey: .targetLabel)
         self.appName = try container.decodeIfPresent(String.self, forKey: .appName)
-        self.speech = try container.decodeIfPresent(String.self, forKey: .speech)
-        self.text = try container.decodeIfPresent(String.self, forKey: .text)
+        let decodedSpeech = try container.decodeIfPresent(String.self, forKey: .speech)
+        let decodedText = try container.decodeIfPresent(String.self, forKey: .text)
+        self.text = decodedText
+        let lowerAction = self.action?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let trimmedText = decodedText?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let trimmedSpeech = decodedSpeech?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if (lowerAction == "answer" || lowerAction == "speak"),
+           !trimmedText.isEmpty,
+           (trimmedSpeech.isEmpty || trimmedSpeech == "Answering locally from screen context.") {
+            self.speech = trimmedText
+        } else {
+            self.speech = decodedSpeech
+        }
         let decodedKeys = try container.decodeIfPresent(String.self, forKey: .keys)
         let decodedHotkey = try container.decodeIfPresent(String.self, forKey: .hotkey)
         self.keys = decodedKeys ?? decodedHotkey
@@ -289,6 +304,7 @@ public struct PlovEvent: Sendable, Equatable, Decodable {
         self.requiresApproval = try container.decodeIfPresent(Bool.self, forKey: .requiresApproval) ?? false
         self.requiresConfirmation = try container.decodeIfPresent(Bool.self, forKey: .requiresConfirmation) ?? false
         self.safetyReason = try container.decodeIfPresent(String.self, forKey: .safetyReason)
+        self.prompt = try container.decodeIfPresent(String.self, forKey: .prompt)
         self.teachSessionId = try container.decodeIfPresent(String.self, forKey: .teachSessionId)
         self.teachGoal = try container.decodeIfPresent(String.self, forKey: .teachGoal)
         self.teachActiveStep = try container.decodeIfPresent(Int.self, forKey: .teachActiveStep)

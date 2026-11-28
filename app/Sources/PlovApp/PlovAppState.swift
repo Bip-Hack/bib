@@ -32,6 +32,18 @@ public struct PendingApproval: Sendable, Equatable {
     }
 }
 
+/// Conversational reply or local answer displayed inside the native Ask Plovik HUD.
+public struct CommandAnswer: Sendable, Equatable {
+    public var prompt: String
+    public var action: String
+    public var text: String
+    public var appName: String
+    public var latencyMs: Int?
+    public var llmMs: Int?
+    public var modelName: String?
+    public var query: String?
+}
+
 /// Shared UI state for the Plov macOS shell.
 @MainActor
 @Observable
@@ -56,13 +68,14 @@ final class PlovAppState {
     var teachSession: TeachSessionState?
     var standaloneAnnotations: [OverlayAnnotation] = []
 
-    // Interactive Ask HUD + Approval Card state
+    // Interactive Ask HUD + Approval Card + Answer Card state
     var isCommandHUDOpen: Bool = false
     var isCommandSubmitting: Bool = false
     var isApprovalExecuting: Bool = false
     var capturedTargetPID: Int32?
     var capturedTargetAppName: String?
     var pendingApproval: PendingApproval?
+    var commandAnswer: CommandAnswer?
     var lastErrorMessage: String?
 
     var dockMode: NotchDockMode
@@ -101,10 +114,10 @@ final class PlovAppState {
     }
 
     var isActivityActive: Bool {
-        if isPaused && !beamMode.isVisible && !hasActiveAnnotations && pendingApproval == nil && !isCommandHUDOpen {
+        if isPaused && !beamMode.isVisible && !hasActiveAnnotations && pendingApproval == nil && commandAnswer == nil && !isCommandHUDOpen {
             return false
         }
-        if beamMode.isVisible || hasActiveAnnotations || buddyState == .working || isVoiceListening || pendingApproval != nil || isCommandHUDOpen {
+        if beamMode.isVisible || hasActiveAnnotations || buddyState == .working || isVoiceListening || pendingApproval != nil || commandAnswer != nil || isCommandHUDOpen {
             return true
         }
         if let speech, !speech.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -189,6 +202,10 @@ final class PlovAppState {
         modelName = event.model
         lastDelivery = event.delivery
 
+        if event.state == .working {
+            commandAnswer = nil
+        }
+
         if event.action == "teach_cleared" || event.action == "cancelled" {
             teachSession = nil
             standaloneAnnotations = []
@@ -221,6 +238,7 @@ final class PlovAppState {
             isCommandSubmitting = false
             isApprovalExecuting = false
             lastErrorMessage = nil
+            commandAnswer = nil
             pendingApproval = PendingApproval(
                 actionId: actionId,
                 action: event.action ?? "click",
@@ -242,13 +260,32 @@ final class PlovAppState {
             return
         }
 
+        let lowerAction = event.action?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+        if lowerAction == "answer" || lowerAction == "speak" || lowerAction == "web_search" {
+            let replyText = (event.text?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+                ? event.text
+                : event.speech)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if !replyText.isEmpty {
+                commandAnswer = CommandAnswer(
+                    prompt: event.prompt ?? "",
+                    action: lowerAction,
+                    text: replyText,
+                    appName: event.appName ?? capturedTargetAppName ?? "Desktop",
+                    latencyMs: event.latencyMs,
+                    llmMs: event.llmMs,
+                    modelName: event.model,
+                    query: event.query
+                )
+            }
+        }
+
         if event.beam == .done || event.beam == .idle || event.action == "cancelled" {
             isApprovalExecuting = false
             pendingApproval = nil
             if event.beam == .done {
-                let fadeMs = (event.action == "teach")
+                let fadeMs = (lowerAction == "teach")
                     ? 2600
-                    : ((event.action == "point" || event.action == "highlight") ? 3600 : 1800)
+                    : ((lowerAction == "point" || lowerAction == "highlight") ? 3600 : 1800)
                 scheduleDoneAutoFade(delayMs: fadeMs)
             }
         }
@@ -266,6 +303,7 @@ final class PlovAppState {
         speech = nil
         lastDelivery = nil
         pendingApproval = nil
+        commandAnswer = nil
         teachSession = nil
         standaloneAnnotations = []
         syncNotchActivity()

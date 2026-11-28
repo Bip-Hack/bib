@@ -50,30 +50,45 @@ export interface TargetRect {
 }
 
 export interface PlovWsEvent {
+  type?: string;
   state?: BotAvatarState;
   beam?: EngineBeamState;
   action?: string;
+  action_id?: string | null;
+  target_label?: string | null;
   target_rect?: TargetRect | null;
+  window_rect?: TargetRect | null;
   latency_ms?: number;
   speech?: string;
+  text?: string | null;
   model?: string;
-  risk?: 'low' | 'medium' | 'high' | string;
+  app?: string | null;
+  risk?: 'low' | 'medium' | 'high' | 'high_2fa' | 'safe' | string;
   dry_run?: boolean;
+  executed?: boolean;
+  delivery?: string | null;
+  requires_approval?: boolean;
   needs_confirmation?: boolean;
   requires_confirmation?: boolean;
   mode?: string;
   prompt?: string;
+  demo?: boolean;
 }
 
 export interface PlovCommandResponse {
   action?: string;
+  action_id?: string | null;
   target_id?: string | number | null;
+  target_label?: string | null;
   x?: number | null;
   y?: number | null;
   target_rect?: TargetRect | null;
+  window_rect?: TargetRect | null;
   speech?: string;
+  text?: string | null;
   mood?: string;
-  risk?: 'low' | 'medium' | 'high' | string;
+  app?: string | null;
+  risk?: 'low' | 'medium' | 'high' | 'high_2fa' | 'safe' | string;
   latency_ms?: number;
   ax_ms?: number;
   llm_ms?: number;
@@ -81,9 +96,20 @@ export interface PlovCommandResponse {
   mode?: string;
   dry_run?: boolean;
   executed?: boolean;
+  delivery?: string | null;
+  requires_approval?: boolean;
   needs_confirmation?: boolean;
   requires_confirmation?: boolean;
   beam?: EngineBeamState;
+}
+
+export interface PendingApproval {
+  actionId: string;
+  action: string;
+  targetLabel: string;
+  app: string;
+  speech: string;
+  requiresConfirmation: boolean;
 }
 
 export interface BuddyOutfit {
