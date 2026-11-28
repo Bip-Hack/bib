@@ -24,11 +24,12 @@ final class BuddyPanelController {
 
     init(
         state: PlovAppState,
+        webViewBridge: BuddyWebViewBridge? = nil,
         onToggleDemo: @escaping @MainActor () -> Void,
         onOpenFullHUD: @escaping @MainActor () -> Void
     ) {
         self.state = state
-        self.webViewBridge = BuddyWebViewBridge(url: state.buddyOverlayURL)
+        self.webViewBridge = webViewBridge ?? BuddyWebViewBridge(url: state.buddyOverlayURL)
 
         let initialFrame = Self.defaultFrame(size: panelSize)
         self.panel = KeyableBuddyPanel(
@@ -49,7 +50,7 @@ final class BuddyPanelController {
 
         let rootView = BuddyPanelRootView(
             state: state,
-            bridge: webViewBridge,
+            bridge: self.webViewBridge,
             onToggleDemo: onToggleDemo,
             onOpenFullHUD: onOpenFullHUD
         )
@@ -139,12 +140,31 @@ final class BuddyWebViewBridge: NSObject, WKNavigationDelegate {
     var loadState: LoadState = .loading
     weak var webView: WKWebView?
 
+    private var ownedWebView: WKWebView?
     private var retryTask: Task<Void, Never>?
     private let logger = Logger(subsystem: "dev.plov.app", category: "BuddyWebView")
 
     init(url: URL) {
         self.url = url
         super.init()
+    }
+
+    /// Returns the single persistent transparent `WKWebView` so expanding/collapsing
+    /// the notch or switching between Notch and Floating modes preserves all UI state.
+    func ensureWebView() -> WKWebView {
+        if let ownedWebView {
+            return ownedWebView
+        }
+        let configuration = WKWebViewConfiguration()
+        configuration.websiteDataStore = .default()
+        let created = WKWebView(frame: .zero, configuration: configuration)
+        // Standard AppKit KVC flag to remove opaque white WebView backing.
+        created.setValue(false, forKey: "drawsBackground")
+        created.underPageBackgroundColor = .clear
+        created.allowsMagnification = false
+        ownedWebView = created
+        attach(created)
+        return created
     }
 
     func attach(_ webView: WKWebView) {
@@ -244,24 +264,57 @@ final class BuddyWebViewBridge: NSObject, WKNavigationDelegate {
     }
 }
 
-/// Transparent `WKWebView` wrapper (`drawsBackground = false`) for `buddy-ui/?mode=overlay`.
-private struct TransparentBuddyWebView: NSViewRepresentable {
+/// Transparent `WKWebView` container (`drawsBackground = false`) for `buddy-ui/?mode=overlay`.
+/// Re-parents the bridge's single persistent `WKWebView` instance so Notch <-> Floating mode
+/// switches and notch collapse/expand cycles preserve WebView state without reloading.
+struct TransparentBuddyWebView: NSViewRepresentable {
     let bridge: BuddyWebViewBridge
 
-    func makeNSView(context: Context) -> WKWebView {
-        let configuration = WKWebViewConfiguration()
-        configuration.websiteDataStore = .default()
-        let webView = WKWebView(frame: .zero, configuration: configuration)
-        // Standard AppKit KVC flag to remove opaque white WebView backing.
-        webView.setValue(false, forKey: "drawsBackground")
-        webView.underPageBackgroundColor = .clear
-        webView.allowsMagnification = false
-        bridge.attach(webView)
-        return webView
+    func makeNSView(context: Context) -> WebViewHostContainer {
+        let container = WebViewHostContainer()
+        mountWebView(into: container)
+        return container
     }
 
-    func updateNSView(_ nsView: WKWebView, context: Context) {
-        // Reloads are driven explicitly by BuddyWebViewBridge.
+    func updateNSView(_ nsView: WebViewHostContainer, context: Context) {
+        mountWebView(into: nsView)
+    }
+
+    static func dismantleNSView(_ nsView: WebViewHostContainer, coordinator: ()) {
+        nsView.detachHostedWebView()
+    }
+
+    private func mountWebView(into container: WebViewHostContainer) {
+        let webView = bridge.ensureWebView()
+        container.mount(webView)
+    }
+
+    final class WebViewHostContainer: NSView {
+        private weak var hostedWebView: WKWebView?
+
+        func mount(_ webView: WKWebView) {
+            if webView.superview !== self {
+                webView.removeFromSuperview()
+                webView.frame = bounds
+                webView.autoresizingMask = [.width, .height]
+                addSubview(webView)
+            }
+            hostedWebView = webView
+        }
+
+        func detachHostedWebView() {
+            if let hostedWebView, hostedWebView.superview === self {
+                hostedWebView.removeFromSuperview()
+            }
+            hostedWebView = nil
+        }
+
+        override func layout() {
+            super.layout()
+            if let hostedWebView, hostedWebView.superview === self {
+                hostedWebView.frame = bounds
+            }
+        }
     }
 }
 
@@ -283,7 +336,7 @@ private struct WindowDragHandle: NSViewRepresentable {
     }
 }
 
-private struct VisualEffectBlurView: NSViewRepresentable {
+struct VisualEffectBlurView: NSViewRepresentable {
     let material: NSVisualEffectView.Material
 
     func makeNSView(context: Context) -> NSVisualEffectView {
@@ -299,16 +352,13 @@ private struct VisualEffectBlurView: NSViewRepresentable {
     }
 }
 
-/// Root SwiftUI view inside `KeyableBuddyPanel`:
-/// hosts the transparent `WKWebView` when `buddy-ui` is running, or displays
-/// a crisp native Apple glass fallback card until `:5173` comes online.
-private struct BuddyPanelRootView: View {
+/// Shared Buddy content surface (transparent `WKWebView` + native Apple Glass fallback card)
+/// hosted by both the floating `BuddyPanel` and the expanded `NotchBuddyView`.
+struct BuddyContentSurfaceView: View {
     let state: PlovAppState
     let bridge: BuddyWebViewBridge
     let onToggleDemo: @MainActor () -> Void
     let onOpenFullHUD: @MainActor () -> Void
-
-    @State private var isHovering = false
 
     var body: some View {
         ZStack(alignment: .top) {
@@ -319,20 +369,9 @@ private struct BuddyPanelRootView: View {
 
             if !isWebReady {
                 nativeFallbackCard
-                    .padding(.top, 26)
-                    .padding(.horizontal, 10)
-                    .padding(.bottom, 10)
             }
-
-            topDragBar
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color.clear)
-        .onHover { hovering in
-            withAnimation(.easeOut(duration: 0.16)) {
-                isHovering = hovering
-            }
-        }
     }
 
     private var isWebReady: Bool {
@@ -340,45 +379,6 @@ private struct BuddyPanelRootView: View {
             return true
         }
         return false
-    }
-
-    private var topDragBar: some View {
-        ZStack {
-            WindowDragHandle()
-                .frame(height: 24)
-
-            HStack(spacing: 6) {
-                Capsule()
-                    .fill(.white.opacity(isHovering || !isWebReady ? 0.42 : 0.14))
-                    .frame(width: 34, height: 4)
-
-                if isHovering || !isWebReady {
-                    Spacer()
-
-                    Button(action: onToggleDemo) {
-                        Image(systemName: state.beamMode.isVisible ? "sparkles.rectangle.stack.fill" : "sparkles")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(.white.opacity(0.9))
-                            .frame(width: 20, height: 20)
-                            .background(.black.opacity(0.55), in: Circle())
-                    }
-                    .buttonStyle(.plain)
-                    .help("Cycle Demo BorderBeam Preview (⌥⌘D)")
-
-                    Button(action: onOpenFullHUD) {
-                        Image(systemName: "arrow.up.right.square")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(.white.opacity(0.9))
-                            .frame(width: 20, height: 20)
-                            .background(.black.opacity(0.55), in: Circle())
-                    }
-                    .buttonStyle(.plain)
-                    .help("Open Full HUD (⌥⌘H)")
-                }
-            }
-            .padding(.horizontal, 14)
-        }
-        .frame(height: 24)
     }
 
     private var nativeFallbackCard: some View {
@@ -481,14 +481,96 @@ private struct BuddyPanelRootView: View {
         case .loading:
             return "Connecting to buddy-ui at \(bridge.url.host() ?? "127.0.0.1"):\(bridge.url.port ?? 5173)..."
         case .unavailable:
-            return "Waiting for buddy-ui on :5173 (auto-retrying every 3s). Drag top bar to move."
+            return "Waiting for buddy-ui on :5173 (auto-retrying every 3s)."
         case .ready:
             return ""
         }
     }
 }
 
-private struct CompactGlassButtonStyle: ButtonStyle {
+/// Root SwiftUI view inside `KeyableBuddyPanel`:
+/// hosts the shared `BuddyContentSurfaceView` when in floating window mode.
+private struct BuddyPanelRootView: View {
+    let state: PlovAppState
+    let bridge: BuddyWebViewBridge
+    let onToggleDemo: @MainActor () -> Void
+    let onOpenFullHUD: @MainActor () -> Void
+
+    @State private var isHovering = false
+
+    var body: some View {
+        ZStack(alignment: .top) {
+            if state.dockMode == .floating {
+                BuddyContentSurfaceView(
+                    state: state,
+                    bridge: bridge,
+                    onToggleDemo: onToggleDemo,
+                    onOpenFullHUD: onOpenFullHUD
+                )
+                .padding(.top, isWebReady ? 0 : 26)
+                .padding(.horizontal, isWebReady ? 0 : 10)
+                .padding(.bottom, isWebReady ? 0 : 10)
+            }
+
+            topDragBar
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color.clear)
+        .onHover { hovering in
+            withAnimation(.easeOut(duration: 0.16)) {
+                isHovering = hovering
+            }
+        }
+    }
+
+    private var isWebReady: Bool {
+        if case .ready = bridge.loadState {
+            return true
+        }
+        return false
+    }
+
+    private var topDragBar: some View {
+        ZStack {
+            WindowDragHandle()
+                .frame(height: 24)
+
+            HStack(spacing: 6) {
+                Capsule()
+                    .fill(.white.opacity(isHovering || !isWebReady ? 0.42 : 0.14))
+                    .frame(width: 34, height: 4)
+
+                if isHovering || !isWebReady {
+                    Spacer()
+
+                    Button(action: onToggleDemo) {
+                        Image(systemName: state.beamMode.isVisible ? "sparkles.rectangle.stack.fill" : "sparkles")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(.white.opacity(0.9))
+                            .frame(width: 20, height: 20)
+                            .background(.black.opacity(0.55), in: Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .help("Cycle Demo BorderBeam Preview (⌥⌘D)")
+
+                    Button(action: onOpenFullHUD) {
+                        Image(systemName: "arrow.up.right.square")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(.white.opacity(0.9))
+                            .frame(width: 20, height: 20)
+                            .background(.black.opacity(0.55), in: Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .help("Open Full HUD (⌥⌘H)")
+                }
+            }
+            .padding(.horizontal, 14)
+        }
+        .frame(height: 24)
+    }
+}
+
+struct CompactGlassButtonStyle: ButtonStyle {
     let tint: Color
 
     func makeBody(configuration: Configuration) -> some View {
