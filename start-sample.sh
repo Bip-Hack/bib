@@ -56,7 +56,8 @@ Usage: ./start-sample.sh [--no-app] [--no-ui] [--download-2b] [--download-8b] [-
 
 Starts the 100% local Bib Mac prototype stack on 127.0.0.1:
   1. llama-server (:8080) with always-warm fast Qwen3.5-2B GGUF + JSON-schema grammar
-  2. Lazy-loaded deep ~8B tier (:8081, started on demand by engine/router.py when needed)
+  2. Deep ~8B tier (:8081, started by engine/router.py: prewarmed for chat on Macs with >= 24 GB RAM,
+     otherwise on demand; thinks with a bounded budget for Teach Mode and multi-step plans)
   3. plov-ax native macOS AX capture + AXPress helper
   4. Bib FastAPI + WebSocket engine (:8765) with Bib persona (Spicy ON by default)
   5. buddy-ui (:5173, unless --no-ui)
@@ -68,6 +69,8 @@ Environment overrides:
   PLOV_8B_MODEL_PATH       Explicit ~8B GGUF file path (loaded lazily on :8081)
   PLOV_8B_PORT             Lazy 8B llama-server port (default: 8081)
   PLOV_8B_IDLE_UNLOAD_SEC  Seconds before idle 8B tier unloads to free RAM (default: 300)
+  PLOV_CHAT_TIER           auto (default: warm 8B for chat, instant 2B fallback) | 2b | 8b
+  PLOV_8B_THINKING_BUDGET  Per-request 8B planner thinking tokens (default: 96)
   PLOV_SPICY_MODE          1 (default, Spicy ON) | 0 (Jury-Safe Clean mode)
   PLOV_AX_BACKEND          plov-ax (default) | auto | agent-desktop
   PLOV_VOICE_ENABLED       1 (default, ON) | 0 (muted)
@@ -312,7 +315,7 @@ echo "  BIB LOCAL MAC PROTOTYPE — 100% OFFLINE ON 127.0.0.1"
 echo "=================================================================="
 echo "  Fast Tier (2B warm): http://127.0.0.1:$LLAMA_PORT  ($MODEL_BASENAME · $MODEL_TIER)"
 if [[ -n "$MODEL_8B_PATH" && -f "$MODEL_8B_PATH" ]]; then
-echo "  Deep Tier (8B lazy): http://127.0.0.1:$MODEL_8B_PORT  ($(basename "$MODEL_8B_PATH") · on-demand, idle unload ${MODEL_8B_IDLE_UNLOAD_SEC}s)"
+echo "  Deep Tier (8B):      http://127.0.0.1:$MODEL_8B_PORT  ($(basename "$MODEL_8B_PATH") · chat=${PLOV_CHAT_TIER:-auto}, idle unload ${MODEL_8B_IDLE_UNLOAD_SEC}s)"
 else
 echo "  Deep Tier (8B lazy): not cached (graceful 2B fallback; download via ./start-sample.sh --download-8b)"
 fi

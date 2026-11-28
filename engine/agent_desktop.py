@@ -693,6 +693,13 @@ class AgentDesktopAdapter:
 
         if kind == "type" and action.get("text"):
             args = ["type", str(action["text"])]
+            if x is not None and y is not None:
+                # Focus the announced input first so keystrokes cannot land in another field.
+                args.extend(["--focus", str(int(x)), str(int(y))])
+                if action.get("pid") is not None:
+                    args.extend(["--pid", str(int(action["pid"]))])
+                if action.get("replace"):
+                    args.append("--replace")
             if confirmed:
                 args.append("--confirmed")
             return args

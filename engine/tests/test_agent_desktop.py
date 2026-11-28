@@ -443,6 +443,8 @@ def test_health_and_ws_hello_expose_model_tier_and_ax_backend(
     m4.write_bytes(b"gguf-4b")
     monkeypatch.setenv("PLOV_MODEL_PATH", str(m4))
     monkeypatch.setenv("PLOV_AX_BACKEND", "auto")
+    # Never read model metadata from whatever llama-server happens to be live on :8080.
+    monkeypatch.setattr(server, "LLAMA_BASE_URL", "http://127.0.0.1:9")
 
     async def _fake_status(_args: list[str], timeout_sec: float = 5.0) -> tuple[int, dict[str, Any]]:
         return 0, {"ok": True, "trusted": True, "app": {"name": "Finder"}}

@@ -32,7 +32,13 @@
    - Python 3.12 FastAPI + WebSocket daemon connecting `agent_desktop` / `plov-ax` to local `/opt/homebrew/bin/llama-server` (`127.0.0.1:8080`, Metal GPU `-ngl 99 --flash-attn on --offline`, strict JSON schema, `enable_thinking: false`).
    - Auto-discovers cached **4B** GGUF models first (`~/.cache/plov-models/*4B*.gguf` or explicit `PLOV_MODEL_PATH`), falling back cleanly to cached `Qwen3.5-0.8B-Q4_K_M.gguf`.
    - Exposes `llama_model`, `model_file`, `model_tier`, `model_quant`, `ax_backend`, `agent_desktop_available`, and `agent_desktop_version` on `/health`, `/api/health`, and the `WS /ws` hello event.
-7. **Open Skill Plugins (`engine/skills/*.json` and optional `skills/*.json`)**
+7. **Experience layer (`intent.py`, `grounding.py`, `quick_answers.py`, `multistep.py`, `persona.py`)**
+   - `intent.py` classifies every push-to-talk turn (chat, action, teach, approve, reject, undo, clarify) in well under a millisecond, so `POST /api/voice/stream-turn` hands UI requests to the same grounded, 2FA-gated `/api/command` pipeline the Command HUD uses, and a spoken "yes" / "no" answers a pending Approval Card (never a 2FA hold).
+   - `grounding.py` cross-checks the model's `target_id` against what the user literally named (EN/DE alias table, so "wallpaper" finds "Hintergrundbild"), repairs neighbour picks, asks a clarifying question on vague or tied requests, keeps keystrokes in real text inputs, and turns "search for X" in a browser into typing into the address field plus Return. After a click, `plov-ax` reports `pressed_label` and Bib says so if it hit something else.
+   - `quick_answers.py` answers arithmetic, time/date, jokes (curated bank) and live-data questions while offline without the LLM, so Bib never invents a weather report.
+   - `multistep.py` plans chained requests ("new tab, then go to apple.com") on the 8B tier with a bounded thinking budget and executes them step by step, re-grounding each target on the live screen; any destructive step freezes the whole plan behind 2FA.
+   - Chat replies use Bib's persona prompt plus few-shot timing examples on the warm 8B (`PLOV_CHAT_TIER=auto`), with the 2B as instant fallback while the 8B warms up.
+8. **Open Skill Plugins (`engine/skills/*.json` and optional `skills/*.json`)**
    - Drop any `.json` plugin file to add a new creative skill (e.g., Chess Coach, Creative DJ) with zero server restart.
 
 ---
