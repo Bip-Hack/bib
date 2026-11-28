@@ -56,6 +56,9 @@ final class BibPanelSession {
 
     var hasTurns: Bool { !turns.isEmpty }
 
+    /// Called after BIP's answer text changes, so the host can route it to the notch or panel.
+    @ObservationIgnored var onBibTextChanged: (@MainActor () -> Void)?
+
     var latestBibTurnID: UUID? {
         turns.last(where: { $0.role == .bib })?.id
     }
@@ -125,6 +128,7 @@ final class BibPanelSession {
                 updated.reveal.update(tokenCount: tokenCount, now: now)
             }
             turns[turns.count - 1] = updated
+            onBibTextChanged?()
             return
         }
 
@@ -136,6 +140,7 @@ final class BibPanelSession {
         }
         turns.append(turn)
         isStreamingBibTurn = true
+        onBibTextChanged?()
     }
 
     /// Closes the current Bib turn so the next answer starts a fresh one.

@@ -34,6 +34,12 @@ struct BibNotchActions {
     var onCollapse: @MainActor () -> Void
     var onToggleSpicyMode: @MainActor () -> Void = {}
     var onToggleCompareMode: @MainActor () -> Void = {}
+    /// Folds a short notch answer back into the notch.
+    var onFoldAnswer: @MainActor () -> Void = {}
+    /// Grows a short notch answer into the full panel (same conversation).
+    var onExpandAnswer: @MainActor () -> Void = {}
+    /// Stops BIP's voice mid-answer.
+    var onStopSpeaking: @MainActor () -> Void = {}
 }
 
 /// Pure view-side derivations, shared by the view and the controller so hit
@@ -52,8 +58,20 @@ enum BibNotchScene {
         )
     }
 
+    /// The short answer the notch itself is holding, if any (top edge only; side and bottom
+    /// edges hand answers to the attached panel).
+    static func notchAnswer(state: PlovAppState, model: BibNotchModel) -> BibPanelTurn? {
+        guard state.isNotchAnswerVisible, model.edge == .top, !model.isDragging,
+              !state.isGlassPanelOpen, state.pendingApproval == nil, !state.isVoiceListening,
+              let turn = state.panelSession.turns.last, turn.role == .bib,
+              NotchAnswerLayout.fits(turn.text)
+        else { return nil }
+        return turn
+    }
+
     static func presentation(state: PlovAppState, model: BibNotchModel) -> NotchPresentation {
         if model.isDragging { return .folded }
+        if notchAnswer(state: state, model: model) != nil { return .open }
         return NotchPresentation.resolve(dockState: state.notchState, activity: activity(for: state))
     }
 
@@ -80,14 +98,15 @@ enum BibNotchScene {
     }
 
     static func showsClearPill(state: PlovAppState, model: BibNotchModel) -> Bool {
-        guard !model.isDragging, state.pendingApproval == nil else { return false }
+        // With the panel open, Clear lives inside the panel instead of overlapping its top.
+        guard !model.isDragging, state.pendingApproval == nil, !state.isGlassPanelOpen else { return false }
         return presentation(state: state, model: model) == .stage && hasClearable(state: state)
     }
 
     /// Side edges have no room for words inside the body, so the stage label
     /// rides in a small card beside it.
     static func showsStageCaption(state: PlovAppState, model: BibNotchModel) -> Bool {
-        guard model.edge.isVertical, !model.isDragging, state.pendingApproval == nil else { return false }
+        guard model.edge.isVertical, !model.isDragging, state.pendingApproval == nil, !state.isGlassPanelOpen else { return false }
         return presentation(state: state, model: model) == .stage
     }
 
@@ -132,6 +151,7 @@ enum BibNotchScene {
     /// Settings dock under the open deck, unless a plan or permission card needs that spot.
     static func showsSettingsCard(state: PlovAppState, model: BibNotchModel) -> Bool {
         model.showsSettings && !model.isDragging && state.pendingApproval == nil
+            && notchAnswer(state: state, model: model) == nil
             && state.voicePermissionIssue == nil
             && presentation(state: state, model: model) == .open
     }
@@ -172,7 +192,14 @@ enum BibNotchScene {
         let edge = model.edge
         let panel = model.panelSize
         let presentation = presentation(state: state, model: model)
-        let bodySize = NotchLayout.bodySize(edge: edge, presentation: presentation, cutout: model.joinedCutout)
+        var bodySize = NotchLayout.bodySize(edge: edge, presentation: presentation, cutout: model.joinedCutout)
+        if let answer = notchAnswer(state: state, model: model) {
+            // The notch itself drops down around the answer: one continuous black shape.
+            bodySize = NotchLayout.BodySize(
+                length: NotchAnswerLayout.width,
+                depth: NotchAnswerLayout.depth(for: answer.text, headerBand: model.joinedCutout?.height ?? 0)
+            )
+        }
         let body = NotchLayout.bodyRect(panelSize: panel, edge: edge, body: bodySize)
         var regions = Regions(body: body, bodySize: bodySize, presentation: presentation)
         if showsPlanCard(state: state, model: model) {
@@ -232,6 +259,7 @@ struct BibNotchView: View {
                 .offset(x: regions.body.minX, y: regions.body.minY)
                 .animation(motion, value: presentation)
                 .animation(motion, value: model.joinedCutout)
+                .animation(motion, value: regions.bodySize)
 
             if let card = regions.planCard, let plan = BibNotchScene.plan(for: state) {
                 NotchPlanCard(
@@ -383,8 +411,13 @@ struct BibNotchView: View {
                 stageContent
                     .transition(contentTransition)
             case .open:
-                openContent
-                    .transition(contentTransition)
+                if let answer = BibNotchScene.notchAnswer(state: state, model: model) {
+                    answerContent(answer)
+                        .transition(contentTransition)
+                } else {
+                    openContent
+                        .transition(contentTransition)
+                }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -618,6 +651,106 @@ struct BibNotchView: View {
         .padding(.bottom, 12)
         .padding(openEdgeInset)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: model.edge == .bottom ? .bottomLeading : .topLeading)
+    }
+
+    // MARK: Short answer (grows out of the notch)
+
+    private func answerContent(_ turn: BibPanelTurn) -> some View {
+        let joined = model.joinedCutout
+        return VStack(alignment: .leading, spacing: 0) {
+            // Header band: eyes on the left wing, the live voice and close on the right.
+            HStack(spacing: 8) {
+                ghost(size: 22, animates: true)
+                if joined == nil {
+                    Text("BIP")
+                        .font(.system(size: 12.5, weight: .bold))
+                        .tracking(1.1)
+                        .foregroundStyle(BipInk.bone)
+                }
+                Spacer(minLength: joined != nil ? cameraGap : 8)
+                if state.isVoiceSpeaking {
+                    NotchStageIndicator(activity: .speaking, state: state)
+                        .frame(width: 30, height: 18)
+                }
+                Button(action: actions.onFoldAnswer) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 9.5, weight: .bold))
+                        .foregroundStyle(BipInk.mute)
+                        .frame(width: 22, height: 22)
+                        .background(Circle().fill(BipInk.ink2))
+                        .contentShape(Circle())
+                }
+                .buttonStyle(NotchPressStyle())
+                .help("Fold away (Esc)")
+                .accessibilityLabel("Fold the answer away")
+            }
+            .frame(height: max(joined?.height ?? 0, 30))
+
+            BibRevealingText(
+                text: turn.text,
+                reveal: turn.reveal,
+                isError: turn.isError,
+                fontSize: 15.5
+            )
+            .lineLimit(NotchAnswerLayout.maxLines)
+            .padding(.top, 8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            Spacer(minLength: 10)
+
+            HStack(spacing: 8) {
+                answerSourceChip
+                Spacer(minLength: 6)
+                NotchDeckButton(
+                    symbol: state.isVoiceSpeaking ? "stop.fill" : (state.isVoiceEnabled ? "speaker.wave.2" : "speaker.slash"),
+                    title: nil,
+                    isActive: state.isVoiceSpeaking,
+                    action: state.isVoiceSpeaking ? actions.onStopSpeaking : actions.onToggleVoice
+                )
+                .help(state.isVoiceSpeaking ? "Stop speaking" : (state.isVoiceEnabled ? "Mute BIP's voice" : "Unmute BIP's voice"))
+                NotchDeckButton(
+                    symbol: "arrow.up.left.and.arrow.down.right",
+                    title: nil,
+                    action: actions.onExpandAnswer
+                )
+                .help("Open the full conversation")
+                .accessibilityLabel("Expand into the full panel")
+            }
+            .frame(height: 28)
+        }
+        .padding(.horizontal, NotchLayout.curlRadius + 18)
+        .padding(.bottom, 14)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    private var answerSourceChip: some View {
+        let raw = state.modelName ?? ""
+        let model = raw.isEmpty ? "Qwen3.5-\(state.activeModelTier)" : String((raw.split(separator: "/").last.map(String.init) ?? raw)
+            .replacingOccurrences(of: ".gguf", with: "")
+            .replacingOccurrences(of: "-Q4_K_M", with: "")
+            .prefix(22))
+        return HStack(spacing: 5) {
+            Image(systemName: "lock.fill")
+                .font(.system(size: 8.5, weight: .bold))
+            Text("On this Mac")
+                .font(.system(size: 11.5))
+            Text(model)
+                .font(.system(size: 11, weight: .medium, design: .monospaced))
+            if let latency = state.latencyMs {
+                Text(BibAnswerText.latencyLabel(milliseconds: latency))
+                    .font(.system(size: 11, weight: .medium, design: .monospaced))
+                    .foregroundStyle(BipInk.faint)
+            }
+        }
+        .foregroundStyle(BipInk.mute)
+        .lineLimit(1)
+        .padding(.horizontal, 10)
+        .frame(height: 24)
+        .background(
+            Capsule(style: .continuous)
+                .fill(BipInk.ink2)
+                .overlay(Capsule(style: .continuous).strokeBorder(BipInk.line, lineWidth: 0.5))
+        )
     }
 
     private var connectionCaption: some View {
