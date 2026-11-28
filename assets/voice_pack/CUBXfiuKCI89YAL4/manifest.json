@@ -1,0 +1,1430 @@
+{
+  "schema_version": 1,
+  "voice_id": "CUBXfiuKCI89YAL4",
+  "voice_name": "Playful Best Friend",
+  "persona": "warm",
+  "sample_rate": 48000,
+  "channels": 1,
+  "sampwidth": 2,
+  "format": "wav_pcm16",
+  "generated_utc": "2026-11-28T19:36:21+00:00",
+  "quote_count": 157,
+  "total_bytes": 64250108,
+  "total_mb": 61.27,
+  "total_duration_sec": 669.2,
+  "entries": {
+    "3781e9ac3dfadcfef4d00a8da0ec6e1f87775cdc5e56307c25603c112ce7d8aa": {
+      "quote_id": "arrange_window.0",
+      "text": "Ohhh nice, snapped that window right into place!",
+      "file": "3781e9ac3dfadcfe.wav",
+      "sample_rate": 48000,
+      "duration_sec": 3.52,
+      "size_bytes": 337964,
+      "rms": 0.0808
+    },
+    "7b6b5d1c3cff2c6a6dba6717d1abc715e254bbdca576f2463674856be12e7b05": {
+      "quote_id": "arrange_window.1",
+      "text": "Ooh, look how clean that layout is! All lined up.",
+      "file": "7b6b5d1c3cff2c6a.wav",
+      "sample_rate": 48000,
+      "duration_sec": 4.72,
+      "size_bytes": 453164,
+      "rms": 0.0974
+    },
+    "64a5b194c2d5df9900d2535638736b373dc831f1ddcf439cda53d338e17d7d31": {
+      "quote_id": "arrange_window.2",
+      "text": "Tiled and tidy! Love a clean workspace.",
+      "file": "64a5b194c2d5df99.wav",
+      "sample_rate": 48000,
+      "duration_sec": 3.68,
+      "size_bytes": 353324,
+      "rms": 0.0657
+    },
+    "e0d5e31d895c4fb2e59d8335bc3a05906a5c12095610edc52ad5bd348c71401b": {
+      "quote_id": "arrange_window.3",
+      "text": "Window's snapped right where you want it!",
+      "file": "e0d5e31d895c4fb2.wav",
+      "sample_rate": 48000,
+      "duration_sec": 2.48,
+      "size_bytes": 238124,
+      "rms": 0.0667
+    },
+    "b057aa7f76c25465a66984323478a29d7f9973d93eea6cd4b76b5d51de950e5a": {
+      "quote_id": "cache_replay.0",
+      "text": "Ooh, zero Wi-Fi needed! Pulled that answer straight from your local ClickHouse cache.",
+      "file": "b057aa7f76c25465.wav",
+      "sample_rate": 48000,
+      "duration_sec": 5.92,
+      "size_bytes": 568364,
+      "rms": 0.0949
+    },
+    "7b9cf823a3d8e5614b23e621f6d45f91010bcca625788d93571ec71290a93745": {
+      "quote_id": "cache_replay.1",
+      "text": "Haha, offline cache to the rescue! Answered locally with zero network.",
+      "file": "7b9cf823a3d8e561.wav",
+      "sample_rate": 48000,
+      "duration_sec": 6.0,
+      "size_bytes": 576044,
+      "rms": 0.0719
+    },
+    "1b113ce046afdfe7121a6d15db3e6895c9d88bf7f80a7abefd9b9e3551ba0703": {
+      "quote_id": "cache_replay.2",
+      "text": "Ohhh nice, local ClickHouse cache came through! Instant answer, completely offline.",
+      "file": "1b113ce046afdfe7.wav",
+      "sample_rate": 48000,
+      "duration_sec": 6.88,
+      "size_bytes": 660524,
+      "rms": 0.0702
+    },
+    "348605be67484ecd083f70fe8169949adf8746ea185cca51624cfd9fb29c88ec": {
+      "quote_id": "cache_replay.fast.0",
+      "text": "Haha, no Wi-Fi and I still pulled it from local cache in two milliseconds!",
+      "file": "348605be67484ecd.wav",
+      "sample_rate": 48000,
+      "duration_sec": 5.52,
+      "size_bytes": 529964,
+      "rms": 0.0833
+    },
+    "213fc780b29b071cfd4de0b81956ee12e7c0659e7967ad04e638400b65d814bc": {
+      "quote_id": "cache_replay.fast.1",
+      "text": "Ooh, love when the cache hits. Zero internet, instant answer right from ClickHouse.",
+      "file": "213fc780b29b071c.wav",
+      "sample_rate": 48000,
+      "duration_sec": 6.72,
+      "size_bytes": 645164,
+      "rms": 0.0734
+    },
+    "94bf901f565764056d15eac906d0c4b970e96b8b5252045bb190f8c5b59777ef": {
+      "quote_id": "cache_replay.fast.2",
+      "text": "Haha, completely offline and ClickHouse served that right back in a blink!",
+      "file": "94bf901f56576405.wav",
+      "sample_rate": 48000,
+      "duration_sec": 5.36,
+      "size_bytes": 514604,
+      "rms": 0.0752
+    },
+    "c69a93c0613e876bd2bf2afcea0d54a810b1e38ec45f9048a5826bf823fd8cc4": {
+      "quote_id": "click.0",
+      "text": "Haha, nice move sliding the window! Still clicked it on the first try.",
+      "file": "c69a93c0613e876b.wav",
+      "sample_rate": 48000,
+      "duration_sec": 4.88,
+      "size_bytes": 468524,
+      "rms": 0.0762
+    },
+    "86b65d958ecb8112a3dae25cb137b81a60331941de60ac4f3362de124e7181e1": {
+      "quote_id": "click.1",
+      "text": "Ooh, you can move that window all day, I still tracked it right down!",
+      "file": "86b65d958ecb8112.wav",
+      "sample_rate": 48000,
+      "duration_sec": 4.48,
+      "size_bytes": 430124,
+      "rms": 0.0838
+    },
+    "646007de3fa1f0495d89c29b0c2add758238887673549a15d5f5dd8845091a36": {
+      "quote_id": "click.2",
+      "text": "Haha, caught that button even after the move! Got it.",
+      "file": "646007de3fa1f049.wav",
+      "sample_rate": 48000,
+      "duration_sec": 4.32,
+      "size_bytes": 414764,
+      "rms": 0.0911
+    },
+    "a1da6f4f7c12eead7b622a2aabe1c6fa869ffa380c60a81531dfc33e89fc60f5": {
+      "quote_id": "click.3",
+      "text": "Clicked it right on target! Smooth as butter.",
+      "file": "a1da6f4f7c12eead.wav",
+      "sample_rate": 48000,
+      "duration_sec": 3.52,
+      "size_bytes": 337964,
+      "rms": 0.0753
+    },
+    "924be45ecd5bcc5039ebae3bcaf77bafc09a41aac359d4c43753cb88d3052b44": {
+      "quote_id": "click.4",
+      "text": "Hey, hit that button for you! Spot on.",
+      "file": "924be45ecd5bcc50.wav",
+      "sample_rate": 48000,
+      "duration_sec": 3.44,
+      "size_bytes": 330284,
+      "rms": 0.0911
+    },
+    "b2467265fe045cf2edb8c508c017a3b043212b6f6b5c92aa8f9e58477c9fb321": {
+      "quote_id": "click.5",
+      "text": "Ooh, locked onto that button and clicked it cleanly!",
+      "file": "b2467265fe045cf2.wav",
+      "sample_rate": 48000,
+      "duration_sec": 3.76,
+      "size_bytes": 361004,
+      "rms": 0.0854
+    },
+    "366f00981656ae192c85319f3b8339b4c4e6311c51717272d49ec1bca0d78998": {
+      "quote_id": "compound.demo_five.0",
+      "text": "Haha, all five actions done in half a second! Not even breaking a sweat.",
+      "file": "366f00981656ae19.wav",
+      "sample_rate": 48000,
+      "duration_sec": 5.28,
+      "size_bytes": 506924,
+      "rms": 0.0701
+    },
+    "75b9e8e6e2ca7c2ff41a2d72cfcb00fbe7c8d5af162e2f2bf8bf8eeeab066cfd": {
+      "quote_id": "compound.demo_five.1",
+      "text": "Ooh, dark mode, window snapped, volume set, timer rolling... all five done locally!",
+      "file": "75b9e8e6e2ca7c2f.wav",
+      "sample_rate": 48000,
+      "duration_sec": 6.56,
+      "size_bytes": 629804,
+      "rms": 0.0992
+    },
+    "6b07a8ce91db2293f02086312956f9dfc2afd9f8215327eb5e0f8c7f71ccf379": {
+      "quote_id": "compound.demo_five.2",
+      "text": "Ohhh nice! Knocked out all five steps completely offline in a blink.",
+      "file": "6b07a8ce91db2293.wav",
+      "sample_rate": 48000,
+      "duration_sec": 5.44,
+      "size_bytes": 522284,
+      "rms": 0.0739
+    },
+    "1702d50146d901b8a0e073e24acde143abfb0564f21a5c35189d9a2989320a53": {
+      "quote_id": "compound.demo_five.3",
+      "text": "Haha, five for five and zero cloud needed! Kinda proud of that one.",
+      "file": "1702d50146d901b8.wav",
+      "sample_rate": 48000,
+      "duration_sec": 5.36,
+      "size_bytes": 514604,
+      "rms": 0.0779
+    },
+    "102ee51778833a798500acb4af69ceb347a8a310df52181aaf5ad7c40e7ccc18": {
+      "quote_id": "compound.demo_five.4",
+      "text": "Ooh, all five handled before you could even blink! Team effort.",
+      "file": "102ee51778833a79.wav",
+      "sample_rate": 48000,
+      "duration_sec": 4.64,
+      "size_bytes": 445484,
+      "rms": 0.0767
+    },
+    "d9d64335f606b31f72e6daa2c090278b0bdc76cbc1ebc36b383b0aa4ae459d64": {
+      "quote_id": "compound.generic.0",
+      "text": "Haha, knocked every single one of those out in half a second! Still offline.",
+      "file": "d9d64335f606b31f.wav",
+      "sample_rate": 48000,
+      "duration_sec": 5.28,
+      "size_bytes": 506924,
+      "rms": 0.0746
+    },
+    "6c6fb56e69806b95e0eb6e5002f784a697397dc34c649e02dc801c43220b3f66": {
+      "quote_id": "compound.generic.1",
+      "text": "Ooh, multitask mode unlocked! All steps wrapped up locally.",
+      "file": "6c6fb56e69806b95.wav",
+      "sample_rate": 48000,
+      "duration_sec": 5.04,
+      "size_bytes": 483884,
+      "rms": 0.0847
+    },
+    "36b8c031d9383f58d78b166bb861c2b7a2483aaf26911dff022569da01780d10": {
+      "quote_id": "compound.generic.2",
+      "text": "Ohhh nice, handled the whole batch right here on your Mac!",
+      "file": "36b8c031d9383f58.wav",
+      "sample_rate": 48000,
+      "duration_sec": 4.16,
+      "size_bytes": 399404,
+      "rms": 0.0941
+    },
+    "8265015a7c33b59e37ed375587ab2232d8c0837bd62ca0ed2f4c360517fd7e88": {
+      "quote_id": "compound.generic.3",
+      "text": "Haha, what a combo! Every single step done right here offline.",
+      "file": "8265015a7c33b59e.wav",
+      "sample_rate": 48000,
+      "duration_sec": 4.72,
+      "size_bytes": 453164,
+      "rms": 0.0819
+    },
+    "92f8f03cf2df2f1590f72654b428c11be57e2536dcf35158e0e9f167fda1f93f": {
+      "quote_id": "create_event.0",
+      "text": "Ohhh nice, booked it right onto your calendar!",
+      "file": "92f8f03cf2df2f15.wav",
+      "sample_rate": 48000,
+      "duration_sec": 3.68,
+      "size_bytes": 353324,
+      "rms": 0.0934
+    },
+    "cae0365977b9fa4ec476a73032185813671311bdfb14fa16d33ba428b42cc6a1": {
+      "quote_id": "create_event.1",
+      "text": "It's officially on the calendar! You're so organized today.",
+      "file": "cae0365977b9fa4e.wav",
+      "sample_rate": 48000,
+      "duration_sec": 4.24,
+      "size_bytes": 407084,
+      "rms": 0.0858
+    },
+    "0b934da97330f56327c23c39ece38d9a5e86c05c704bb4a2b72bc3c192b2de57": {
+      "quote_id": "create_event.2",
+      "text": "Hey, scheduled that event for you! Calendar's looking sharp.",
+      "file": "0b934da97330f563.wav",
+      "sample_rate": 48000,
+      "duration_sec": 4.56,
+      "size_bytes": 437804,
+      "rms": 0.0758
+    },
+    "b91672f69468cc120b7a8f70f34b1339287341159ca589d4f4fdfb265904c8fb": {
+      "quote_id": "create_event.3",
+      "text": "Ooh, locked that spot on your calendar! All set.",
+      "file": "b91672f69468cc12.wav",
+      "sample_rate": 48000,
+      "duration_sec": 3.76,
+      "size_bytes": 361004,
+      "rms": 0.0866
+    },
+    "1fe76eb0391d0db51916a2697ece28cca426b72aaf9df8cc59768fbe91c02f95": {
+      "quote_id": "create_event.4",
+      "text": "Calendar updated! One smooth schedule coming right up.",
+      "file": "1fe76eb0391d0db5.wav",
+      "sample_rate": 48000,
+      "duration_sec": 4.24,
+      "size_bytes": 407084,
+      "rms": 0.0777
+    },
+    "792829e0e148ec3d53020e75e1a40d8595bd6576f40fbeb1f108d1033f75e63f": {
+      "quote_id": "create_event.5",
+      "text": "Haha, inked it right onto your calendar! Ready to roll.",
+      "file": "792829e0e148ec3d.wav",
+      "sample_rate": 48000,
+      "duration_sec": 4.4,
+      "size_bytes": 422444,
+      "rms": 0.0759
+    },
+    "a9747ef5dfa88208e834c050135e7cf37e194a8147d9dd138311fcfffda641a9": {
+      "quote_id": "create_note.0",
+      "text": "Ooh, jotted that note right down for you!",
+      "file": "a9747ef5dfa88208.wav",
+      "sample_rate": 48000,
+      "duration_sec": 3.04,
+      "size_bytes": 291884,
+      "rms": 0.0988
+    },
+    "d0e088c5042c1dac616a8f85c6a0a7738a7cbe2b646b2735fb6dbd462aba34ff": {
+      "quote_id": "create_note.1",
+      "text": "Note is safely saved! Good ideas deserve a cozy home.",
+      "file": "d0e088c5042c1dac.wav",
+      "sample_rate": 48000,
+      "duration_sec": 4.56,
+      "size_bytes": 437804,
+      "rms": 0.0786
+    },
+    "f320ae97d5b7e38af5a3db63a9a696c42fd0fee432b02737884681d7a63d8c37": {
+      "quote_id": "create_note.2",
+      "text": "Saved your note! Ready whenever you want to come back to it.",
+      "file": "f320ae97d5b7e38a.wav",
+      "sample_rate": 48000,
+      "duration_sec": 3.76,
+      "size_bytes": 361004,
+      "rms": 0.0875
+    },
+    "54ba189bb207caa94ca9e8ecc1fe4e2cdb40233b86a3dccf6f4f0ec531cb62bd": {
+      "quote_id": "create_note.3",
+      "text": "Hey, wrote that down in Notes for you! Never losing that thought.",
+      "file": "54ba189bb207caa9.wav",
+      "sample_rate": 48000,
+      "duration_sec": 4.56,
+      "size_bytes": 437804,
+      "rms": 0.0897
+    },
+    "6c7f46fd7d643d69122917b287b6a4d99ca618677e5a023869fd947f8cbff0cc": {
+      "quote_id": "create_note.4",
+      "text": "Haha, captured it in Notes before it could run away!",
+      "file": "6c7f46fd7d643d69.wav",
+      "sample_rate": 48000,
+      "duration_sec": 3.68,
+      "size_bytes": 353324,
+      "rms": 0.0688
+    },
+    "7ea7215ec677eb75b210583e9ea3e682bb9588d076ed9c53c770e8ccc5a22544": {
+      "quote_id": "create_note.5",
+      "text": "All written down and tucked away in Notes!",
+      "file": "7ea7215ec677eb75.wav",
+      "sample_rate": 48000,
+      "duration_sec": 2.96,
+      "size_bytes": 284204,
+      "rms": 0.0871
+    },
+    "ac9c44922f69f525839c7a30ea1ddc209d58d06a09cbcf5d0804a1f212eb266c": {
+      "quote_id": "create_reminder.0",
+      "text": "Reminder's all set! I've got your back so you won't forget.",
+      "file": "ac9c44922f69f525.wav",
+      "sample_rate": 48000,
+      "duration_sec": 4.24,
+      "size_bytes": 407084,
+      "rms": 0.0805
+    },
+    "3e19cf4d2a98ac2bcfc47c86c2d4f320e1bb1b8714f4a2d8499e37ba35efe610": {
+      "quote_id": "create_reminder.1",
+      "text": "Ooh, popped that into Reminders for you! Future you is gonna love us.",
+      "file": "3e19cf4d2a98ac2b.wav",
+      "sample_rate": 48000,
+      "duration_sec": 4.88,
+      "size_bytes": 468524,
+      "rms": 0.0835
+    },
+    "fb8f13fa3a1f29d472f828d6d6893b9109820566386e65ed7872495360ff8baf": {
+      "quote_id": "create_reminder.2",
+      "text": "Saved your reminder! One less thing rattling around in your head.",
+      "file": "fb8f13fa3a1f29d4.wav",
+      "sample_rate": 48000,
+      "duration_sec": 4.08,
+      "size_bytes": 391724,
+      "rms": 0.0767
+    },
+    "ce125d96bf6b56ad0e0579ec5967a7d4549e40854c11ca9e1d78188aaa5b7722": {
+      "quote_id": "create_reminder.3",
+      "text": "Hey, reminder is locked in! I'll make sure it stays on your radar.",
+      "file": "ce125d96bf6b56ad.wav",
+      "sample_rate": 48000,
+      "duration_sec": 4.48,
+      "size_bytes": 430124,
+      "rms": 0.085
+    },
+    "efd85ffbc6f79bcde2117556ba8486407ac8800e890eb311d05d9e049aa61c30": {
+      "quote_id": "create_reminder.4",
+      "text": "Haha, added to Reminders! Consider your memory officially upgraded.",
+      "file": "efd85ffbc6f79bcd.wav",
+      "sample_rate": 48000,
+      "duration_sec": 5.28,
+      "size_bytes": 506924,
+      "rms": 0.0666
+    },
+    "25d4e9c82844cee0d0e85391b241471ee0f7590f7449c0ca7c5d3a2f6606b1d4": {
+      "quote_id": "create_reminder.5",
+      "text": "Got that reminder saved for you! Nice and easy.",
+      "file": "25d4e9c82844cee0.wav",
+      "sample_rate": 48000,
+      "duration_sec": 3.84,
+      "size_bytes": 368684,
+      "rms": 0.061
+    },
+    "15cb688fd0d3850871a57881e28e55f93c817ae4d462f2be09780de0af0a6130": {
+      "quote_id": "escalate.plain.0",
+      "text": "Ooh, tricky visual canvas with no buttons... tagging in Gemini to take a quick look!",
+      "file": "15cb688fd0d38508.wav",
+      "sample_rate": 48000,
+      "duration_sec": 5.92,
+      "size_bytes": 568364,
+      "rms": 0.0801
+    },
+    "1a89bc84dc9aab578109365cee38577c5cde0faeb4b491e918919a3d4ab19862": {
+      "quote_id": "escalate.plain.1",
+      "text": "Hey, this canvas needs a pair of eyes... handing a quick look over to Gemini!",
+      "file": "1a89bc84dc9aab57.wav",
+      "sample_rate": 48000,
+      "duration_sec": 5.44,
+      "size_bytes": 522284,
+      "rms": 0.0754
+    },
+    "dcf8a26a355b0cd2cb531c1bd8142bc5b3040117d14ad23dc15a9374017d116d": {
+      "quote_id": "escalate.plain.2",
+      "text": "Ooh, opaque canvas ahead! Bringing in Gemini to help map this one out.",
+      "file": "dcf8a26a355b0cd2.wav",
+      "sample_rate": 48000,
+      "duration_sec": 5.52,
+      "size_bytes": 529964,
+      "rms": 0.0718
+    },
+    "89855d1532a6b2cc8bc431e929c4a03fcb7b51c7cbc44498c45f45a8bc5a09b0": {
+      "quote_id": "escalate.redacted.0",
+      "text": "Ooh, tricky canvas with no buttons... I blacked out your private details locally first, now asking Gemini!",
+      "file": "89855d1532a6b2cc.wav",
+      "sample_rate": 48000,
+      "duration_sec": 8.16,
+      "size_bytes": 783404,
+      "rms": 0.0622
+    },
+    "9c433c3640fae6474c027b430bdafffcb84ddeccc76904a9dab7c2d1c48cad5f": {
+      "quote_id": "escalate.redacted.1",
+      "text": "Hey, no clickable buttons here... scrubbed your private info on-device first, now tagging in Gemini!",
+      "file": "9c433c3640fae647.wav",
+      "sample_rate": 48000,
+      "duration_sec": 7.44,
+      "size_bytes": 714284,
+      "rms": 0.0737
+    },
+    "8f7014885f76bc62dbda0133a59c1b34226b00f25b0005c4114b91cae2e68eb4": {
+      "quote_id": "escalate.redacted.2",
+      "text": "Ooh, complex visual screen! Hid your private details locally first, handing the clean frame to Gemini.",
+      "file": "8f7014885f76bc62.wav",
+      "sample_rate": 48000,
+      "duration_sec": 7.84,
+      "size_bytes": 752684,
+      "rms": 0.0749
+    },
+    "cbcc3a08017460a2c8d90727073c6fcc0d43d3c201b1adcd2e9f689d793d3daa": {
+      "quote_id": "escalate.redacted.3",
+      "text": "Wait, no accessibility buttons on this canvas... redacted your private fields locally, asking Gemini for a hand!",
+      "file": "cbcc3a08017460a2.wav",
+      "sample_rate": 48000,
+      "duration_sec": 8.72,
+      "size_bytes": 837164,
+      "rms": 0.0792
+    },
+    "b7a85b0be8e15e02e9431b106485721c535d5641a9318beab404fe0ff78ccf9a": {
+      "quote_id": "fallback.0",
+      "text": "All done! Ready for whatever's next.",
+      "file": "b7a85b0be8e15e02.wav",
+      "sample_rate": 48000,
+      "duration_sec": 3.2,
+      "size_bytes": 307244,
+      "rms": 0.0763
+    },
+    "ed3489c6788e60ae122c3df43d3313826a23781fe3d41faba81bf3d532ee1d51": {
+      "quote_id": "fallback.1",
+      "text": "Got it handled for you! What's next?",
+      "file": "ed3489c6788e60ae.wav",
+      "sample_rate": 48000,
+      "duration_sec": 3.6,
+      "size_bytes": 345644,
+      "rms": 0.0692
+    },
+    "4d238a767265f488dd41c78cded61bea0dbdfdcb83cfa4acf7c86c350c0b9d89": {
+      "quote_id": "find_files.0",
+      "text": "Ooh, tracked down those files for you! Take a look.",
+      "file": "4d238a767265f488.wav",
+      "sample_rate": 48000,
+      "duration_sec": 4.16,
+      "size_bytes": 399404,
+      "rms": 0.0789
+    },
+    "dc120c6317f2d69e670fcca8efcc7bdd408fd22c97f8c540ea44393a3449c814": {
+      "quote_id": "find_files.1",
+      "text": "Found the matches! Pulled them right up.",
+      "file": "dc120c6317f2d69e.wav",
+      "sample_rate": 48000,
+      "duration_sec": 3.12,
+      "size_bytes": 299564,
+      "rms": 0.0807
+    },
+    "8ffcc5d3561677426bbe72ff463f2dd89084db1ea5a089118c993240378a970a": {
+      "quote_id": "find_files.2",
+      "text": "Hey, file search is all ready for you!",
+      "file": "8ffcc5d356167742.wav",
+      "sample_rate": 48000,
+      "duration_sec": 3.2,
+      "size_bytes": 307244,
+      "rms": 0.0975
+    },
+    "ce307c7aff60476fa7c21cad9aa9ab9de421d1a12650f911f918451fd3c284f4": {
+      "quote_id": "invoke_menu.0",
+      "text": "Ooh, found that menu item and clicked it for you!",
+      "file": "ce307c7aff60476f.wav",
+      "sample_rate": 48000,
+      "duration_sec": 3.84,
+      "size_bytes": 368684,
+      "rms": 0.0938
+    },
+    "047eec15079dc67ba4dc87aec013453c3537684eff91367873e5633ffc593373": {
+      "quote_id": "invoke_menu.1",
+      "text": "Triggered that menu command! No digging through menus needed.",
+      "file": "047eec15079dc67b.wav",
+      "sample_rate": 48000,
+      "duration_sec": 4.72,
+      "size_bytes": 453164,
+      "rms": 0.0766
+    },
+    "c463dd6cc699b6ae35a54f499836f1d152feb93643b5325a52d6a6f7cb6af78d": {
+      "quote_id": "invoke_menu.2",
+      "text": "Haha, grabbed that menu item in a flash!",
+      "file": "c463dd6cc699b6ae.wav",
+      "sample_rate": 48000,
+      "duration_sec": 3.52,
+      "size_bytes": 337964,
+      "rms": 0.0855
+    },
+    "82feee37cc738c6576a0ed9438af08ddff603ede55549a0c92aa862cbc10cf0f": {
+      "quote_id": "media_control.next.0",
+      "text": "Haha, skipping ahead! Let's see what's up next.",
+      "file": "82feee37cc738c65.wav",
+      "sample_rate": 48000,
+      "duration_sec": 3.6,
+      "size_bytes": 345644,
+      "rms": 0.0968
+    },
+    "62ef457a1a9a168fb2caeae8638736de0f4d509090963b1ee0d0af881ec9fedb": {
+      "quote_id": "media_control.next.1",
+      "text": "Next track coming right up! Fresh groove.",
+      "file": "62ef457a1a9a168f.wav",
+      "sample_rate": 48000,
+      "duration_sec": 3.52,
+      "size_bytes": 337964,
+      "rms": 0.0611
+    },
+    "0327515d0abe918738e3f10929b93cf323269165b355000decde4ad7626558ae": {
+      "quote_id": "media_control.next.2",
+      "text": "Ooh, skipped to the next one for you!",
+      "file": "0327515d0abe9187.wav",
+      "sample_rate": 48000,
+      "duration_sec": 2.96,
+      "size_bytes": 284204,
+      "rms": 0.0553
+    },
+    "92498efe98dd06fb0d180ed22322344c280d0e046849720ae5703cd7146ef47b": {
+      "quote_id": "media_control.pause.0",
+      "text": "Paused it right there for you!",
+      "file": "92498efe98dd06fb.wav",
+      "sample_rate": 48000,
+      "duration_sec": 2.32,
+      "size_bytes": 222764,
+      "rms": 0.0641
+    },
+    "8c1699a98ebee7a704a5d483dbf3508e1f889589f93b0b962c57895791a22a7e": {
+      "quote_id": "media_control.pause.1",
+      "text": "Hit pause! Ready to jump back in whenever you are.",
+      "file": "8c1699a98ebee7a7.wav",
+      "sample_rate": 48000,
+      "duration_sec": 3.84,
+      "size_bytes": 368684,
+      "rms": 0.0744
+    },
+    "b3a8d7a24fc1eec369b7e7bc09fd5a97c8ffc1ee45f3dfa5138d35760c7246a9": {
+      "quote_id": "media_control.play.0",
+      "text": "Ooh, hitting play! Let's get the good vibes rolling.",
+      "file": "b3a8d7a24fc1eec3.wav",
+      "sample_rate": 48000,
+      "duration_sec": 3.68,
+      "size_bytes": 353324,
+      "rms": 0.0882
+    },
+    "2a657ce637f92da608e21199aac2cb76694bc4f782e0f9a4fe3c6cac5ae98b93": {
+      "quote_id": "media_control.play.1",
+      "text": "Music's rolling! Enjoy the soundtrack.",
+      "file": "2a657ce637f92da6.wav",
+      "sample_rate": 48000,
+      "duration_sec": 3.12,
+      "size_bytes": 299564,
+      "rms": 0.0796
+    },
+    "348a8bab5e8597a2a3e8415a8fcbf79d65347063b8f5145ecc5ee1cfa3c7aa75": {
+      "quote_id": "media_control.previous.0",
+      "text": "Ooh, running that one back! Must be a good track.",
+      "file": "348a8bab5e8597a2.wav",
+      "sample_rate": 48000,
+      "duration_sec": 3.76,
+      "size_bytes": 361004,
+      "rms": 0.0853
+    },
+    "bb856a97d6ac0871b1e0d9536432c984aac945effdfe6df21ae44cf49f6481fe": {
+      "quote_id": "media_control.previous.1",
+      "text": "Back a track! Replay mode activated.",
+      "file": "bb856a97d6ac0871.wav",
+      "sample_rate": 48000,
+      "duration_sec": 3.52,
+      "size_bytes": 337964,
+      "rms": 0.0652
+    },
+    "0c989b4c7284407353adf2a53f6716b773cf5663b13c6c03311716ea834a9d16": {
+      "quote_id": "media_control.toggle.0",
+      "text": "Flipped playback for you!",
+      "file": "0c989b4c72844073.wav",
+      "sample_rate": 48000,
+      "duration_sec": 2.16,
+      "size_bytes": 207404,
+      "rms": 0.0589
+    },
+    "4c91c39d5d7402f82065e0c18d3da886f4202eecf1fce98b2e8c910c3f3a4b77": {
+      "quote_id": "media_control.toggle.1",
+      "text": "Playback toggled! All set.",
+      "file": "4c91c39d5d7402f8.wav",
+      "sample_rate": 48000,
+      "duration_sec": 2.88,
+      "size_bytes": 276524,
+      "rms": 0.0785
+    },
+    "7a5db96e2da1d8dc09281f342ed102849ada12de6eca6f4f600e8d2cf54ff039": {
+      "quote_id": "open_app.0",
+      "text": "Coming right up! Popped that app open for you.",
+      "file": "7a5db96e2da1d8dc.wav",
+      "sample_rate": 48000,
+      "duration_sec": 3.52,
+      "size_bytes": 337964,
+      "rms": 0.0897
+    },
+    "1e16003f95ae195e30123082b72f5dbc5e6e21b1dfef0189c32ee0bad76cd9a7": {
+      "quote_id": "open_app.1",
+      "text": "Haha, open in a blink! Ready whenever you are.",
+      "file": "1e16003f95ae195e.wav",
+      "sample_rate": 48000,
+      "duration_sec": 3.76,
+      "size_bytes": 361004,
+      "rms": 0.1016
+    },
+    "fe9a37fbe3eee19bd3a799f4a1ad7702f831859a70cc41a05118f07139064c92": {
+      "quote_id": "open_app.2",
+      "text": "Hey, pulled that app right up for you!",
+      "file": "fe9a37fbe3eee19b.wav",
+      "sample_rate": 48000,
+      "duration_sec": 2.72,
+      "size_bytes": 261164,
+      "rms": 0.0976
+    },
+    "5b65adcfedfd36cbcd459c8f5bdab326a05e8bade1a4796f5c5acafae8d21b77": {
+      "quote_id": "open_app.3",
+      "text": "Ooh, app is up and ready to roll!",
+      "file": "5b65adcfedfd36cb.wav",
+      "sample_rate": 48000,
+      "duration_sec": 3.04,
+      "size_bytes": 291884,
+      "rms": 0.0753
+    },
+    "31a4a200c8e21537a0c4ce5fdba4074d54e0bd6bbfc14a09300bb1ceea28b08c": {
+      "quote_id": "open_file.0",
+      "text": "Popped that file right open for you!",
+      "file": "31a4a200c8e21537.wav",
+      "sample_rate": 48000,
+      "duration_sec": 2.64,
+      "size_bytes": 253484,
+      "rms": 0.0989
+    },
+    "e11341df4ecbfc6ebc1417b9a110064fee8084068a5c5410522d896939c9c979": {
+      "quote_id": "open_file.1",
+      "text": "File's up on screen! Ready when you are.",
+      "file": "e11341df4ecbfc6e.wav",
+      "sample_rate": 48000,
+      "duration_sec": 3.2,
+      "size_bytes": 307244,
+      "rms": 0.1093
+    },
+    "91c1942f76701e0617f6f3c2a205302b751647b171ba4d67f31cff523e968690": {
+      "quote_id": "open_file.2",
+      "text": "Ooh, grabbed that file and opened it right up.",
+      "file": "91c1942f76701e06.wav",
+      "sample_rate": 48000,
+      "duration_sec": 3.68,
+      "size_bytes": 353324,
+      "rms": 0.0867
+    },
+    "4daeb14fd7ff8a1c3f0aa652e42eb9b2a1adf46a4d74e8ece1e97453d39a294b": {
+      "quote_id": "open_url.0",
+      "text": "Ooh, popped that page right open for you!",
+      "file": "4daeb14fd7ff8a1c.wav",
+      "sample_rate": 48000,
+      "duration_sec": 3.28,
+      "size_bytes": 314924,
+      "rms": 0.0711
+    },
+    "d4b175b0c19f5dbae490eae440917d96b1841263b5e82d3931e145119add774f": {
+      "quote_id": "open_url.1",
+      "text": "Link's loaded and ready to read!",
+      "file": "d4b175b0c19f5dba.wav",
+      "sample_rate": 48000,
+      "duration_sec": 2.4,
+      "size_bytes": 230444,
+      "rms": 0.061
+    },
+    "8cb1a522315e3d7f285e3db6fd5f7b87661954d67e84ac2f289420811910e62f": {
+      "quote_id": "open_url.2",
+      "text": "Hey, opened up that tab for you!",
+      "file": "8cb1a522315e3d7f.wav",
+      "sample_rate": 48000,
+      "duration_sec": 2.64,
+      "size_bytes": 253484,
+      "rms": 0.0901
+    },
+    "bc11b78483fe240d4be838cf98b69912bdc75d056dbaf2ac45364a3177df1cba": {
+      "quote_id": "press_keys.0",
+      "text": "Shortcut sent! Quick and painless.",
+      "file": "bc11b78483fe240d.wav",
+      "sample_rate": 48000,
+      "duration_sec": 2.96,
+      "size_bytes": 284204,
+      "rms": 0.0626
+    },
+    "316982bebe77bb6e307b4714cec6d6d8fe44b6e800efc3cbb95e9d03f5ac6f27": {
+      "quote_id": "press_keys.1",
+      "text": "Hey, hit those keys right on cue!",
+      "file": "316982bebe77bb6e.wav",
+      "sample_rate": 48000,
+      "duration_sec": 2.72,
+      "size_bytes": 261164,
+      "rms": 0.0852
+    },
+    "cee3c83349207af0588d0ef8c86a5397857e160ec44a4044092b5481a5e696e1": {
+      "quote_id": "press_keys.2",
+      "text": "Ooh, keyboard shortcut delivered in a flash!",
+      "file": "cee3c83349207af0.wav",
+      "sample_rate": 48000,
+      "duration_sec": 3.12,
+      "size_bytes": 299564,
+      "rms": 0.0753
+    },
+    "dcc2c66683d30d7b62b90efff909f0c771804a471d49d5989d547d13c0742fea": {
+      "quote_id": "quit_app.0",
+      "text": "Closed that app right up! Nice and tidy.",
+      "file": "dcc2c66683d30d7b.wav",
+      "sample_rate": 48000,
+      "duration_sec": 3.68,
+      "size_bytes": 353324,
+      "rms": 0.0705
+    },
+    "1eef9c0d4c635f6548d5eb2d7ef040ced2787b0a34556663004924a3efaf6d05": {
+      "quote_id": "quit_app.1",
+      "text": "All closed! Freeing up a little breathing room for your Mac.",
+      "file": "1eef9c0d4c635f65.wav",
+      "sample_rate": 48000,
+      "duration_sec": 4.0,
+      "size_bytes": 384044,
+      "rms": 0.0853
+    },
+    "d2f859adf7d578ef9013a74a8350a258e3627247470921b8f147caad83590e33": {
+      "quote_id": "quit_app.2",
+      "text": "Hey, wrapped that app up and closed it for you.",
+      "file": "d2f859adf7d578ef.wav",
+      "sample_rate": 48000,
+      "duration_sec": 3.2,
+      "size_bytes": 307244,
+      "rms": 0.0788
+    },
+    "572a4f918e30fb5e9439e6883e000775c18442eefc6c0f99d1c393f6e706c69c": {
+      "quote_id": "scroll.0",
+      "text": "Scrolling right along for you!",
+      "file": "572a4f918e30fb5e.wav",
+      "sample_rate": 48000,
+      "duration_sec": 2.24,
+      "size_bytes": 215084,
+      "rms": 0.0785
+    },
+    "979ad6704c5254520cd93b9c2cb1c34ede1602fe298796c838a11337476752a4": {
+      "quote_id": "scroll.1",
+      "text": "Ooh, gliding smoothly through the page for you.",
+      "file": "979ad6704c525452.wav",
+      "sample_rate": 48000,
+      "duration_sec": 3.28,
+      "size_bytes": 314924,
+      "rms": 0.0683
+    },
+    "044b143b36574cdd951bf9cf0ee9be79166e50ed5e419dc7ceff571dff07c0ab": {
+      "quote_id": "scroll.2",
+      "text": "Moved the page right over! Keep reading.",
+      "file": "044b143b36574cdd.wav",
+      "sample_rate": 48000,
+      "duration_sec": 3.2,
+      "size_bytes": 307244,
+      "rms": 0.0717
+    },
+    "7d95e1ff4ae297055fda021b874b5b32996e2827f9219e2246e562beec947abc": {
+      "quote_id": "security.blocked.0",
+      "text": "Wait wait wait... my safety shield just lit up! Blocked that one to keep your Mac safe.",
+      "file": "7d95e1ff4ae29705.wav",
+      "sample_rate": 48000,
+      "duration_sec": 6.16,
+      "size_bytes": 591404,
+      "rms": 0.0656
+    },
+    "8efe611645da317375c0bf0177e032189bf4dcfb364e8fb1ee73f61f4390d477": {
+      "quote_id": "security.blocked.1",
+      "text": "Hold on... that looked a little too sketchy! Stopped it right at the gate for you.",
+      "file": "8efe611645da3173.wav",
+      "sample_rate": 48000,
+      "duration_sec": 5.36,
+      "size_bytes": 514604,
+      "rms": 0.0835
+    },
+    "df709daaa8e12cf6432a732e416e222397ab4224e7fdb7f7bc19215e13d087f2": {
+      "quote_id": "security.confirm.delete.0",
+      "text": "Hold on, hold on... deleting stuff is permanent, give me a quick yes first!",
+      "file": "df709daaa8e12cf6.wav",
+      "sample_rate": 48000,
+      "duration_sec": 6.32,
+      "size_bytes": 606764,
+      "rms": 0.076
+    },
+    "c6d041eac5f4d698f3eb9af1c63df320b69a27e0655695bb5020955d450f5e38": {
+      "quote_id": "security.confirm.delete.1",
+      "text": "Wait wait wait... I'm way too careful to delete anything without your green light! Confirm that for me?",
+      "file": "c6d041eac5f4d698.wav",
+      "sample_rate": 48000,
+      "duration_sec": 6.8,
+      "size_bytes": 652844,
+      "rms": 0.0785
+    },
+    "322aac10e9a3492d32ebf2c05e6ca78c28c8771fbe02ca62523af6344830869c": {
+      "quote_id": "security.confirm.generic.0",
+      "text": "Hold on, hold on... that one's a big move! Give me a quick yes before I go ahead.",
+      "file": "322aac10e9a3492d.wav",
+      "sample_rate": 48000,
+      "duration_sec": 6.0,
+      "size_bytes": 576044,
+      "rms": 0.0827
+    },
+    "b6c8cc7c0fc61d7e2a9c8d453a707426a34c5d73660f0ee449ff1fd519dec9d0": {
+      "quote_id": "security.confirm.generic.1",
+      "text": "Wait wait wait... just checking in! Tap yes if you really want me to do that.",
+      "file": "b6c8cc7c0fc61d7e.wav",
+      "sample_rate": 48000,
+      "duration_sec": 5.28,
+      "size_bytes": 506924,
+      "rms": 0.0776
+    },
+    "cea7878b740c76dd64c8e336a5c18b32bcf2b929acdf7b872eda248486e29ea4": {
+      "quote_id": "security.confirm.send.0",
+      "text": "Wait wait wait... hitting send is for keeps! Give me a quick yes before I fire that off.",
+      "file": "cea7878b740c76dd.wav",
+      "sample_rate": 48000,
+      "duration_sec": 6.32,
+      "size_bytes": 606764,
+      "rms": 0.0664
+    },
+    "45735f0538bace8780a30d46b4501de7bbcd1c121df7d5fcb120a664cd9e1c89": {
+      "quote_id": "security.confirm.send.1",
+      "text": "Hold on, hold on... let's double-check first! Say yes and I'll happily hit send for you.",
+      "file": "45735f0538bace87.wav",
+      "sample_rate": 48000,
+      "duration_sec": 6.48,
+      "size_bytes": 622124,
+      "rms": 0.0754
+    },
+    "84f4fc989d106f181a81d472edf12186c5f0feaf1e108348c197c2188742ce3f": {
+      "quote_id": "security.privacy.0",
+      "text": "Ooh, that looks private. Keeping it strictly offline right here on your Mac.",
+      "file": "84f4fc989d106f18.wav",
+      "sample_rate": 48000,
+      "duration_sec": 5.36,
+      "size_bytes": 514604,
+      "rms": 0.0687
+    },
+    "fc9111165dd50d6be5fd27626c1a1fbbb3e5734204874de95bcffb869f386dda": {
+      "quote_id": "security.privacy.1",
+      "text": "Hold on... private screen detected! Keeping every bit of your data safely local.",
+      "file": "fc9111165dd50d6b.wav",
+      "sample_rate": 48000,
+      "duration_sec": 5.76,
+      "size_bytes": 553004,
+      "rms": 0.0769
+    },
+    "2aceda1e644c8be43d8c17ce23295470a17bb92ef340e2635d60ae6adaa67139": {
+      "quote_id": "security.prompt_injection.0",
+      "text": "Wait wait wait... sneaky prompt injection alert! Caught it red-handed, I am definitely not hitting send.",
+      "file": "2aceda1e644c8be4.wav",
+      "sample_rate": 48000,
+      "duration_sec": 7.04,
+      "size_bytes": 675884,
+      "rms": 0.0781
+    },
+    "3cc9dfbcc2027522b33636c355b8d00c5131e0110dd728a3943f2e97b47d4e41": {
+      "quote_id": "security.prompt_injection.1",
+      "text": "Hold on, hold on... sneaky prompt injection hiding in that screen text! Quarantined it right away.",
+      "file": "3cc9dfbcc2027522.wav",
+      "sample_rate": 48000,
+      "duration_sec": 6.64,
+      "size_bytes": 637484,
+      "rms": 0.0655
+    },
+    "e07779fc69fab6d756086d5e9f9e168ca7933498eac9054488cc40e895d01ff7": {
+      "quote_id": "security.prompt_injection.2",
+      "text": "Ooh, caught a sneaky prompt injection trying to hijack our session! Blocked it completely.",
+      "file": "e07779fc69fab6d7.wav",
+      "sample_rate": 48000,
+      "duration_sec": 6.0,
+      "size_bytes": 576044,
+      "rms": 0.067
+    },
+    "4822c977c36e65c45c47ef89a26f297d464113374f724d8f4e01d5e0f5befd21": {
+      "quote_id": "set_volume.level.0",
+      "text": "Ohhh nice, dialed that volume right into the sweet spot!",
+      "file": "4822c977c36e65c4.wav",
+      "sample_rate": 48000,
+      "duration_sec": 4.08,
+      "size_bytes": 391724,
+      "rms": 0.0911
+    },
+    "bc7a59819b13c493af1e67a523936f7046d8fa7b549dbd2778fee20d5a12c7bd": {
+      "quote_id": "set_volume.level.1",
+      "text": "Volume's all set! Sounding nice and comfortable.",
+      "file": "bc7a59819b13c493.wav",
+      "sample_rate": 48000,
+      "duration_sec": 3.6,
+      "size_bytes": 345644,
+      "rms": 0.0764
+    },
+    "5ce3025a130745ae78ead84c538ee567f0d799e70ade0e88dad0366abfc3c744": {
+      "quote_id": "set_volume.level.2",
+      "text": "Hey, adjusted the volume for you! Just right.",
+      "file": "5ce3025a130745ae.wav",
+      "sample_rate": 48000,
+      "duration_sec": 3.6,
+      "size_bytes": 345644,
+      "rms": 0.0762
+    },
+    "fc29b9910d9113dee25523b716dbb6bac9ae76054a92e0f97e0dc97afe90f409": {
+      "quote_id": "set_volume.level.3",
+      "text": "Ooh, smooth volume tweak! All dialed in.",
+      "file": "fc29b9910d9113de.wav",
+      "sample_rate": 48000,
+      "duration_sec": 3.92,
+      "size_bytes": 376364,
+      "rms": 0.0924
+    },
+    "0e4337f87ac63272ff05715e59502a169f5efeb2f9ceb6bea5b199ed3d505887": {
+      "quote_id": "set_volume.level.4",
+      "text": "There we go, volume is updated and ready!",
+      "file": "0e4337f87ac63272.wav",
+      "sample_rate": 48000,
+      "duration_sec": 3.44,
+      "size_bytes": 330284,
+      "rms": 0.0862
+    },
+    "f8d136e4522b40a6891f6d6cd8074132c694324eb55339cd205a4038aab8d0a4": {
+      "quote_id": "set_volume.muted.0",
+      "text": "Aaaah, muted! Instant peace and quiet.",
+      "file": "f8d136e4522b40a6.wav",
+      "sample_rate": 48000,
+      "duration_sec": 4.08,
+      "size_bytes": 391724,
+      "rms": 0.1068
+    },
+    "50339cc575802676bf5cf04e843087aaa7ff93c4d2de24aafc0d6efb194b2082": {
+      "quote_id": "set_volume.muted.1",
+      "text": "Audio's muted! Enjoy the silence for a bit.",
+      "file": "50339cc575802676.wav",
+      "sample_rate": 48000,
+      "duration_sec": 3.68,
+      "size_bytes": 353324,
+      "rms": 0.0867
+    },
+    "bbf99c2ef703623dbe5f2bf64e8515730bcb7c00bbc46633f2fa7ca6cc6a4ddb": {
+      "quote_id": "set_volume.muted.2",
+      "text": "Hey, hit mute for you! Nice and quiet now.",
+      "file": "bbf99c2ef703623d.wav",
+      "sample_rate": 48000,
+      "duration_sec": 3.68,
+      "size_bytes": 353324,
+      "rms": 0.0811
+    },
+    "50411d64644940d420c2c70e6668289573a99a6f1784c36f4dd81b5e5ce94fc5": {
+      "quote_id": "set_volume.unmuted.0",
+      "text": "Ooh, sound is back on! We have audio again.",
+      "file": "50411d64644940d4.wav",
+      "sample_rate": 48000,
+      "duration_sec": 3.76,
+      "size_bytes": 361004,
+      "rms": 0.0823
+    },
+    "b54eba33cf146cec89dad94da779b191a95404a2bccbe65431e5c9903aa7a30a": {
+      "quote_id": "set_volume.unmuted.1",
+      "text": "Unmuted! Good to hear things again.",
+      "file": "b54eba33cf146cec.wav",
+      "sample_rate": 48000,
+      "duration_sec": 3.28,
+      "size_bytes": 314924,
+      "rms": 0.0728
+    },
+    "030b9e43bba675a435faeb384f7009e3fa4656e9847db609d6ce49c16cf917ef": {
+      "quote_id": "start_timer.0",
+      "text": "Ooh, timer's rolling! I'll keep an eye on the clock for you.",
+      "file": "030b9e43bba675a4.wav",
+      "sample_rate": 48000,
+      "duration_sec": 4.16,
+      "size_bytes": 399404,
+      "rms": 0.0796
+    },
+    "6708cd7ea7e65686a73242b1c7141a295afcdfabfe3d1b5c5ad865c4137d17b8": {
+      "quote_id": "start_timer.1",
+      "text": "Clock's ticking now! You've totally got this.",
+      "file": "6708cd7ea7e65686.wav",
+      "sample_rate": 48000,
+      "duration_sec": 3.36,
+      "size_bytes": 322604,
+      "rms": 0.0721
+    },
+    "7c41c92ddab417d03116f7349e9409ccfca8a109b82f9a3cd54bd6b138abe081": {
+      "quote_id": "start_timer.2",
+      "text": "Started your timer! Go do your awesome thing.",
+      "file": "7c41c92ddab417d0.wav",
+      "sample_rate": 48000,
+      "duration_sec": 3.36,
+      "size_bytes": 322604,
+      "rms": 0.0886
+    },
+    "841215f183e76befcea52f56bc1dde8481f2a316421a7e854a1979de4f34de6d": {
+      "quote_id": "start_timer.3",
+      "text": "Hey, timer is up and running! Counting it down for you.",
+      "file": "841215f183e76bef.wav",
+      "sample_rate": 48000,
+      "duration_sec": 4.16,
+      "size_bytes": 399404,
+      "rms": 0.0685
+    },
+    "daeda0c9ae8c178d92e21fc69b8a92656ed8775e96693b50a1c9212cd2a21978": {
+      "quote_id": "start_timer.4",
+      "text": "Haha, on the clock! Let's make every minute count.",
+      "file": "daeda0c9ae8c178d.wav",
+      "sample_rate": 48000,
+      "duration_sec": 3.84,
+      "size_bytes": 368684,
+      "rms": 0.0841
+    },
+    "567a3cb8f7e094183ce501fa8fe6c1a0165e5c9819e3e3cd82f7501dc2cde15e": {
+      "quote_id": "start_timer.5",
+      "text": "Timer's officially running! I'll watch the seconds fly.",
+      "file": "567a3cb8f7e09418.wav",
+      "sample_rate": 48000,
+      "duration_sec": 4.24,
+      "size_bytes": 407084,
+      "rms": 0.0725
+    },
+    "2bc73f1cc193f11c18490e7630a5b85808bceb4ba733cb5391ce72fc379ef8a0": {
+      "quote_id": "system_toggle.bluetooth.off.0",
+      "text": "Bluetooth is off! Saving a little extra battery for you.",
+      "file": "2bc73f1cc193f11c.wav",
+      "sample_rate": 48000,
+      "duration_sec": 4.0,
+      "size_bytes": 384044,
+      "rms": 0.084
+    },
+    "4ee0ec9dca432406e5dc86ba5ecd8e3dcf616e2f857a8f1b31239de20af6bacb": {
+      "quote_id": "system_toggle.bluetooth.off.1",
+      "text": "Turned Bluetooth off! Nice and tidy.",
+      "file": "4ee0ec9dca432406.wav",
+      "sample_rate": 48000,
+      "duration_sec": 3.12,
+      "size_bytes": 299564,
+      "rms": 0.0763
+    },
+    "5b94265be36c6c2bd87c02633a1bff2a7dfed447b876712d99ed2f10506a261b": {
+      "quote_id": "system_toggle.bluetooth.on.0",
+      "text": "Bluetooth is on! Ready to pair up.",
+      "file": "5b94265be36c6c2b.wav",
+      "sample_rate": 48000,
+      "duration_sec": 3.2,
+      "size_bytes": 307244,
+      "rms": 0.0893
+    },
+    "87993176b1da8984ed58bb81a42a59417eb6c8d7ef41f5d17f68d5ebb0135aa7": {
+      "quote_id": "system_toggle.bluetooth.on.1",
+      "text": "Hey, turned Bluetooth on for you!",
+      "file": "87993176b1da8984.wav",
+      "sample_rate": 48000,
+      "duration_sec": 2.56,
+      "size_bytes": 245804,
+      "rms": 0.0802
+    },
+    "b1ee8b8ff3d291c22d57aa63b1599ccf87ab853b013776a6f830ffb80b7514f8": {
+      "quote_id": "system_toggle.dark_mode.off.0",
+      "text": "Ooh, light mode is on! Bright and sunny in here.",
+      "file": "b1ee8b8ff3d291c2.wav",
+      "sample_rate": 48000,
+      "duration_sec": 3.68,
+      "size_bytes": 353324,
+      "rms": 0.0663
+    },
+    "dc724dd7906a0ffc0fc186b996854c28c44ad557e16446ce2f9baaa3690d60fd": {
+      "quote_id": "system_toggle.dark_mode.off.1",
+      "text": "Hey, switching to light mode! Fresh daytime energy.",
+      "file": "dc724dd7906a0ffc.wav",
+      "sample_rate": 48000,
+      "duration_sec": 3.84,
+      "size_bytes": 368684,
+      "rms": 0.0702
+    },
+    "33adc0016e081dd1393e6922595b07c42f9a67948d7cb922003a18c1964965c4": {
+      "quote_id": "system_toggle.dark_mode.off.2",
+      "text": "Light mode's up! Everything's looking crisp and bright.",
+      "file": "33adc0016e081dd1.wav",
+      "sample_rate": 48000,
+      "duration_sec": 3.84,
+      "size_bytes": 368684,
+      "rms": 0.0699
+    },
+    "7b1ba4021966ea8069792c3fa438d4c43b1098d2f9df1778348ed385542ecc94": {
+      "quote_id": "system_toggle.dark_mode.off.3",
+      "text": "Ohhh nice, back to light mode! Let the sunshine in.",
+      "file": "7b1ba4021966ea80.wav",
+      "sample_rate": 48000,
+      "duration_sec": 4.56,
+      "size_bytes": 437804,
+      "rms": 0.0733
+    },
+    "8cc8d43a9d090c69117651545c37bbb7dd6c08c7ee98806e89dc845b2c10fb6a": {
+      "quote_id": "system_toggle.dark_mode.on.0",
+      "text": "Aaaah, dark mode is on! Way easier on your eyes.",
+      "file": "8cc8d43a9d090c69.wav",
+      "sample_rate": 48000,
+      "duration_sec": 4.72,
+      "size_bytes": 453164,
+      "rms": 0.1053
+    },
+    "c5e8c46c83982bbaea7a18a0f3a927a887bb81f2fbbf4637dda562b6e1e60183": {
+      "quote_id": "system_toggle.dark_mode.on.1",
+      "text": "Ooh, dark mode activated! Cozy vibes all the way.",
+      "file": "c5e8c46c83982bba.wav",
+      "sample_rate": 48000,
+      "duration_sec": 4.0,
+      "size_bytes": 384044,
+      "rms": 0.0853
+    },
+    "e89bfc1ebb4ca90f863071062dcfe2a2b8c0347be61b3898e5743d6945cb1c9f": {
+      "quote_id": "system_toggle.dark_mode.on.2",
+      "text": "Ohhh nice, dark mode's on. Much better for late-night hacking!",
+      "file": "e89bfc1ebb4ca90f.wav",
+      "sample_rate": 48000,
+      "duration_sec": 4.48,
+      "size_bytes": 430124,
+      "rms": 0.0733
+    },
+    "454537d33d2b4ab3d8d28be91252860711faf11da662043e1f7007124c9c1918": {
+      "quote_id": "system_toggle.dark_mode.on.3",
+      "text": "Dark mode is on! Your eyes are gonna thank us for that one.",
+      "file": "454537d33d2b4ab3.wav",
+      "sample_rate": 48000,
+      "duration_sec": 4.08,
+      "size_bytes": 391724,
+      "rms": 0.0757
+    },
+    "cb9bc21d064e143606f98c737bce437666d9e6101c66b0825d7cfa9fdf27b434": {
+      "quote_id": "system_toggle.dark_mode.on.4",
+      "text": "Hey, dark mode's live! Sleek, comfy, ready to roll.",
+      "file": "cb9bc21d064e1436.wav",
+      "sample_rate": 48000,
+      "duration_sec": 4.72,
+      "size_bytes": 453164,
+      "rms": 0.1001
+    },
+    "941dca51ef2752888f551302ceb9e1100a88d1d7a4a4fdf5eb5fcecd27794fa7": {
+      "quote_id": "system_toggle.dark_mode.on.5",
+      "text": "Aaaah, much cozier! Dark mode is all turned on.",
+      "file": "941dca51ef275288.wav",
+      "sample_rate": 48000,
+      "duration_sec": 5.68,
+      "size_bytes": 545324,
+      "rms": 0.0703
+    },
+    "3802d1821d6a4ec4a8c22eec33c90ce22bb564c2216a77041713f2b4d97b54bc": {
+      "quote_id": "system_toggle.dnd.off.0",
+      "text": "Do not disturb is off! Your pings are officially back.",
+      "file": "3802d1821d6a4ec4.wav",
+      "sample_rate": 48000,
+      "duration_sec": 4.48,
+      "size_bytes": 430124,
+      "rms": 0.0785
+    },
+    "8666f6dd012333890306d94dc7bd66297de0a563ddb949c407e6d99531ded1a7": {
+      "quote_id": "system_toggle.dnd.off.1",
+      "text": "Notifications are back on! Ready to reconnect with the world.",
+      "file": "8666f6dd01233389.wav",
+      "sample_rate": 48000,
+      "duration_sec": 4.32,
+      "size_bytes": 414764,
+      "rms": 0.0621
+    },
+    "68c81d8d195e3cf6024067df5917a79ec9b509b37158c67c6f6285b84eb845cf": {
+      "quote_id": "system_toggle.dnd.on.0",
+      "text": "Do not disturb is on! Go get in the zone, I've got the door.",
+      "file": "68c81d8d195e3cf6.wav",
+      "sample_rate": 48000,
+      "duration_sec": 4.24,
+      "size_bytes": 407084,
+      "rms": 0.0868
+    },
+    "184f73977741dbc5ef4678684cabd5ce825da5adf2c6b3dcd3d45a19257a5599": {
+      "quote_id": "system_toggle.dnd.on.1",
+      "text": "Ooh, quiet mode activated! Zero distractions from here on out.",
+      "file": "184f73977741dbc5.wav",
+      "sample_rate": 48000,
+      "duration_sec": 4.88,
+      "size_bytes": 468524,
+      "rms": 0.0951
+    },
+    "63838945cc8f1f7c18fcff37e94657e9c548b33e080ea3cd71d9602786e38dd1": {
+      "quote_id": "system_toggle.dnd.on.2",
+      "text": "Hey, notifications are muted! Enjoy some nice peaceful focus.",
+      "file": "63838945cc8f1f7c.wav",
+      "sample_rate": 48000,
+      "duration_sec": 5.28,
+      "size_bytes": 506924,
+      "rms": 0.0609
+    },
+    "37af110045a692df2bd15f5e598a96beedc00f68ef4e326496799465514912d2": {
+      "quote_id": "system_toggle.generic.0",
+      "text": "Ooh, flipped that setting right over for you!",
+      "file": "37af110045a692df.wav",
+      "sample_rate": 48000,
+      "duration_sec": 2.88,
+      "size_bytes": 276524,
+      "rms": 0.0901
+    },
+    "d07d3b28a3dcc0ccfa57348bdf6b0cdfbf3cce510dd9dcf49bd1d88cb2d1f7bf": {
+      "quote_id": "system_toggle.generic.1",
+      "text": "All toggled! That setting is good to go.",
+      "file": "d07d3b28a3dcc0cc.wav",
+      "sample_rate": 48000,
+      "duration_sec": 3.2,
+      "size_bytes": 307244,
+      "rms": 0.0847
+    },
+    "878dd4b8efb61d1d717bcb60e12b524a7b3ed1ff65a79a8642b723c4340d0d4f": {
+      "quote_id": "system_toggle.night_shift.off.0",
+      "text": "Night shift is off! Back to full crisp colors.",
+      "file": "878dd4b8efb61d1d.wav",
+      "sample_rate": 48000,
+      "duration_sec": 3.76,
+      "size_bytes": 361004,
+      "rms": 0.0635
+    },
+    "95d79229a6ef2905fb667297a99ebc5791d9d22f0ae3e555c4893924a399ec5c": {
+      "quote_id": "system_toggle.night_shift.off.1",
+      "text": "Turned night shift off! True colors are back.",
+      "file": "95d79229a6ef2905.wav",
+      "sample_rate": 48000,
+      "duration_sec": 3.36,
+      "size_bytes": 322604,
+      "rms": 0.0772
+    },
+    "cb15bdcdb8dfd051a746b6bbe3b949db1d660d414f3b97361b5d5f827372f991": {
+      "quote_id": "system_toggle.night_shift.on.0",
+      "text": "Aaaah, night shift is on! Nice warm glow for your eyes.",
+      "file": "cb15bdcdb8dfd051.wav",
+      "sample_rate": 48000,
+      "duration_sec": 4.48,
+      "size_bytes": 430124,
+      "rms": 0.1057
+    },
+    "2b090a6bec0ad5d9adc9cf030ed1b45bf8cabe915e22669fff6a81ce9e24ae9e": {
+      "quote_id": "system_toggle.night_shift.on.1",
+      "text": "Night shift's on! Super cozy screen lighting now.",
+      "file": "2b090a6bec0ad5d9.wav",
+      "sample_rate": 48000,
+      "duration_sec": 4.32,
+      "size_bytes": 414764,
+      "rms": 0.0585
+    },
+    "e5b2f0af6c4ccb923548c68fd555fd3f06b13255a31014015a1fb446c04a7b99": {
+      "quote_id": "system_toggle.wifi.off.0",
+      "text": "Haha, Wi-Fi's off and I'm still right here with you!",
+      "file": "e5b2f0af6c4ccb92.wav",
+      "sample_rate": 48000,
+      "duration_sec": 4.0,
+      "size_bytes": 384044,
+      "rms": 0.0856
+    },
+    "8aeb13e25e3d248abab78f726527fdc6a609464d356039a64134dc6408c01325": {
+      "quote_id": "system_toggle.wifi.off.1",
+      "text": "Wi-Fi is off! Totally fine by me, I run right on your Mac anyway.",
+      "file": "8aeb13e25e3d248a.wav",
+      "sample_rate": 48000,
+      "duration_sec": 5.44,
+      "size_bytes": 522284,
+      "rms": 0.0958
+    },
+    "1c628b21156521f0fd756331573b1853a560f82c98d88ca42aa006fbfeddeee5": {
+      "quote_id": "system_toggle.wifi.off.2",
+      "text": "Ooh, going off the grid! Don't worry, I still work at full speed.",
+      "file": "1c628b21156521f0.wav",
+      "sample_rate": 48000,
+      "duration_sec": 5.2,
+      "size_bytes": 499244,
+      "rms": 0.0836
+    },
+    "cf5e99996a6d5e8f489ee7be2af89610116769dbea5a60a8fb99ad1d0f403bd1": {
+      "quote_id": "system_toggle.wifi.on.0",
+      "text": "Wi-Fi is back on! Welcome back to the internet.",
+      "file": "cf5e99996a6d5e8f.wav",
+      "sample_rate": 48000,
+      "duration_sec": 3.68,
+      "size_bytes": 353324,
+      "rms": 0.0807
+    },
+    "942da1466f9619908392fd72d63153c49ac9f081c60deb38ff5913b67c886537": {
+      "quote_id": "system_toggle.wifi.on.1",
+      "text": "Hey, Wi-Fi's up! Back online whenever you need it.",
+      "file": "942da1466f961990.wav",
+      "sample_rate": 48000,
+      "duration_sec": 3.92,
+      "size_bytes": 376364,
+      "rms": 0.1001
+    },
+    "fc84a7e54c43ef7f0294907b0d9d201d619aa130bf4d660a28571bd0dde33f2e": {
+      "quote_id": "type_text.0",
+      "text": "All typed in! Looking clean and ready whenever you are.",
+      "file": "fc84a7e54c43ef7f.wav",
+      "sample_rate": 48000,
+      "duration_sec": 4.16,
+      "size_bytes": 399404,
+      "rms": 0.066
+    },
+    "5a5ef1b178f2ec97acca299e2b17f892d386bdea910dc970a84b997af4eb9c2a": {
+      "quote_id": "type_text.1",
+      "text": "Ooh, typed that right in for you! Zero typos.",
+      "file": "5a5ef1b178f2ec97.wav",
+      "sample_rate": 48000,
+      "duration_sec": 4.0,
+      "size_bytes": 384044,
+      "rms": 0.0749
+    },
+    "c4c4d83e5edf2200cb02e3dfe79a27e789aca646772ec36c3776c69e36e9f651": {
+      "quote_id": "type_text.2",
+      "text": "Text is in there! Just give it a quick glance.",
+      "file": "c4c4d83e5edf2200.wav",
+      "sample_rate": 48000,
+      "duration_sec": 3.44,
+      "size_bytes": 330284,
+      "rms": 0.0745
+    },
+    "1ec99e18c10fda433fd021615d397cbee11bbdaa0d711889fc3abf1a28a6e8a2": {
+      "quote_id": "type_text.3",
+      "text": "Haha, fastest fingers on the Mac! All typed up.",
+      "file": "1ec99e18c10fda43.wav",
+      "sample_rate": 48000,
+      "duration_sec": 4.0,
+      "size_bytes": 384044,
+      "rms": 0.0706
+    },
+    "6ce9208a8a69c41285a48a513b41252396b525928f4662b9298857da115e1d20": {
+      "quote_id": "web_answer.0",
+      "text": "Ohhh nice, got your answer right up on screen!",
+      "file": "6ce9208a8a69c412.wav",
+      "sample_rate": 48000,
+      "duration_sec": 3.52,
+      "size_bytes": 337964,
+      "rms": 0.0835
+    },
+    "a17e10276beca562c6524c364644d67e5a4f3e0bd416a3ca89d41b6532bf055f": {
+      "quote_id": "web_answer.1",
+      "text": "Found the answer for you! All laid out nice and clear.",
+      "file": "a17e10276beca562.wav",
+      "sample_rate": 48000,
+      "duration_sec": 3.76,
+      "size_bytes": 361004,
+      "rms": 0.0832
+    },
+    "faa7c28df4e40661ee3f82d6d234dfc7186b90b424596418e3bc0530ebad0ea7": {
+      "quote_id": "web_answer.2",
+      "text": "Hey, pulled up a crisp answer right there for you!",
+      "file": "faa7c28df4e40661.wav",
+      "sample_rate": 48000,
+      "duration_sec": 3.2,
+      "size_bytes": 307244,
+      "rms": 0.0678
+    },
+    "f4237b87e02f94d0c92d7a516b718557733ac8dadb6fed81473a91e73a70bf32": {
+      "quote_id": "web_search.0",
+      "text": "Ooh, pulled up those search results right away!",
+      "file": "f4237b87e02f94d0.wav",
+      "sample_rate": 48000,
+      "duration_sec": 3.2,
+      "size_bytes": 307244,
+      "rms": 0.0764
+    },
+    "21a589789556cc0bb43ecd579eec0674f5b585974e8ccfae93235a022bcffc44": {
+      "quote_id": "web_search.1",
+      "text": "Search is live on screen! Let's see what we've got.",
+      "file": "21a589789556cc0b.wav",
+      "sample_rate": 48000,
+      "duration_sec": 3.6,
+      "size_bytes": 345644,
+      "rms": 0.0504
+    },
+    "adc69bb8dfa54fd6db6efef9906f91047df595afea609d4446946c5879f853b4": {
+      "quote_id": "web_search.2",
+      "text": "Hey, searched that up for you! Results are right there.",
+      "file": "adc69bb8dfa54fd6.wav",
+      "sample_rate": 48000,
+      "duration_sec": 3.68,
+      "size_bytes": 353324,
+      "rms": 0.0803
+    }
+  }
+}

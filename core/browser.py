@@ -282,7 +282,8 @@ class BrowserController:
         """Return the currently active visible Chrome tab."""
         if self._browser is None:
             await self.connect()
-        assert self._browser is not None
+        if self._browser is None:
+            raise RuntimeError("CDP browser connection not initialized")
         pages: list[Any] = []
         for ctx in getattr(self._browser, "contexts", []):
             pages.extend(getattr(ctx, "pages", []))

@@ -31,14 +31,16 @@ import sys
 import tempfile
 import time
 import wave
+from collections.abc import Sequence
 from typing import Any
 
 BIP_ROOT = pathlib.Path(__file__).resolve().parent.parent
 if str(BIP_ROOT) not in sys.path:
     sys.path.insert(0, str(BIP_ROOT))
 
-DEFAULT_SHARED_VOICE_ID = "NbpkqMVS3CJeq2j8"  # Gradium catalog voice "Zoey" (verified offline ptts + online WS)
-DEFAULT_SHARED_VOICE_NAME = "Zoey"
+DEFAULT_SHARED_VOICE_ID = "CUBXfiuKCI89YAL4"  # Custom Gradium Studio voice "Playful Best Friend" (3-tier universal)
+DEFAULT_SHARED_VOICE_NAME = "Playful Best Friend"
+DEFAULT_PTTS_VOICES_DIR = BIP_ROOT / "models" / "voices"
 DEFAULT_WHISPER_BUNDLE = BIP_ROOT / "models" / "whisper-large-v3-turbo"
 DEFAULT_WHISPER_REPO = "mlx-community/whisper-large-v3-turbo"
 DEFAULT_WHISPER_PROC_DIR = BIP_ROOT / "models" / "whisper-large-v3-turbo-processor"
@@ -52,6 +54,69 @@ KWS_KEYWORDS_LINES = (
 
 WHISPER_TEST_PHRASE = "Turn on dark mode and set volume to 25"
 TTS_TEST_PHRASE = "Dark mode on. Volume twenty five percent."
+
+
+def _default_allowed_roots() -> tuple[pathlib.Path, ...]:
+    """Explicit allowlisted filesystem roots for Bip voice, model, temp, and report files."""
+    return (
+        BIP_ROOT,
+        BIP_ROOT / "assets" / "voice_pack",
+        BIP_ROOT / "models",
+        DEFAULT_PTTS_VOICES_DIR,
+        pathlib.Path.cwd(),
+        pathlib.Path(tempfile.gettempdir()),
+        pathlib.Path.home() / "Library" / "Caches" / "Bip",
+        pathlib.Path.home() / "Projects",
+    )
+
+
+def _app_allowed_roots() -> tuple[pathlib.Path, ...]:
+    """Allowlisted roots for signed Bip.app verification."""
+    return (
+        pathlib.Path("/Applications"),
+        pathlib.Path.home() / "Applications",
+        *_default_allowed_roots(),
+    )
+
+
+def _validate_safe_filename(name: str, *, label: str = "filename") -> str:
+    """Validate that `name` is a plain single basename with no separators, null bytes, or `..`."""
+    if not isinstance(name, str):
+        raise ValueError(f"Invalid {label}: expected str")
+    clean = name.strip()
+    if not clean or "\x00" in clean:
+        raise ValueError(f"Invalid {label}: empty or contains null byte")
+    if "/" in clean or "\\" in clean or ".." in clean:
+        raise ValueError(f"Invalid {label}: path traversal or separator not allowed")
+    if os.path.basename(clean) != clean or pathlib.Path(clean).name != clean or clean in {".", ".."}:
+        raise ValueError(f"Invalid {label}: must be a plain filename")
+    return clean
+
+
+def _resolve_contained_path(
+    path: str | pathlib.Path,
+    allowed_roots: Sequence[pathlib.Path],
+) -> pathlib.Path:
+    """Validate and canonicalize `path`, rejecting null bytes, `..` traversal, and root escapes."""
+    raw_str = os.fspath(path)
+    if not isinstance(raw_str, str) or not raw_str.strip():
+        raise ValueError("Path must be a non-empty string or Path")
+    if "\x00" in raw_str:
+        raise ValueError("Null byte not allowed in path")
+    raw_path = pathlib.Path(raw_str)
+    if ".." in raw_path.parts:
+        raise ValueError(f"Path traversal ('..') not allowed: {raw_str}")
+    resolved = raw_path.expanduser().resolve()
+    resolved_str = os.path.realpath(str(resolved))
+    for root in allowed_roots:
+        try:
+            root_resolved = root.expanduser().resolve()
+            root_str = os.path.realpath(str(root_resolved))
+            if resolved.is_relative_to(root_resolved) and os.path.commonpath([root_str, resolved_str]) == root_str:
+                return resolved
+        except (OSError, ValueError):
+            continue
+    raise ValueError(f"Path outside allowed roots: {resolved}")
 
 
 def _normalize_text(text: str) -> str:
@@ -70,11 +135,27 @@ def _resample_to_16k(samples: Any, src_sr: int, dst_sr: int = 16_000) -> Any:
     return np.interp(x_new, x_old, arr).astype(np.float32)
 
 
-def _write_wav_16k(path: pathlib.Path, samples_16k: Any, sr: int = 16_000) -> None:
+def _write_wav_16k(
+    path: pathlib.Path,
+    samples_16k: Any,
+    sr: int = 16_000,
+    *,
+    allowed_root: pathlib.Path | None = None,
+) -> None:
     import numpy as np
 
+    roots = (allowed_root,) if allowed_root is not None else _default_allowed_roots()
+    safe_path = _resolve_contained_path(path, roots)
+    safe_str = os.path.realpath(str(safe_path))
+    if not any(
+        safe_path.is_relative_to(r.expanduser().resolve())
+        and os.path.commonpath([os.path.realpath(str(r.expanduser())), safe_str])
+        == os.path.realpath(str(r.expanduser()))
+        for r in roots
+    ):
+        raise ValueError(f"WAV output path outside allowed roots: {safe_path}")
     pcm16 = np.clip(np.asarray(samples_16k, dtype=np.float32) * 32767.0, -32768, 32767).astype(np.int16)
-    with wave.open(str(path), "wb") as wf:
+    with wave.open(safe_str, "wb") as wf:
         wf.setnchannels(1)
         wf.setsampwidth(2)
         wf.setframerate(sr)
@@ -96,6 +177,33 @@ def _pkg_version(module_name: str) -> str:
         return "missing"
 
 
+class _BoundVoiceTTS:
+    """Thin adapter binding a registered custom `.safetensors` voice name for downstream `.stream(text)` calls."""
+
+    def __init__(self, tts: Any, voice_name: str) -> None:
+        self._tts = tts
+        self._voice_name = voice_name
+        self.sample_rate = int(tts.sample_rate)
+        self.device = tts.device
+        self.quant = tts.quant
+
+    def stream(self, text: str) -> Any:
+        return self._tts.stream(text, voice=self._voice_name)
+
+
+def _resolve_custom_voice_embedding(voice_id: str) -> pathlib.Path | None:
+    safe_voice_id = _validate_safe_filename(voice_id, label="voice_id")
+    allowed_roots = _default_allowed_roots()
+    env_path = os.environ.get("BIP_PTTS_VOICE_PATH", "").strip()
+    if env_path:
+        cand_env = _resolve_contained_path(env_path, allowed_roots)
+        if cand_env.is_file():
+            return cand_env
+    safe_voices_dir = _resolve_contained_path(DEFAULT_PTTS_VOICES_DIR, allowed_roots)
+    cand = _resolve_contained_path(safe_voices_dir / f"{safe_voice_id}.safetensors", (safe_voices_dir,))
+    return cand if cand.is_file() else None
+
+
 def verify_ptts_offline(voice_id: str) -> tuple[dict[str, Any], Any]:
     """Warm-benchmark offline Gradium Phonon (`ptts`) with HF_HUB_OFFLINE=1."""
     import numpy as np
@@ -104,12 +212,18 @@ def verify_ptts_offline(voice_id: str) -> tuple[dict[str, Any], Any]:
     prev_offline = os.environ.get("HF_HUB_OFFLINE")
     os.environ["HF_HUB_OFFLINE"] = "1"
     try:
+        voice_embedding = _resolve_custom_voice_embedding(voice_id)
         t_load0 = time.perf_counter()
-        tts = ptts.TTS(lang="en", voice=voice_id)
+        if voice_embedding is not None:
+            raw_tts = ptts.TTS(lang="en")
+            raw_tts.add_voice(voice_id, str(voice_embedding))
+            tts: Any = _BoundVoiceTTS(raw_tts, voice_id)
+        else:
+            tts = ptts.TTS(lang="en", voice=voice_id)
         load_ms = round((time.perf_counter() - t_load0) * 1000.0, 2)
 
-        # Resolve human-friendly name from ptts catalog (local cache)
-        voice_name = DEFAULT_SHARED_VOICE_NAME
+        # Resolve human-friendly name from ptts catalog (local cache) or custom studio default
+        voice_name = DEFAULT_SHARED_VOICE_NAME if voice_id == DEFAULT_SHARED_VOICE_ID else voice_id
         try:
             for item in ptts.catalog_voices():
                 if item.get("voice_id") == voice_id:
@@ -119,7 +233,8 @@ def verify_ptts_offline(voice_id: str) -> tuple[dict[str, Any], Any]:
             pass
 
         # Cold warmup
-        _ = list(tts.stream("Ready."))
+        with tts.stream("Ready.") as warmup_stream:
+            _ = list(warmup_stream)
 
         ttfa_runs: list[float] = []
         total_runs: list[float] = []
@@ -130,10 +245,11 @@ def verify_ptts_offline(voice_id: str) -> tuple[dict[str, Any], Any]:
             t0 = time.perf_counter()
             ttfa_ms: float | None = None
             chunks: list[Any] = []
-            for ch in tts.stream(TTS_TEST_PHRASE):
-                if ttfa_ms is None:
-                    ttfa_ms = (time.perf_counter() - t0) * 1000.0
-                chunks.append(np.asarray(ch, dtype=np.float32))
+            with tts.stream(TTS_TEST_PHRASE) as audio_stream:
+                for ch in audio_stream:
+                    if ttfa_ms is None:
+                        ttfa_ms = (time.perf_counter() - t0) * 1000.0
+                    chunks.append(np.asarray(ch, dtype=np.float32))
             total_ms = (time.perf_counter() - t0) * 1000.0
             total_samples = sum(int(c.size) for c in chunks)
             ttfa_runs.append(round(ttfa_ms or 0.0, 2))
@@ -154,6 +270,7 @@ def verify_ptts_offline(voice_id: str) -> tuple[dict[str, Any], Any]:
             "sample_rate": int(tts.sample_rate),
             "voice_id": voice_id,
             "voice_name": voice_name,
+            "voice_embedding_path": str(voice_embedding) if voice_embedding is not None else "",
             "phrase": TTS_TEST_PHRASE,
             "load_ms": load_ms,
             "warm_ttfa_ms_runs": ttfa_runs,
@@ -188,6 +305,8 @@ def verify_whisper_offline(
     os.environ["HF_HUB_OFFLINE"] = "1"
     os.environ["TRANSFORMERS_OFFLINE"] = "1"
 
+    safe_bundle = _resolve_contained_path(whisper_bundle, _default_allowed_roots())
+    tmp_root = pathlib.Path(tempfile.gettempdir()).resolve()
     tmp_wav: pathlib.Path | None = None
     try:
         # Generate clean 16 kHz spoken command clip locally (zero network)
@@ -195,12 +314,12 @@ def verify_whisper_offline(
         samples_16k = _resample_to_16k(raw_24k, int(tts.sample_rate), 16_000)
         audio_dur_sec = round(float(samples_16k.size) / 16_000.0, 3)
 
-        fd, tmp_name = tempfile.mkstemp(prefix="bip_whisper_verify_", suffix=".wav")
+        fd, tmp_name = tempfile.mkstemp(prefix="bip_whisper_verify_", suffix=".wav", dir=str(tmp_root))
         os.close(fd)
-        tmp_wav = pathlib.Path(tmp_name)
-        _write_wav_16k(tmp_wav, samples_16k, 16_000)
+        tmp_wav = _resolve_contained_path(tmp_name, (tmp_root,))
+        _write_wav_16k(tmp_wav, samples_16k, 16_000, allowed_root=tmp_root)
 
-        load_target = str(whisper_bundle) if whisper_bundle.exists() else DEFAULT_WHISPER_REPO
+        load_target = str(safe_bundle) if safe_bundle.exists() else DEFAULT_WHISPER_REPO
         t_load0 = time.perf_counter()
         model = mlx_audio.stt.load(load_target)
         if getattr(model, "_processor", None) is None:
@@ -279,19 +398,40 @@ def verify_whisper_offline(
 def verify_sherpa_kws(tts: Any, kws_dir: pathlib.Path) -> dict[str, Any]:
     """Verify sherpa-onnx KWS + Silero VAD + WakeWordEngine on HEY_BIP, OK_BIP & negative clip."""
     import numpy as np
+    import ptts
     import sherpa_onnx
     import torch
     from silero_vad import load_silero_vad
 
     from core.voice import WakeWordEngine
 
-    kw_path = kws_dir / "keywords.txt"
-    kw_path.write_text("\n".join(KWS_KEYWORDS_LINES) + "\n", encoding="utf-8")
+    # Use a distinct offline-cached user speaker voice (Zoey) to simulate a human calling "Hey Bip"
+    # rather than replaying Bip's own male assistant voice into the wake-word mic.
+    probe_tts = tts
+    prev_offline = os.environ.get("HF_HUB_OFFLINE")
+    os.environ["HF_HUB_OFFLINE"] = "1"
+    try:
+        probe_tts = ptts.TTS(lang="en", voice="NbpkqMVS3CJeq2j8")
+    except Exception:
+        probe_tts = tts
+    finally:
+        if prev_offline is None:
+            os.environ.pop("HF_HUB_OFFLINE", None)
+        else:
+            os.environ["HF_HUB_OFFLINE"] = prev_offline
 
-    encoder_path = kws_dir / "encoder-epoch-13-avg-2-chunk-8-left-64.onnx"
-    decoder_path = kws_dir / "decoder-epoch-13-avg-2-chunk-8-left-64.onnx"
-    joiner_path = kws_dir / "joiner-epoch-13-avg-2-chunk-8-left-64.onnx"
-    tokens_path = kws_dir / "tokens.txt"
+    safe_kws_dir = _resolve_contained_path(kws_dir, _default_allowed_roots())
+    kws_dir_str = os.path.realpath(str(safe_kws_dir))
+    kw_path = _resolve_contained_path(safe_kws_dir / "keywords.txt", (safe_kws_dir,))
+    safe_kw = pathlib.Path(os.path.realpath(str(kw_path)))
+    if not safe_kw.is_relative_to(safe_kws_dir) or os.path.commonpath([kws_dir_str, str(safe_kw)]) != kws_dir_str:
+        raise ValueError(f"Keywords path escapes KWS directory: {safe_kw}")
+    safe_kw.write_text("\n".join(KWS_KEYWORDS_LINES) + "\n", encoding="utf-8")
+
+    encoder_path = _resolve_contained_path(safe_kws_dir / "encoder-epoch-13-avg-2-chunk-8-left-64.onnx", (safe_kws_dir,))
+    decoder_path = _resolve_contained_path(safe_kws_dir / "decoder-epoch-13-avg-2-chunk-8-left-64.onnx", (safe_kws_dir,))
+    joiner_path = _resolve_contained_path(safe_kws_dir / "joiner-epoch-13-avg-2-chunk-8-left-64.onnx", (safe_kws_dir,))
+    tokens_path = _resolve_contained_path(safe_kws_dir / "tokens.txt", (safe_kws_dir,))
 
     t_init0 = time.perf_counter()
     spotter = sherpa_onnx.KeywordSpotter(
@@ -320,8 +460,8 @@ def verify_sherpa_kws(tts: Any, kws_dir: pathlib.Path) -> dict[str, Any]:
             return float(vad_model(torch.from_numpy(arr), sr).item())
 
     def _make_clip(phrase: str) -> Any:
-        raw_24k = np.concatenate([np.asarray(c, dtype=np.float32) for c in tts.stream(phrase)])
-        a16 = _resample_to_16k(raw_24k, int(tts.sample_rate), 16_000)
+        raw_24k = np.concatenate([np.asarray(c, dtype=np.float32) for c in probe_tts.stream(phrase)])
+        a16 = _resample_to_16k(raw_24k, int(probe_tts.sample_rate), 16_000)
         peak = float(np.max(np.abs(a16))) or 1.0
         a16 = (a16 / peak) * 0.7
         rng = np.random.default_rng(7)
@@ -380,7 +520,7 @@ def verify_sherpa_kws(tts: Any, kws_dir: pathlib.Path) -> dict[str, Any]:
     all_passed = all(c["passed"] for c in case_results.values())
     return {
         "ok": all_passed,
-        "model_dir": str(kws_dir),
+        "model_dir": str(safe_kws_dir),
         "encoder": encoder_path.name,
         "keywords_file": str(kw_path),
         "keywords_configured": list(KWS_KEYWORDS_LINES),
@@ -413,17 +553,25 @@ async def verify_gradium_online_ws(voice_id: str, *, skip_online: bool) -> dict[
 
     client = gradium.GradiumClient(api_key=api_key)
     catalog_verified = False
-    voice_name = DEFAULT_SHARED_VOICE_NAME
+    voice_name = DEFAULT_SHARED_VOICE_NAME if voice_id == DEFAULT_SHARED_VOICE_ID else voice_id
     online_catalog_count = 0
+    try:
+        v_meta = await client.voice_get(voice_id)
+        if isinstance(v_meta, dict) and v_meta.get("uid") == voice_id:
+            catalog_verified = True
+            voice_name = str(v_meta.get("name") or voice_name)
+    except Exception:
+        pass
     try:
         online_catalog = await client.get("voices/", params={"include_catalog": "true"})
         if isinstance(online_catalog, list):
             online_catalog_count = len(online_catalog)
-            for v in online_catalog:
-                if isinstance(v, dict) and (v.get("uid") == voice_id or v.get("voice_id") == voice_id):
-                    catalog_verified = True
-                    voice_name = str(v.get("name") or voice_name)
-                    break
+            if not catalog_verified:
+                for v in online_catalog:
+                    if isinstance(v, dict) and (v.get("uid") == voice_id or v.get("voice_id") == voice_id):
+                        catalog_verified = True
+                        voice_name = str(v.get("name") or voice_name)
+                        break
     except Exception:
         pass
 
@@ -488,9 +636,15 @@ async def verify_gradium_online_ws(voice_id: str, *, skip_online: bool) -> dict[
 
 def _run_open_bip_cli(bip_app: pathlib.Path, cli_flag: str) -> dict[str, Any]:
     """Run signed Bip.app CLI via LaunchServices (`open -W -g -n -a`) so TCC grants inherit cleanly."""
-    fd, tmp_name = tempfile.mkstemp(prefix="bip_cli_out_", suffix=".json")
+    safe_app = _resolve_contained_path(bip_app, _app_allowed_roots())
+    tmp_root = pathlib.Path(tempfile.gettempdir()).resolve()
+    tmp_root_str = os.path.realpath(str(tmp_root))
+    fd, tmp_name = tempfile.mkstemp(prefix="bip_cli_out_", suffix=".json", dir=tmp_root_str)
     os.close(fd)
-    tmp_path = pathlib.Path(tmp_name)
+    tmp_path = _resolve_contained_path(tmp_name, (tmp_root,))
+    safe_tmp = pathlib.Path(os.path.realpath(str(tmp_path)))
+    if not safe_tmp.is_relative_to(tmp_root) or os.path.commonpath([tmp_root_str, str(safe_tmp)]) != tmp_root_str:
+        raise ValueError(f"Temp CLI output path escapes tempdir: {safe_tmp}")
     try:
         proc = subprocess.run(
             [
@@ -499,9 +653,9 @@ def _run_open_bip_cli(bip_app: pathlib.Path, cli_flag: str) -> dict[str, Any]:
                 "-g",
                 "-n",
                 "-a",
-                str(bip_app),
+                str(safe_app),
                 "--stdout",
-                str(tmp_path),
+                str(safe_tmp),
                 "--args",
                 cli_flag,
             ],
@@ -510,7 +664,7 @@ def _run_open_bip_cli(bip_app: pathlib.Path, cli_flag: str) -> dict[str, Any]:
             timeout=15,
             check=False,
         )
-        raw = tmp_path.read_text(encoding="utf-8", errors="replace").strip()
+        raw = safe_tmp.read_text(encoding="utf-8", errors="replace").strip()
         if proc.returncode != 0 or not raw:
             return {
                 "ok": False,
@@ -519,19 +673,20 @@ def _run_open_bip_cli(bip_app: pathlib.Path, cli_flag: str) -> dict[str, Any]:
             }
         return json.loads(raw)
     finally:
-        tmp_path.unlink(missing_ok=True)
+        safe_tmp.unlink(missing_ok=True)
 
 
 async def verify_bip_app_live(bip_app: pathlib.Path) -> dict[str, Any]:
     """Verify codesign, CLI --health, CLI --snapshot, and live UDS snapshot + WindowCapture."""
     from core.daemon import NativeUDSClient
 
-    if not bip_app.exists():
-        return {"ok": False, "error": f"{bip_app} not found"}
+    safe_app = _resolve_contained_path(bip_app, _app_allowed_roots())
+    if not safe_app.exists():
+        return {"ok": False, "error": f"{safe_app} not found"}
 
     # 1. Verify strict code signature
     cs = subprocess.run(
-        ["codesign", "--verify", "--deep", "--strict", str(bip_app)],
+        ["codesign", "--verify", "--deep", "--strict", str(safe_app)],
         capture_output=True,
         text=True,
         timeout=10,
@@ -540,8 +695,8 @@ async def verify_bip_app_live(bip_app: pathlib.Path) -> dict[str, Any]:
     codesign_ok = cs.returncode == 0
 
     # 2. Run --health and --snapshot via `open -W -g -n -a /Applications/Bip.app`
-    cli_health = _run_open_bip_cli(bip_app, "--health")
-    cli_snap_raw = _run_open_bip_cli(bip_app, "--snapshot")
+    cli_health = _run_open_bip_cli(safe_app, "--health")
+    cli_snap_raw = _run_open_bip_cli(safe_app, "--snapshot")
     cli_snapshot = {
         "front_app": cli_snap_raw.get("front_app", ""),
         "window_title": cli_snap_raw.get("window_title", ""),
@@ -554,7 +709,8 @@ async def verify_bip_app_live(bip_app: pathlib.Path) -> dict[str, Any]:
     }
 
     # 3. Verify live UDS server (`health`, `snapshot`, and single-window `capture_window` + Vision PII redaction)
-    tmp_sock = pathlib.Path(tempfile.gettempdir()) / f"bip_verify_native_{os.getpid()}.sock"
+    tmp_root = pathlib.Path(tempfile.gettempdir()).resolve()
+    tmp_sock = _resolve_contained_path(tmp_root / f"bip_verify_native_{os.getpid()}.sock", (tmp_root,))
     tmp_sock.unlink(missing_ok=True)
 
     uds_health: dict[str, Any] = {}
@@ -564,7 +720,7 @@ async def verify_bip_app_live(bip_app: pathlib.Path) -> dict[str, Any]:
 
     try:
         subprocess.run(
-            ["open", "-g", "-n", "-a", str(bip_app), "--args", "--socket", str(tmp_sock)],
+            ["open", "-g", "-n", "-a", str(safe_app), "--args", "--socket", str(tmp_sock)],
             capture_output=True,
             text=True,
             timeout=10,
@@ -628,7 +784,7 @@ async def verify_bip_app_live(bip_app: pathlib.Path) -> dict[str, Any]:
 
     return {
         "ok": codesign_ok and tcc_ok and snap_ok and uds_ok,
-        "app_path": str(bip_app),
+        "app_path": str(safe_app),
         "codesign_verified": codesign_ok,
         "tcc_launch_note": (
             "Launch via `open -g -n -a /Applications/Bip.app` so macOS LaunchServices "
@@ -660,11 +816,17 @@ async def run_all(args: argparse.Namespace) -> dict[str, Any]:
         },
     }
 
-    ptts_res, tts_engine = verify_ptts_offline(args.voice_id)
-    whisper_res = verify_whisper_offline(tts_engine, pathlib.Path(args.whisper_bundle).expanduser())
-    kws_res = verify_sherpa_kws(tts_engine, pathlib.Path(args.kws_dir).expanduser())
-    gradium_res = await verify_gradium_online_ws(args.voice_id, skip_online=bool(args.skip_online))
-    bip_app_res = await verify_bip_app_live(pathlib.Path(args.bip_app))
+    safe_voice_id = _validate_safe_filename(str(args.voice_id).strip(), label="voice_id")
+    allowed_roots = _default_allowed_roots()
+    whisper_bundle = _resolve_contained_path(args.whisper_bundle, allowed_roots)
+    kws_dir = _resolve_contained_path(args.kws_dir, allowed_roots)
+    bip_app = _resolve_contained_path(args.bip_app, _app_allowed_roots())
+
+    ptts_res, tts_engine = verify_ptts_offline(safe_voice_id)
+    whisper_res = verify_whisper_offline(tts_engine, whisper_bundle)
+    kws_res = verify_sherpa_kws(tts_engine, kws_dir)
+    gradium_res = await verify_gradium_online_ws(safe_voice_id, skip_online=bool(args.skip_online))
+    bip_app_res = await verify_bip_app_live(bip_app)
 
     overall_pass = all(
         [
@@ -678,7 +840,7 @@ async def run_all(args: argparse.Namespace) -> dict[str, Any]:
 
     return {
         "overall_pass": overall_pass,
-        "shared_voice_id": args.voice_id,
+        "shared_voice_id": safe_voice_id,
         "shared_voice_name": ptts_res.get("voice_name", DEFAULT_SHARED_VOICE_NAME),
         "environment": env_info,
         "ptts_offline": ptts_res,
@@ -703,9 +865,18 @@ def main(argv: list[str] | None = None) -> int:
     payload = json.dumps(report, indent=2) + "\n"
 
     if args.output:
-        out_path = pathlib.Path(args.output).expanduser()
-        out_path.parent.mkdir(parents=True, exist_ok=True)
-        out_path.write_text(payload, encoding="utf-8")
+        allowed_roots = _default_allowed_roots()
+        out_path = _resolve_contained_path(args.output, allowed_roots)
+        safe_out = pathlib.Path(os.path.realpath(str(out_path)))
+        if not any(
+            safe_out.is_relative_to(r.expanduser().resolve())
+            and os.path.commonpath([os.path.realpath(str(r.expanduser())), str(safe_out)])
+            == os.path.realpath(str(r.expanduser()))
+            for r in allowed_roots
+        ):
+            raise ValueError(f"Output path outside allowed roots: {safe_out}")
+        safe_out.parent.mkdir(parents=True, exist_ok=True)
+        safe_out.write_text(payload, encoding="utf-8")
 
     print(payload, end="")
     return 0 if report["overall_pass"] else 1

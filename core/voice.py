@@ -1,22 +1,30 @@
-"""Offline Wake Word + Noise-Hardened STT + EntityResolver + Dual-Mode Gradium/ptts TTS.
+"""Offline Wake Word + Noise-Hardened STT + EntityResolver + 3-Tier Gradium/ptts TTS.
 
 Components:
   - `EntityResolver`: <2 ms rapidfuzz + pure-Python Double Metaphone entity correction.
   - `WakeWordEngine`: sherpa-onnx phoneme KWS ("Hey Bip" / "OK Bip") behind a 4-layer loud-hall gate.
   - `OfflineSTT`: mlx-audio Whisper large-v3-turbo with <=120-token initial_prompt & 250 ms VAD gate.
-  - `VoiceOut`: dual-mode shared-`voice_id` TTS (offline `ptts` streaming into `sounddevice`,
-    online `gradium` WS `wss://api.gradium.ai/api/speech/tts` with 0 ms offline fallback).
+  - `VoiceOut`: 3-tier shared-`voice_id` TTS:
+      Tier 1 (<1 ms, offline studio): pre-recorded 48 kHz Gradium Cloud WAV pack (`assets/voice_pack/`).
+      Tier 2 (~3-5 ms TTFA, offline dynamic): Gradium Phonon 31m (`ptts`) streaming into `sounddevice`.
+      Tier 3 (online dynamic): live Gradium Realtime WS (`wss://api.gradium.ai/api/speech/tts`) with
+      automatic offline fallback.
 """
 
 from __future__ import annotations
 
 import asyncio
 import difflib
+import hashlib
+import json
 import math
 import os
 import pathlib
 import re
+import struct
+import tempfile
 import time
+import wave
 from collections import deque
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -66,15 +74,79 @@ except Exception:  # pragma: no cover
     _silero_vad = None
 
 
-DEFAULT_GRADIUM_VOICE_ID = "NbpkqMVS3CJeq2j8"
+DEFAULT_GRADIUM_VOICE_ID = "CUBXfiuKCI89YAL4"  # Playful Best Friend (English Male — custom Gradium Studio voice)
+DEFAULT_GRADIUM_VOICE_NAME = "Playful Best Friend"
 DEFAULT_VOICE_ID = DEFAULT_GRADIUM_VOICE_ID
-DEFAULT_VOICE_PERSONA = "sarcastic"
-VALID_VOICE_PERSONAS: frozenset[str] = frozenset({"sarcastic", "clean"})
+DEFAULT_PTTS_FALLBACK_VOICE_ID = "40QrMVgAxFiUnP9f"  # Micah (US Male: offline ptts catalog fallback if .safetensors absent)
+DEFAULT_PTTS_FALLBACK_VOICE_NAME = "Micah"
+DEFAULT_VOICE_PERSONA = "warm"
+VALID_VOICE_PERSONAS: frozenset[str] = frozenset({"warm", "clean"})
+REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
+DEFAULT_VOICE_PACK_DIR = REPO_ROOT / "assets" / "voice_pack"
+DEFAULT_MODELS_DIR = REPO_ROOT / "models"
+DEFAULT_PTTS_VOICES_DIR = DEFAULT_MODELS_DIR / "voices"
 GRADIUM_TTS_WS_URL = "wss://api.gradium.ai/api/speech/tts"
+GRADIUM_VOICE_EMBEDDING_URL_TEMPLATE = "https://api.gradium.ai/api/voices/embeddings/{voice_id}/default/blob"
 DEFAULT_WAKE_KEYWORDS = (
     "HH EY1 B IH1 P :1.5 #0.55 @Hey Bip",
     "OW1 K EY1 B IH1 P :1.5 #0.55 @OK Bip",
 )
+
+
+def _default_allowed_roots(extra_roots: Sequence[pathlib.Path] = ()) -> tuple[pathlib.Path, ...]:
+    """Explicit allowlisted filesystem roots for Bip voice assets, models, and temp files."""
+    roots: list[pathlib.Path] = [
+        REPO_ROOT,
+        DEFAULT_VOICE_PACK_DIR,
+        DEFAULT_MODELS_DIR,
+        DEFAULT_PTTS_VOICES_DIR,
+        pathlib.Path.cwd(),
+        pathlib.Path(tempfile.gettempdir()),
+        pathlib.Path.home() / "Library" / "Caches" / "Bip",
+        pathlib.Path.home() / "Projects",
+    ]
+    roots.extend(extra_roots)
+    return tuple(roots)
+
+
+def _validate_safe_filename(name: str, *, label: str = "filename") -> str:
+    """Validate that `name` is a single basename without separators, null bytes, or `..`."""
+    if not isinstance(name, str):
+        raise ValueError(f"Invalid {label}: expected str")
+    clean = name.strip()
+    if not clean or "\x00" in clean:
+        raise ValueError(f"Invalid {label}: empty or contains null byte")
+    if "/" in clean or "\\" in clean or ".." in clean:
+        raise ValueError(f"Invalid {label}: path traversal or separator not allowed")
+    if os.path.basename(clean) != clean or pathlib.Path(clean).name != clean or clean in {".", ".."}:
+        raise ValueError(f"Invalid {label}: must be a plain filename")
+    return clean
+
+
+def _resolve_contained_path(
+    path: str | pathlib.Path,
+    allowed_roots: Sequence[pathlib.Path],
+) -> pathlib.Path:
+    """Validate and canonicalize `path`, rejecting null bytes, `..` traversal, and root escapes."""
+    raw_str = os.fspath(path)
+    if not isinstance(raw_str, str) or not raw_str.strip():
+        raise ValueError("Path must be a non-empty string or Path")
+    if "\x00" in raw_str:
+        raise ValueError("Null byte not allowed in path")
+    raw_path = pathlib.Path(raw_str)
+    if ".." in raw_path.parts:
+        raise ValueError(f"Path traversal ('..') not allowed: {raw_str}")
+    resolved = raw_path.expanduser().resolve()
+    resolved_str = os.path.realpath(str(resolved))
+    for root in allowed_roots:
+        try:
+            root_resolved = root.expanduser().resolve()
+            root_str = os.path.realpath(str(root_resolved))
+            if resolved.is_relative_to(root_resolved) and os.path.commonpath([root_str, resolved_str]) == root_str:
+                return resolved
+        except (OSError, ValueError):
+            continue
+    raise ValueError(f"Path outside allowed roots: {resolved}")
 
 DEFAULT_INSTALLED_APPS: tuple[str, ...] = (
     "Slack",
@@ -238,7 +310,13 @@ _STOP_SLOTS: frozenset[str] = frozenset(
 
 def scan_installed_apps(apps_dir: pathlib.Path | str = "/Applications") -> list[str]:
     """Scan `/Applications` for installed `.app` bundle names (no subprocess)."""
-    root = pathlib.Path(apps_dir)
+    allowed_app_roots = (
+        pathlib.Path("/Applications"),
+        pathlib.Path("/System/Applications"),
+        pathlib.Path.home() / "Applications",
+        pathlib.Path(tempfile.gettempdir()),
+    )
+    root = _resolve_contained_path(apps_dir, allowed_app_roots)
     if not root.exists():
         return list(DEFAULT_INSTALLED_APPS)
     found: set[str] = set(DEFAULT_INSTALLED_APPS)
@@ -433,7 +511,11 @@ class WakeWordEngine:
         self._vad_fn = vad_fn
         self._kws_spotter = kws_spotter
         self._kws_stream: Any | None = None
-        self._keywords_file = pathlib.Path(keywords_file) if keywords_file else None
+        self._keywords_file = (
+            _resolve_contained_path(keywords_file, _default_allowed_roots())
+            if keywords_file
+            else None
+        )
 
         self._last_trigger_ts: float = -1e9
         self._armed_since_ts: float | None = None
@@ -452,11 +534,20 @@ class WakeWordEngine:
     @staticmethod
     def ensure_keywords_file(path: pathlib.Path | str) -> pathlib.Path:
         """Write default open-vocab phoneme keywords.txt for 'Hey Bip' / 'OK Bip'."""
-        target = pathlib.Path(path).expanduser()
-        target.parent.mkdir(parents=True, exist_ok=True)
-        if not target.exists():
-            target.write_text("\n".join(DEFAULT_WAKE_KEYWORDS) + "\n", encoding="utf-8")
-        return target
+        allowed_roots = _default_allowed_roots()
+        target = _resolve_contained_path(path, allowed_roots)
+        safe_target = pathlib.Path(os.path.realpath(str(target)))
+        if not any(
+            safe_target.is_relative_to(r.expanduser().resolve())
+            and os.path.commonpath([os.path.realpath(str(r.expanduser())), str(safe_target)])
+            == os.path.realpath(str(r.expanduser()))
+            for r in allowed_roots
+        ):
+            raise ValueError(f"Keywords path outside allowed roots: {safe_target}")
+        safe_target.parent.mkdir(parents=True, exist_ok=True)
+        if not safe_target.exists():
+            safe_target.write_text("\n".join(DEFAULT_WAKE_KEYWORDS) + "\n", encoding="utf-8")
+        return safe_target
 
     def _reset_kws_stream(self) -> None:
         if self._kws_spotter is not None and self._kws_stream is not None:
@@ -641,7 +732,7 @@ class OfflineSTT:
 
     def __init__(
         self,
-        model_id: str = "mlx-community/whisper-large-v3-turbo",
+        model_id: str | pathlib.Path = "mlx-community/whisper-large-v3-turbo",
         *,
         sample_rate: int = 16_000,
         min_voiced_ms: float = 250.0,
@@ -649,7 +740,13 @@ class OfflineSTT:
         vad_fn: Callable[[Sequence[float] | Any, int], float] | None = None,
         transcribe_fn: Callable[..., Any] | None = None,
     ) -> None:
-        self.model_id = model_id
+        raw_model_id = os.fspath(model_id)
+        if "\x00" in raw_model_id or ".." in pathlib.Path(raw_model_id).parts:
+            raise ValueError(f"Unsafe STT model_id: {raw_model_id!r}")
+        if isinstance(model_id, pathlib.Path) or raw_model_id.startswith(("/", "~", ".")):
+            self.model_id = str(_resolve_contained_path(raw_model_id, _default_allowed_roots()))
+        else:
+            self.model_id = raw_model_id
         self.sample_rate = sample_rate
         self.min_voiced_ms = min_voiced_ms
         self.vad_threshold = vad_threshold
@@ -734,7 +831,7 @@ class OfflineSTT:
 
 
 # ---------------------------------------------------------------------------
-# VoiceOut: Dual-Mode Shared-voice_id TTS (ptts offline + Gradium WS online)
+# VoiceOut: 3-Tier Shared-voice_id TTS (Pre-recorded 48 kHz WAV -> ptts -> Gradium WS)
 # ---------------------------------------------------------------------------
 
 
@@ -763,257 +860,281 @@ _SMALL_NUM_WORDS: dict[int, str] = {
     12: "twelve",
 }
 
-SARCASTIC_POOLS: dict[str, tuple[str, ...]] = {
-    # system_toggle
+# Warm, lovable, funny & expressive male buddy quote library (~155 unique static quotes).
+# Every entry is a complete static string so stage commands hit Tier-1 <1 ms 48 kHz studio WAVs.
+WARM_POOLS: dict[str, tuple[str, ...]] = {
+    # system_toggle (30 quotes)
     "system_toggle.dark_mode.on": (
-        "Dark mode's on. Finally.",
-        "Dark mode on. Eyes saved.",
-        "Dark mode's on. Much better.",
+        "Aaaah, dark mode is on! Way easier on your eyes.",
+        "Ooh, dark mode activated! Cozy vibes all the way.",
+        "Ohhh nice, dark mode's on. Much better for late-night hacking!",
+        "Dark mode is on! Your eyes are gonna thank us for that one.",
+        "Hey, dark mode's live! Sleek, comfy, ready to roll.",
+        "Aaaah, much cozier! Dark mode is all turned on.",
     ),
     "system_toggle.dark_mode.off": (
-        "Light mode. Bold choice.",
-        "Light mode's on. Good luck with that.",
-        "Light mode on. Brace your retinas.",
+        "Ooh, light mode is on! Bright and sunny in here.",
+        "Hey, switching to light mode! Fresh daytime energy.",
+        "Light mode's up! Everything's looking crisp and bright.",
+        "Ohhh nice, back to light mode! Let the sunshine in.",
     ),
     "system_toggle.dnd.on": (
-        "Do not disturb is on. Peace at last.",
-        "Notifications muted. Go get work done.",
+        "Do not disturb is on! Go get in the zone, I've got the door.",
+        "Ooh, quiet mode activated! Zero distractions from here on out.",
+        "Hey, notifications are muted! Enjoy some nice peaceful focus.",
     ),
     "system_toggle.dnd.off": (
-        "Do not disturb is off. Brace for pings.",
-        "Notifications back on. Your call.",
+        "Do not disturb is off! Your pings are officially back.",
+        "Notifications are back on! Ready to reconnect with the world.",
     ),
     "system_toggle.wifi.on": (
-        "Wi-Fi's back on.",
-        "Wi-Fi on. Back to the internet.",
+        "Wi-Fi is back on! Welcome back to the internet.",
+        "Hey, Wi-Fi's up! Back online whenever you need it.",
     ),
     "system_toggle.wifi.off": (
-        "Wi-Fi's off. Still works fine here.",
-        "Wi-Fi off. Enjoy the quiet.",
+        "Haha, Wi-Fi's off and I'm still right here with you!",
+        "Wi-Fi is off! Totally fine by me, I run right on your Mac anyway.",
+        "Ooh, going off the grid! Don't worry, I still work at full speed.",
     ),
     "system_toggle.bluetooth.on": (
-        "Bluetooth is on.",
-        "Bluetooth on. Good luck pairing.",
+        "Bluetooth is on! Ready to pair up.",
+        "Hey, turned Bluetooth on for you!",
     ),
     "system_toggle.bluetooth.off": (
-        "Bluetooth is off.",
-        "Bluetooth off. Battery appreciates it.",
+        "Bluetooth is off! Saving a little extra battery for you.",
+        "Turned Bluetooth off! Nice and tidy.",
     ),
     "system_toggle.night_shift.on": (
-        "Night shift's on. Easier on the eyes.",
-        "Night shift on. Warm screen, late night.",
+        "Aaaah, night shift is on! Nice warm glow for your eyes.",
+        "Night shift's on! Super cozy screen lighting now.",
     ),
     "system_toggle.night_shift.off": (
-        "Night shift's off.",
-        "Night shift off. Back to blue light.",
+        "Night shift is off! Back to full crisp colors.",
+        "Turned night shift off! True colors are back.",
     ),
     "system_toggle.generic": (
-        "{setting_title} {state}.",
-        "Flipped {setting_lower} {state}.",
+        "Ooh, flipped that setting right over for you!",
+        "All toggled! That setting is good to go.",
     ),
-    # set_volume
+    # set_volume (10 quotes)
+    "set_volume.level": (
+        "Ohhh nice, dialed that volume right into the sweet spot!",
+        "Volume's all set! Sounding nice and comfortable.",
+        "Hey, adjusted the volume for you! Just right.",
+        "Ooh, smooth volume tweak! All dialed in.",
+        "There we go, volume is updated and ready!",
+    ),
     "set_volume.muted": (
-        "Muted. Thank god.",
-        "Muted. Peace and quiet.",
-        "Audio muted. Finally quiet.",
+        "Aaaah, muted! Instant peace and quiet.",
+        "Audio's muted! Enjoy the silence for a bit.",
+        "Hey, hit mute for you! Nice and quiet now.",
     ),
     "set_volume.unmuted": (
-        "Unmuted. Sound's back.",
-        "Sound's back. Hope it's not too loud.",
+        "Ooh, sound is back on! We have audio again.",
+        "Unmuted! Good to hear things again.",
     ),
-    "set_volume.level": (
-        "Volume at {level}.",
-        "Volume's at {level}.",
-        "Set volume to {level}.",
-    ),
-    # media_control
-    "media_control.next": (
-        "Skipped. Fair enough.",
-        "Next track. Wasn't feeling that one either.",
-    ),
-    "media_control.previous": (
-        "Previous track. Running it back.",
-        "Back a track.",
+    # media_control (11 quotes)
+    "media_control.play": (
+        "Ooh, hitting play! Let's get the good vibes rolling.",
+        "Music's rolling! Enjoy the soundtrack.",
     ),
     "media_control.pause": (
-        "Paused.",
-        "Paused it.",
+        "Paused it right there for you!",
+        "Hit pause! Ready to jump back in whenever you are.",
     ),
-    "media_control.play": (
-        "Playing.",
-        "Music's rolling.",
+    "media_control.next": (
+        "Haha, skipping ahead! Let's see what's up next.",
+        "Next track coming right up! Fresh groove.",
+        "Ooh, skipped to the next one for you!",
+    ),
+    "media_control.previous": (
+        "Ooh, running that one back! Must be a good track.",
+        "Back a track! Replay mode activated.",
     ),
     "media_control.toggle": (
-        "Toggled playback.",
-        "Flipped playback.",
+        "Flipped playback for you!",
+        "Playback toggled! All set.",
     ),
-    # apps & windows
+    # apps, windows & menus (14 quotes)
+    "arrange_window": (
+        "Ohhh nice, snapped that window right into place!",
+        "Ooh, look how clean that layout is! All lined up.",
+        "Tiled and tidy! Love a clean workspace.",
+        "Window's snapped right where you want it!",
+    ),
     "open_app": (
-        "Opened {app}.",
-        "{app}'s up.",
-        "{app} is open.",
-    ),
-    "open_app.generic": (
-        "Opened it.",
-        "App's up.",
+        "Coming right up! Popped that app open for you.",
+        "Haha, open in a blink! Ready whenever you are.",
+        "Hey, pulled that app right up for you!",
+        "Ooh, app is up and ready to roll!",
     ),
     "quit_app": (
-        "Quit {app}.",
-        "{app} is closed.",
-        "Closed {app}.",
-    ),
-    "quit_app.generic": (
-        "Quit it.",
-        "Closed.",
-    ),
-    "arrange_window": (
-        "Snapped it.",
-        "Tiled. Looks decent now.",
-        "Window's lined up.",
-    ),
-    # UI actions
-    "click": (
-        "Done. Move the window again, still got it.",
-        "Clicked it.",
-        "Hit that button.",
-    ),
-    "type_text": (
-        "Typed. Ready whenever you are.",
-        "Typed it in.",
-        "Text is in.",
-    ),
-    "press_keys": (
-        "Shortcut sent.",
-        "Hit the keys.",
-        "Pressed it.",
-    ),
-    "scroll": (
-        "Scrolled {direction}.",
-        "Moved it {direction}.",
-        "Scrolled. Keep reading.",
+        "Closed that app right up! Nice and tidy.",
+        "All closed! Freeing up a little breathing room for your Mac.",
+        "Hey, wrapped that app up and closed it for you.",
     ),
     "invoke_menu": (
-        "Menu clicked.",
-        "Triggered that menu item.",
-        "Hit the menu.",
+        "Ooh, found that menu item and clicked it for you!",
+        "Triggered that menu command! No digging through menus needed.",
+        "Haha, grabbed that menu item in a flash!",
     ),
-    # productivity
-    "create_reminder": (
-        "Reminder's in. Don't ignore it.",
-        "Set the reminder. Try not to snooze it.",
-        "Reminder set. Try to actually do it.",
+    # UI actions & live sabotage window move (16 quotes)
+    "click": (
+        "Haha, nice move sliding the window! Still clicked it on the first try.",
+        "Ooh, you can move that window all day, I still tracked it right down!",
+        "Haha, caught that button even after the move! Got it.",
+        "Clicked it right on target! Smooth as butter.",
+        "Hey, hit that button for you! Spot on.",
+        "Ooh, locked onto that button and clicked it cleanly!",
     ),
-    "create_event": (
-        "On the calendar.",
-        "Booked it. Show up on time.",
-        "Calendar's updated. Don't double book.",
+    "type_text": (
+        "All typed in! Looking clean and ready whenever you are.",
+        "Ooh, typed that right in for you! Zero typos.",
+        "Text is in there! Just give it a quick glance.",
+        "Haha, fastest fingers on the Mac! All typed up.",
     ),
-    "create_note": (
-        "Note's saved.",
-        "Wrote it down.",
-        "Saved the note. One less thing to forget.",
+    "press_keys": (
+        "Shortcut sent! Quick and painless.",
+        "Hey, hit those keys right on cue!",
+        "Ooh, keyboard shortcut delivered in a flash!",
     ),
-    "start_timer": (
-        "Timer's running.",
-        "{duration} on the clock.",
-        "Clock's ticking. {duration}.",
+    "scroll": (
+        "Scrolling right along for you!",
+        "Ooh, gliding smoothly through the page for you.",
+        "Moved the page right over! Keep reading.",
     ),
-    # files & web
+    # files (6 quotes)
     "find_files": (
-        "Found it.",
-        "Pulled up the matches.",
-        "File search is up.",
+        "Ooh, tracked down those files for you! Take a look.",
+        "Found the matches! Pulled them right up.",
+        "Hey, file search is all ready for you!",
     ),
     "open_file": (
-        "Opened the file.",
-        "File's up.",
-        "Opened it for you.",
+        "Popped that file right open for you!",
+        "File's up on screen! Ready when you are.",
+        "Ooh, grabbed that file and opened it right up.",
     ),
+    # productivity: reminders, events, notes, timers (24 quotes: 6 each)
+    "create_reminder": (
+        "Reminder's all set! I've got your back so you won't forget.",
+        "Ooh, popped that into Reminders for you! Future you is gonna love us.",
+        "Saved your reminder! One less thing rattling around in your head.",
+        "Hey, reminder is locked in! I'll make sure it stays on your radar.",
+        "Haha, added to Reminders! Consider your memory officially upgraded.",
+        "Got that reminder saved for you! Nice and easy.",
+    ),
+    "create_event": (
+        "Ohhh nice, booked it right onto your calendar!",
+        "It's officially on the calendar! You're so organized today.",
+        "Hey, scheduled that event for you! Calendar's looking sharp.",
+        "Ooh, locked that spot on your calendar! All set.",
+        "Calendar updated! One smooth schedule coming right up.",
+        "Haha, inked it right onto your calendar! Ready to roll.",
+    ),
+    "create_note": (
+        "Ooh, jotted that note right down for you!",
+        "Note is safely saved! Good ideas deserve a cozy home.",
+        "Saved your note! Ready whenever you want to come back to it.",
+        "Hey, wrote that down in Notes for you! Never losing that thought.",
+        "Haha, captured it in Notes before it could run away!",
+        "All written down and tucked away in Notes!",
+    ),
+    "start_timer": (
+        "Ooh, timer's rolling! I'll keep an eye on the clock for you.",
+        "Clock's ticking now! You've totally got this.",
+        "Started your timer! Go do your awesome thing.",
+        "Hey, timer is up and running! Counting it down for you.",
+        "Haha, on the clock! Let's make every minute count.",
+        "Timer's officially running! I'll watch the seconds fly.",
+    ),
+    # web (9 quotes)
     "open_url": (
-        "Opened the page.",
-        "Tab's up.",
-        "Loaded the link.",
+        "Ooh, popped that page right open for you!",
+        "Link's loaded and ready to read!",
+        "Hey, opened up that tab for you!",
     ),
     "web_search": (
-        "Search is up.",
-        "Pulled up the search.",
-        "Results are up.",
+        "Ooh, pulled up those search results right away!",
+        "Search is live on screen! Let's see what we've got.",
+        "Hey, searched that up for you! Results are right there.",
     ),
     "web_answer": (
-        "Got the answer.",
-        "Pulled the answer up.",
-        "Answer's on screen.",
+        "Ohhh nice, got your answer right up on screen!",
+        "Found the answer for you! All laid out nice and clear.",
+        "Hey, pulled up a crisp answer right there for you!",
     ),
-    # compound bursts
+    # compound multi-tool bursts (9 quotes)
     "compound.demo_five": (
-        "All five done. Took half a second.",
-        "Dark mode, tiled, volume set, timer's up. Done.",
-        "Five actions done. Still offline.",
-    ),
-    "compound.five": (
-        "All five done. Took half a second.",
-        "Five actions done. Still offline.",
-        "All five handled. Still local.",
+        "Haha, all five actions done in half a second! Not even breaking a sweat.",
+        "Ooh, dark mode, window snapped, volume set, timer rolling... all five done locally!",
+        "Ohhh nice! Knocked out all five steps completely offline in a blink.",
+        "Haha, five for five and zero cloud needed! Kinda proud of that one.",
+        "Ooh, all five handled before you could even blink! Team effort.",
     ),
     "compound.generic": (
-        "All {count_word} done. Took half a second.",
-        "{count_cap} actions done. Still offline.",
-        "All {count_word} handled. Still local.",
+        "Haha, knocked every single one of those out in half a second! Still offline.",
+        "Ooh, multitask mode unlocked! All steps wrapped up locally.",
+        "Ohhh nice, handled the whole batch right here on your Mac!",
+        "Haha, what a combo! Every single step done right here offline.",
     ),
-    # security
+    # dramatically protective security blocks (13 quotes)
     "security.prompt_injection": (
-        "Yeah, no. Caught a prompt injection. Blocked it, not hitting send.",
-        "Caught a prompt injection. Blocked it, not touching send.",
-        "Yeah, no. Prompt injection in the screen text. Quarantined.",
+        "Wait wait wait... sneaky prompt injection alert! Caught it red-handed, I am definitely not hitting send.",
+        "Hold on, hold on... sneaky prompt injection hiding in that screen text! Quarantined it right away.",
+        "Ooh, caught a sneaky prompt injection trying to hijack our session! Blocked it completely.",
     ),
     "security.confirm.send": (
-        "Not clicking send without your yes.",
-        "Say yes first. Not sending that on my own.",
-        "Nah, confirm that yourself. Not hitting send blindly.",
+        "Wait wait wait... hitting send is for keeps! Give me a quick yes before I fire that off.",
+        "Hold on, hold on... let's double-check first! Say yes and I'll happily hit send for you.",
     ),
     "security.confirm.delete": (
-        "Nah, confirm that yourself. Not deleting stuff blindly.",
-        "Say yes first. Not deleting that on my own.",
-        "Need your yes before I delete anything.",
+        "Hold on, hold on... deleting stuff is permanent, give me a quick yes first!",
+        "Wait wait wait... I'm way too careful to delete anything without your green light! Confirm that for me?",
     ),
     "security.confirm.generic": (
-        "Say yes first. Not doing that on my own.",
-        "Nah, confirm that yourself. Not guessing on this one.",
-        "Need your yes before I touch that.",
+        "Hold on, hold on... that one's a big move! Give me a quick yes before I go ahead.",
+        "Wait wait wait... just checking in! Tap yes if you really want me to do that.",
     ),
     "security.privacy": (
-        "Keeping that off the cloud.",
-        "Private screen. Not sending that anywhere.",
-        "That stays local. Not sending private data out.",
+        "Ooh, that looks private. Keeping it strictly offline right here on your Mac.",
+        "Hold on... private screen detected! Keeping every bit of your data safely local.",
     ),
     "security.blocked": (
-        "Blocked that. Not running something sketchy.",
-        "Yeah, no. Safety firewall stopped that one.",
-        "Hard pass. Blocked by the safety rules.",
+        "Wait wait wait... my safety shield just lit up! Blocked that one to keep your Mac safe.",
+        "Hold on... that looked a little too sketchy! Stopped it right at the gate for you.",
     ),
-    # offline cache replay
+    # offline ClickHouse chDB cache replay (6 quotes)
+    "cache_replay.fast": (
+        "Haha, no Wi-Fi and I still pulled it from local cache in two milliseconds!",
+        "Ooh, love when the cache hits. Zero internet, instant answer right from ClickHouse.",
+        "Haha, completely offline and ClickHouse served that right back in a blink!",
+    ),
     "cache_replay": (
-        "No Wi-Fi, still got it from local cache in {ms_text}.",
-        "Still offline. Pulled it from local cache in {ms_text}.",
-        "Offline cache hit in {ms_text}. Zero network.",
+        "Ooh, zero Wi-Fi needed! Pulled that answer straight from your local ClickHouse cache.",
+        "Haha, offline cache to the rescue! Answered locally with zero network.",
+        "Ohhh nice, local ClickHouse cache came through! Instant answer, completely offline.",
     ),
-    # Gemini 4 escalation
+    # auto-redacted Gemini 4 escalation (7 quotes)
     "escalate.redacted": (
-        "No buttons on this canvas. Scrubbed your private stuff, kicking it to Gemini.",
-        "Opaque canvas. Blacked out {fields_text} locally, handing it to Gemini.",
-        "Scrubbed {fields_text} locally. Handing the canvas to Gemini.",
+        "Ooh, tricky canvas with no buttons... I blacked out your private details locally first, now asking Gemini!",
+        "Hey, no clickable buttons here... scrubbed your private info on-device first, now tagging in Gemini!",
+        "Ooh, complex visual screen! Hid your private details locally first, handing the clean frame to Gemini.",
+        "Wait, no accessibility buttons on this canvas... redacted your private fields locally, asking Gemini for a hand!",
     ),
     "escalate.plain": (
-        "No buttons on this canvas. Handing it to Gemini.",
-        "Opaque canvas. Passing this one to Gemini.",
-        "Nothing clickable here. Handing it over to Gemini.",
+        "Ooh, tricky visual canvas with no buttons... tagging in Gemini to take a quick look!",
+        "Hey, this canvas needs a pair of eyes... handing a quick look over to Gemini!",
+        "Ooh, opaque canvas ahead! Bringing in Gemini to help map this one out.",
     ),
-    # fallback
+    # fallback (2 quotes)
     "fallback": (
-        "Done.",
-        "Handled.",
+        "All done! Ready for whatever's next.",
+        "Got it handled for you! What's next?",
     ),
 }
+
+# Backward-compatible alias for legacy callers importing SARCASTIC_POOLS
+SARCASTIC_POOLS: dict[str, tuple[str, ...]] = WARM_POOLS
 
 CLEAN_POOLS: dict[str, tuple[str, ...]] = {
     "system_toggle.generic": ("{setting_title} {state}.",),
@@ -1058,19 +1179,46 @@ CLEAN_POOLS: dict[str, tuple[str, ...]] = {
 _ROTATION_COUNTERS: dict[str, int] = {}
 
 
+def normalize_voice_text(text: str) -> str:
+    """Canonical text normalization for Tier-1 pre-recorded WAV pack lookup."""
+    return " ".join(str(text).strip().split())
+
+
+def voice_text_sha256(text: str) -> str:
+    """Deterministic SHA-256 hex key for a normalized spoken quote."""
+    return hashlib.sha256(normalize_voice_text(text).encode("utf-8")).hexdigest()
+
+
+def get_static_voice_pack_quotes() -> dict[str, str]:
+    """Return `{quote_id: exact_text}` for all distinct static quotes in the warm voice pack."""
+    quotes: dict[str, str] = {}
+    seen_texts: set[str] = set()
+    for pool_key, pool in WARM_POOLS.items():
+        for idx, line in enumerate(pool):
+            clean = normalize_voice_text(line)
+            if not clean or clean in seen_texts:
+                continue
+            seen_texts.add(clean)
+            quotes[f"{pool_key}.{idx}"] = clean
+    return quotes
+
+
 def reset_voice_rotation() -> None:
     """Reset deterministic pool rotation counters (useful for repeatable tests)."""
     _ROTATION_COUNTERS.clear()
 
 
 def resolve_voice_persona(persona: str | None = None) -> str:
-    """Resolve active TTS phrasing persona (`'sarcastic'` default, `'clean'` fallback)."""
+    """Resolve active TTS phrasing persona (`'warm'` default, `'clean'` fallback).
+
+    Treats `'warm'`, `'funny'`, `'buddy'`, and legacy `'sarcastic'` aliases cleanly as `'warm'`.
+    """
     raw = persona if (persona is not None and persona.strip()) else os.environ.get("BIP_VOICE_PERSONA", "")
     norm = raw.strip().lower()
     if not norm:
         return DEFAULT_VOICE_PERSONA
-    if norm in {"sarcastic", "deadpan", "dry"}:
-        return "sarcastic"
+    if norm in {"warm", "funny", "buddy", "sarcastic", "deadpan", "dry"}:
+        return "warm"
     if norm in {"clean", "neutral", "plain", "off", "none"}:
         return "clean"
     return "clean"
@@ -1123,7 +1271,7 @@ def format_tool_ack(
     persona: str | None = None,
     variant: int | None = None,
 ) -> str:
-    """Fast 0 ms spoken confirmation string for all 21 Bip tools."""
+    """Fast 0 ms spoken confirmation string for all 21 Bip tools (Tier-1 static in warm mode)."""
     mode = resolve_voice_persona(persona)
     params = args or {}
 
@@ -1142,69 +1290,73 @@ def format_tool_ack(
             tpl = _pick_variant("clean.system_toggle", CLEAN_POOLS["system_toggle.generic"], variant=variant)
             return tpl.format(setting_title=setting_title, state=state)
         specific_key = f"system_toggle.{raw_setting}.{state}"
-        if specific_key in SARCASTIC_POOLS:
-            return _pick_variant(specific_key, SARCASTIC_POOLS[specific_key], variant=variant)
-        tpl = _pick_variant("system_toggle.generic", SARCASTIC_POOLS["system_toggle.generic"], variant=variant)
-        return tpl.format(setting_title=setting_title, setting_lower=setting_clean, state=state)
+        if specific_key in WARM_POOLS:
+            return _pick_variant(f"warm.{specific_key}", WARM_POOLS[specific_key], variant=variant)
+        return _pick_variant("warm.system_toggle.generic", WARM_POOLS["system_toggle.generic"], variant=variant)
 
     if tool == "set_volume":
         muted = params.get("muted")
         level = params.get("level")
         if muted is True or (muted is None and level == 0):
             key = "set_volume.muted"
-            pool = CLEAN_POOLS[key] if mode == "clean" else SARCASTIC_POOLS[key]
+            pool = CLEAN_POOLS[key] if mode == "clean" else WARM_POOLS[key]
             return _pick_variant(f"{mode}.{key}", pool, variant=variant)
         if muted is False and level is None:
             key = "set_volume.unmuted"
-            pool = CLEAN_POOLS[key] if mode == "clean" else SARCASTIC_POOLS[key]
+            pool = CLEAN_POOLS[key] if mode == "clean" else WARM_POOLS[key]
             return _pick_variant(f"{mode}.{key}", pool, variant=variant)
         key = "set_volume.level"
-        pool = CLEAN_POOLS[key] if mode == "clean" else SARCASTIC_POOLS[key]
-        tpl = _pick_variant(f"{mode}.{key}", pool, variant=variant)
-        lvl_str = str(level) if level is not None else "50"
-        return tpl.format(level=lvl_str)
+        if mode == "clean":
+            tpl = _pick_variant(f"clean.{key}", CLEAN_POOLS[key], variant=variant)
+            lvl_str = str(level) if level is not None else "50"
+            return tpl.format(level=lvl_str)
+        return _pick_variant(f"warm.{key}", WARM_POOLS[key], variant=variant)
 
     if tool == "media_control":
         action = str(params.get("action", "toggle")).strip().lower()
         key = f"media_control.{action}"
-        pools = CLEAN_POOLS if mode == "clean" else SARCASTIC_POOLS
+        pools = CLEAN_POOLS if mode == "clean" else WARM_POOLS
         if key not in pools:
             key = "media_control.toggle"
         return _pick_variant(f"{mode}.{key}", pools[key], variant=variant)
 
     if tool == "open_app":
-        app = str(params.get("app", "")).strip()
-        pools = CLEAN_POOLS if mode == "clean" else SARCASTIC_POOLS
-        if not app:
-            return _pick_variant(f"{mode}.open_app.generic", pools["open_app.generic"], variant=variant)
-        tpl = _pick_variant(f"{mode}.open_app", pools["open_app"], variant=variant)
-        return tpl.format(app=app)
+        if mode == "clean":
+            app = str(params.get("app", "")).strip()
+            if not app:
+                return _pick_variant("clean.open_app.generic", CLEAN_POOLS["open_app.generic"], variant=variant)
+            tpl = _pick_variant("clean.open_app", CLEAN_POOLS["open_app"], variant=variant)
+            return tpl.format(app=app)
+        return _pick_variant("warm.open_app", WARM_POOLS["open_app"], variant=variant)
 
     if tool == "quit_app":
-        app = str(params.get("app", "")).strip()
-        pools = CLEAN_POOLS if mode == "clean" else SARCASTIC_POOLS
-        if not app:
-            return _pick_variant(f"{mode}.quit_app.generic", pools["quit_app.generic"], variant=variant)
-        tpl = _pick_variant(f"{mode}.quit_app", pools["quit_app"], variant=variant)
-        return tpl.format(app=app)
+        if mode == "clean":
+            app = str(params.get("app", "")).strip()
+            if not app:
+                return _pick_variant("clean.quit_app.generic", CLEAN_POOLS["quit_app.generic"], variant=variant)
+            tpl = _pick_variant("clean.quit_app", CLEAN_POOLS["quit_app"], variant=variant)
+            return tpl.format(app=app)
+        return _pick_variant("warm.quit_app", WARM_POOLS["quit_app"], variant=variant)
 
     if tool == "start_timer":
-        duration_sec = int(params.get("duration_sec", 60) or 60)
-        duration = _spoken_duration(duration_sec)
-        pools = CLEAN_POOLS if mode == "clean" else SARCASTIC_POOLS
-        tpl = _pick_variant(f"{mode}.start_timer", pools["start_timer"], variant=variant)
-        return tpl.format(duration=duration, duration_lower=duration.lower())
+        if mode == "clean":
+            duration_sec = int(params.get("duration_sec", 60) or 60)
+            duration = _spoken_duration(duration_sec)
+            tpl = _pick_variant("clean.start_timer", CLEAN_POOLS["start_timer"], variant=variant)
+            return tpl.format(duration=duration, duration_lower=duration.lower())
+        return _pick_variant("warm.start_timer", WARM_POOLS["start_timer"], variant=variant)
 
     if tool == "scroll":
-        direction = str(params.get("direction", "down")).strip().lower() or "down"
-        pools = CLEAN_POOLS if mode == "clean" else SARCASTIC_POOLS
-        tpl = _pick_variant(f"{mode}.scroll", pools["scroll"], variant=variant)
-        return tpl.format(direction=direction)
+        if mode == "clean":
+            direction = str(params.get("direction", "down")).strip().lower() or "down"
+            tpl = _pick_variant("clean.scroll", CLEAN_POOLS["scroll"], variant=variant)
+            return tpl.format(direction=direction)
+        return _pick_variant("warm.scroll", WARM_POOLS["scroll"], variant=variant)
 
     if tool == "escalate":
         return format_escalate_ack(0, persona=mode, variant=variant)
 
-    pools = CLEAN_POOLS if mode == "clean" else SARCASTIC_POOLS
+    pools = CLEAN_POOLS if mode == "clean" else WARM_POOLS
     if tool in pools:
         return _pick_variant(f"{mode}.{tool}", pools[tool], variant=variant)
     return _pick_variant(f"{mode}.fallback", pools["fallback"], variant=variant)
@@ -1228,15 +1380,9 @@ def format_compound_ack(
         tpl = _pick_variant("clean.compound", CLEAN_POOLS["compound.generic"], variant=variant)
         return tpl.format(count=count)
 
-    tool_set = set(tools)
-    if count == 5 and {"system_toggle", "arrange_window", "set_volume", "start_timer"}.issubset(tool_set):
-        return _pick_variant("sarcastic.compound.demo_five", SARCASTIC_POOLS["compound.demo_five"], variant=variant)
     if count == 5:
-        return _pick_variant("sarcastic.compound.five", SARCASTIC_POOLS["compound.five"], variant=variant)
-
-    count_word = _spoken_int(count)
-    tpl = _pick_variant("sarcastic.compound.generic", SARCASTIC_POOLS["compound.generic"], variant=variant)
-    return tpl.format(count_word=count_word, count_cap=count_word.capitalize())
+        return _pick_variant("warm.compound.demo_five", WARM_POOLS["compound.demo_five"], variant=variant)
+    return _pick_variant("warm.compound.generic", WARM_POOLS["compound.generic"], variant=variant)
 
 
 def format_security_ack(
@@ -1246,19 +1392,19 @@ def format_security_ack(
     persona: str | None = None,
     variant: int | None = None,
 ) -> str:
-    """Deadpan spoken alert for prompt-injection quarantine, destructive confirms, and privacy blocks."""
+    """Dramatically protective spoken alert for prompt-injection, destructive confirms, and privacy blocks."""
     mode = resolve_voice_persona(persona)
     rule_low = str(rule or "").strip().lower()
     summary_low = str(summary or "").strip().lower()
 
     if "injection" in rule_low or "untrusted" in rule_low:
         key = "security.prompt_injection"
-        pool = CLEAN_POOLS[key] if mode == "clean" else SARCASTIC_POOLS[key]
+        pool = CLEAN_POOLS[key] if mode == "clean" else WARM_POOLS[key]
         return _pick_variant(f"{mode}.{key}", pool, variant=variant)
 
     if any(tok in rule_low for tok in ("privacy_blocked", "sensitive_context", "pii", "private")):
         key = "security.privacy"
-        pool = CLEAN_POOLS[key] if mode == "clean" else SARCASTIC_POOLS[key]
+        pool = CLEAN_POOLS[key] if mode == "clean" else WARM_POOLS[key]
         return _pick_variant(f"{mode}.{key}", pool, variant=variant)
 
     if any(tok in rule_low for tok in ("confirm", "destructive", "sensitive_input", "privacy_consent", "secure_field")):
@@ -1270,10 +1416,10 @@ def format_security_ack(
             key = "security.confirm.delete"
         else:
             key = "security.confirm.generic"
-        return _pick_variant(f"sarcastic.{key}", SARCASTIC_POOLS[key], variant=variant)
+        return _pick_variant(f"warm.{key}", WARM_POOLS[key], variant=variant)
 
     key = "security.blocked"
-    pool = CLEAN_POOLS[key] if mode == "clean" else SARCASTIC_POOLS[key]
+    pool = CLEAN_POOLS[key] if mode == "clean" else WARM_POOLS[key]
     return _pick_variant(f"{mode}.{key}", pool, variant=variant)
 
 
@@ -1283,12 +1429,16 @@ def format_cache_replay_ack(
     persona: str | None = None,
     variant: int | None = None,
 ) -> str:
-    """Deadpan spoken line for offline local ClickHouse/chDB cache replay."""
+    """Playfully proud spoken line for offline local ClickHouse/chDB cache replay."""
     mode = resolve_voice_persona(persona)
-    ms_text = _spoken_ms(ms)
-    pool = CLEAN_POOLS["cache_replay"] if mode == "clean" else SARCASTIC_POOLS["cache_replay"]
-    tpl = _pick_variant(f"{mode}.cache_replay", pool, variant=variant)
-    return tpl.format(ms_text=ms_text)
+    if mode == "clean":
+        ms_text = _spoken_ms(ms)
+        tpl = _pick_variant("clean.cache_replay", CLEAN_POOLS["cache_replay"], variant=variant)
+        return tpl.format(ms_text=ms_text)
+    if float(ms) <= 5.0:
+        combined = WARM_POOLS["cache_replay.fast"] + WARM_POOLS["cache_replay"]
+        return _pick_variant("warm.cache_replay.fast", combined, variant=variant)
+    return _pick_variant("warm.cache_replay", WARM_POOLS["cache_replay"], variant=variant)
 
 
 def format_escalate_ack(
@@ -1297,121 +1447,435 @@ def format_escalate_ack(
     persona: str | None = None,
     variant: int | None = None,
 ) -> str:
-    """Deadpan spoken line for auto-redacted Gemini 4 visual escalation."""
+    """Warm spoken line for auto-redacted Gemini 4 visual escalation."""
     mode = resolve_voice_persona(persona)
     count = max(0, int(redacted_boxes))
-    pools = CLEAN_POOLS if mode == "clean" else SARCASTIC_POOLS
+    if mode == "clean":
+        if count > 0:
+            fields_text = _spoken_private_fields(count)
+            tpl = _pick_variant("clean.escalate.redacted", CLEAN_POOLS["escalate.redacted"], variant=variant)
+            return tpl.format(fields_text=fields_text)
+        return _pick_variant("clean.escalate.plain", CLEAN_POOLS["escalate.plain"], variant=variant)
     if count > 0:
-        fields_text = _spoken_private_fields(count)
-        tpl = _pick_variant(f"{mode}.escalate.redacted", pools["escalate.redacted"], variant=variant)
-        return tpl.format(fields_text=fields_text)
-    return _pick_variant(f"{mode}.escalate.plain", pools["escalate.plain"], variant=variant)
+        return _pick_variant("warm.escalate.redacted", WARM_POOLS["escalate.redacted"], variant=variant)
+    return _pick_variant("warm.escalate.plain", WARM_POOLS["escalate.plain"], variant=variant)
+
+
+def _decode_pcm_bytes(raw: bytes, sampwidth: int = 2, nchannels: int = 1) -> Any:
+    """Convert raw little-endian PCM bytes into float32 numpy array (or list fallback)."""
+    if _np is not None:
+        if sampwidth == 2:
+            arr = _np.frombuffer(raw, dtype="<i2").astype(_np.float32) * (1.0 / 32768.0)
+        elif sampwidth == 4:
+            arr = _np.frombuffer(raw, dtype="<i4").astype(_np.float32) * (1.0 / 2147483648.0)
+        elif sampwidth == 1:
+            arr = (_np.frombuffer(raw, dtype=_np.uint8).astype(_np.float32) - 128.0) * (1.0 / 128.0)
+        else:
+            raise ValueError(f"Unsupported PCM sample width: {sampwidth}")
+        if nchannels > 1 and arr.size >= nchannels:
+            arr = arr.reshape(-1, nchannels)
+        return arr
+    if sampwidth == 2:
+        count = len(raw) // 2
+        if count == 0:
+            return []
+        vals = struct.unpack(f"<{count}h", raw[: count * 2])
+        return [v / 32768.0 for v in vals]
+    return list(raw)
 
 
 @dataclass(slots=True)
 class SpeakResult:
-    mode: str  # "ptts_offline" | "gradium_online"
+    mode: str  # "prerecorded_wav" | "ptts_offline" | "gradium_online"
     voice_id: str
     ttfb_ms: float
     chunks_played: int
     fallback_used: bool = False
+    bytes_uploaded: int = 0
+    sample_rate: int = 24_000
+    wav_path: str = ""
+    voice_embedding_path: str = ""
 
 
 class VoiceOut:
-    """Dual-mode TTS sharing a single `voice_id` across offline `ptts` and online `gradium`.
+    """3-Tier universal TTS sharing `voice_id` (`CUBXfiuKCI89YAL4` — Playful Best Friend) across all 3 tiers.
 
-    Offline mode streams `ptts.TTS.stream()` directly into `sounddevice` (~5 ms TTFB,
-    ZERO `afplay` subprocesses or temporary audio files).
-    Online mode uses Gradium Realtime WS (`wss://api.gradium.ai/api/speech/tts`) with
-    automatic 0 ms fallback to offline `ptts`.
+    - Tier 1 (<1 ms, offline studio quality): SHA-256 lookup in `assets/voice_pack/<voice_id>/manifest.json`
+      playing pre-recorded 48 kHz studio WAVs cleanly via `wave` + `numpy` + `sounddevice` (`bytes_uploaded=0`).
+    - Tier 2 (~3 ms TTFA, offline dynamic): Gradium Phonon 31m (`ptts`) loading the custom local
+      `models/voices/<voice_id>.safetensors` embedding via `add_voice()` (falling back cleanly to the
+      `ptts` catalog `voice_id`, `ptts_voice_id`, or checkpoint default if the `.safetensors` file is absent)
+      (`bytes_uploaded=0`).
+    - Tier 3 (online dynamic): live Gradium Realtime WS (`gradium==0.6.5`) with the exact same `voice_id`,
+      falling back automatically to Tier 2 offline `ptts` on any network error.
     """
 
     def __init__(
         self,
         *,
-        voice_id: str = DEFAULT_VOICE_ID,
+        voice_id: str | None = None,
+        ptts_voice_id: str | None = None,
+        ptts_voice_path: pathlib.Path | str | None = None,
+        ptts_voices_dir: pathlib.Path | str | None = None,
         sample_rate: int = 24_000,
         ptts_engine: Any | None = None,
         gradium_client: Any | None = None,
         audio_sink: Callable[[Any, int], None] | None = None,
+        play_audio: bool = True,
+        voice_pack_dir: pathlib.Path | str | None = None,
         ws_url: str = GRADIUM_TTS_WS_URL,
     ) -> None:
-        self.voice_id = voice_id
+        allowed_roots = _default_allowed_roots()
+        env_voice = os.environ.get("BIP_VOICE_ID", "").strip()
+        raw_voice_id = (voice_id.strip() if isinstance(voice_id, str) and voice_id.strip() else "") or env_voice or DEFAULT_VOICE_ID
+        self.voice_id = _validate_safe_filename(raw_voice_id, label="voice_id")
+        raw_ptts_voice_id = ptts_voice_id or DEFAULT_PTTS_FALLBACK_VOICE_ID
+        self.ptts_voice_id = _validate_safe_filename(raw_ptts_voice_id, label="ptts_voice_id")
+        self._explicit_ptts_voice_path = (
+            _resolve_contained_path(ptts_voice_path, allowed_roots)
+            if ptts_voice_path is not None
+            else None
+        )
+        self.ptts_voices_dir = _resolve_contained_path(
+            ptts_voices_dir if ptts_voices_dir is not None else DEFAULT_PTTS_VOICES_DIR,
+            allowed_roots,
+        )
         self.sample_rate = sample_rate
         self.ws_url = ws_url
+        self.play_audio = bool(play_audio)
+        self.voice_pack_dir = _resolve_contained_path(
+            voice_pack_dir if voice_pack_dir is not None else DEFAULT_VOICE_PACK_DIR,
+            allowed_roots,
+        )
         self._ptts = ptts_engine
+        self._active_ptts_voice_id: str | None = None
+        self._ptts_stream_voice: str | None = None
+        self._active_ptts_voice_path: str = ""
+        self._ptts_voice_registered: bool = False
         self._gradium = gradium_client
         self._audio_sink = audio_sink
+        self._pack_base_dir: pathlib.Path | None = None
+        self._manifest_index: dict[str, tuple[pathlib.Path, int]] = {}
+        self._load_voice_pack_manifest()
+
+    def resolve_ptts_voice_path(self) -> pathlib.Path | None:
+        """Resolve local custom `.safetensors` Phonon voice embedding for `self.voice_id`."""
+        allowed_roots = _default_allowed_roots()
+        if self._explicit_ptts_voice_path is not None:
+            safe_explicit = _resolve_contained_path(self._explicit_ptts_voice_path, allowed_roots)
+            return safe_explicit if safe_explicit.is_file() else None
+        env_path = os.environ.get("BIP_PTTS_VOICE_PATH", "").strip()
+        if env_path:
+            safe_env = _resolve_contained_path(env_path, allowed_roots)
+            if safe_env.is_file():
+                return safe_env
+        safe_voices_dir = _resolve_contained_path(self.ptts_voices_dir, allowed_roots)
+        safe_voice_id = _validate_safe_filename(self.voice_id, label="voice_id")
+        cand = _resolve_contained_path(safe_voices_dir / f"{safe_voice_id}.safetensors", (safe_voices_dir,))
+        return cand if cand.is_file() else None
+
+    def _load_voice_pack_manifest(self) -> None:
+        """Load `assets/voice_pack/<voice_id>/manifest.json` once into an in-memory SHA-256 index."""
+        self._manifest_index.clear()
+        self._pack_base_dir = None
+        allowed_roots = _default_allowed_roots()
+        pack_root = _resolve_contained_path(self.voice_pack_dir, allowed_roots)
+        pack_root_str = os.path.realpath(str(pack_root))
+        safe_voice_id = _validate_safe_filename(self.voice_id, label="voice_id")
+        candidates = (
+            pack_root / safe_voice_id / "manifest.json",
+            pack_root / "manifest.json",
+        )
+        manifest_path: pathlib.Path | None = None
+        for cand in candidates:
+            try:
+                resolved_cand = _resolve_contained_path(cand, (pack_root,))
+            except ValueError:
+                continue
+            if resolved_cand.is_file():
+                manifest_path = resolved_cand
+                break
+        if manifest_path is None:
+            return
+
+        safe_manifest = pathlib.Path(os.path.realpath(str(manifest_path)))
+        if (
+            not safe_manifest.is_relative_to(pack_root)
+            or os.path.commonpath([pack_root_str, str(safe_manifest)]) != pack_root_str
+        ):
+            raise ValueError(f"Manifest path outside voice pack root: {safe_manifest}")
+
+        try:
+            payload = json.loads(safe_manifest.read_text(encoding="utf-8"))
+        except Exception:
+            return
+        if not isinstance(payload, dict):
+            return
+        base_dir = safe_manifest.parent.resolve()
+        base_dir_str = os.path.realpath(str(base_dir))
+        if not base_dir.is_relative_to(pack_root) or os.path.commonpath([pack_root_str, base_dir_str]) != pack_root_str:
+            raise ValueError(f"Voice pack base directory outside root: {base_dir}")
+        # If loaded from root voice_pack_dir/manifest.json, verify voice_id matches
+        if base_dir == pack_root:
+            if str(payload.get("voice_id", "")) != safe_voice_id:
+                return
+        self._pack_base_dir = base_dir
+
+        default_sr = int(payload.get("sample_rate", 48_000) or 48_000)
+        entries = payload.get("entries")
+        if not isinstance(entries, dict):
+            return
+
+        for sha_key, meta in entries.items():
+            if not isinstance(meta, dict):
+                continue
+            raw_file = str(meta.get("file", "")).strip()
+            if not raw_file or "\x00" in raw_file or "/" in raw_file or "\\" in raw_file or ".." in raw_file:
+                continue
+            safe_fname = os.path.basename(raw_file)
+            if safe_fname != raw_file or pathlib.Path(raw_file).name != raw_file or safe_fname in {".", ".."}:
+                continue
+            try:
+                wav_path = _resolve_contained_path(base_dir / safe_fname, (base_dir,))
+            except ValueError:
+                continue
+            wav_str = os.path.realpath(str(wav_path))
+            if not wav_path.is_relative_to(base_dir) or os.path.commonpath([base_dir_str, wav_str]) != base_dir_str:
+                continue
+            sr = int(meta.get("sample_rate", default_sr) or default_sr)
+            norm_sha = str(sha_key).strip().lower()
+            if norm_sha:
+                self._manifest_index[norm_sha] = (wav_path, sr)
+            text_val = meta.get("text")
+            if isinstance(text_val, str) and text_val.strip():
+                self._manifest_index[voice_text_sha256(text_val)] = (wav_path, sr)
+
+    @property
+    def prerecorded_count(self) -> int:
+        return len(self._manifest_index)
+
+    def lookup_prerecorded_wav(self, text: str) -> pathlib.Path | None:
+        """Return local WAV path if normalized text exists in manifest and file is on disk."""
+        if not self._manifest_index or self._pack_base_dir is None:
+            return None
+        hit = self._manifest_index.get(voice_text_sha256(text))
+        if hit is None:
+            return None
+        wav_path, _sr = hit
+        try:
+            safe_wav = _resolve_contained_path(wav_path, (self._pack_base_dir,))
+        except ValueError:
+            return None
+        return safe_wav if safe_wav.is_file() else None
 
     def _ensure_ptts(self) -> Any:
         if self._ptts is not None:
+            if not self._ptts_voice_registered and hasattr(self._ptts, "add_voice"):
+                voice_file = self.resolve_ptts_voice_path()
+                if voice_file is not None:
+                    self._ptts.add_voice(self.voice_id, str(voice_file))
+                    self._active_ptts_voice_id = self.voice_id
+                    self._ptts_stream_voice = self.voice_id
+                    self._active_ptts_voice_path = str(voice_file)
+                    self._ptts_voice_registered = True
             return self._ptts
         if _ptts is None:
             raise RuntimeError("ptts is not installed and no ptts_engine provided")
-        try:
-            self._ptts = _ptts.TTS(lang="en", voice=self.voice_id)
-        except TypeError:
-            self._ptts = _ptts.TTS(voice_id=self.voice_id)
-        if hasattr(self._ptts, "sample_rate"):
-            self.sample_rate = int(self._ptts.sample_rate)
-        return self._ptts
 
-    def _play_stream(self, chunks: Iterator[Any] | Iterable[Any]) -> tuple[float, int]:
-        t0 = time.perf_counter()
-        ttfb_ms = 0.0
-        count = 0
+        # 1. Prefer local custom Gradium Studio `.safetensors` voice embedding for `self.voice_id`
+        voice_file = self.resolve_ptts_voice_path()
+        if voice_file is not None:
+            engine = _ptts.TTS(lang="en")
+            if hasattr(engine, "add_voice"):
+                engine.add_voice(self.voice_id, str(voice_file))
+                self._ptts = engine
+                self._active_ptts_voice_id = self.voice_id
+                self._ptts_stream_voice = self.voice_id
+                self._active_ptts_voice_path = str(voice_file)
+                self._ptts_voice_registered = True
+                if hasattr(self._ptts, "sample_rate"):
+                    self.sample_rate = int(self._ptts.sample_rate)
+                return self._ptts
 
-        if self._audio_sink is not None:
-            for chunk in chunks:
+        # 2. Otherwise try exact `voice_id` in ptts catalog, then fallback catalog voice, then model default
+        attempts: list[str | None] = [self.voice_id]
+        if self.ptts_voice_id and self.ptts_voice_id not in attempts:
+            attempts.append(self.ptts_voice_id)
+        attempts.append(None)  # model default fallback
+
+        last_exc: Exception | None = None
+        for vid in attempts:
+            try:
+                if vid is None:
+                    self._ptts = _ptts.TTS(lang="en")
+                    self._active_ptts_voice_id = "default"
+                else:
+                    try:
+                        self._ptts = _ptts.TTS(lang="en", voice=vid)
+                    except TypeError:
+                        self._ptts = _ptts.TTS(voice_id=vid)
+                    self._active_ptts_voice_id = vid
+                self._ptts_stream_voice = None
+                self._active_ptts_voice_path = ""
+                if hasattr(self._ptts, "sample_rate"):
+                    self.sample_rate = int(self._ptts.sample_rate)
+                return self._ptts
+            except (LookupError, KeyError, ValueError) as exc:
+                last_exc = exc
+                continue
+        raise RuntimeError(f"Failed to initialize offline ptts voice: {last_exc}")
+
+    def _play_stream(
+        self,
+        chunks: Iterator[Any] | Iterable[Any],
+        *,
+        sample_rate: int | None = None,
+        channels: int = 1,
+        t0: float | None = None,
+    ) -> tuple[float, int]:
+        start_ts = t0 if t0 is not None else time.perf_counter()
+        sr = int(sample_rate or self.sample_rate)
+
+        def _drain(iterable: Iterator[Any] | Iterable[Any]) -> tuple[float, int]:
+            ttfb_ms = 0.0
+            count = 0
+            if self._audio_sink is not None:
+                for chunk in iterable:
+                    if count == 0:
+                        ttfb_ms = (time.perf_counter() - start_ts) * 1000.0
+                    self._audio_sink(chunk, sr)
+                    count += 1
+                return ttfb_ms, count
+
+            if self.play_audio and _sd is not None:
+                with _sd.OutputStream(samplerate=sr, channels=channels, dtype="float32") as stream:
+                    for chunk in iterable:
+                        if count == 0:
+                            ttfb_ms = (time.perf_counter() - start_ts) * 1000.0
+                        stream.write(chunk)
+                        count += 1
+                return ttfb_ms, count
+
+            # Headless / play_audio=False mode: decode & drain every chunk cleanly to measure real TTFA
+            for _chunk in iterable:
                 if count == 0:
-                    ttfb_ms = (time.perf_counter() - t0) * 1000.0
-                self._audio_sink(chunk, self.sample_rate)
+                    ttfb_ms = (time.perf_counter() - start_ts) * 1000.0
                 count += 1
             return ttfb_ms, count
 
-        if _sd is not None:
-            with _sd.OutputStream(samplerate=self.sample_rate, channels=1, dtype="float32") as stream:
-                for chunk in chunks:
-                    if count == 0:
-                        ttfb_ms = (time.perf_counter() - t0) * 1000.0
-                    stream.write(chunk)
-                    count += 1
-            return ttfb_ms, count
+        if hasattr(chunks, "__enter__") and hasattr(chunks, "__exit__"):
+            with chunks as active_stream:  # type: ignore[union-attr]
+                return _drain(active_stream)
+        return _drain(chunks)
 
-        # Headless fallback (no audio device): still drain generator to measure TTFB
-        for _chunk in chunks:
-            if count == 0:
-                ttfb_ms = (time.perf_counter() - t0) * 1000.0
-            count += 1
-        return ttfb_ms, count
+    def speak_prerecorded(self, wav_path: pathlib.Path) -> SpeakResult:
+        """Tier 1: Read and play a pre-recorded 48 kHz studio WAV cleanly via stdlib wave + numpy."""
+        t0 = time.perf_counter()
+        pack_root = (self._pack_base_dir or self.voice_pack_dir).resolve()
+        safe_wav = _resolve_contained_path(wav_path, (pack_root,))
+        fname = safe_wav.name
+        if (
+            not fname
+            or "\x00" in fname
+            or "/" in fname
+            or "\\" in fname
+            or ".." in fname
+            or os.path.basename(fname) != fname
+            or pathlib.Path(fname).name != fname
+        ):
+            raise ValueError(f"Unsafe WAV filename: {fname!r}")
+        pack_root_str = os.path.realpath(str(pack_root))
+        safe_wav_str = os.path.realpath(str(safe_wav))
+        if (
+            not safe_wav.is_relative_to(pack_root)
+            or os.path.commonpath([pack_root_str, safe_wav_str]) != pack_root_str
+        ):
+            raise ValueError(f"WAV path outside voice pack root: {safe_wav}")
+        with wave.open(safe_wav_str, "rb") as wf:
+            nchannels = wf.getnchannels()
+            sampwidth = wf.getsampwidth()
+            framerate = wf.getframerate()
+            chunk_frames = max(512, framerate // 10)  # ~100 ms per streaming chunk
+
+            def _wav_chunks() -> Iterator[Any]:
+                while True:
+                    raw = wf.readframes(chunk_frames)
+                    if not raw:
+                        break
+                    yield _decode_pcm_bytes(raw, sampwidth=sampwidth, nchannels=nchannels)
+
+            ttfb_ms, chunks_played = self._play_stream(
+                _wav_chunks(),
+                sample_rate=framerate,
+                channels=nchannels,
+                t0=t0,
+            )
+
+        return SpeakResult(
+            mode="prerecorded_wav",
+            voice_id=self.voice_id,
+            ttfb_ms=ttfb_ms,
+            chunks_played=chunks_played,
+            fallback_used=False,
+            bytes_uploaded=0,
+            sample_rate=framerate,
+            wav_path=safe_wav_str,
+        )
 
     def speak_offline(self, text: str) -> SpeakResult:
+        """Tier 2: Offline Gradium Phonon 31m (`ptts`) dynamic streaming synthesis."""
         engine = self._ensure_ptts()
-        if _ptts is not None and isinstance(engine, _ptts.TTS):
+        t0 = time.perf_counter()
+        if self._ptts_stream_voice is not None:
+            stream_iter = engine.stream(text, voice=self._ptts_stream_voice)
+        elif _ptts is not None and isinstance(engine, _ptts.TTS):
             stream_iter = engine.stream(text)
         else:
             try:
                 stream_iter = engine.stream(text, voice_id=self.voice_id)
             except TypeError:
-                stream_iter = engine.stream(text)
-        ttfb_ms, chunks_played = self._play_stream(stream_iter)
+                try:
+                    stream_iter = engine.stream(text, voice=self.voice_id)
+                except TypeError:
+                    stream_iter = engine.stream(text)
+        ttfb_ms, chunks_played = self._play_stream(stream_iter, sample_rate=self.sample_rate, t0=t0)
         return SpeakResult(
             mode="ptts_offline",
             voice_id=self.voice_id,
             ttfb_ms=ttfb_ms,
             chunks_played=chunks_played,
             fallback_used=False,
+            bytes_uploaded=0,
+            sample_rate=self.sample_rate,
+            voice_embedding_path=self._active_ptts_voice_path,
         )
 
     async def speak(self, text: str, *, offline: bool = True) -> SpeakResult:
-        """Speak text using online Gradium WS when online, falling back instantly to offline ptts."""
+        """Speak text via 3-tier pipeline: Tier-1 48 kHz WAV -> Tier-2 offline ptts / Tier-3 Gradium WS."""
         if not text.strip():
-            return SpeakResult(mode="ptts_offline", voice_id=self.voice_id, ttfb_ms=0.0, chunks_played=0)
+            return SpeakResult(
+                mode="ptts_offline",
+                voice_id=self.voice_id,
+                ttfb_ms=0.0,
+                chunks_played=0,
+                bytes_uploaded=0,
+                sample_rate=self.sample_rate,
+            )
 
+        # Tier 1 (<1 ms, offline studio quality): exact normalized text match in local WAV pack
+        wav_path = self.lookup_prerecorded_wav(text)
+        if wav_path is not None:
+            try:
+                return self.speak_prerecorded(wav_path)
+            except Exception:
+                # Corrupt/unreadable WAV gracefully falls through to dynamic Tier 2/3
+                pass
+
+        # Tier 2 (~3-5 ms TTFA, offline dynamic fallback)
         if offline:
             return self.speak_offline(text)
 
-        # Online Gradium Realtime WS TTS attempt with automatic 0 ms offline fallback
+        # Tier 3 (online dynamic): live Gradium Realtime WS with automatic offline ptts fallback
         try:
             client = self._gradium
             if client is None:
@@ -1420,25 +1884,60 @@ class VoiceOut:
                     res = self.speak_offline(text)
                     res.fallback_used = True
                     return res
-                client = _gradium.GradiumClient(api_key=api_key, tts_url=self.ws_url)
+                client = _gradium.GradiumClient(api_key=api_key)
                 self._gradium = client
 
             t0 = time.perf_counter()
             ttfb_ms = 0.0
             chunks_played = 0
-            stream = await asyncio.wait_for(
-                client.tts_stream(text=text, voice_id=self.voice_id, ws_url=self.ws_url),
-                timeout=1.5,
-            )
-            if hasattr(stream, "__aiter__"):
-                async for chunk in stream:
-                    if chunks_played == 0:
-                        ttfb_ms = (time.perf_counter() - t0) * 1000.0
-                    if self._audio_sink is not None:
-                        self._audio_sink(chunk, self.sample_rate)
-                    chunks_played += 1
+            stream_sr = 48_000
+
+            if _gradium is not None and isinstance(client, _gradium.GradiumClient):
+                setup = _gradium.TTSSetup(voice_id=self.voice_id, output_format="pcm")
+                stream = await asyncio.wait_for(client.tts_stream(setup, text), timeout=2.5)
+                stream_sr = int(getattr(stream, "sample_rate", 48_000) or 48_000)
+                sd_stream: Any | None = None
+                if self._audio_sink is None and self.play_audio and _sd is not None:
+                    sd_stream = _sd.OutputStream(samplerate=stream_sr, channels=1, dtype="float32")
+                    sd_stream.start()
+                try:
+                    async for raw_pcm in stream.iter_bytes():
+                        if not raw_pcm:
+                            continue
+                        if chunks_played == 0:
+                            ttfb_ms = (time.perf_counter() - t0) * 1000.0
+                        decoded = _decode_pcm_bytes(raw_pcm, sampwidth=2, nchannels=1)
+                        if self._audio_sink is not None:
+                            self._audio_sink(decoded, stream_sr)
+                        elif sd_stream is not None:
+                            sd_stream.write(decoded)
+                        chunks_played += 1
+                finally:
+                    if sd_stream is not None:
+                        sd_stream.stop()
+                        sd_stream.close()
             else:
-                ttfb_ms, chunks_played = self._play_stream(stream)
+                stream = await asyncio.wait_for(
+                    client.tts_stream(text=text, voice_id=self.voice_id, ws_url=self.ws_url),
+                    timeout=1.5,
+                )
+                stream_sr = int(getattr(stream, "sample_rate", self.sample_rate) or self.sample_rate)
+                if hasattr(stream, "iter_bytes"):
+                    async for raw_pcm in stream.iter_bytes():
+                        if chunks_played == 0:
+                            ttfb_ms = (time.perf_counter() - t0) * 1000.0
+                        if self._audio_sink is not None:
+                            self._audio_sink(raw_pcm, stream_sr)
+                        chunks_played += 1
+                elif hasattr(stream, "__aiter__"):
+                    async for chunk in stream:
+                        if chunks_played == 0:
+                            ttfb_ms = (time.perf_counter() - t0) * 1000.0
+                        if self._audio_sink is not None:
+                            self._audio_sink(chunk, stream_sr)
+                        chunks_played += 1
+                else:
+                    ttfb_ms, chunks_played = self._play_stream(stream, sample_rate=stream_sr, t0=t0)
 
             return SpeakResult(
                 mode="gradium_online",
@@ -1446,6 +1945,8 @@ class VoiceOut:
                 ttfb_ms=ttfb_ms,
                 chunks_played=chunks_played,
                 fallback_used=False,
+                bytes_uploaded=len(text.encode("utf-8")),
+                sample_rate=stream_sr,
             )
         except Exception:
             res = self.speak_offline(text)

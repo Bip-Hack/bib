@@ -9,11 +9,13 @@ Layers:
 
 from __future__ import annotations
 
+import os
 import pathlib
 import re
 import secrets
+import tempfile
 import time
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any
@@ -388,6 +390,47 @@ def detect_pii(text: str) -> list[str]:
             if pattern.search(text):
                 matches.append(label)
     return matches
+
+
+def default_safe_path_roots() -> tuple[pathlib.Path, ...]:
+    """Return canonical allowed root directories for Bip local file reads/writes."""
+    repo_root = pathlib.Path(__file__).resolve().parent.parent
+    return (
+        repo_root,
+        pathlib.Path.cwd(),
+        pathlib.Path(tempfile.gettempdir()),
+        pathlib.Path("/tmp"),
+        pathlib.Path.home() / "Library" / "Caches" / "Bip",
+        pathlib.Path.home() / "Documents" / "BipDemo",
+        pathlib.Path.home() / "bip_distil_work",
+        pathlib.Path.home() / "bip_distil_iter2",
+        pathlib.Path.home() / "bip_distil_cli",
+    )
+
+
+def resolve_safe_path(
+    raw_path: str | pathlib.Path,
+    allowed_roots: Sequence[pathlib.Path] | None = None,
+) -> pathlib.Path:
+    """Reject null bytes / '..' traversal and ensure resolved path stays within allowed_roots."""
+    raw_str = os.fspath(raw_path)
+    if not raw_str or "\x00" in raw_str:
+        raise ValueError("Invalid empty or null-byte path")
+    candidate_raw = pathlib.Path(raw_str)
+    if ".." in candidate_raw.parts:
+        raise ValueError(f"Path traversal segment '..' rejected: {raw_str}")
+    resolved = candidate_raw.expanduser().resolve()
+    roots = allowed_roots if allowed_roots is not None else default_safe_path_roots()
+    for root in roots:
+        resolved_root = pathlib.Path(root).expanduser().resolve()
+        try:
+            if resolved.is_relative_to(resolved_root) and (
+                os.path.commonpath([str(resolved_root), str(resolved)]) == str(resolved_root)
+            ):
+                return resolved
+        except ValueError:
+            continue
+    raise ValueError(f"Path outside allowed roots: {resolved}")
 
 
 def _is_path_in_allowed_roots(path_str: str, allowed_roots: Iterable[pathlib.Path]) -> bool:

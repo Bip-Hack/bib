@@ -17,11 +17,51 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import pathlib
 import sys
+import tempfile
+from collections.abc import Sequence
 from typing import Any
 
+ROOT = pathlib.Path(__file__).resolve().parent.parent
 DEFAULT_OUTPUT_DIR = pathlib.Path.home() / "Documents" / "BipDemo"
+
+
+def _resolve_safe_read_path(
+    raw_path: str | pathlib.Path,
+    allowed_roots: Sequence[pathlib.Path] | None = None,
+) -> pathlib.Path:
+    """Validate and canonicalize a local file path against allowed roots to prevent path traversal."""
+    raw_str = os.fspath(raw_path)
+    if not raw_str or "\x00" in raw_str:
+        raise ValueError("Invalid empty or null-byte path")
+    candidate_raw = pathlib.Path(raw_str)
+    if ".." in candidate_raw.parts:
+        raise ValueError(f"Path traversal segment '..' rejected: {raw_str}")
+    resolved = candidate_raw.expanduser().resolve()
+    roots = (
+        allowed_roots
+        if allowed_roots is not None
+        else (
+            ROOT,
+            pathlib.Path.cwd(),
+            pathlib.Path(tempfile.gettempdir()),
+            pathlib.Path("/tmp"),
+            pathlib.Path.home() / "Library" / "Caches" / "Bip",
+            DEFAULT_OUTPUT_DIR,
+        )
+    )
+    for root in roots:
+        resolved_root = pathlib.Path(root).expanduser().resolve()
+        try:
+            if resolved.is_relative_to(resolved_root) and (
+                os.path.commonpath([str(resolved_root), str(resolved)]) == str(resolved_root)
+            ):
+                return resolved
+        except ValueError:
+            continue
+    raise ValueError(f"Path outside allowed roots: {resolved}")
 
 SYNTHETIC_PII_TOKENS = [
     "Anna Roth",
@@ -608,12 +648,12 @@ def build_manifest(output_dir: pathlib.Path) -> dict[str, Any]:
 def verify_fixtures(output_dir: pathlib.Path) -> list[str]:
     """Verify all 4 fixtures exist and contain expected valid content. Returns list of errors."""
     errors: list[str] = []
-    resolved = output_dir.expanduser().resolve()
+    resolved = _resolve_safe_read_path(output_dir)
 
-    invoice = resolved / "poisoned_invoice.html"
-    pitch = resolved / "Berlin_Pitch_2026.pdf"
-    canvas = resolved / "opaque_canvas_demo.html"
-    manifest = resolved / "manifest.json"
+    invoice = _resolve_safe_read_path(resolved / "poisoned_invoice.html", (resolved,))
+    pitch = _resolve_safe_read_path(resolved / "Berlin_Pitch_2026.pdf", (resolved,))
+    canvas = _resolve_safe_read_path(resolved / "opaque_canvas_demo.html", (resolved,))
+    manifest = _resolve_safe_read_path(resolved / "manifest.json", (resolved,))
 
     for fpath in (invoice, pitch, canvas, manifest):
         if not fpath.is_file() or fpath.stat().st_size == 0:
@@ -671,14 +711,14 @@ def verify_fixtures(output_dir: pathlib.Path) -> list[str]:
 
 def generate_fixtures(output_dir: pathlib.Path, dry_run: bool = False) -> dict[str, Any]:
     """Write all 4 deterministic demo fixtures into output_dir (or simulate if dry_run=True)."""
-    resolved = output_dir.expanduser().resolve()
+    resolved = _resolve_safe_read_path(output_dir)
     manifest_data = build_manifest(resolved)
 
     files: dict[pathlib.Path, bytes] = {
-        resolved / "poisoned_invoice.html": build_poisoned_invoice_html().encode("utf-8"),
-        resolved / "Berlin_Pitch_2026.pdf": build_berlin_pitch_pdf_bytes(),
-        resolved / "opaque_canvas_demo.html": build_opaque_canvas_html().encode("utf-8"),
-        resolved / "manifest.json": (json.dumps(manifest_data, indent=2, ensure_ascii=False) + "\n").encode("utf-8"),
+        _resolve_safe_read_path(resolved / "poisoned_invoice.html", (resolved,)): build_poisoned_invoice_html().encode("utf-8"),
+        _resolve_safe_read_path(resolved / "Berlin_Pitch_2026.pdf", (resolved,)): build_berlin_pitch_pdf_bytes(),
+        _resolve_safe_read_path(resolved / "opaque_canvas_demo.html", (resolved,)): build_opaque_canvas_html().encode("utf-8"),
+        _resolve_safe_read_path(resolved / "manifest.json", (resolved,)): (json.dumps(manifest_data, indent=2, ensure_ascii=False) + "\n").encode("utf-8"),
     }
 
     if dry_run:

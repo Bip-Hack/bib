@@ -283,6 +283,37 @@ print(", ".join(mods))
     fail_line "Offline Gradium Phonon (ptts) cache missing in ${HF_HUB_CACHE}"
   fi
 
+  local voice_id="${BIP_VOICE_ID:-CUBXfiuKCI89YAL4}"
+  local voice_pack_manifest="${BIP_ROOT}/assets/voice_pack/${voice_id}/manifest.json"
+  if [[ -f "${voice_pack_manifest}" ]]; then
+    local pack_summary
+    if pack_summary="$("${VENV_PY}" -c '
+import json, pathlib, sys
+mp = pathlib.Path(sys.argv[1])
+data = json.loads(mp.read_text(encoding="utf-8"))
+entries = data.get("entries") or {}
+present = sum(1 for m in entries.values() if isinstance(m, dict) and (mp.parent / str(m.get("file", ""))).is_file())
+vid = data.get("voice_id", "?")
+print(f"voice_id={vid} quotes={len(entries)} wavs_present={present}")
+sys.exit(0 if present >= 140 else 1)
+' "${voice_pack_manifest}" 2>/dev/null)"; then
+      ok_line "Tier-1 studio WAV voice pack ready (${pack_summary})"
+    else
+      fail_line "Tier-1 studio WAV voice pack incomplete (${pack_summary:-unreadable})"
+    fi
+  else
+    fail_line "Tier-1 studio WAV voice pack manifest missing (${voice_pack_manifest})"
+  fi
+
+  local voice_emb="${BIP_PTTS_VOICE_PATH:-${BIP_ROOT}/models/voices/${voice_id}.safetensors}"
+  if [[ -f "${voice_emb}" ]]; then
+    local emb_bytes
+    emb_bytes="$(wc -c < "${voice_emb}" | tr -d ' ')"
+    ok_line "Tier-2 offline Phonon custom voice embedding ready (${voice_emb}, ${emb_bytes} B)"
+  else
+    fail_line "Tier-2 offline Phonon voice embedding missing (${voice_emb})"
+  fi
+
   if [[ -n "${MODEL_PATH}" ]]; then
     if [[ -e "${MODEL_PATH}" ]]; then
       ok_line "Requested --model path exists (${MODEL_PATH})"
@@ -399,7 +430,10 @@ echo "[stage 1/3] BipNative ready (pid=${NATIVE_PID:-unknown}, accessibility=${A
 
 # 2. Start Python core.daemon on ui.sock
 export BIP_NATIVE_SOCKET="${NATIVE_SOCK}"
-export BIP_VOICE_ID="${BIP_VOICE_ID:-NbpkqMVS3CJeq2j8}"
+export BIP_VOICE_ID="${BIP_VOICE_ID:-CUBXfiuKCI89YAL4}"
+if [[ -z "${BIP_PTTS_VOICE_PATH:-}" && -f "${BIP_ROOT}/models/voices/${BIP_VOICE_ID}.safetensors" ]]; then
+  export BIP_PTTS_VOICE_PATH="${BIP_ROOT}/models/voices/${BIP_VOICE_ID}.safetensors"
+fi
 
 DAEMON_ARGS=(-m core.daemon --socket "${UI_SOCK}")
 if [[ "${OFFLINE}" -eq 1 ]]; then

@@ -21,10 +21,13 @@ from __future__ import annotations
 import argparse
 import copy
 import json
+import os
 import pathlib
 import re
 import sys
+import tempfile
 from collections import Counter
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -38,6 +41,45 @@ from core.tools_schema import SYSTEM_PROMPT, TOOL_NAMES, TOOLS
 
 DISTIL_DIR = pathlib.Path(__file__).resolve().parent
 TOOL_MAP: dict[str, dict[str, Any]] = {t["function"]["name"]: t["function"] for t in TOOLS}
+
+
+def _default_allowed_roots() -> tuple[pathlib.Path, ...]:
+    return (
+        ROOT,
+        pathlib.Path.cwd(),
+        pathlib.Path(tempfile.gettempdir()),
+        pathlib.Path("/tmp"),
+        pathlib.Path.home() / "Library" / "Caches" / "Bip",
+        pathlib.Path.home() / "Documents" / "BipDemo",
+        pathlib.Path.home() / "bip_distil_work",
+        pathlib.Path.home() / "bip_distil_iter2",
+        pathlib.Path.home() / "bip_distil_cli",
+    )
+
+
+def _resolve_safe_read_path(
+    raw_path: str | pathlib.Path,
+    allowed_roots: Sequence[pathlib.Path] | None = None,
+) -> pathlib.Path:
+    """Validate and canonicalize a local file path against allowed roots to prevent path traversal."""
+    raw_str = os.fspath(raw_path)
+    if not raw_str or "\x00" in raw_str:
+        raise ValueError("Invalid empty or null-byte path")
+    candidate_raw = pathlib.Path(raw_str)
+    if ".." in candidate_raw.parts:
+        raise ValueError(f"Path traversal segment '..' rejected: {raw_str}")
+    resolved = candidate_raw.expanduser().resolve()
+    roots = allowed_roots if allowed_roots is not None else _default_allowed_roots()
+    for root in roots:
+        resolved_root = pathlib.Path(root).expanduser().resolve()
+        try:
+            if resolved.is_relative_to(resolved_root) and (
+                os.path.commonpath([str(resolved_root), str(resolved)]) == str(resolved_root)
+            ):
+                return resolved
+        except ValueError:
+            continue
+    raise ValueError(f"Path outside allowed roots: {resolved}")
 
 EXPECTED_CONFIGS: dict[str, dict[str, Any]] = {
     "config-qwen35-2b.yaml": {
@@ -162,11 +204,12 @@ def parse_context_key(user_content: str) -> tuple[str, str, str]:
 def validate_config(path: pathlib.Path, expected: dict[str, Any] | None = None) -> list[str]:
     """Validate a single Distil Labs YAML config using yaml.safe_load."""
     errors: list[str] = []
-    if not path.exists():
-        return [f"Missing config file: {path}"]
-    raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+    safe_path = _resolve_safe_read_path(path)
+    if not safe_path.exists():
+        return [f"Missing config file: {safe_path}"]
+    raw = yaml.safe_load(safe_path.read_text(encoding="utf-8"))
     if not isinstance(raw, dict):
-        return [f"{path.name}: top-level YAML must be a mapping"]
+        return [f"{safe_path.name}: top-level YAML must be a mapping"]
 
     base = raw.get("base", {})
     tuning = raw.get("tuning", {})
@@ -232,9 +275,10 @@ def validate_config(path: pathlib.Path, expected: dict[str, Any] | None = None) 
 def validate_job_description(path: pathlib.Path) -> list[str]:
     """Validate job_description.json exact parity with core/tools_schema.py."""
     errors: list[str] = []
-    if not path.exists():
-        return [f"Missing job_description.json: {path}"]
-    data = json.loads(path.read_text(encoding="utf-8"))
+    safe_path = _resolve_safe_read_path(path)
+    if not safe_path.exists():
+        return [f"Missing job_description.json: {safe_path}"]
+    data = json.loads(safe_path.read_text(encoding="utf-8"))
     if data.get("task_description") != SYSTEM_PROMPT:
         errors.append("job_description.json: task_description does not match core.tools_schema.SYSTEM_PROMPT")
     if data.get("tools") != TOOLS:
@@ -470,8 +514,9 @@ def validate_row(row: dict[str, Any], row_idx: int, split_name: str, stats: Spli
 
 
 def load_jsonl(path: pathlib.Path) -> list[dict[str, Any]]:
+    safe_path = _resolve_safe_read_path(path)
     rows: list[dict[str, Any]] = []
-    for line in path.read_text(encoding="utf-8").splitlines():
+    for line in safe_path.read_text(encoding="utf-8").splitlines():
         if line.strip():
             rows.append(json.loads(line))
     return rows
@@ -480,11 +525,12 @@ def load_jsonl(path: pathlib.Path) -> list[dict[str, Any]]:
 def validate_split(path: pathlib.Path, split_name: str, min_rows: int) -> tuple[list[str], SplitStats, list[dict[str, Any]]]:
     errors: list[str] = []
     stats = SplitStats(name=split_name)
-    if not path.exists():
-        return [f"Missing {split_name} file: {path}"], stats, []
+    safe_path = _resolve_safe_read_path(path)
+    if not safe_path.exists():
+        return [f"Missing {split_name} file: {safe_path}"], stats, []
 
     rows: list[dict[str, Any]] = []
-    for idx, raw_line in enumerate(path.read_text(encoding="utf-8").splitlines()):
+    for idx, raw_line in enumerate(safe_path.read_text(encoding="utf-8").splitlines()):
         if not raw_line.strip():
             continue
         if "\u2028" in raw_line or "\u2029" in raw_line:
@@ -533,7 +579,9 @@ def to_traces_jsonl(input_path: pathlib.Path, output_path: pathlib.Path) -> int:
     Suitable for `distil traces upload --traces <output_path>`.
     Returns the number of converted rows.
     """
-    rows = load_jsonl(input_path)
+    safe_input = _resolve_safe_read_path(input_path)
+    safe_output = _resolve_safe_read_path(output_path)
+    rows = load_jsonl(safe_input)
     out_lines: list[str] = []
     for row in rows:
         cloned = copy.deepcopy(row)
@@ -548,22 +596,23 @@ def to_traces_jsonl(input_path: pathlib.Path, output_path: pathlib.Path) -> int:
             raise ValueError("Forbidden Unicode line/paragraph separator found in trace output")
         out_lines.append(line)
 
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    output_path.write_text("\n".join(out_lines) + "\n", encoding="utf-8")
+    safe_output.parent.mkdir(parents=True, exist_ok=True)
+    safe_output.write_text("\n".join(out_lines) + "\n", encoding="utf-8")
     return len(out_lines)
 
 
 def validate_all(distil_dir: pathlib.Path = DISTIL_DIR) -> tuple[list[str], dict[str, SplitStats]]:
     """Run all config, job_description, seeds, test, and leakage validations."""
+    safe_dir = _resolve_safe_read_path(distil_dir)
     errors: list[str] = []
 
     for filename, expected in EXPECTED_CONFIGS.items():
-        errors.extend(validate_config(distil_dir / filename, expected))
+        errors.extend(validate_config(safe_dir / filename, expected))
 
-    errors.extend(validate_job_description(distil_dir / "job_description.json"))
+    errors.extend(validate_job_description(safe_dir / "job_description.json"))
 
-    seed_errors, seed_stats, seed_rows = validate_split(distil_dir / "seeds.jsonl", "seeds", min_rows=70)
-    test_errors, test_stats, test_rows = validate_split(distil_dir / "test.jsonl", "test", min_rows=120)
+    seed_errors, seed_stats, seed_rows = validate_split(safe_dir / "seeds.jsonl", "seeds", min_rows=70)
+    test_errors, test_stats, test_rows = validate_split(safe_dir / "test.jsonl", "test", min_rows=120)
     errors.extend(seed_errors)
     errors.extend(test_errors)
     errors.extend(check_train_test_leakage(seed_rows, test_rows))
@@ -595,13 +644,15 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
-    errors, stats_map = validate_all(args.distil_dir)
+    safe_distil_dir = _resolve_safe_read_path(args.distil_dir)
+    errors, stats_map = validate_all(safe_distil_dir)
     for split_stats in stats_map.values():
         print(_format_stats(split_stats))
 
     if args.export_traces is not None:
-        count = to_traces_jsonl(args.distil_dir / "seeds.jsonl", args.export_traces)
-        print(f"Exported {count} traces to {args.export_traces}")
+        safe_export = _resolve_safe_read_path(args.export_traces)
+        count = to_traces_jsonl(safe_distil_dir / "seeds.jsonl", safe_export)
+        print(f"Exported {count} traces to {safe_export}")
 
     if errors:
         print(f"\nVALIDATION FAILED ({len(errors)} errors):", file=sys.stderr)

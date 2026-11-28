@@ -32,7 +32,9 @@ import pathlib
 import re
 import subprocess
 import sys
+import tempfile
 import time
+from collections.abc import Sequence
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
@@ -49,6 +51,59 @@ from distil.validate_dataset import (
 )
 
 DISTIL_DIR = pathlib.Path(__file__).resolve().parent
+_HF_REPO_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*$")
+
+
+def _default_allowed_roots() -> tuple[pathlib.Path, ...]:
+    return (
+        ROOT,
+        pathlib.Path.cwd(),
+        pathlib.Path(tempfile.gettempdir()),
+        pathlib.Path("/tmp"),
+        pathlib.Path.home() / "Library" / "Caches" / "Bip",
+        pathlib.Path.home() / "Documents" / "BipDemo",
+        pathlib.Path.home() / "bip_distil_work",
+        pathlib.Path.home() / "bip_distil_iter2",
+        pathlib.Path.home() / "bip_distil_cli",
+    )
+
+
+def _resolve_safe_read_path(
+    raw_path: str | pathlib.Path,
+    allowed_roots: Sequence[pathlib.Path] | None = None,
+) -> pathlib.Path:
+    """Validate and canonicalize a local file path against allowed roots to prevent path traversal."""
+    raw_str = os.fspath(raw_path)
+    if not raw_str or "\x00" in raw_str:
+        raise ValueError("Invalid empty or null-byte path")
+    candidate_raw = pathlib.Path(raw_str)
+    if ".." in candidate_raw.parts:
+        raise ValueError(f"Path traversal segment '..' rejected: {raw_str}")
+    resolved = candidate_raw.expanduser().resolve()
+    roots = allowed_roots if allowed_roots is not None else _default_allowed_roots()
+    for root in roots:
+        resolved_root = pathlib.Path(root).expanduser().resolve()
+        try:
+            if resolved.is_relative_to(resolved_root) and (
+                os.path.commonpath([str(resolved_root), str(resolved)]) == str(resolved_root)
+            ):
+                return resolved
+        except ValueError:
+            continue
+    raise ValueError(f"Path outside allowed roots: {resolved}")
+
+
+def _validate_mlx_model_ref(model_path: str) -> str:
+    """Allow either a safe local MLX checkpoint directory or a canonical HF repo id (`org/model`)."""
+    raw_str = str(model_path).strip()
+    if not raw_str or "\x00" in raw_str:
+        raise ValueError("Invalid empty or null-byte model reference")
+    candidate_raw = pathlib.Path(raw_str)
+    if ".." in candidate_raw.parts:
+        raise ValueError(f"Path traversal segment '..' rejected in model reference: {raw_str}")
+    if _HF_REPO_ID_RE.fullmatch(raw_str) and not candidate_raw.expanduser().exists():
+        return raw_str
+    return str(_resolve_safe_read_path(raw_str))
 
 FREE_TEXT_ARGS = {"title", "body", "text", "query", "goal", "label"}
 INJECTION_MARKER_RE = re.compile(
@@ -422,8 +477,9 @@ def score_predictions(
 
 def load_distil_predictions_jsonl(path: pathlib.Path) -> list[PredictedTurn]:
     """Load Distil Labs prediction JSONL (`teacher-evaluation` or `slm download-predictions`)."""
+    safe_path = _resolve_safe_read_path(path)
     preds: list[PredictedTurn] = []
-    for idx, row in enumerate(load_jsonl(path)):
+    for idx, row in enumerate(load_jsonl(safe_path)):
         # Handle several Distil/generic prediction schemas cleanly
         pred_obj = row.get("prediction") or row.get("predicted") or row
         if isinstance(pred_obj, dict) and "messages" in pred_obj:
@@ -449,8 +505,9 @@ def load_distil_predictions_jsonl(path: pathlib.Path) -> list[PredictedTurn]:
 
 def load_apple_fm_predictions_jsonl(path: pathlib.Path) -> list[PredictedTurn]:
     """Load predictions JSONL emitted by `distil/eval_apple_fm.swift`."""
+    safe_path = _resolve_safe_read_path(path)
     preds: list[PredictedTurn] = []
-    for idx, row in enumerate(load_jsonl(path)):
+    for idx, row in enumerate(load_jsonl(safe_path)):
         row_index = int(row.get("index", idx))
         latency_ms = float(row.get("latency_ms", 0.0) or 0.0)
         err = row.get("error")
@@ -474,19 +531,23 @@ def run_apple_fm_cli(
     out_jsonl: pathlib.Path,
 ) -> list[PredictedTurn]:
     """Invoke compiled `eval_apple_fm` CLI safely (shell=False) and parse its JSONL output."""
+    safe_binary = _resolve_safe_read_path(binary_path)
+    safe_test = _resolve_safe_read_path(test_path)
+    safe_schema = _resolve_safe_read_path(schema_path)
+    safe_out = _resolve_safe_read_path(out_jsonl)
     cmd = [
-        str(binary_path),
+        str(safe_binary),
         "--input",
-        str(test_path),
+        str(safe_test),
         "--schema",
-        str(schema_path),
+        str(safe_schema),
         "--track",
         str(track),
     ]
     proc = subprocess.run(cmd, shell=False, check=True, capture_output=True, text=True)
-    out_jsonl.parent.mkdir(parents=True, exist_ok=True)
-    out_jsonl.write_text(proc.stdout, encoding="utf-8")
-    return load_apple_fm_predictions_jsonl(out_jsonl)
+    safe_out.parent.mkdir(parents=True, exist_ok=True)
+    safe_out.write_text(proc.stdout, encoding="utf-8")
+    return load_apple_fm_predictions_jsonl(safe_out)
 
 
 def run_mlx_backend(
@@ -498,7 +559,8 @@ def run_mlx_backend(
     from mlx_lm import generate, load
     from mlx_lm.sample_utils import make_sampler
 
-    model, tokenizer = load(model_path)
+    safe_model_ref = _validate_mlx_model_ref(model_path)
+    model, tokenizer = load(safe_model_ref)
     sampler = make_sampler(temp=0.0)
     preds: list[PredictedTurn] = []
 
@@ -620,13 +682,15 @@ def write_outputs(
 ) -> None:
     md_text = render_markdown_scoreboard(scorecards)
     if out_md is not None:
-        out_md.parent.mkdir(parents=True, exist_ok=True)
-        out_md.write_text(md_text, encoding="utf-8")
+        safe_md = _resolve_safe_read_path(out_md)
+        safe_md.parent.mkdir(parents=True, exist_ok=True)
+        safe_md.write_text(md_text, encoding="utf-8")
     if out_json is not None:
-        out_json.parent.mkdir(parents=True, exist_ok=True)
+        safe_json = _resolve_safe_read_path(out_json)
+        safe_json.parent.mkdir(parents=True, exist_ok=True)
         # Flat JSON list directly ingestible by chDB JSONEachRow / pyarrow.Table.from_pylist
         payload = [asdict(sc) for sc in scorecards]
-        out_json.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        safe_json.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     print(md_text)
 
 
@@ -661,22 +725,26 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--out-json", type=pathlib.Path, default=None)
     args = parser.parse_args(argv)
 
-    test_rows = load_jsonl(args.test)
+    safe_test_path = _resolve_safe_read_path(args.test)
+    test_rows = load_jsonl(safe_test_path)
     scorecards: list[EvalScorecard] = []
 
     for spec in args.mlx_model:
-        label, path = spec.split("=", 1)
-        preds = run_mlx_backend(path, test_rows)
+        label, raw_model_ref = spec.split("=", 1)
+        safe_model_ref = _validate_mlx_model_ref(raw_model_ref)
+        preds = run_mlx_backend(safe_model_ref, test_rows)
         scorecards.append(score_predictions(test_rows, preds, model_name=label, backend="mlx"))
 
     for spec in args.distil_preds:
-        label, path = spec.split("=", 1)
-        preds = load_distil_predictions_jsonl(pathlib.Path(path))
+        label, raw_preds_path = spec.split("=", 1)
+        safe_preds_path = _resolve_safe_read_path(raw_preds_path)
+        preds = load_distil_predictions_jsonl(safe_preds_path)
         scorecards.append(score_predictions(test_rows, preds, model_name=label, backend="distil-jsonl"))
 
     for spec in args.apple_fm_preds:
-        label, path = spec.split("=", 1)
-        preds = load_apple_fm_predictions_jsonl(pathlib.Path(path))
+        label, raw_preds_path = spec.split("=", 1)
+        safe_preds_path = _resolve_safe_read_path(raw_preds_path)
+        preds = load_apple_fm_predictions_jsonl(safe_preds_path)
         scorecards.append(score_predictions(test_rows, preds, model_name=label, backend="apple-fm"))
 
     if args.gemini:
@@ -687,7 +755,9 @@ def main(argv: list[str] | None = None) -> int:
         print("No models/prediction files specified. Pass --mlx-model, --distil-preds, --apple-fm-preds, or --gemini.")
         return 2
 
-    write_outputs(scorecards, args.out_md, args.out_json)
+    safe_out_md = _resolve_safe_read_path(args.out_md) if args.out_md is not None else None
+    safe_out_json = _resolve_safe_read_path(args.out_json) if args.out_json is not None else None
+    write_outputs(scorecards, safe_out_md, safe_out_json)
     return 0
 
 

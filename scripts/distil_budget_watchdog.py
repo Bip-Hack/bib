@@ -16,12 +16,50 @@ import os
 import pathlib
 import subprocess
 import sys
+import tempfile
 import time
+from collections.abc import Sequence
 from typing import Any
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 STATE_FILE = ROOT / "runs" / "distil_budget.json"
 DEFAULT_ACCOUNTS_FILE = ROOT / "runs" / "distil_accounts.json"
+
+
+def _resolve_safe_read_path(
+    raw_path: str | pathlib.Path,
+    allowed_roots: Sequence[pathlib.Path] | None = None,
+) -> pathlib.Path:
+    """Validate and canonicalize a local file path against allowed roots to prevent path traversal."""
+    raw_str = os.fspath(raw_path)
+    if not raw_str or "\x00" in raw_str:
+        raise ValueError("Invalid empty or null-byte path")
+    candidate_raw = pathlib.Path(raw_str)
+    if ".." in candidate_raw.parts:
+        raise ValueError(f"Path traversal segment '..' rejected: {raw_str}")
+    resolved = candidate_raw.expanduser().resolve()
+    roots = (
+        allowed_roots
+        if allowed_roots is not None
+        else (
+            ROOT,
+            pathlib.Path.cwd(),
+            pathlib.Path(tempfile.gettempdir()),
+            pathlib.Path("/tmp"),
+            pathlib.Path.home() / "Library" / "Caches" / "Bip",
+            pathlib.Path.home() / "Documents" / "BipDemo",
+        )
+    )
+    for root in roots:
+        resolved_root = pathlib.Path(root).expanduser().resolve()
+        try:
+            if resolved.is_relative_to(resolved_root) and (
+                os.path.commonpath([str(resolved_root), str(resolved)]) == str(resolved_root)
+            ):
+                return resolved
+        except ValueError:
+            continue
+    raise ValueError(f"Path outside allowed roots: {resolved}")
 
 
 def _run_distil_cmd(cmd: list[str], env: dict[str, str] | None = None, timeout: int = 20) -> dict[str, Any]:
@@ -91,8 +129,9 @@ def poll_account(acct: dict[str, Any]) -> dict[str, Any]:
 
 
 def load_accounts(path: pathlib.Path) -> list[dict[str, Any]]:
-    if path.exists():
-        return json.loads(path.read_text(encoding="utf-8"))
+    safe_path = _resolve_safe_read_path(path)
+    if safe_path.exists():
+        return json.loads(safe_path.read_text(encoding="utf-8"))
     # Default: poll the authenticated demo MacBook Pro (`mbp`)
     return [{"name": "acct1-mbp", "mode": "ssh", "host": "mbp", "starting_usd": 200.0}]
 
@@ -132,12 +171,13 @@ def main() -> int:
     parser.add_argument("--once", action="store_true")
     args = parser.parse_args()
 
-    STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
+    safe_state_file = _resolve_safe_read_path(STATE_FILE, (ROOT,))
+    safe_state_file.parent.mkdir(parents=True, exist_ok=True)
     last_sig = ""
     while True:
         accounts = load_accounts(args.accounts)
         snap = snapshot(accounts, args.warn_usd, args.cap_usd)
-        STATE_FILE.write_text(json.dumps(snap, indent=2) + "\n", encoding="utf-8")
+        safe_state_file.write_text(json.dumps(snap, indent=2) + "\n", encoding="utf-8")
         sig = json.dumps({"bal": snap["total_balance_usd"], "act": snap["total_active_jobs"], "alert": snap["alert"]}, sort_keys=True)
         if args.once or sig != last_sig or snap["alert"]:
             print(format_line(snap), flush=True)

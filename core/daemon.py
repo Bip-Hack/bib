@@ -302,7 +302,8 @@ class NativeUDSClient:
         payload_bytes: bytes,
         timeout: float,
     ) -> dict[str, Any]:
-        assert self._writer is not None and self._reader is not None
+        if self._writer is None or self._reader is None:
+            raise RuntimeError("Native UDS client streams are not connected")
         self._writer.write(payload_bytes)
         await asyncio.wait_for(self._writer.drain(), timeout=self.connect_timeout)
 

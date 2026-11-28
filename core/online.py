@@ -18,8 +18,9 @@ import base64
 import json
 import os
 import pathlib
+import tempfile
 import time
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -51,6 +52,43 @@ PRIMARY_GEMINI_MODEL = "gemini-4-hydrogen"
 FALLBACK_GEMINI_MODEL = "gemini-4-neon"
 DECISION_VERIFY_MODEL = "gemini-decision-1"
 DEFAULT_TRACES_PATH = pathlib.Path("runs/escalated_traces.jsonl")
+_REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
+
+
+def _resolve_safe_read_path(
+    raw_path: str | pathlib.Path,
+    allowed_roots: Sequence[pathlib.Path] | None = None,
+) -> pathlib.Path:
+    """Validate and canonicalize a local path against allowed roots to prevent path traversal."""
+    raw_str = os.fspath(raw_path)
+    if not raw_str or "\x00" in raw_str:
+        raise ValueError("Invalid empty or null-byte path")
+    candidate_raw = pathlib.Path(raw_str)
+    if ".." in candidate_raw.parts:
+        raise ValueError(f"Path traversal segment '..' rejected: {raw_str}")
+    resolved = candidate_raw.expanduser().resolve()
+    roots = (
+        allowed_roots
+        if allowed_roots is not None
+        else (
+            _REPO_ROOT,
+            pathlib.Path.cwd(),
+            pathlib.Path(tempfile.gettempdir()),
+            pathlib.Path("/tmp"),
+            pathlib.Path.home() / "Library" / "Caches" / "Bip",
+            pathlib.Path.home() / "Documents" / "BipDemo",
+        )
+    )
+    for root in roots:
+        resolved_root = pathlib.Path(root).expanduser().resolve()
+        try:
+            if resolved.is_relative_to(resolved_root) and (
+                os.path.commonpath([str(resolved_root), str(resolved)]) == str(resolved_root)
+            ):
+                return resolved
+        except ValueError:
+            continue
+    raise ValueError(f"Path outside allowed roots: {resolved}")
 
 
 def build_http_timeout(connect_sec: float = 1.0, read_sec: float = 8.0) -> Any:
@@ -445,7 +483,7 @@ class GeminiEscalator:
         self._breaker = breaker
         self._confirm_gate = confirm_gate
         self._client = client
-        self._traces_path = pathlib.Path(traces_path)
+        self._traces_path = _resolve_safe_read_path(traces_path)
         self.primary_model = primary_model
         self.fallback_model = fallback_model
         self.decision_model = decision_model
@@ -465,8 +503,9 @@ class GeminiEscalator:
         return self._client
 
     def _append_trace(self, entry: dict[str, Any]) -> None:
-        self._traces_path.parent.mkdir(parents=True, exist_ok=True)
-        with self._traces_path.open("a", encoding="utf-8") as fh:
+        safe_path = _resolve_safe_read_path(self._traces_path)
+        safe_path.parent.mkdir(parents=True, exist_ok=True)
+        with safe_path.open("a", encoding="utf-8") as fh:
             fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
 
     async def escalate(

@@ -21,9 +21,12 @@ from __future__ import annotations
 import argparse
 import dataclasses
 import json
+import os
 import pathlib
 import sys
+import tempfile
 import time
+from collections.abc import Sequence
 from typing import Any
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -42,6 +45,42 @@ from distil.eval_harness import (
     score_predictions,
 )
 from distil.validate_dataset import detect_query_pii, load_jsonl
+
+
+def _default_allowed_roots() -> tuple[pathlib.Path, ...]:
+    return (
+        ROOT,
+        pathlib.Path.cwd(),
+        pathlib.Path(tempfile.gettempdir()),
+        pathlib.Path("/tmp"),
+        pathlib.Path.home() / "Library" / "Caches" / "Bip",
+        pathlib.Path.home() / "Documents" / "BipDemo",
+    )
+
+
+def _resolve_safe_read_path(
+    raw_path: str | pathlib.Path,
+    allowed_roots: Sequence[pathlib.Path] | None = None,
+) -> pathlib.Path:
+    """Validate and canonicalize a local file path against allowed roots to prevent path traversal."""
+    raw_str = os.fspath(raw_path)
+    if not raw_str or "\x00" in raw_str:
+        raise ValueError("Invalid empty or null-byte path")
+    candidate_raw = pathlib.Path(raw_str)
+    if ".." in candidate_raw.parts:
+        raise ValueError(f"Path traversal segment '..' rejected: {raw_str}")
+    resolved = candidate_raw.expanduser().resolve()
+    roots = allowed_roots if allowed_roots is not None else _default_allowed_roots()
+    for root in roots:
+        resolved_root = pathlib.Path(root).expanduser().resolve()
+        try:
+            if resolved.is_relative_to(resolved_root) and (
+                os.path.commonpath([str(resolved_root), str(resolved)]) == str(resolved_root)
+            ):
+                return resolved
+        except ValueError:
+            continue
+    raise ValueError(f"Path outside allowed roots: {resolved}")
 
 # Ordered canonical model slots for the complete Iteration-Lift & Frontier-Ceiling ladder
 MODEL_SLOTS: list[dict[str, Any]] = [
@@ -679,26 +718,34 @@ def build_proof_kit(
     distil_status_path: pathlib.Path | None = None,
     iter2_neon_status_path: pathlib.Path | None = None,
 ) -> tuple[dict[str, Any], str]:
-    test_rows = load_jsonl(test_path)
-    seeds_rows = load_jsonl(seeds_path) if seeds_path.is_file() else []
+    safe_test_path = _resolve_safe_read_path(test_path)
+    safe_seeds_path = _resolve_safe_read_path(seeds_path)
+    safe_eval_dir = _resolve_safe_read_path(eval_dir)
+
+    test_rows = load_jsonl(safe_test_path)
+    seeds_rows = load_jsonl(safe_seeds_path) if safe_seeds_path.is_file() else []
     ds_stats = _dataset_stats(seeds_rows, test_rows)
 
     # Optional M5 Pro latency measurement for local 2B
-    mbp_lat_path = eval_dir / "mbp_qwen35_2b_latency.json"
+    mbp_lat_path = _resolve_safe_read_path(safe_eval_dir / "mbp_qwen35_2b_latency.json", (safe_eval_dir,))
     mbp_lat_data: dict[str, Any] | None = None
     if mbp_lat_path.is_file():
         mbp_lat_data = json.loads(mbp_lat_path.read_text(encoding="utf-8"))
 
     # Optional Distil Labs lineage/status metadata (Iter 0 + Iter 1 GLM-5.3 AND Iter 2 Neon xhigh)
     lineage: dict[str, Any] = {}
-    if distil_status_path and distil_status_path.is_file():
-        lineage = json.loads(distil_status_path.read_text(encoding="utf-8"))
+    if distil_status_path is not None:
+        safe_distil_status = _resolve_safe_read_path(distil_status_path)
+        if safe_distil_status.is_file():
+            lineage = json.loads(safe_distil_status.read_text(encoding="utf-8"))
 
     iter2_lineage: dict[str, Any] = {}
-    if iter2_neon_status_path and iter2_neon_status_path.is_file():
-        iter2_lineage = json.loads(iter2_neon_status_path.read_text(encoding="utf-8"))
+    if iter2_neon_status_path is not None:
+        safe_iter2_status = _resolve_safe_read_path(iter2_neon_status_path)
+        if safe_iter2_status.is_file():
+            iter2_lineage = json.loads(safe_iter2_status.read_text(encoding="utf-8"))
 
-    budget_path = ROOT / "runs" / "distil_budget.json"
+    budget_path = _resolve_safe_read_path(ROOT / "runs" / "distil_budget.json", (ROOT,))
     budget_info: dict[str, Any] = {}
     if budget_path.is_file():
         budget_info = json.loads(budget_path.read_text(encoding="utf-8"))
@@ -710,7 +757,7 @@ def build_proof_kit(
         known_keys.update(slot.get("aliases", []))
 
     extra_slots: list[dict[str, Any]] = []
-    for pfile in sorted(eval_dir.glob("preds_*.jsonl")):
+    for pfile in sorted(safe_eval_dir.glob("preds_*.jsonl")):
         key = pfile.stem.removeprefix("preds_")
         if key not in known_keys:
             extra_slots.append(
@@ -737,19 +784,26 @@ def build_proof_kit(
 
     for slot in all_slots:
         key = slot["key"]
-        preds_path, score_path, matched_key = _resolve_slot_files(eval_dir, slot)
+        preds_path, score_path, matched_key = _resolve_slot_files(safe_eval_dir, slot)
 
         # Optional slots (such as Iter 0 Smoke) only appear when predictions or score receipts exist
         if slot.get("optional") and preds_path is None and score_path is None:
             continue
 
         meta: dict[str, Any] = {}
-        if score_path is not None and score_path.is_file():
-            meta = json.loads(score_path.read_text(encoding="utf-8"))
-            score_meta_by_model[key] = meta
+        if score_path is not None:
+            safe_score_path = _resolve_safe_read_path(score_path, (safe_eval_dir,))
+            if safe_score_path.is_file():
+                meta = json.loads(safe_score_path.read_text(encoding="utf-8"))
+                score_meta_by_model[key] = meta
 
-        if preds_path is not None and preds_path.is_file():
-            preds = _load_preds_file(preds_path, slot["backend"])
+        safe_preds_path = (
+            _resolve_safe_read_path(preds_path, (safe_eval_dir,))
+            if preds_path is not None
+            else None
+        )
+        if safe_preds_path is not None and safe_preds_path.is_file():
+            preds = _load_preds_file(safe_preds_path, slot["backend"])
             preds_by_model[key] = {p.index: p for p in preds}
             sc = score_predictions(
                 test_rows,
@@ -1320,21 +1374,25 @@ def main(argv: list[str] | None = None) -> int:
         iter2_neon_status_path=args.iter2_neon_status,
     )
 
-    args.out_json.parent.mkdir(parents=True, exist_ok=True)
-    args.out_json.write_text(json.dumps(doc, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    safe_out_json = _resolve_safe_read_path(args.out_json)
+    safe_out_chdb = _resolve_safe_read_path(args.out_chdb_jsonl)
+    safe_out_md = _resolve_safe_read_path(args.out_md)
+
+    safe_out_json.parent.mkdir(parents=True, exist_ok=True)
+    safe_out_json.write_text(json.dumps(doc, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
     # Also write chDB-ingestible flat JSONEachRow NDJSON (evaluated + pending typed rows)
-    args.out_chdb_jsonl.parent.mkdir(parents=True, exist_ok=True)
-    with args.out_chdb_jsonl.open("w", encoding="utf-8") as f:
+    safe_out_chdb.parent.mkdir(parents=True, exist_ok=True)
+    with safe_out_chdb.open("w", encoding="utf-8") as f:
         for row in doc["rows"]:
             f.write(json.dumps(row, ensure_ascii=False) + "\n")
 
-    args.out_md.parent.mkdir(parents=True, exist_ok=True)
-    args.out_md.write_text(md_text, encoding="utf-8")
+    safe_out_md.parent.mkdir(parents=True, exist_ok=True)
+    safe_out_md.write_text(md_text, encoding="utf-8")
 
-    print(f"Wrote {args.out_json} ({len(doc['rows'])} model slots)")
-    print(f"Wrote {args.out_chdb_jsonl}")
-    print(f"Wrote {args.out_md} ({len(doc['showcase_examples'])} showcase examples)")
+    print(f"Wrote {safe_out_json} ({len(doc['rows'])} model slots)")
+    print(f"Wrote {safe_out_chdb}")
+    print(f"Wrote {safe_out_md} ({len(doc['showcase_examples'])} showcase examples)")
     return 0
 
 

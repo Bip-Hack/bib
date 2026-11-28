@@ -37,8 +37,10 @@ import pathlib
 import random
 import re
 import sys
+import tempfile
 import time
 from collections import Counter
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any
@@ -76,6 +78,40 @@ NEON_OUT_PATH = DISTIL_DIR / "train_neon_xhigh.jsonl"
 MERGED_OUT_PATH = DISTIL_DIR / "train_iter2_neon.jsonl"
 STATUS_PATH = RUNS_DIR / "iter2_neon_status.json"
 LOG_PATH = RUNS_DIR / "iter2_neon_gen.log"
+
+
+def _resolve_safe_read_path(
+    raw_path: str | pathlib.Path,
+    allowed_roots: Sequence[pathlib.Path] | None = None,
+) -> pathlib.Path:
+    """Validate and canonicalize a local file path against allowed roots to prevent path traversal."""
+    raw_str = os.fspath(raw_path)
+    if not raw_str or "\x00" in raw_str:
+        raise ValueError("Invalid empty or null-byte path")
+    candidate_raw = pathlib.Path(raw_str)
+    if ".." in candidate_raw.parts:
+        raise ValueError(f"Path traversal segment '..' rejected: {raw_str}")
+    resolved = candidate_raw.expanduser().resolve()
+    roots = (
+        allowed_roots
+        if allowed_roots is not None
+        else (
+            ROOT,
+            pathlib.Path.cwd(),
+            pathlib.Path(tempfile.gettempdir()),
+            pathlib.Path("/tmp"),
+        )
+    )
+    for root in roots:
+        resolved_root = pathlib.Path(root).expanduser().resolve()
+        try:
+            if resolved.is_relative_to(resolved_root) and (
+                os.path.commonpath([str(resolved_root), str(resolved)]) == str(resolved_root)
+            ):
+                return resolved
+        except ValueError:
+            continue
+    raise ValueError(f"Path outside allowed roots: {resolved}")
 
 MODEL_NAME = "gemini-4-neon"
 TEACHER_MAX_OUTPUT_TOKENS = 8192
@@ -1090,24 +1126,27 @@ class NeonDatasetGenerator:
     def log(self, msg: str) -> None:
         line = f"[{_utc_now()}] {msg}"
         print(line, flush=True)
-        RUNS_DIR.mkdir(parents=True, exist_ok=True)
-        with LOG_PATH.open("a", encoding="utf-8") as fh:
+        safe_log = _resolve_safe_read_path(LOG_PATH, (ROOT,))
+        safe_log.parent.mkdir(parents=True, exist_ok=True)
+        with safe_log.open("a", encoding="utf-8") as fh:
             fh.write(line + "\n")
 
     def load_existing_checkpoint(self) -> None:
+        safe_out = _resolve_safe_read_path(NEON_OUT_PATH, (ROOT,))
+        safe_log = _resolve_safe_read_path(LOG_PATH, (ROOT,))
         if self.fresh:
-            if NEON_OUT_PATH.exists():
-                NEON_OUT_PATH.unlink()
-            if LOG_PATH.exists():
-                LOG_PATH.unlink()
+            if safe_out.exists():
+                safe_out.unlink()
+            if safe_log.exists():
+                safe_log.unlink()
             self.log(f"Starting FRESH run: target={self.target}, concurrency={self.concurrency}")
             return
 
-        if not NEON_OUT_PATH.exists():
+        if not safe_out.exists():
             self.log(f"Starting new run (no existing checkpoint): target={self.target}, concurrency={self.concurrency}")
             return
 
-        existing = load_jsonl(NEON_OUT_PATH)
+        existing = load_jsonl(safe_out)
         valid_rows: list[dict[str, Any]] = []
         for idx, row in enumerate(existing):
             errs = validate_row(row, idx, "resume")
@@ -1132,7 +1171,7 @@ class NeonDatasetGenerator:
         self.metrics.accepted = len(valid_rows)
         if len(valid_rows) != len(existing):
             # Rewrite cleaned checkpoint
-            NEON_OUT_PATH.write_text(
+            safe_out.write_text(
                 "\n".join(json.dumps(r, ensure_ascii=False) for r in valid_rows) + ("\n" if valid_rows else ""),
                 encoding="utf-8",
             )
@@ -1503,8 +1542,9 @@ class NeonDatasetGenerator:
     def _flush_pending_locked(self) -> None:
         if not self.pending_flush:
             return
-        DISTIL_DIR.mkdir(parents=True, exist_ok=True)
-        with NEON_OUT_PATH.open("a", encoding="utf-8") as fh:
+        safe_out = _resolve_safe_read_path(NEON_OUT_PATH, (ROOT,))
+        safe_out.parent.mkdir(parents=True, exist_ok=True)
+        with safe_out.open("a", encoding="utf-8") as fh:
             for r in self.pending_flush:
                 line = json.dumps(r, ensure_ascii=False)
                 if "\u2028" in line or "\u2029" in line:
@@ -1619,9 +1659,12 @@ class NeonDatasetGenerator:
 
     def finalize_and_validate(self) -> dict[str, Any]:
         """Merge seeds.jsonl + train_neon_xhigh.jsonl -> train_iter2_neon.jsonl and run ALL checks."""
-        seeds = load_jsonl(SEEDS_PATH)
-        neon_rows = load_jsonl(NEON_OUT_PATH) if NEON_OUT_PATH.exists() else []
-        test_rows = load_jsonl(TEST_PATH)
+        safe_seeds = _resolve_safe_read_path(SEEDS_PATH, (ROOT,))
+        safe_neon = _resolve_safe_read_path(NEON_OUT_PATH, (ROOT,))
+        safe_test = _resolve_safe_read_path(TEST_PATH, (ROOT,))
+        seeds = load_jsonl(safe_seeds)
+        neon_rows = load_jsonl(safe_neon) if safe_neon.exists() else []
+        test_rows = load_jsonl(safe_test)
 
         # Recompute exact test Jaccard against ALL Neon rows
         test_sigs = []
@@ -1659,13 +1702,14 @@ class NeonDatasetGenerator:
         shuf = random.Random(42)
         shuf.shuffle(merged)
 
-        MERGED_OUT_PATH.write_text(
+        safe_merged = _resolve_safe_read_path(MERGED_OUT_PATH, (ROOT,))
+        safe_merged.write_text(
             "\n".join(json.dumps(r, ensure_ascii=False) for r in merged) + "\n",
             encoding="utf-8",
         )
 
         # Validate merged file with official validate_dataset logic!
-        merged_errors, merged_stats, merged_loaded = validate_split(MERGED_OUT_PATH, "train_iter2_neon", min_rows=min(84, self.target))
+        merged_errors, merged_stats, merged_loaded = validate_split(safe_merged, "train_iter2_neon", min_rows=min(84, self.target))
         leakage_errors = check_train_test_leakage(merged_loaded, test_rows)
 
         # Also compute language & ASR distribution across Neon rows
@@ -1737,8 +1781,9 @@ class NeonDatasetGenerator:
                 "stage2_output_tokens": self.metrics.total_output_tokens,
             },
         }
-        RUNS_DIR.mkdir(parents=True, exist_ok=True)
-        STATUS_PATH.write_text(json.dumps(status, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        safe_status = _resolve_safe_read_path(STATUS_PATH, (ROOT,))
+        safe_status.parent.mkdir(parents=True, exist_ok=True)
+        safe_status.write_text(json.dumps(status, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
         self.log(
             f"DONE: neon={len(neon_rows)} (rej={self.metrics.rejected}), merged={len(merged)}, "

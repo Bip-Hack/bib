@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+import ast
+import os
 import pathlib
 import re
 import sys
@@ -31,14 +33,25 @@ SAST_PATTERNS = [
 
 def scan_repo(root: pathlib.Path = ROOT) -> list[str]:
     findings: list[str] = []
-    for path in root.rglob("*"):
+    resolved_root = root.expanduser().resolve()
+    for path in resolved_root.rglob("*"):
         if any(part in SKIP_DIRS for part in path.parts):
             continue
         if not path.is_file() or path.suffix in {".png", ".jpg", ".wav", ".gguf", ".safetensors"}:
             continue
-        rel = path.relative_to(root).as_posix()
         try:
-            text = path.read_text(encoding="utf-8", errors="ignore")
+            resolved_path = path.resolve()
+            if not (
+                resolved_path.is_relative_to(resolved_root)
+                and os.path.commonpath([str(resolved_root), str(resolved_path)]) == str(resolved_root)
+            ):
+                continue
+        except (OSError, ValueError):
+            continue
+        rel_path = resolved_path.relative_to(resolved_root)
+        rel = rel_path.as_posix()
+        try:
+            text = resolved_path.read_text(encoding="utf-8", errors="ignore")
         except OSError:
             continue
 
@@ -51,6 +64,18 @@ def scan_repo(root: pathlib.Path = ROOT) -> list[str]:
                 for pat, label in SAST_PATTERNS:
                     if pat.search(line):
                         findings.append(f"[SAST] {rel}:{lineno}: {label}")
+
+            if rel_path.parts[0] != "tests" and not path.name.startswith("test_"):
+                try:
+                    tree = ast.parse(text, filename=rel)
+                except SyntaxError as exc:
+                    findings.append(f"[SAST] {rel}:{exc.lineno or 1}: syntax error during AST scan ({exc.msg})")
+                else:
+                    for node in ast.walk(tree):
+                        if isinstance(node, ast.Assert):
+                            findings.append(
+                                f"[SAST] {rel}:{node.lineno}: bare assert outside tests/ (Bandit B101; raise explicit exception)"
+                            )
     return findings
 
 

@@ -352,7 +352,8 @@ class MLXBrain:
         self._init_base_sys_cache()
 
     def _render_system_prefix(self) -> str:
-        assert self._tokenizer is not None
+        if self._tokenizer is None:
+            raise RuntimeError("MLX tokenizer is not loaded")
         # Qwen3.5's Jinja chat template raises TemplateError ("No user query found")
         # when called with only a system message. Render [system, probe user] and split
         # right before `<|im_start|>user\n` so both Qwen3.5 and Qwen3 work identically.
@@ -377,7 +378,8 @@ class MLXBrain:
         return f"<|im_start|>system\n{SYSTEM_PROMPT}\n<|im_end|>\n"
 
     def _encode(self, text: str) -> list[int]:
-        assert self._tokenizer is not None
+        if self._tokenizer is None:
+            raise RuntimeError("MLX tokenizer is not loaded")
         encoded = self._tokenizer.encode(text)
         return list(encoded) if not isinstance(encoded, list) else encoded
 
@@ -425,7 +427,8 @@ class MLXBrain:
         return elapsed_ms
 
     def _format_full_user_prompt(self, prefix_text: str, command_text: str) -> str:
-        assert self._tokenizer is not None
+        if self._tokenizer is None:
+            raise RuntimeError("MLX tokenizer is not loaded")
         user_content = f"{prefix_text}[command] {command_text.strip()}"
         if hasattr(self._tokenizer, "apply_chat_template"):
             messages = [
@@ -459,7 +462,8 @@ class MLXBrain:
         """Append `[command]` onto warm KV cache (or fresh deepcopy on window change) and stream tool calls."""
         if not self._loaded:
             self.load()
-        assert self._tokenizer is not None
+        if self._tokenizer is None:
+            raise RuntimeError("MLX tokenizer is not loaded")
 
         t0 = time.perf_counter()
         cache_hit = self._warm_cache is not None and self._warm_window_id == window_id

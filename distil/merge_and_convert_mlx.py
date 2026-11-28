@@ -17,11 +17,13 @@ from __future__ import annotations
 import argparse
 import copy
 import json
+import os
 import pathlib
 import shutil
 import subprocess
 import sys
-from collections.abc import Callable
+import tempfile
+from collections.abc import Callable, Sequence
 from typing import Any
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -29,6 +31,45 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from core.tools_schema import SYSTEM_PROMPT, TOOLS
+
+
+def _default_allowed_roots() -> tuple[pathlib.Path, ...]:
+    return (
+        ROOT,
+        pathlib.Path.cwd(),
+        pathlib.Path(tempfile.gettempdir()),
+        pathlib.Path("/tmp"),
+        pathlib.Path.home() / "Library" / "Caches" / "Bip",
+        pathlib.Path.home() / "Documents" / "BipDemo",
+        pathlib.Path.home() / "bip_distil_work",
+        pathlib.Path.home() / "bip_distil_iter2",
+        pathlib.Path.home() / "bip_distil_cli",
+    )
+
+
+def _resolve_safe_read_path(
+    raw_path: str | pathlib.Path,
+    allowed_roots: Sequence[pathlib.Path] | None = None,
+) -> pathlib.Path:
+    """Validate and canonicalize a local file path against allowed roots to prevent path traversal."""
+    raw_str = os.fspath(raw_path)
+    if not raw_str or "\x00" in raw_str:
+        raise ValueError("Invalid empty or null-byte path")
+    candidate_raw = pathlib.Path(raw_str)
+    if ".." in candidate_raw.parts:
+        raise ValueError(f"Path traversal segment '..' rejected: {raw_str}")
+    resolved = candidate_raw.expanduser().resolve()
+    roots = allowed_roots if allowed_roots is not None else _default_allowed_roots()
+    for root in roots:
+        resolved_root = pathlib.Path(root).expanduser().resolve()
+        try:
+            if resolved.is_relative_to(resolved_root) and (
+                os.path.commonpath([str(resolved_root), str(resolved)]) == str(resolved_root)
+            ):
+                return resolved
+        except ValueError:
+            continue
+    raise ValueError(f"Path outside allowed roots: {resolved}")
 
 
 def select_loader_name(arch_name: str, base_model_name: str = "") -> str:
@@ -47,23 +88,26 @@ def select_loader_name(arch_name: str, base_model_name: str = "") -> str:
 
 def resolve_adapter_dir(model_dir: pathlib.Path) -> pathlib.Path:
     """Accept either an extracted `distil slm download` folder or the model-adapter dir itself."""
-    candidate = model_dir / "model-adapter"
+    safe_dir = _resolve_safe_read_path(model_dir)
+    candidate = safe_dir / "model-adapter"
     if (candidate / "adapter_config.json").exists():
         return candidate
-    if (model_dir / "adapter_config.json").exists():
-        return model_dir
+    if (safe_dir / "adapter_config.json").exists():
+        return safe_dir
     raise FileNotFoundError(
-        f"adapter_config.json not found in {model_dir} or {candidate}"
+        f"adapter_config.json not found in {safe_dir} or {candidate}"
     )
 
 
 def read_base_model_name(adapter_dir: pathlib.Path, override: str | None = None) -> str:
     if override:
         return override
-    cfg = json.loads((adapter_dir / "adapter_config.json").read_text(encoding="utf-8"))
+    safe_adapter = _resolve_safe_read_path(adapter_dir)
+    cfg_path = _resolve_safe_read_path(safe_adapter / "adapter_config.json", (safe_adapter,))
+    cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
     base_name = cfg.get("base_model_name_or_path")
     if not isinstance(base_name, str) or not base_name.strip():
-        raise ValueError(f"Missing base_model_name_or_path in {adapter_dir / 'adapter_config.json'}")
+        raise ValueError(f"Missing base_model_name_or_path in {cfg_path}")
     return base_name
 
 
@@ -112,6 +156,7 @@ def merge_peft_adapter(
         AutoTokenizer,
     )
 
+    safe_merged_out = _resolve_safe_read_path(merged_out_dir)
     adapter_dir = resolve_adapter_dir(model_dir)
     base_name = read_base_model_name(adapter_dir, override=base_model_override)
     cfg = AutoConfig.from_pretrained(base_name)
@@ -123,19 +168,19 @@ def merge_peft_adapter(
     base_model = loader.from_pretrained(base_name, dtype=torch.bfloat16)
     merged = PeftModel.from_pretrained(base_model, str(adapter_dir)).merge_and_unload()
 
-    merged_out_dir.mkdir(parents=True, exist_ok=True)
-    merged.save_pretrained(str(merged_out_dir), safe_serialization=True)
+    safe_merged_out.mkdir(parents=True, exist_ok=True)
+    merged.save_pretrained(str(safe_merged_out), safe_serialization=True)
 
     tok_src = adapter_dir if (adapter_dir / "tokenizer_config.json").exists() else base_name
     tokenizer = AutoTokenizer.from_pretrained(str(tok_src))
-    tokenizer.save_pretrained(str(merged_out_dir))
+    tokenizer.save_pretrained(str(safe_merged_out))
 
     chat_tpl = adapter_dir / "chat_template.jinja"
     if chat_tpl.exists():
-        shutil.copy2(chat_tpl, merged_out_dir / "chat_template.jinja")
+        shutil.copy2(chat_tpl, safe_merged_out / "chat_template.jinja")
 
-    print(f"[merge] saved merged HF checkpoint to {merged_out_dir}")
-    return merged_out_dir, base_name, loader_name
+    print(f"[merge] saved merged HF checkpoint to {safe_merged_out}")
+    return safe_merged_out, base_name, loader_name
 
 
 def convert_to_mlx(
@@ -146,11 +191,13 @@ def convert_to_mlx(
     dry_run: bool = False,
 ) -> dict[int, pathlib.Path]:
     """Convert merged HF checkpoint to quantized MLX checkpoints (e.g. 4-bit and 8-bit)."""
+    safe_hf_dir = _resolve_safe_read_path(merged_hf_dir)
+    safe_mlx_root = _resolve_safe_read_path(mlx_root_dir)
     outputs: dict[int, pathlib.Path] = {}
     for bits in bits_list:
-        out_dir = mlx_root_dir / f"q{bits}-g{q_group_size}"
+        out_dir = _resolve_safe_read_path(safe_mlx_root / f"q{bits}-g{q_group_size}", (safe_mlx_root,))
         cmd = build_mlx_convert_cmd(
-            hf_dir=merged_hf_dir,
+            hf_dir=safe_hf_dir,
             mlx_out_dir=out_dir,
             q_bits=bits,
             q_group_size=q_group_size,
@@ -203,7 +250,8 @@ def verify_mlx_checkpoint(mlx_model_dir: pathlib.Path) -> dict[str, Any]:
     from mlx_lm.models.cache import make_prompt_cache
     from mlx_lm.sample_utils import make_sampler
 
-    model, tokenizer = load(str(mlx_model_dir))
+    safe_mlx_dir = _resolve_safe_read_path(mlx_model_dir)
+    model, tokenizer = load(str(safe_mlx_dir))
     base_messages = [{"role": "system", "content": SYSTEM_PROMPT}]
     probe_user = (
         '[context] now=2026-11-28T18:10 front_app=Finder window="Documents" online=no\n'

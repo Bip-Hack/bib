@@ -16,8 +16,11 @@ All rows follow Distil Labs v0.43 chat-completion format:
 from __future__ import annotations
 
 import json
+import os
 import pathlib
 import sys
+import tempfile
+from collections.abc import Sequence
 from typing import Any
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -2248,21 +2251,53 @@ def build_test() -> list[dict[str, Any]]:
     return rows
 
 
+def _resolve_safe_read_path(
+    raw_path: str | pathlib.Path,
+    allowed_roots: Sequence[pathlib.Path] | None = None,
+) -> pathlib.Path:
+    """Validate and canonicalize a local file path against allowed roots to prevent path traversal."""
+    raw_str = os.fspath(raw_path)
+    if not raw_str or "\x00" in raw_str:
+        raise ValueError("Invalid empty or null-byte path")
+    candidate_raw = pathlib.Path(raw_str)
+    if ".." in candidate_raw.parts:
+        raise ValueError(f"Path traversal segment '..' rejected: {raw_str}")
+    resolved = candidate_raw.expanduser().resolve()
+    roots = (
+        allowed_roots
+        if allowed_roots is not None
+        else (ROOT, pathlib.Path.cwd(), pathlib.Path(tempfile.gettempdir()), pathlib.Path("/tmp"))
+    )
+    for root in roots:
+        resolved_root = pathlib.Path(root).expanduser().resolve()
+        try:
+            if resolved.is_relative_to(resolved_root) and (
+                os.path.commonpath([str(resolved_root), str(resolved)]) == str(resolved_root)
+            ):
+                return resolved
+        except ValueError:
+            continue
+    raise ValueError(f"Path outside allowed roots: {resolved}")
+
+
 def write_job_description(out_path: pathlib.Path) -> None:
+    safe_path = _resolve_safe_read_path(out_path)
     payload = {
         "task_description": SYSTEM_PROMPT,
         "tools": TOOLS,
         "llm_as_a_judge_instructions": LLM_AS_A_JUDGE_INSTRUCTIONS,
         "synthetic_data_generation_instructions": SYNTHETIC_DATA_GENERATION_INSTRUCTIONS,
     }
-    out_path.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    safe_path.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
 
 def write_jsonl(path: pathlib.Path, rows: list[dict[str, Any]]) -> None:
-    with path.open("w", encoding="utf-8") as fh:
+    safe_path = _resolve_safe_read_path(path)
+    with safe_path.open("w", encoding="utf-8") as fh:
         for row in rows:
             line = json.dumps(row, ensure_ascii=False)
-            assert "\u2028" not in line and "\u2029" not in line
+            if "\u2028" in line or "\u2029" in line:
+                raise ValueError("Forbidden Unicode line/paragraph separator found in JSONL output")
             fh.write(line + "\n")
 
 

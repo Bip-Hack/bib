@@ -19,10 +19,12 @@ import argparse
 import html
 import json
 import math
+import os
 import pathlib
 import sys
 import tempfile
 import time
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from typing import Any
 
@@ -40,6 +42,42 @@ from core.telemetry import (
 
 DEFAULT_SCOREBOARD_PATH = ROOT / "out" / "eval" / "scoreboard.json"
 DEFAULT_OUTPUT_PATH = ROOT / "out" / "stage_dashboard.html"
+
+
+def _default_allowed_roots() -> tuple[pathlib.Path, ...]:
+    return (
+        ROOT,
+        pathlib.Path.cwd(),
+        pathlib.Path(tempfile.gettempdir()),
+        pathlib.Path("/tmp"),
+        pathlib.Path.home() / "Library" / "Caches" / "Bip",
+        pathlib.Path.home() / "Documents" / "BipDemo",
+    )
+
+
+def _resolve_safe_read_path(
+    raw_path: str | pathlib.Path,
+    allowed_roots: Sequence[pathlib.Path] | None = None,
+) -> pathlib.Path:
+    """Validate and canonicalize a local file path against allowed roots to prevent path traversal."""
+    raw_str = os.fspath(raw_path)
+    if not raw_str or "\x00" in raw_str:
+        raise ValueError("Invalid empty or null-byte path")
+    candidate_raw = pathlib.Path(raw_str)
+    if ".." in candidate_raw.parts:
+        raise ValueError(f"Path traversal segment '..' rejected: {raw_str}")
+    resolved = candidate_raw.expanduser().resolve()
+    roots = allowed_roots if allowed_roots is not None else _default_allowed_roots()
+    for root in roots:
+        resolved_root = pathlib.Path(root).expanduser().resolve()
+        try:
+            if resolved.is_relative_to(resolved_root) and (
+                os.path.commonpath([str(resolved_root), str(resolved)]) == str(resolved_root)
+            ):
+                return resolved
+        except ValueError:
+            continue
+    raise ValueError(f"Path outside allowed roots: {resolved}")
 
 # Verified measured hardware & pipeline reference constants from mbp M5 Pro E2E
 VERIFIED_CHDB_COLD_REPLAY_MS = 1.72
@@ -435,7 +473,7 @@ def read_telemetry_snapshot(
     window_hours: int = 24,
 ) -> dict[str, Any]:
     """Read live chDB telemetry safely; fall back cleanly when empty or absent."""
-    resolved = telemetry_dir.expanduser()
+    resolved = _resolve_safe_read_path(telemetry_dir)
     has_existing_store = (resolved.is_dir() and any(resolved.iterdir())) or (
         resolved.is_file() and resolved.stat().st_size > 0
     )
@@ -472,9 +510,10 @@ def read_telemetry_snapshot(
 
 def load_scoreboard(path: pathlib.Path) -> dict[str, Any]:
     """Load out/eval/scoreboard.json safely with graceful fallback."""
-    if not path.is_file():
+    safe_path = _resolve_safe_read_path(path)
+    if not safe_path.is_file():
         return {"dataset": {}, "hardware_latency_reference": {}, "distil_lineage": {}, "rows": []}
-    with path.open("r", encoding="utf-8") as fh:
+    with safe_path.open("r", encoding="utf-8") as fh:
         data = json.load(fh)
     return data if isinstance(data, dict) else {}
 
@@ -1937,7 +1976,7 @@ def main(argv: list[str] | None = None) -> int:
         auto_refresh_sec=args.auto_refresh,
     )
 
-    out_path = args.out.expanduser().resolve()
+    out_path = _resolve_safe_read_path(args.out)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(rendered, encoding="utf-8")
 

@@ -12,8 +12,10 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import os
 import pathlib
 import sqlite3
+import tempfile
 import threading
 import time
 from collections import deque
@@ -41,6 +43,43 @@ except Exception:  # pragma: no cover - fallback when chdb/pyarrow absent in min
 
 
 DEFAULT_TELEMETRY_DIR = pathlib.Path.home() / "Library" / "Caches" / "Bip" / "telemetry"
+_REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
+
+
+def _resolve_safe_read_path(
+    raw_path: str | pathlib.Path,
+    allowed_roots: Sequence[pathlib.Path] | None = None,
+) -> pathlib.Path:
+    """Validate and canonicalize a local path against allowed roots to prevent path traversal."""
+    raw_str = os.fspath(raw_path)
+    if not raw_str or "\x00" in raw_str:
+        raise ValueError("Invalid empty or null-byte path")
+    candidate_raw = pathlib.Path(raw_str)
+    if ".." in candidate_raw.parts:
+        raise ValueError(f"Path traversal segment '..' rejected: {raw_str}")
+    resolved = candidate_raw.expanduser().resolve()
+    roots = (
+        allowed_roots
+        if allowed_roots is not None
+        else (
+            _REPO_ROOT,
+            pathlib.Path.cwd(),
+            pathlib.Path(tempfile.gettempdir()),
+            pathlib.Path("/tmp"),
+            pathlib.Path.home() / "Library" / "Caches" / "Bip",
+            pathlib.Path.home() / "Documents" / "BipDemo",
+        )
+    )
+    for root in roots:
+        resolved_root = pathlib.Path(root).expanduser().resolve()
+        try:
+            if resolved.is_relative_to(resolved_root) and (
+                os.path.commonpath([str(resolved_root), str(resolved)]) == str(resolved_root)
+            ):
+                return resolved
+        except ValueError:
+            continue
+    raise ValueError(f"Path outside allowed roots: {resolved}")
 
 # ---------------------------------------------------------------------------
 # Static chDB DDL & Parameterized Query Constants (zero f-string SQL)
@@ -353,9 +392,9 @@ class TelemetryStore:
         self._hot_tavily_cache: dict[str, TavilyCacheEntry] = {}
 
         if db_path is None:
-            base = DEFAULT_TELEMETRY_DIR
+            base = _resolve_safe_read_path(DEFAULT_TELEMETRY_DIR)
         else:
-            base = pathlib.Path(db_path).expanduser()
+            base = _resolve_safe_read_path(db_path)
         self._db_path = base
         self._db_path.parent.mkdir(parents=True, exist_ok=True)
         try:
@@ -398,12 +437,14 @@ class TelemetryStore:
         return self._backend
 
     def _init_chdb(self) -> None:
-        assert self._chdb_session is not None
+        if self._chdb_session is None:
+            raise RuntimeError("chDB session is not initialized")
         for ddl in _CHDB_DDL_STATEMENTS:
             self._chdb_session.query(ddl)
 
     def _init_sqlite(self) -> None:
-        assert self._sqlite_conn is not None
+        if self._sqlite_conn is None:
+            raise RuntimeError("SQLite telemetry connection is not initialized")
         with self._sqlite_conn:
             for ddl in _SQLITE_DDL_STATEMENTS:
                 self._sqlite_conn.execute(ddl)
@@ -487,7 +528,8 @@ class TelemetryStore:
         sec_events: list[SecurityEventRecord],
         cache_items: list[tuple[str, TavilyCacheEntry]],
     ) -> None:
-        assert self._chdb_session is not None
+        if self._chdb_session is None:
+            raise RuntimeError("chDB session is not initialized")
         if runs:
             table = self._build_arrow_table(
                 {
@@ -545,7 +587,8 @@ class TelemetryStore:
         sec_events: list[SecurityEventRecord],
         cache_items: list[tuple[str, TavilyCacheEntry]],
     ) -> None:
-        assert self._sqlite_conn is not None
+        if self._sqlite_conn is None:
+            raise RuntimeError("SQLite telemetry connection is not initialized")
         with self._sqlite_conn:
             if runs:
                 self._sqlite_conn.executemany(
@@ -610,7 +653,8 @@ class TelemetryStore:
     # ------------------------------------------------------------------
 
     def _chdb_query_rows(self, sql: str, params: Mapping[str, Any]) -> list[dict[str, Any]]:
-        assert self._chdb_session is not None
+        if self._chdb_session is None:
+            raise RuntimeError("chDB session is not initialized")
         result = self._chdb_session.query(sql, "JSONEachRow", params=dict(params))
         if isinstance(result, list):
             return result
@@ -652,7 +696,8 @@ class TelemetryStore:
                     "total_bytes_uploaded": int(row.get("total_bytes_uploaded", 0)),
                 }
 
-            assert self._sqlite_conn is not None
+            if self._sqlite_conn is None:
+                raise RuntimeError("SQLite telemetry connection is not initialized")
             cutoff_ms = int((time.time() - max(1, window_hours) * 3600) * 1000)
             rows = self._sqlite_conn.execute(_SQLITE_SELECT_RUNS_WINDOW, (cutoff_ms,)).fetchall()
             if not rows:
@@ -710,7 +755,8 @@ class TelemetryStore:
                     )
                 return out
 
-            assert self._sqlite_conn is not None
+            if self._sqlite_conn is None:
+                raise RuntimeError("SQLite telemetry connection is not initialized")
             rows = self._sqlite_conn.execute(_SQLITE_SELECT_ALL_RUNS).fetchall()
             grouped: dict[str, list[sqlite3.Row]] = {}
             for r in rows:
@@ -743,7 +789,8 @@ class TelemetryStore:
                 recent = self._chdb_query_rows(_CHDB_QUERY_SECURITY_RECENT, {"limit": lim})
                 return {"by_rule": counts, "recent": recent}
 
-            assert self._sqlite_conn is not None
+            if self._sqlite_conn is None:
+                raise RuntimeError("SQLite telemetry connection is not initialized")
             count_rows = self._sqlite_conn.execute(_SQLITE_SELECT_SEC_COUNTS, (lim,)).fetchall()
             recent_rows = self._sqlite_conn.execute(_SQLITE_SELECT_SEC_RECENT, (lim,)).fetchall()
             return {
@@ -819,7 +866,8 @@ class TelemetryStore:
                 self._hot_tavily_cache[key] = entry
                 return entry
 
-            assert self._sqlite_conn is not None
+            if self._sqlite_conn is None:
+                raise RuntimeError("SQLite telemetry connection is not initialized")
             row = self._sqlite_conn.execute(_SQLITE_SELECT_TAVILY_LOOKUP, (key,)).fetchone()
             if row is None:
                 return None
