@@ -141,9 +141,38 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     func start() {
         createStatusItem()
         installHotkeyMonitors()
+        installRegisteredHotkeys()
+    }
+
+    /// Push-to-talk and the command HUD as registered system hotkeys: they work without
+    /// Accessibility permission (the NSEvent monitors above need it) and report press + release.
+    private func installRegisteredHotkeys() {
+        let settings = settingsProvider()
+        let center = CarbonHotKeyCenter.shared
+        center.unregisterAll()
+        center.register(
+            keyCode: settings.pushToTalkHotkey.keyCode,
+            modifiers: settings.pushToTalkHotkey.modifiers,
+            onDown: { [weak self] in
+                guard let self, !self.optionSpaceIsDown else { return }
+                self.optionSpaceIsDown = true
+                self.onOptionSpaceDown()
+            },
+            onUp: { [weak self] in
+                guard let self, self.optionSpaceIsDown else { return }
+                self.optionSpaceIsDown = false
+                self.onOptionSpaceUp()
+            }
+        )
+        center.register(
+            keyCode: settings.commandHUDHotkey.keyCode,
+            modifiers: settings.commandHUDHotkey.modifiers,
+            onDown: { [weak self] in self?.onAskPlovik() }
+        )
     }
 
     func stop() {
+        CarbonHotKeyCenter.shared.unregisterAll()
         for monitor in [
             globalKeyMonitor,
             localKeyMonitor,
