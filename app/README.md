@@ -1,20 +1,101 @@
-# `app/` — Plov macOS Desktop App (SwiftUI + AppKit)
+# `app/` — Plov macOS Desktop Shell (Swift 6 + AppKit + SwiftUI)
 
-Native macOS menu bar cursor buddy modeled cleanly after [HeyClicky](https://github.com/farzaa/clicky)'s UX pattern, rebuilt from scratch for **100% offline local inference** and upgraded Apple-grade UI.
+Clean, zero-Xcode-conflict Swift Package (`macOS 14+`, Swift 6) inspired by [farzaa/clicky](https://github.com/farzaa/clicky) (MIT) and [libraries.dev/beam](https://libraries.dev/beam) (MIT).
 
-## Responsibilities
+It runs as a lightweight menu-bar (`LSUIElement` / `.accessory`) desktop shell with two transparent native layers:
 
-- **Menu Bar & Floating HUD (`LSUIElement=true`)**: `NSStatusItem` + custom borderless, non-activating `NSPanel` with translucent materials, live **Base vs. Distilled** toggle pill, millisecond latency badge, and offline airplane-mode shield.
-- **Cursor Overlay**: Full-screen transparent, click-through `NSPanel` joining all Spaces that glides next to the cursor, renders pointing arrows/highlight rings over target UI elements, and displays voice waveforms and concise captions.
-- **Batched Accessibility Capture (`AXUIElement`)**: Fast BFS tree capture via `AXUIElementCopyMultipleAttributeValues` (33–108 ms on M1 Max, 150-node budget) with `AXEnhancedUserInterface = true` support for Chrome/Electron apps.
-- **Action Execution (`CGEvent`)**: Deterministic click, type, scroll, and hotkey execution gated by the local safety/2FA verdict.
-- **Global Push-to-Talk**: Listen-only `CGEvent` tap for background voice triggers without stealing focus.
-- **Local Engine Client**: Talks strictly to `http://127.0.0.1:<port>` (`engine/`).
+1. **Floating `BuddyPanel` (`NSPanel`, `.floating`, `.nonactivatingPanel`, draggable)** — hosts a transparent `WKWebView` (`drawsBackground = false`) pointing at `http://127.0.0.1:5173/?mode=overlay` (`buddy-ui` with `bot-avatars` + `border-beam`), with a clean native glass fallback card and automatic 3-second reconnect whenever `buddy-ui` is not yet running.
+2. **Per-`NSScreen` Click-Through `OverlayWindow` (`.screenSaver`, `ignoresMouseEvents = true`)** — subscribes to `ws://127.0.0.1:8765/ws` (`URLSessionWebSocketTask`) and renders a 60fps shader-free SwiftUI `TimelineView + AngularGradient` **Border Beam** around the active screen/window plus a glowing target `AXFrame` highlight box, pointer indicator, and floating action caption.
 
-## Conventions
+---
 
-- All UI state updates run on `@MainActor`.
-- Use `async/await` for AX capture and engine HTTP calls.
-- Prefer Xcode (`Cmd+R`) over terminal `xcodebuild` when testing Accessibility/Screen Recording TCC permissions.
+## Quick Start
 
-See [`../AGENTS.md`](../AGENTS.md) and [`../docs/FEASIBILITY.md`](../docs/FEASIBILITY.md) for contracts and benchmarks.
+From the repository root:
+
+```bash
+cd app
+swift build
+swift run PlovApp
+```
+
+Run unit tests (coordinate mapping + WebSocket event decoding):
+
+```bash
+cd app
+swift test
+```
+
+> **Tip:** You can launch `PlovApp` even before starting `engine/` or `buddy-ui/`. Use the menu bar icon (or `⌥⌘D`) to cycle through all live BorderBeam preview states immediately, and the floating `WKWebView` + WebSocket listener will attach automatically as soon as `:5173` and `:8765` come up.
+
+---
+
+## Menu Bar Actions & Global Shortcuts
+
+| Action | Shortcut | Behavior |
+|---|---|---|
+| Toggle Floating Buddy | `⌥⌘B` | Show / hide the floating `BuddyPanel` |
+| Cycle Demo BorderBeam Preview | `⌥⌘D` | Cycles **Ocean (Active)** → **Amber (Base)** → **Crimson (2FA Freeze)** → **Emerald (Complete)** → **Idle** |
+| Open Full HUD in Browser | `⌥⌘H` | Opens `http://127.0.0.1:5173` in your default browser |
+| Reload Buddy Overlay | `⌥⌘R` | Forces a fresh reload of `http://127.0.0.1:5173/?mode=overlay` |
+| Reset Buddy Position | Menu bar | Snaps `BuddyPanel` back to the bottom-right corner |
+| Quit Plov | `⌘Q` | Cleanly closes overlays, WebSocket, and menu bar item |
+
+*(Global shortcuts while another app is focused require macOS Accessibility permission, which Plov already uses for `AXUIElement` capture.)*
+
+---
+
+## Environment Overrides
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `PLOV_UI_BASE_URL` | `http://127.0.0.1:5173` | Base URL opened by **Open Full HUD** |
+| `PLOV_UI_URL` | `http://127.0.0.1:5173/?mode=overlay` | Transparent `WKWebView` URL loaded inside `BuddyPanel` |
+| `PLOV_WS_URL` | `ws://127.0.0.1:8765/ws` | Local engine WebSocket stream |
+
+---
+
+## WebSocket Event Contract (`ws://127.0.0.1:8765/ws`)
+
+`PlovCore.PlovEvent` decodes live JSON frames broadcast by `engine/server.py`:
+
+```json
+{
+  "state": "working",
+  "beam": "active",
+  "action": "click",
+  "target_rect": { "x": 420, "y": 180, "w": 160, "h": 40 },
+  "window_rect": { "x": 40, "y": 40, "w": 1200, "h": 800 },
+  "latency_ms": 239,
+  "speech": "Clicking Search bar",
+  "model": "qwen3.5-0.8b-distil"
+}
+```
+
+- **`beam` states**: `idle` (0 layers mounted), `active` (Ocean cobalt-indigo), `base` (Amber A/B compare), `alert` (Crimson 2FA safety freeze), `done` (Emerald confirmation pulse with automatic 1.6s fade-out).
+- **Coordinates**: `target_rect` and `window_rect` use CoreGraphics / `AXUIElement` global top-left coordinates; `ScreenCoordinateMapper` converts them onto each attached `NSScreen`'s local SwiftUI frame.
+
+---
+
+## Architecture
+
+```text
+app/
+├── Package.swift
+├── Sources/
+│   ├── PlovCore/
+│   │   ├── PlovEvent.swift              # Sendable event & BeamMode wire schema
+│   │   └── ScreenCoordinateMapper.swift # CG top-left <-> per-NSScreen SwiftUI mapper
+│   └── PlovApp/
+│       ├── PlovAppMain.swift            # @main LSUIElement entry + AppDelegate
+│       ├── PlovAppState.swift           # @Observable state + Demo preview cycler
+│       ├── PlovEngineClient.swift       # URLSessionWebSocketTask w/ backoff reconnect
+│       ├── MenuBarController.swift      # NSStatusItem + NSMenu + global hotkeys
+│       ├── BuddyPanel.swift             # Floating NSPanel + transparent WKWebView + fallback
+│       ├── OverlayWindow.swift          # Per-NSScreen click-through .screenSaver NSWindow
+│       ├── BorderBeamView.swift         # 60fps shader-free TimelineView + AngularGradient beam
+│       └── OverlayCanvasView.swift      # Perimeter/window beam + target AXFrame highlight
+└── Tests/
+    └── PlovCoreTests/
+        └── PlovCoreTests.swift          # Swift Testing coverage for mapper & JSON decoding
+```

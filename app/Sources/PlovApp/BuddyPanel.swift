@@ -1,0 +1,510 @@
+import AppKit
+import os
+import PlovCore
+import SwiftUI
+import WebKit
+
+/// Non-activating floating borderless panel inspired by Clicky's `KeyablePanel` (MIT).
+/// Allows interactive controls inside the hosted `buddy-ui` WebView to receive focus when clicked,
+/// without activating the entire app or obscuring active work.
+@MainActor
+final class KeyableBuddyPanel: NSPanel {
+    override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { false }
+}
+
+/// Manages the floating transparent `BuddyPanel` hosting `http://127.0.0.1:5173/?mode=overlay`.
+@MainActor
+final class BuddyPanelController {
+    private let state: PlovAppState
+    private let panel: KeyableBuddyPanel
+    private let webViewBridge: BuddyWebViewBridge
+
+    private let panelSize = NSSize(width: 380, height: 420)
+
+    init(
+        state: PlovAppState,
+        onToggleDemo: @escaping @MainActor () -> Void,
+        onOpenFullHUD: @escaping @MainActor () -> Void
+    ) {
+        self.state = state
+        self.webViewBridge = BuddyWebViewBridge(url: state.buddyOverlayURL)
+
+        let initialFrame = Self.defaultFrame(size: panelSize)
+        self.panel = KeyableBuddyPanel(
+            contentRect: initialFrame,
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+
+        panel.level = .floating
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = false
+        panel.isMovableByWindowBackground = true
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        panel.hidesOnDeactivate = false
+        panel.isReleasedWhenClosed = false
+
+        let rootView = BuddyPanelRootView(
+            state: state,
+            bridge: webViewBridge,
+            onToggleDemo: onToggleDemo,
+            onOpenFullHUD: onOpenFullHUD
+        )
+        let hostingView = NSHostingView(rootView: rootView)
+        hostingView.frame = CGRect(origin: .zero, size: panelSize)
+        hostingView.autoresizingMask = [.width, .height]
+        panel.contentView = hostingView
+    }
+
+    func show() {
+        state.isBuddyVisible = true
+        panel.orderFrontRegardless()
+    }
+
+    func hide() {
+        state.isBuddyVisible = false
+        panel.orderOut(nil)
+    }
+
+    func toggle() {
+        if panel.isVisible {
+            hide()
+        } else {
+            show()
+        }
+    }
+
+    func reloadWebView() {
+        webViewBridge.reload()
+    }
+
+    /// Mirrors local demo preview events into `buddy-ui`'s `window.plovOverlay.pushEvent` hook
+    /// so the embedded `bot-avatars` character animates in lockstep with the native BorderBeam.
+    func pushDemoEventToWebView(
+        state: BuddyActivityState,
+        beam: BeamMode,
+        action: String?,
+        speech: String?,
+        latencyMs: Int?,
+        model: String?
+    ) {
+        webViewBridge.pushOverlayEvent(
+            state: state,
+            beam: beam,
+            action: action,
+            speech: speech,
+            latencyMs: latencyMs,
+            model: model
+        )
+    }
+
+    func resetPosition() {
+        panel.setFrame(Self.defaultFrame(size: panelSize), display: true, animate: true)
+    }
+
+    func stop() {
+        webViewBridge.stopRetryLoop()
+        panel.orderOut(nil)
+        panel.close()
+    }
+
+    private static func defaultFrame(size: NSSize) -> NSRect {
+        let visibleFrame = NSScreen.main?.visibleFrame
+            ?? NSScreen.screens.first?.visibleFrame
+            ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let margin: CGFloat = 24
+        return NSRect(
+            x: visibleFrame.maxX - size.width - margin,
+            y: visibleFrame.minY + margin,
+            width: size.width,
+            height: size.height
+        )
+    }
+}
+
+/// Bridges `WKWebView` load state into SwiftUI and retries local dev server loads automatically.
+@MainActor
+@Observable
+final class BuddyWebViewBridge: NSObject, WKNavigationDelegate {
+    enum LoadState: Equatable {
+        case loading
+        case ready
+        case unavailable(String)
+    }
+
+    let url: URL
+    var loadState: LoadState = .loading
+    weak var webView: WKWebView?
+
+    private var retryTask: Task<Void, Never>?
+    private let logger = Logger(subsystem: "dev.plov.app", category: "BuddyWebView")
+
+    init(url: URL) {
+        self.url = url
+        super.init()
+    }
+
+    func attach(_ webView: WKWebView) {
+        self.webView = webView
+        webView.navigationDelegate = self
+        reload()
+    }
+
+    func reload() {
+        stopRetryLoop()
+        loadState = .loading
+        let request = URLRequest(
+            url: url,
+            cachePolicy: .reloadIgnoringLocalCacheData,
+            timeoutInterval: 4.0
+        )
+        webView?.load(request)
+    }
+
+    func stopRetryLoop() {
+        retryTask?.cancel()
+        retryTask = nil
+    }
+
+    func pushOverlayEvent(
+        state: BuddyActivityState,
+        beam: BeamMode,
+        action: String?,
+        speech: String?,
+        latencyMs: Int?,
+        model: String?
+    ) {
+        guard case .ready = loadState, let webView else { return }
+        let wireBeam: String = switch beam {
+        case .idle: "idle"
+        case .active, .base: "active"
+        case .alert: "alert"
+        case .done: "done"
+        }
+        var payload: [String: Any] = [
+            "state": state.rawValue,
+            "beam": wireBeam
+        ]
+        if let action { payload["action"] = action }
+        if let speech { payload["speech"] = speech }
+        if let latencyMs { payload["latency_ms"] = latencyMs }
+        if let model { payload["model"] = model }
+        guard let data = try? JSONSerialization.data(withJSONObject: payload),
+              let json = String(data: data, encoding: .utf8) else { return }
+        webView.evaluateJavaScript("window.plovOverlay && window.plovOverlay.pushEvent(\(json));")
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        stopRetryLoop()
+        loadState = .ready
+        logger.info("Loaded buddy-ui overlay from \(self.url.absoluteString, privacy: .public)")
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        didFailProvisionalNavigation navigation: WKNavigation!,
+        withError error: Error
+    ) {
+        handleLoadFailure(error)
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        handleLoadFailure(error)
+    }
+
+    private func handleLoadFailure(_ error: Error) {
+        let nsError = error as NSError
+        if nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled {
+            return
+        }
+        loadState = .unavailable(error.localizedDescription)
+        scheduleAutoRetry()
+    }
+
+    private func scheduleAutoRetry() {
+        guard retryTask == nil else { return }
+        retryTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(3))
+                guard !Task.isCancelled, let self else { return }
+                if case .ready = self.loadState {
+                    return
+                }
+                let request = URLRequest(
+                    url: self.url,
+                    cachePolicy: .reloadIgnoringLocalCacheData,
+                    timeoutInterval: 3.0
+                )
+                self.webView?.load(request)
+            }
+        }
+    }
+}
+
+/// Transparent `WKWebView` wrapper (`drawsBackground = false`) for `buddy-ui/?mode=overlay`.
+private struct TransparentBuddyWebView: NSViewRepresentable {
+    let bridge: BuddyWebViewBridge
+
+    func makeNSView(context: Context) -> WKWebView {
+        let configuration = WKWebViewConfiguration()
+        configuration.websiteDataStore = .default()
+        let webView = WKWebView(frame: .zero, configuration: configuration)
+        // Standard AppKit KVC flag to remove opaque white WebView backing.
+        webView.setValue(false, forKey: "drawsBackground")
+        webView.underPageBackgroundColor = .clear
+        webView.allowsMagnification = false
+        bridge.attach(webView)
+        return webView
+    }
+
+    func updateNSView(_ nsView: WKWebView, context: Context) {
+        // Reloads are driven explicitly by BuddyWebViewBridge.
+    }
+}
+
+/// Translucent AppKit drag handle so dragging the floating panel always works reliably,
+/// even while `WKWebView` owns pointer events inside the buddy viewport.
+private struct WindowDragHandle: NSViewRepresentable {
+    func makeNSView(context: Context) -> DragHandleNSView {
+        DragHandleNSView()
+    }
+
+    func updateNSView(_ nsView: DragHandleNSView, context: Context) {}
+
+    final class DragHandleNSView: NSView {
+        override var mouseDownCanMoveWindow: Bool { true }
+
+        override func mouseDown(with event: NSEvent) {
+            window?.performDrag(with: event)
+        }
+    }
+}
+
+private struct VisualEffectBlurView: NSViewRepresentable {
+    let material: NSVisualEffectView.Material
+
+    func makeNSView(context: Context) -> NSVisualEffectView {
+        let view = NSVisualEffectView()
+        view.material = material
+        view.blendingMode = .behindWindow
+        view.state = .active
+        return view
+    }
+
+    func updateNSView(_ nsView: NSVisualEffectView, context: Context) {
+        nsView.material = material
+    }
+}
+
+/// Root SwiftUI view inside `KeyableBuddyPanel`:
+/// hosts the transparent `WKWebView` when `buddy-ui` is running, or displays
+/// a crisp native Apple glass fallback card until `:5173` comes online.
+private struct BuddyPanelRootView: View {
+    let state: PlovAppState
+    let bridge: BuddyWebViewBridge
+    let onToggleDemo: @MainActor () -> Void
+    let onOpenFullHUD: @MainActor () -> Void
+
+    @State private var isHovering = false
+
+    var body: some View {
+        ZStack(alignment: .top) {
+            // Keep WKWebView mounted behind the fallback so auto-retry flips seamlessly to live UI.
+            TransparentBuddyWebView(bridge: bridge)
+                .opacity(isWebReady ? 1 : 0.001)
+                .allowsHitTesting(isWebReady)
+
+            if !isWebReady {
+                nativeFallbackCard
+                    .padding(.top, 26)
+                    .padding(.horizontal, 10)
+                    .padding(.bottom, 10)
+            }
+
+            topDragBar
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color.clear)
+        .onHover { hovering in
+            withAnimation(.easeOut(duration: 0.16)) {
+                isHovering = hovering
+            }
+        }
+    }
+
+    private var isWebReady: Bool {
+        if case .ready = bridge.loadState {
+            return true
+        }
+        return false
+    }
+
+    private var topDragBar: some View {
+        ZStack {
+            WindowDragHandle()
+                .frame(height: 24)
+
+            HStack(spacing: 6) {
+                Capsule()
+                    .fill(.white.opacity(isHovering || !isWebReady ? 0.42 : 0.14))
+                    .frame(width: 34, height: 4)
+
+                if isHovering || !isWebReady {
+                    Spacer()
+
+                    Button(action: onToggleDemo) {
+                        Image(systemName: state.beamMode.isVisible ? "sparkles.rectangle.stack.fill" : "sparkles")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(.white.opacity(0.9))
+                            .frame(width: 20, height: 20)
+                            .background(.black.opacity(0.55), in: Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .help("Cycle Demo BorderBeam Preview (⌥⌘D)")
+
+                    Button(action: onOpenFullHUD) {
+                        Image(systemName: "arrow.up.right.square")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(.white.opacity(0.9))
+                            .frame(width: 20, height: 20)
+                            .background(.black.opacity(0.55), in: Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .help("Open Full HUD (⌥⌘H)")
+                }
+            }
+            .padding(.horizontal, 14)
+        }
+        .frame(height: 24)
+    }
+
+    private var nativeFallbackCard: some View {
+        let palette = BeamPalette.forMode(state.beamMode == .idle ? .active : state.beamMode)
+
+        return VStack(spacing: 12) {
+            ZStack {
+                Circle()
+                    .fill(
+                        RadialGradient(
+                            colors: [palette.highlight, palette.primary, palette.primary.opacity(0.2)],
+                            center: .topLeading,
+                            startRadius: 4,
+                            endRadius: 34
+                        )
+                    )
+                    .frame(width: 54, height: 54)
+                    .shadow(color: palette.primary.opacity(0.55), radius: 14)
+
+                Image(systemName: "sparkle")
+                    .font(.system(size: 22, weight: .semibold))
+                    .foregroundStyle(.white)
+            }
+            .padding(.top, 4)
+
+            VStack(spacing: 4) {
+                Text("Plov Desktop Buddy")
+                    .font(.system(size: 14, weight: .semibold, design: .rounded))
+                    .foregroundStyle(.white)
+
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(statusDotColor)
+                        .frame(width: 7, height: 7)
+                    Text(state.connectionState.rawValue)
+                        .font(.system(size: 11, weight: .medium, design: .rounded))
+                        .foregroundStyle(.white.opacity(0.8))
+
+                    if let latency = state.latencyMs {
+                        Text("· \(latency) ms")
+                            .font(.system(size: 11, weight: .medium, design: .monospaced))
+                            .monospacedDigit()
+                            .foregroundStyle(palette.highlight)
+                    }
+                }
+            }
+
+            Text(fallbackHintText)
+                .font(.system(size: 11, weight: .regular, design: .rounded))
+                .foregroundStyle(.white.opacity(0.68))
+                .multilineTextAlignment(.center)
+                .lineLimit(3)
+                .padding(.horizontal, 8)
+
+            HStack(spacing: 8) {
+                Button("Retry UI") {
+                    bridge.reload()
+                }
+                .buttonStyle(CompactGlassButtonStyle(tint: palette.primary))
+
+                Button(state.beamMode.isVisible ? "Next Beam" : "Demo Beam") {
+                    onToggleDemo()
+                }
+                .buttonStyle(CompactGlassButtonStyle(tint: palette.secondary))
+            }
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity)
+        .background(
+            ZStack {
+                VisualEffectBlurView(material: .hudWindow)
+                Color.black.opacity(0.32)
+            }
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .strokeBorder(
+                    LinearGradient(
+                        colors: [.white.opacity(0.32), .white.opacity(0.08)],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    ),
+                    lineWidth: 1
+                )
+        )
+        .shadow(color: .black.opacity(0.35), radius: 18, y: 8)
+    }
+
+    private var statusDotColor: Color {
+        switch state.connectionState {
+        case .connected: Color(red: 0.19, green: 0.82, blue: 0.35)
+        case .connecting: Color(red: 1.0, green: 0.62, blue: 0.04)
+        case .disconnected: Color(red: 1.0, green: 0.45, blue: 0.40)
+        }
+    }
+
+    private var fallbackHintText: String {
+        switch bridge.loadState {
+        case .loading:
+            return "Connecting to buddy-ui at \(bridge.url.host() ?? "127.0.0.1"):\(bridge.url.port ?? 5173)..."
+        case .unavailable:
+            return "Waiting for buddy-ui on :5173 (auto-retrying every 3s). Drag top bar to move."
+        case .ready:
+            return ""
+        }
+    }
+}
+
+private struct CompactGlassButtonStyle: ButtonStyle {
+    let tint: Color
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.system(size: 11.5, weight: .semibold, design: .rounded))
+            .foregroundStyle(.white)
+            .padding(.horizontal, 11)
+            .padding(.vertical, 6)
+            .background(
+                Capsule(style: .continuous)
+                    .fill(tint.opacity(configuration.isPressed ? 0.52 : 0.32))
+                    .overlay(
+                        Capsule(style: .continuous)
+                            .strokeBorder(.white.opacity(0.22), lineWidth: 0.8)
+                    )
+            )
+            .scaleEffect(configuration.isPressed ? 0.97 : 1.0)
+    }
+}

@@ -1,0 +1,94 @@
+import type {
+  BotAvatarFace,
+  BotAvatarGlasses,
+  BotAvatarHat,
+  BotAvatarShading,
+  BotAvatarState,
+  BotAvatarType,
+} from 'bot-avatars';
+
+export type EngineBeamState = 'idle' | 'active' | 'base' | 'alert' | 'done';
+
+/** Visual beam state combines engine beam with Distil vs Base compare mode. */
+export type VisualBeamMode = 'idle' | 'distil' | 'base' | 'alert' | 'done';
+
+export type ModelCompareMode = 'distil' | 'base';
+
+export interface TargetRect {
+  x: number;
+  y: number;
+  w?: number;
+  h?: number;
+  width?: number;
+  height?: number;
+}
+
+export interface PlovWsEvent {
+  state?: BotAvatarState;
+  beam?: EngineBeamState;
+  action?: string;
+  target_rect?: TargetRect | null;
+  latency_ms?: number;
+  speech?: string;
+  model?: string;
+  risk?: 'low' | 'medium' | 'high' | string;
+  dry_run?: boolean;
+  needs_confirmation?: boolean;
+  requires_confirmation?: boolean;
+  mode?: string;
+  prompt?: string;
+}
+
+export interface PlovCommandResponse {
+  action?: string;
+  target_id?: string | number | null;
+  x?: number | null;
+  y?: number | null;
+  target_rect?: TargetRect | null;
+  speech?: string;
+  mood?: string;
+  risk?: 'low' | 'medium' | 'high' | string;
+  latency_ms?: number;
+  ax_ms?: number;
+  llm_ms?: number;
+  model?: string;
+  mode?: string;
+  dry_run?: boolean;
+  executed?: boolean;
+  needs_confirmation?: boolean;
+  requires_confirmation?: boolean;
+  beam?: EngineBeamState;
+}
+
+export interface BuddyOutfit {
+  presetId: string | null;
+  type: BotAvatarType;
+  shading: BotAvatarShading;
+  face: BotAvatarFace;
+  hat: BotAvatarHat;
+  glasses: BotAvatarGlasses;
+  headphones: boolean;
+  bowTie: boolean;
+  color: string;
+  accessoryColor: string;
+}
+
+export interface OutfitPreset {
+  id: string;
+  name: string;
+  tagline: string;
+  outfit: Omit<BuddyOutfit, 'presetId'>;
+}
+
+export interface PendingConfirmation {
+  prompt: string;
+  action: string;
+  reason: string;
+}
+
+export interface DemoPrompt {
+  id: string;
+  label: string;
+  prompt: string;
+  category: 'creative' | 'desktop' | 'safety';
+}

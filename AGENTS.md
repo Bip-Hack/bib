@@ -7,8 +7,9 @@
 Plov is a **macOS Desktop-first, 100% offline AI cursor buddy** built for Big Berlin Hack 2026.
 It adapts the clean menu bar companion pattern of [HeyClicky](https://github.com/farzaa/clicky) (MIT) and replaces cloud dependencies with a local Apple Silicon pipeline:
 
-- **macOS App (`app/`)**: Menu bar-only (`LSUIElement=true`) SwiftUI + AppKit app. Borderless non-activating `NSPanel` buddy HUD, full-screen transparent pointing/highlight overlay, batched `AXUIElementCopyMultipleAttributeValues` capture (`33-108 ms`), and `CGEvent` execution.
-- **Local Engine (`engine/`)**: Persistent Python 3.12 daemon hosting `llama-server` (Metal GPU, strict JSON schema), embedded ClickHouse `chDB` (`2.7 ms` queries), hybrid Gradium Voice (Realtime API online + `55 MB` Phonon `ptts` offline), and Vonage Verify v2 2FA gating.
+- **macOS App (`app/`)**: SwiftPM (`Package.swift`, macOS 14+) menu bar-only (`LSUIElement=true`) SwiftUI + AppKit app. Draggable floating `BuddyPanel` (`NSPanel` + transparent `WKWebView` hosting `buddy-ui/?mode=overlay`) and per-`NSScreen` click-through `OverlayWindow` rendering 60fps `BorderBeam` + `AXFrame` highlights.
+- **Buddy UI (`buddy-ui/`)**: React + Vite + TypeScript UI using `bot-avatars` (with live Outfit Studio) and `border-beam` (state-coded Ocean/Amber/Crimson/Emerald), supporting both `:5173` full preview and `?mode=overlay`.
+- **Local Engine (`engine/` + `start-sample.sh`)**: Persistent Python 3.12 daemon (`127.0.0.1:8765`) + compiled Swift `ax_helper.swift` (`plov-ax`) hosting local Metal `llama-server` (`:8080`, strict JSON schema), open `skills/*.json` plugin loader, embedded `chDB`, hybrid Gradium Voice, and Vonage Verify v2 2FA gating.
 - **Distil Pipeline (`distil/`)**: Distil Labs fine-tuning (`visual_task: false`, `task: question-answering`, `output_is_json: true`), PEFT LoRA -> GGUF / merged GGUF conversion, and reproducible held-out evals comparing Base vs. Distilled models.
 - **Web (`web/`) & Video (`video/`)**: Demo showcase page and 2-minute submission video assets.
 

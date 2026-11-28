@@ -63,8 +63,10 @@ Modeled cleanly after [HeyClicky](https://github.com/farzaa/clicky)'s floating m
 
 | Path | Purpose |
 |---|---|
-| [`app/`](app/README.md) | Native macOS SwiftUI + AppKit cursor-buddy app (`NSPanel`, `AXUIElement`, `CGEvent`, pointer overlays, HUD) |
-| [`engine/`](engine/README.md) | Local Python 3.12 backend daemon (`llama-server` bridge, `chDB` trace/eval DB, Gradium Phonon + Realtime voice, Vonage 2FA) |
+| [`app/`](app/README.md) | Native macOS SwiftPM Clicky-style app (`LSUIElement`, transparent `WKWebView` `BuddyPanel`, click-through `BorderBeam` `OverlayWindow`) |
+| [`buddy-ui/`](buddy-ui/README.md) | React + Vite + TypeScript UI (`bot-avatars` with Outfit Studio + `border-beam` HUD + `?mode=overlay` transparent mode) |
+| [`engine/`](engine/README.md) | Local Python 3.12 daemon (`llama-server` bridge, batched `AXUIElement` `ax_helper.swift`, `CGEvent` safety guard, WS `:8765`, `engine/skills/` plugin loader) |
+| [`start-sample.sh`](start-sample.sh) | One-command offline launcher starting `llama-server :8080`, `engine :8765`, and `buddy-ui :5173` |
 | [`distil/`](distil/README.md) | Distil Labs dataset schemas, synthetic data config, training runs, LoRA-to-GGUF conversion, held-out benchmarks |
 | [`web/`](web/README.md) | Project landing page & live Base-vs-Distil benchmark viewer |
 | [`video/`](video/README.md) | 2-minute submission video script, recording checklist, and assets |
@@ -90,6 +92,22 @@ Modeled cleanly after [HeyClicky](https://github.com/farzaa/clicky)'s floating m
 - **Homebrew `llama.cpp`** (`brew install llama.cpp`) for local Metal `llama-server`
 - **Python 3.12** via `uv` (`uv venv --python 3.12`) — required for `chdb` macOS arm64 wheels
 - **Distil Labs CLI** (`distil update && distil auth`) for dataset/SLM runs
+
+### Run the Offline Desktop Preview (1 Command)
+
+```bash
+./start-sample.sh
+```
+
+Then in a second terminal, launch the floating macOS Clicky shell + click-through `BorderBeam` overlay:
+
+```bash
+cd app && swift run PlovApp
+```
+
+- Full browser HUD & Outfit Studio: `http://127.0.0.1:5173`
+- Transparent overlay mode (loaded automatically inside `PlovApp`): `http://127.0.0.1:5173/?mode=overlay`
+- Local Engine & WebSocket: `http://127.0.0.1:8765` (`ws://127.0.0.1:8765/ws`)
 
 ### Environment Variables
 

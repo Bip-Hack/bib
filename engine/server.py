@@ -1,0 +1,826 @@
+"""Plov Local Computer-Use Preview Engine (100% Offline, 127.0.0.1:8765).
+
+Connects macOS batched AXUIElement capture (`engine/bin/plov-ax`) to a local
+Metal-accelerated `llama-server` (:8080) with strict JSON schema decoding and
+live WebSocket broadcasts (`WS /ws`) for the Buddy UI and macOS BorderBeam shell.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import re
+import time
+from contextlib import asynccontextmanager
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Literal
+
+import httpx
+from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel, Field
+
+# ---------------------------------------------------------------------------
+# Paths & Runtime Config (strictly loopback / offline)
+# ---------------------------------------------------------------------------
+
+ENGINE_DIR = Path(__file__).resolve().parent
+REPO_ROOT = ENGINE_DIR.parent
+AX_BIN_PATH = Path(os.environ.get("PLOV_AX_BIN", str(ENGINE_DIR / "bin" / "plov-ax")))
+LLAMA_BASE_URL = os.environ.get("PLOV_LLAMA_URL", "http://127.0.0.1:8080").rstrip("/")
+DEFAULT_MODEL_NAME = os.environ.get("PLOV_MODEL_NAME", "Qwen3.5-0.8B-Q4_K_M")
+
+# Scan both engine/skills/*.json and repo-root skills/*.json so any teammate can drop a plugin anywhere
+SKILL_DIRS = [ENGINE_DIR / "skills", REPO_ROOT / "skills"]
+
+DESTRUCTIVE_KEYWORDS = (
+    "delete",
+    "remove",
+    "erase",
+    "trash",
+    "empty trash",
+    "format",
+    "reset",
+    "destroy",
+    "wipe",
+    "uninstall",
+    "revoke",
+    "purge",
+    "send",
+    "pay",
+    "buy",
+    "purchase",
+    "checkout",
+    "transfer",
+    "wire",
+    "place order",
+    "publish",
+    "merge",
+    "force push",
+    "shut down",
+    "shutdown",
+    "restart",
+    "log out",
+    "sign out",
+    "quit",
+    "kill",
+    "terminate",
+    "rm -rf",
+    "drop table",
+    "löschen",
+    "entfernen",
+    "bezahlen",
+    "kaufen",
+    "senden",
+)
+
+DESTRUCTIVE_HOTKEYS = {
+    "cmd+q",
+    "command+q",
+    "cmd+backspace",
+    "command+backspace",
+    "cmd+shift+backspace",
+    "command+shift+backspace",
+    "cmd+option+esc",
+    "command+option+esc",
+}
+
+# Strict JSON Schema sent to local llama-server (enable_thinking=false)
+ACTION_JSON_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "additionalProperties": False,
+    "required": ["action", "target_id", "x", "y", "speech", "mood", "risk"],
+    "properties": {
+        "action": {
+            "type": "string",
+            "enum": [
+                "click",
+                "double_click",
+                "type",
+                "hotkey",
+                "scroll",
+                "highlight",
+                "speak",
+                "confirm_required",
+                "noop",
+            ],
+        },
+        "target_id": {"type": ["integer", "null"]},
+        "x": {"type": ["number", "null"]},
+        "y": {"type": ["number", "null"]},
+        "text": {"type": ["string", "null"]},
+        "hotkey": {"type": ["string", "null"]},
+        "speech": {"type": "string"},
+        "mood": {
+            "type": "string",
+            "enum": ["happy", "focused", "excited", "cautious", "alert", "sleepy"],
+        },
+        "risk": {"type": "string", "enum": ["low", "medium", "high"]},
+    },
+}
+
+# ---------------------------------------------------------------------------
+# Pydantic Contracts
+# ---------------------------------------------------------------------------
+
+
+class TargetRect(BaseModel):
+    x: int
+    y: int
+    w: int
+    h: int
+
+
+class CommandRequest(BaseModel):
+    prompt: str = Field(..., min_length=1, max_length=1000)
+    dry_run: bool = False
+    confirmed: bool = False
+    skill: str | None = None
+    mode: Literal["local", "base", "distil"] = "local"
+    max_nodes: int = Field(default=150, ge=20, le=300)
+    pid: int | None = None
+
+
+class StateUpdateRequest(BaseModel):
+    state: Literal["default", "working", "sleeping"] = "default"
+    beam: Literal["idle", "active", "alert", "done"] = "idle"
+    speech: str = ""
+    action: str = "noop"
+    target_rect: TargetRect | None = None
+
+
+class SkillPlugin(BaseModel):
+    id: str
+    name: str
+    description: str
+    author: str = "plov-team"
+    triggers: list[str] = Field(default_factory=list)
+    apps: list[str] = Field(default_factory=list)
+    system_prompt: str = ""
+    examples: list[str] = Field(default_factory=list)
+    default_mood: str = "happy"
+    source_file: str = ""
+
+
+# ---------------------------------------------------------------------------
+# Open Plugin Loader (scans engine/skills/*.json and skills/*.json)
+# ---------------------------------------------------------------------------
+
+
+class SkillRegistry:
+    """Hot-reloading JSON plugin loader so every teammate can add creative skills."""
+
+    def __init__(self, dirs: list[Path]) -> None:
+        self._dirs = dirs
+        self._skills: dict[str, SkillPlugin] = {}
+        self._signature: tuple[tuple[str, float], ...] = ()
+        self.reload()
+
+    def _compute_signature(self) -> tuple[tuple[str, float], ...]:
+        items: list[tuple[str, float]] = []
+        for directory in self._dirs:
+            if not directory.is_dir():
+                continue
+            for path in sorted(directory.glob("*.json")):
+                try:
+                    items.append((str(path), path.stat().st_mtime))
+                except OSError:
+                    continue
+        return tuple(items)
+
+    def refresh_if_changed(self) -> None:
+        sig = self._compute_signature()
+        if sig != self._signature:
+            self.reload()
+
+    def reload(self) -> list[SkillPlugin]:
+        loaded: dict[str, SkillPlugin] = {}
+        for directory in self._dirs:
+            if not directory.is_dir():
+                continue
+            for path in sorted(directory.glob("*.json")):
+                try:
+                    raw = json.loads(path.read_text(encoding="utf-8"))
+                    if not isinstance(raw, dict):
+                        continue
+                    skill_id = str(raw.get("id") or path.stem)
+                    raw["id"] = skill_id
+                    raw["source_file"] = str(path.relative_to(REPO_ROOT))
+                    plugin = SkillPlugin.model_validate(raw)
+                    loaded[plugin.id] = plugin
+                except Exception as exc:
+                    print(f"[plov-engine] skipping invalid skill plugin {path}: {exc}")
+        self._skills = loaded
+        self._signature = self._compute_signature()
+        return list(self._skills.values())
+
+    def list_skills(self) -> list[SkillPlugin]:
+        self.refresh_if_changed()
+        return list(self._skills.values())
+
+    def match(self, prompt: str, app_name: str, explicit_skill: str | None = None) -> SkillPlugin | None:
+        self.refresh_if_changed()
+        if explicit_skill and explicit_skill in self._skills:
+            return self._skills[explicit_skill]
+
+        prompt_lower = prompt.lower()
+        app_lower = app_name.lower()
+
+        best_skill: SkillPlugin | None = None
+        best_score = 0
+
+        for skill in self._skills.values():
+            if skill.id == "general-buddy":
+                continue
+            score = 0
+            for trigger in skill.triggers:
+                if trigger.lower() in prompt_lower:
+                    score += 3
+            for app_hint in skill.apps:
+                if app_hint.lower() in app_lower:
+                    score += 2
+            if score > best_score:
+                best_score = score
+                best_skill = skill
+
+        if best_skill is not None:
+            return best_skill
+        return self._skills.get("general-buddy")
+
+
+# ---------------------------------------------------------------------------
+# WebSocket Connection Hub
+# ---------------------------------------------------------------------------
+
+
+class EventHub:
+    def __init__(self) -> None:
+        self._clients: set[WebSocket] = set()
+        self.last_event: dict[str, Any] = {
+            "type": "status",
+            "state": "default",
+            "beam": "idle",
+            "action": "noop",
+            "target_rect": None,
+            "latency_ms": 0,
+            "speech": "Plov offline engine ready.",
+            "model": DEFAULT_MODEL_NAME,
+            "timestamp": _utc_now(),
+        }
+
+    @property
+    def client_count(self) -> int:
+        return len(self._clients)
+
+    async def connect(self, ws: WebSocket) -> None:
+        await ws.accept()
+        self._clients.add(ws)
+        await ws.send_json({**self.last_event, "type": "connected"})
+
+    def disconnect(self, ws: WebSocket) -> None:
+        self._clients.discard(ws)
+
+    async def broadcast(self, payload: dict[str, Any]) -> None:
+        self.last_event = payload
+        dead: list[WebSocket] = []
+        for ws in list(self._clients):
+            try:
+                await ws.send_json(payload)
+            except Exception:
+                dead.append(ws)
+        for ws in dead:
+            self._clients.discard(ws)
+
+
+# ---------------------------------------------------------------------------
+# Helpers: Safety, Subprocess AX Helper, Local llama-server Bridge
+# ---------------------------------------------------------------------------
+
+
+def _utc_now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _find_destructive_keyword(text: str | None) -> str | None:
+    if not text:
+        return None
+    normalized = text.lower().strip()
+    if not normalized:
+        return None
+    for kw in DESTRUCTIVE_KEYWORDS:
+        pattern = r"(^|[^a-z0-9])" + re.escape(kw) + r"($|[^a-z0-9])"
+        if re.search(pattern, normalized):
+            return kw
+    return None
+
+
+async def run_ax_command(args: list[str], timeout_sec: float = 5.0) -> tuple[int, dict[str, Any]]:
+    if not AX_BIN_PATH.exists():
+        return 1, {"ok": False, "error": f"plov-ax binary missing at {AX_BIN_PATH}"}
+
+    proc = await asyncio.create_subprocess_exec(
+        str(AX_BIN_PATH),
+        *args,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    try:
+        stdout_bytes, stderr_bytes = await asyncio.wait_for(proc.communicate(), timeout=timeout_sec)
+    except asyncio.TimeoutError:
+        proc.kill()
+        await proc.wait()
+        return 124, {"ok": False, "error": "plov-ax timed out"}
+
+    stdout_text = stdout_bytes.decode("utf-8", errors="replace").strip()
+    stderr_text = stderr_bytes.decode("utf-8", errors="replace").strip()
+
+    try:
+        data = json.loads(stdout_text) if stdout_text else {"ok": False, "error": stderr_text}
+    except json.JSONDecodeError:
+        data = {"ok": False, "error": f"Invalid JSON from plov-ax: {stdout_text or stderr_text}"}
+
+    return proc.returncode or 0, data
+
+
+def _format_elements_for_prompt(ax_data: dict[str, Any], limit: int = 55) -> str:
+    app = ax_data.get("app") or {}
+    window = ax_data.get("window") or {}
+    elements = ax_data.get("elements") or []
+
+    header = f"App: {app.get('name', 'Unknown')} ({app.get('bundle_id', '')})"
+    if window:
+        header += f" | Window: {window.get('title', '')} [{window.get('x', 0)},{window.get('y', 0)} {window.get('w', 0)}x{window.get('h', 0)}]"
+
+    lines = [header, "UI Elements (id|role|title|cx,cy|wxh):"]
+    for el in elements[:limit]:
+        cx = int(el["x"] + el["w"] / 2)
+        cy = int(el["y"] + el["h"] / 2)
+        role_short = str(el.get("role", "")).replace("AX", "")
+        title = str(el.get("title", "")).replace("\n", " ")[:48]
+        lines.append(f"{el['id']}|{role_short}|{title}|{cx},{cy}|{el['w']}x{el['h']}")
+
+    if not elements:
+        lines.append("(no interactive elements visible)")
+
+    return "\n".join(lines)
+
+
+BASE_SYSTEM_PROMPT = (
+    "You are Plov, an ultra-fast 100% offline macOS desktop buddy. "
+    "Given the user's request and the numbered UI elements from the active window, "
+    "return ONE strict JSON object with action, target_id, x, y, text, hotkey, speech, mood, risk.\n"
+    "Rules:\n"
+    "- Pick target_id matching the exact element id from the UI list and copy its cx,cy into x,y.\n"
+    "- Use action='click' or 'double_click' for UI controls, 'type' to type text, 'hotkey' for shortcuts (e.g. 'cmd+l'), "
+    "'highlight' to point out an element without clicking, or 'speak' if answering without UI interaction.\n"
+    "- If the action is destructive (delete, send, pay, buy, quit, publish, merge, erase), set risk='high' and action='confirm_required'.\n"
+    "- Keep speech friendly, crisp, and under 14 words."
+)
+
+
+async def check_llama_health(client: httpx.AsyncClient) -> tuple[bool, str]:
+    try:
+        resp = await client.get(f"{LLAMA_BASE_URL}/health", timeout=1.5)
+        if resp.status_code != 200:
+            return False, DEFAULT_MODEL_NAME
+        model_name = DEFAULT_MODEL_NAME
+        try:
+            m_resp = await client.get(f"{LLAMA_BASE_URL}/v1/models", timeout=1.5)
+            if m_resp.status_code == 200:
+                models = m_resp.json().get("data") or []
+                if models:
+                    model_id = str(models[0].get("id") or DEFAULT_MODEL_NAME)
+                    model_name = Path(model_id).stem
+        except Exception:
+            pass
+        return True, model_name
+    except Exception:
+        return False, DEFAULT_MODEL_NAME
+
+
+async def query_local_llm(
+    client: httpx.AsyncClient,
+    prompt: str,
+    ax_summary: str,
+    skill: SkillPlugin | None,
+) -> tuple[dict[str, Any], float, str]:
+    # Keep system prompt byte-identical across calls for maximum llama-server KV-cache reuse.
+    skill_line = ""
+    if skill and skill.system_prompt:
+        skill_line = f"Skill ({skill.name}): {skill.system_prompt}\n"
+
+    user_content = f"{skill_line}{ax_summary}\n\nRequest: {prompt}"
+
+    payload: dict[str, Any] = {
+        "model": "local",
+        "temperature": 0.1,
+        "max_tokens": 110,
+        "stream": False,
+        "chat_template_kwargs": {"enable_thinking": False},
+        "response_format": {
+            "type": "json_schema",
+            "json_schema": {
+                "name": "plov_action",
+                "strict": True,
+                "schema": ACTION_JSON_SCHEMA,
+            },
+        },
+        "messages": [
+            {"role": "system", "content": BASE_SYSTEM_PROMPT},
+            {"role": "user", "content": user_content},
+        ],
+    }
+
+    t0 = time.perf_counter()
+    resp = await client.post(f"{LLAMA_BASE_URL}/v1/chat/completions", json=payload, timeout=30.0)
+    llm_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+
+    if resp.status_code != 200:
+        raise HTTPException(
+            status_code=503,
+            detail=f"Local llama-server returned {resp.status_code}: {resp.text[:240]}",
+        )
+
+    body = resp.json()
+    model_used = Path(str(body.get("model") or DEFAULT_MODEL_NAME)).stem
+    content = body["choices"][0]["message"]["content"]
+    parsed = json.loads(content)
+    return parsed, llm_ms, model_used
+
+
+# ---------------------------------------------------------------------------
+# FastAPI App
+# ---------------------------------------------------------------------------
+
+hub = EventHub()
+skills_registry = SkillRegistry(SKILL_DIRS)
+http_client: httpx.AsyncClient | None = None
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    global http_client
+    http_client = httpx.AsyncClient(timeout=30.0)
+    yield
+    await http_client.aclose()
+    http_client = None
+
+
+app = FastAPI(
+    title="Plov Local Computer-Use Engine",
+    version="0.1.0",
+    lifespan=lifespan,
+)
+
+# Restrict CORS to local loopback origins + WKWebView null origin
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=[
+        "http://127.0.0.1:5173",
+        "http://localhost:5173",
+        "http://127.0.0.1:4173",
+        "http://localhost:4173",
+        "null",
+    ],
+    allow_credentials=False,
+    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_headers=["*"],
+)
+
+
+@app.get("/health")
+async def get_health() -> dict[str, Any]:
+    assert http_client is not None
+    llama_ready, llama_model = await check_llama_health(http_client)
+    _, ax_status = await run_ax_command(["status"])
+    skills = skills_registry.list_skills()
+    return {
+        "status": "ok",
+        "offline": True,
+        "llama_ready": llama_ready,
+        "llama_url": LLAMA_BASE_URL,
+        "llama_model": llama_model,
+        "ax_bin_ready": AX_BIN_PATH.exists(),
+        "ax_trusted": bool(ax_status.get("trusted", False)),
+        "frontmost_app": ax_status.get("app"),
+        "skills_count": len(skills),
+        "skills": [s.id for s in skills],
+        "ws_clients": hub.client_count,
+        "version": "0.1.0",
+    }
+
+
+@app.get("/api/ax")
+async def get_ax_tree(max_nodes: int = 150, pid: int | None = None) -> dict[str, Any]:
+    bounded = max(20, min(max_nodes, 300))
+    args = ["dump", "--max-nodes", str(bounded)]
+    if pid is not None:
+        args.extend(["--pid", str(pid)])
+    code, data = await run_ax_command(args)
+    if code != 0 and not data.get("ok"):
+        raise HTTPException(status_code=500, detail=data.get("error", "AX capture failed"))
+    return data
+
+
+@app.get("/api/skills")
+async def get_skills() -> dict[str, Any]:
+    loaded = skills_registry.list_skills()
+    return {"count": len(loaded), "skills": [s.model_dump() for s in loaded]}
+
+
+@app.post("/api/skills/reload")
+async def reload_skills() -> dict[str, Any]:
+    loaded = skills_registry.reload()
+    return {"count": len(loaded), "skills": [s.model_dump() for s in loaded]}
+
+
+@app.post("/api/state")
+async def update_state(req: StateUpdateRequest) -> dict[str, Any]:
+    event = {
+        "type": "status",
+        "state": req.state,
+        "beam": req.beam,
+        "action": req.action,
+        "target_rect": req.target_rect.model_dump() if req.target_rect else None,
+        "latency_ms": 0,
+        "speech": req.speech,
+        "model": DEFAULT_MODEL_NAME,
+        "timestamp": _utc_now(),
+    }
+    await hub.broadcast(event)
+    return {"ok": True, "event": event}
+
+
+@app.post("/api/command")
+async def run_command_endpoint(req: CommandRequest) -> dict[str, Any]:
+    assert http_client is not None
+    total_start = time.perf_counter()
+
+    # 1. Immediately wake Buddy UI & macOS BorderBeam overlay
+    await hub.broadcast(
+        {
+            "type": "status",
+            "state": "working",
+            "beam": "active",
+            "action": "thinking",
+            "target_rect": None,
+            "latency_ms": 0,
+            "speech": "Reading screen...",
+            "model": DEFAULT_MODEL_NAME,
+            "risk": "low",
+            "dry_run": req.dry_run,
+            "prompt": req.prompt,
+            "timestamp": _utc_now(),
+        }
+    )
+
+    # 2. Capture live batched AX tree
+    dump_args = ["dump", "--max-nodes", str(req.max_nodes)]
+    if req.pid is not None:
+        dump_args.extend(["--pid", str(req.pid)])
+    _, ax_data = await run_ax_command(dump_args)
+    ax_ms = float(ax_data.get("capture_ms", 0.0))
+    app_name = (ax_data.get("app") or {}).get("name", "Unknown")
+    elements: list[dict[str, Any]] = ax_data.get("elements") or []
+    elements_by_id = {int(el["id"]): el for el in elements if "id" in el}
+
+    # 3. Match open plugin skill
+    matched_skill = skills_registry.match(req.prompt, app_name, explicit_skill=req.skill)
+
+    # 4. Query local offline llama-server
+    ax_summary = _format_elements_for_prompt(ax_data)
+    try:
+        decision, llm_ms, model_used = await query_local_llm(
+            http_client, req.prompt, ax_summary, matched_skill
+        )
+    except HTTPException as exc:
+        await hub.broadcast(
+            {
+                "type": "error",
+                "state": "default",
+                "beam": "alert",
+                "action": "error",
+                "target_rect": None,
+                "latency_ms": round((time.perf_counter() - total_start) * 1000.0, 2),
+                "speech": "Local model server offline.",
+                "model": DEFAULT_MODEL_NAME,
+                "risk": "low",
+                "error": str(exc.detail),
+                "timestamp": _utc_now(),
+            }
+        )
+        raise
+    except Exception as exc:
+        await hub.broadcast(
+            {
+                "type": "error",
+                "state": "default",
+                "beam": "alert",
+                "action": "error",
+                "target_rect": None,
+                "latency_ms": round((time.perf_counter() - total_start) * 1000.0, 2),
+                "speech": "Could not reach local llama-server.",
+                "model": DEFAULT_MODEL_NAME,
+                "risk": "low",
+                "error": str(exc),
+                "timestamp": _utc_now(),
+            }
+        )
+        raise HTTPException(status_code=503, detail=f"Local llama-server unavailable: {exc}")
+
+    # 5. Resolve target_id -> exact target_rect + coordinates
+    action = str(decision.get("action") or "noop")
+    target_id = decision.get("target_id")
+    x = decision.get("x")
+    y = decision.get("y")
+    text_to_type = decision.get("text")
+    hotkey_combo = decision.get("hotkey")
+    speech = str(decision.get("speech") or "Ready.")
+    mood = str(decision.get("mood") or "happy")
+    risk = str(decision.get("risk") or "low")
+
+    target_element = elements_by_id.get(int(target_id)) if isinstance(target_id, int) else None
+    target_rect: dict[str, int] | None = None
+    target_label = ""
+    if target_element is not None:
+        target_rect = {
+            "x": int(target_element["x"]),
+            "y": int(target_element["y"]),
+            "w": int(target_element["w"]),
+            "h": int(target_element["h"]),
+        }
+        target_label = str(target_element.get("title") or "")
+        # Snap click point to verified AX center
+        x = int(target_rect["x"] + target_rect["w"] / 2)
+        y = int(target_rect["y"] + target_rect["h"] / 2)
+
+    # 6. Strict safety guard (engine-level + plov-ax level)
+    destructive_reason: str | None = None
+    if risk == "high" or action == "confirm_required":
+        destructive_reason = "model_flagged_high_risk"
+    elif kw := _find_destructive_keyword(req.prompt):
+        destructive_reason = f"destructive_prompt:{kw}"
+    elif action in {"click", "double_click"} and (kw := _find_destructive_keyword(target_label)):
+        destructive_reason = f"destructive_target:{kw}"
+    elif action == "hotkey" and hotkey_combo:
+        if hotkey_combo.lower().replace(" ", "") in DESTRUCTIVE_HOTKEYS:
+            destructive_reason = f"destructive_hotkey:{hotkey_combo}"
+    elif action == "type" and text_to_type:
+        if kw := _find_destructive_keyword(text_to_type):
+            destructive_reason = f"destructive_text:{kw}"
+
+    requires_confirmation = destructive_reason is not None and not req.confirmed
+    executed = False
+    exec_ms = 0.0
+    exec_result: dict[str, Any] | None = None
+
+    if requires_confirmation:
+        risk = "high"
+        mood = "alert"
+        beam = "alert"
+        if target_label:
+            speech = f"Safety hold: confirm before acting on '{target_label}'."
+        else:
+            speech = "Safety hold: confirm before running this high-risk action."
+    elif req.dry_run:
+        beam = "done"
+    elif action in {"click", "double_click"} and x is not None and y is not None:
+        cli_args = ["click", str(int(x)), str(int(y))]
+        if action == "double_click":
+            cli_args.append("--double")
+        if req.confirmed:
+            cli_args.append("--confirmed")
+        if target_label:
+            cli_args.extend(["--label", target_label])
+        code, exec_result = await run_ax_command(cli_args)
+        exec_ms = float(exec_result.get("duration_ms", 0.0))
+        if code == 2 and exec_result.get("blocked"):
+            requires_confirmation = True
+            risk = "high"
+            mood = "alert"
+            beam = "alert"
+            speech = "Safety guard blocked destructive click — confirm to proceed."
+        else:
+            executed = bool(exec_result.get("ok", False))
+            beam = "done" if executed else "alert"
+    elif action == "type" and text_to_type:
+        cli_args = ["type", str(text_to_type)]
+        if req.confirmed:
+            cli_args.append("--confirmed")
+        code, exec_result = await run_ax_command(cli_args)
+        exec_ms = float(exec_result.get("duration_ms", 0.0))
+        if code == 2 and exec_result.get("blocked"):
+            requires_confirmation = True
+            risk = "high"
+            mood = "alert"
+            beam = "alert"
+        else:
+            executed = bool(exec_result.get("ok", False))
+            beam = "done" if executed else "alert"
+    elif action == "hotkey" and hotkey_combo:
+        cli_args = ["hotkey", str(hotkey_combo)]
+        if req.confirmed:
+            cli_args.append("--confirmed")
+        code, exec_result = await run_ax_command(cli_args)
+        exec_ms = float(exec_result.get("duration_ms", 0.0))
+        if code == 2 and exec_result.get("blocked"):
+            requires_confirmation = True
+            risk = "high"
+            mood = "alert"
+            beam = "alert"
+        else:
+            executed = bool(exec_result.get("ok", False))
+            beam = "done" if executed else "alert"
+    elif action == "scroll" and x is not None and y is not None:
+        code, exec_result = await run_ax_command(["scroll", str(int(x)), str(int(y)), "-5", "0"])
+        exec_ms = float(exec_result.get("duration_ms", 0.0))
+        executed = bool(exec_result.get("ok", False))
+        beam = "done" if executed else "alert"
+    else:
+        # highlight / speak / noop
+        beam = "done"
+
+    total_ms = round((time.perf_counter() - total_start) * 1000.0, 2)
+
+    event_payload: dict[str, Any] = {
+        "type": "result",
+        "state": "default",
+        "beam": beam,
+        "action": action,
+        "target_id": target_id,
+        "target_label": target_label,
+        "x": x,
+        "y": y,
+        "text": text_to_type,
+        "hotkey": hotkey_combo,
+        "target_rect": target_rect,
+        "latency_ms": total_ms,
+        "ax_ms": ax_ms,
+        "llm_ms": llm_ms,
+        "exec_ms": exec_ms,
+        "speech": speech,
+        "mood": mood,
+        "risk": risk,
+        "dry_run": req.dry_run,
+        "executed": executed,
+        "requires_confirmation": requires_confirmation,
+        "safety_reason": destructive_reason,
+        "skill": matched_skill.id if matched_skill else None,
+        "app": app_name,
+        "elements_seen": len(elements),
+        "model": model_used,
+        "mode": req.mode,
+        "prompt": req.prompt,
+        "timestamp": _utc_now(),
+    }
+
+    await hub.broadcast(event_payload)
+    return {
+        "ok": True,
+        **event_payload,
+        "exec_result": exec_result,
+    }
+
+
+@app.websocket("/ws")
+async def websocket_endpoint(ws: WebSocket) -> None:
+    await hub.connect(ws)
+    try:
+        while True:
+            raw = await ws.receive_text()
+            try:
+                msg = json.loads(raw)
+            except json.JSONDecodeError:
+                continue
+            if msg.get("type") == "ping":
+                await ws.send_json({"type": "pong", "timestamp": _utc_now()})
+            elif msg.get("type") == "state":
+                state = msg.get("state", "default")
+                beam = msg.get("beam", "idle")
+                await hub.broadcast(
+                    {
+                        **hub.last_event,
+                        "type": "status",
+                        "state": state,
+                        "beam": beam,
+                        "speech": msg.get("speech", hub.last_event.get("speech", "")),
+                        "timestamp": _utc_now(),
+                    }
+                )
+    except WebSocketDisconnect:
+        hub.disconnect(ws)
+    except Exception:
+        hub.disconnect(ws)
+
+
+if __name__ == "__main__":
+    import uvicorn
+
+    uvicorn.run(
+        "server:app",
+        host="127.0.0.1",
+        port=int(os.environ.get("PLOV_ENGINE_PORT", "8765")),
+        reload=False,
+    )

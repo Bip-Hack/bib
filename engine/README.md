@@ -1,29 +1,34 @@
-# `engine/` — Local Plov Backend Daemon (Python 3.12)
+# `engine/` — Plov Offline Computer-Use Preview Engine
 
-Persistent local service running on `127.0.0.1` that connects the macOS SwiftUI app (`app/`) to local Metal inference, embedded ClickHouse analytics, hybrid Gradium voice, and Vonage 2FA safety gates.
+100% offline local macOS Computer-Use backend running strictly on `127.0.0.1`.
 
-## Components
+## Architecture
 
-1. **Local SLM Inference (`llama-server` Bridge)**
-   - Wraps `/opt/homebrew/bin/llama-server` (`-ngl 99 --flash-attn on`) serving our Distil Labs fine-tuned `Qwen3.5-0.8B` / `Qwen3-1.7B` GGUF + LoRA adapter.
-   - Enforces strict JSON schema outputs with `enable_thinking: false` (~150–240 ms warm on M1 Max).
-   - Supports instant hot-switching between **Base** and **Distilled** models for live stage comparisons.
-2. **Embedded ClickHouse (`chDB`)**
-   - Persistent `chdb.session.Session` (`MergeTree` tables in gitignored `chdb_data/`).
-   - Amortizes the one-time ~5s `import chdb` startup cost so live trace logging and benchmark queries execute in **~2.7 ms**.
-   - Optional sync to ClickHouse Cloud when online.
-3. **Hybrid Gradium Voice**
-   - **Online:** Gradium Realtime Voice API (`gradium` Python SDK over WebSocket) — fulfills the Gradium side challenge.
-   - **Offline:** Automatic seamless fallback to local **Gradium Phonon** (`ptts`, `gradium/phonon-31m-en`, 55 MB Q4 GGUF, sub-20 ms TTFB).
-4. **Vonage Verify v2 2FA Gate**
-   - Intercepts high-risk or destructive actions (`requires_2fa: true`) and requires step-up verification before returning execution clearance to `app/`.
+1. **`engine/ax_helper.swift` -> `engine/bin/plov-ax`**
+   - Batched `AXUIElementCopyMultipleAttributeValues` BFS capture (`<= 150` nodes, ~33–108 ms) with `AXEnhancedUserInterface` enabled for Chromium/Electron apps.
+   - Outputs frontmost app, active window, and interactive elements (`id, role, title, x, y, w, h, enabled`) as compact JSON.
+   - Executes `click`, `type`, `hotkey`, and `scroll` via `CGEvent` with built-in destructive action & AX hit-test safety guards (refuses destructive actions unless `--confirmed` is explicitly passed).
+2. **`engine/server.py` (`127.0.0.1:8765`)**
+   - Python 3.12 FastAPI + WebSocket daemon connecting `plov-ax` to local `/opt/homebrew/bin/llama-server` (`127.0.0.1:8080`, Metal GPU `-ngl 99 --flash-attn on --offline`, strict JSON schema, `enable_thinking: false`).
+   - Endpoints:
+     - `GET /health` — offline readiness, `llama-server` model status, AX permission, loaded skills
+     - `GET /api/ax` — live batched AX tree dump
+     - `GET /api/skills` & `POST /api/skills/reload` — hot-reloading open skill plugins
+     - `POST /api/command` — `{prompt, dry_run?, confirmed?, skill?, mode?}` -> captures AX tree, runs local SLM, enforces safety guard, executes if safe & `!dry_run`, broadcasts live state
+     - `WS /ws` — broadcasts `{state: "default"|"working"|"sleeping", beam: "idle"|"active"|"alert"|"done", action, target_rect, latency_ms, speech, model, ...}` to `buddy-ui` and the macOS `OverlayWindow`
+3. **Open Skill Plugins (`engine/skills/*.json` and optional `skills/*.json`)**
+   - Drop any `.json` plugin file to add a new creative skill (e.g., Chess Coach, Creative DJ) with zero server restart.
 
-## Setup
+## Quick Commands
 
 ```bash
-uv venv --python 3.12
-source .venv/bin/activate
-uv pip install fastapi uvicorn httpx chdb ptts gradium python-dotenv
-```
+# Compile AX helper
+mkdir -p engine/bin
+swiftc -O engine/ax_helper.swift -o engine/bin/plov-ax
 
-Bind strictly to `127.0.0.1`. Keep all keys in gitignored `.env`.
+# Test live AX capture
+./engine/bin/plov-ax dump
+
+# Start the full local preview stack (llama-server :8080 + engine :8765 + buddy-ui :5173)
+./start-sample.sh
+```
