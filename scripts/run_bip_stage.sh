@@ -27,7 +27,7 @@ UI_SOCK="${CACHE_DIR}/ui.sock"
 HF_HUB_CACHE="${HF_HUB_CACHE:-${HOME}/.cache/huggingface/hub}"
 
 MODE="live"          # live | mock | check
-OFFLINE=1
+OFFLINE=0            # 0 = Auto Online/Offline (default), 1 = forced offline (--offline)
 MODEL_PATH=""
 LIGHTS_OUT=0
 LOOP_MOCK=0
@@ -56,8 +56,8 @@ Modes:
   --check             Preflight check without launching GUI windows
 
 Options:
-  --offline           Force offline mode (default: sets HF_HUB_OFFLINE=1)
-  --online            Enable online mode (passes --online to core.daemon)
+  --offline           Force strict offline mode (passes --offline to core.daemon)
+  --online            Auto Online/Offline mode (default behavior; compatible alias)
   --model <path>      Local distilled MLX student model directory (sets BIP_MODEL_PATH)
   --no-mic            Disable live microphone capture (Terminal text input remains active)
   --no-tts            Disable speaker TTS audio playback
@@ -493,17 +493,18 @@ if [[ -z "${BIP_PTTS_VOICE_PATH:-}" && -f "${BIP_ROOT}/models/voices/${BIP_VOICE
   export BIP_PTTS_VOICE_PATH="${BIP_ROOT}/models/voices/${BIP_VOICE_ID}.safetensors"
 fi
 
+# Always keep local MLX / Whisper / ptts model loading strictly offline (zero HF network calls)
+export HF_HUB_OFFLINE=1
+export TRANSFORMERS_OFFLINE=1
+
 DAEMON_ARGS=(-m core.daemon --socket "${UI_SOCK}" --native-socket "${NATIVE_SOCK}")
 if [[ "${OFFLINE}" -eq 1 ]]; then
-  export HF_HUB_OFFLINE=1
-  export TRANSFORMERS_OFFLINE=1
   export BIP_OFFLINE=1
-  MODE_LABEL="OFFLINE (HF_HUB_OFFLINE=1)"
+  DAEMON_ARGS+=(--offline)
+  MODE_LABEL="OFFLINE (forced, HF_HUB_OFFLINE=1)"
 else
-  unset HF_HUB_OFFLINE TRANSFORMERS_OFFLINE || true
   export BIP_OFFLINE=0
-  DAEMON_ARGS+=(--online)
-  MODE_LABEL="ONLINE"
+  MODE_LABEL="AUTO ONLINE/OFFLINE (HF_HUB_OFFLINE=1)"
 fi
 
 if [[ -n "${MODEL_PATH}" ]]; then

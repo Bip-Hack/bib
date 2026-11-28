@@ -60,11 +60,17 @@ from core.mlx_brain import (
 )
 from core.online import (
     FALLBACK_GEMINI_MODEL,
+    GEMINI_KEYCHAIN_ITEM,
+    GRADIUM_KEYCHAIN_ITEM,
     PRIMARY_GEMINI_MODEL,
+    TAVILY_KEYCHAIN_ITEM,
+    ConnectivityMonitor,
     GeminiEscalator,
     OnlineCircuitBreaker,
     TavilyService,
+    clear_api_key_cache,
     parse_gemini_actions,
+    resolve_api_key,
 )
 from core.security import (
     MAX_TITLE_LEN,
@@ -1113,14 +1119,19 @@ class TestVoicePipeline:
         assert dec_clap_tv.triggered is False
         assert dec_clap_tv.suppressed_reason == "below_rms_gate"
 
-        # 5. Default keywords file uses verified #0.30 threshold and upgrades legacy #0.55 & #0.35 files
+        # 5. Default keywords file uses 6-phoneme #0.25/#0.28 set (Hey Bip + Hey Beep) and upgrades legacy #0.55, #0.35 & #0.30 files
         kw_new = WakeWordEngine.ensure_keywords_file(tmp_path / "fresh" / "keywords.txt")
         text_new = kw_new.read_text(encoding="utf-8")
-        assert "#0.30 @HEY_BIP" in text_new
-        assert "#0.30 @OK_BIP" in text_new
+        assert len(DEFAULT_WAKE_KEYWORDS) == 6
+        assert "HH EY1 B IH1 P :1.8 #0.25 @HEY_BIP" in text_new
+        assert "HH EY1 B IY1 P :1.8 #0.25 @HEY_BEEP" in text_new
+        assert "OW1 K EY1 B IH1 P :1.8 #0.25 @OK_BIP" in text_new
+        assert "OW1 K EY1 B IY1 P :1.8 #0.25 @OK_BEEP" in text_new
+        assert "HH EY1 B IY1 B :1.6 #0.28 @HEY_BEEB" in text_new
+        assert "HH EY1 P IY1 P :1.6 #0.28 @HEY_PEEP" in text_new
         assert "#0.55" not in text_new
         assert "#0.35" not in text_new
-        assert any("#0.30" in line for line in DEFAULT_WAKE_KEYWORDS)
+        assert "#0.30" not in text_new
 
         legacy_file = tmp_path / "legacy" / "keywords.txt"
         legacy_file.parent.mkdir(parents=True, exist_ok=True)
@@ -1130,7 +1141,8 @@ class TestVoicePipeline:
         )
         WakeWordEngine.ensure_keywords_file(legacy_file)
         upgraded = legacy_file.read_text(encoding="utf-8")
-        assert "#0.30 @HEY_BIP" in upgraded
+        assert "#0.25 @HEY_BIP" in upgraded
+        assert "#0.25 @HEY_BEEP" in upgraded
         assert "#0.55" not in upgraded
 
         stale_035_file = tmp_path / "stale_035" / "keywords.txt"
@@ -1141,9 +1153,23 @@ class TestVoicePipeline:
         )
         WakeWordEngine.ensure_keywords_file(stale_035_file)
         upgraded_035 = stale_035_file.read_text(encoding="utf-8")
-        assert "#0.30 @HEY_BIP" in upgraded_035
-        assert "#0.30 @OK_BIP" in upgraded_035
+        assert "#0.25 @HEY_BIP" in upgraded_035
+        assert "#0.25 @HEY_BEEP" in upgraded_035
         assert "#0.35" not in upgraded_035
+
+        stale_030_file = tmp_path / "stale_030" / "keywords.txt"
+        stale_030_file.parent.mkdir(parents=True, exist_ok=True)
+        stale_030_file.write_text(
+            "HH EY1 B IH1 P :1.5 #0.30 @HEY_BIP\nOW1 K EY1 B IH1 P :1.5 #0.30 @OK_BIP\n",
+            encoding="utf-8",
+        )
+        WakeWordEngine.ensure_keywords_file(stale_030_file)
+        upgraded_030 = stale_030_file.read_text(encoding="utf-8")
+        assert "#0.25 @HEY_BIP" in upgraded_030
+        assert "#0.25 @HEY_BEEP" in upgraded_030
+        assert "#0.28 @HEY_BEEB" in upgraded_030
+        assert "#0.28 @HEY_PEEP" in upgraded_030
+        assert "#0.30" not in upgraded_030
 
         # 6. Multi-phase staggered streaming (3 streams at 0/3/6 frame phase offsets)
         #    pre-seeds phase shifts, feeds every frame to all streams, and re-seeds on reset.
@@ -3304,6 +3330,355 @@ class TestWave3HMultiTurnSpotifyMusicWakeAndIPC:
                         await daemon_task
                     except asyncio.CancelledError:
                         pass
+                telemetry.close()
+
+
+# ============================================================================
+# 7D. Wave 3L: Auto Online/Offline Mode, Keychain Resolution & 6-Phoneme Wake
+# ============================================================================
+
+
+class TestWave3LAutoConnectivityAndHeyBeep:
+    def test_cli_parser_defaults_to_auto_and_supports_explicit_offline(self) -> None:
+        parser = build_arg_parser()
+
+        args_default = parser.parse_args([])
+        assert args_default.offline is False
+        assert args_default.auto_connectivity is True
+        assert args_default.online is False
+
+        args_offline = parser.parse_args(["--offline"])
+        assert args_offline.offline is True
+        assert args_offline.auto_connectivity is False
+        assert args_offline.online is False
+
+        args_online = parser.parse_args(["--online"])
+        assert args_online.offline is False
+        assert args_online.auto_connectivity is True
+        assert args_online.online is True
+
+    def test_six_phoneme_wake_strip_and_zero_fp_silence_noise(self) -> None:
+        assert strip_leading_wake_phrase("hey beep turn on dark mode") == "turn on dark mode"
+        assert strip_leading_wake_phrase("OK Beep, open Notes") == "open Notes"
+        assert strip_leading_wake_phrase("Hey Beeb play music") == "play music"
+        assert strip_leading_wake_phrase("Hey Peep set volume to 40") == "set volume to 40"
+        assert strip_leading_wake_phrase("Hey Beep") == ""
+        assert strip_leading_wake_phrase("OK Beep") == ""
+        assert strip_leading_wake_phrase("Hey Beeb") == ""
+        assert strip_leading_wake_phrase("Hey Peep") == ""
+
+        # Zero false positives on silence and steady noise frames
+        now = [100.0]
+        engine = WakeWordEngine(
+            enabled=True,
+            vad_fn=lambda f, _sr: 0.02,
+            clock=lambda: now[0],
+        )
+        silence = [0.0] * 512
+        noise = [0.004 * math.sin(i * 0.3) for i in range(512)]
+        triggers = 0
+        for _ in range(40):
+            now[0] += 0.032
+            if engine.process_frame(silence).triggered:
+                triggers += 1
+        for _ in range(40):
+            now[0] += 0.032
+            if engine.process_frame(noise).triggered:
+                triggers += 1
+        assert triggers == 0
+
+    def test_resolve_api_key_env_precedence_keychain_and_locked_fallback(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        import subprocess
+        import core.online as online_mod
+
+        clear_api_key_cache()
+        monkeypatch.delenv("TAVILY_API_KEY", raising=False)
+        monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+        monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
+        monkeypatch.delenv("GRADIUM_API_KEY", raising=False)
+
+        calls: list[list[str]] = []
+
+        class _FakeCompleted:
+            def __init__(self, rc: int, out: str = "") -> None:
+                self.returncode = rc
+                self.stdout = out
+                self.stderr = ""
+
+        def fake_run(argv: list[str], **kwargs: Any) -> _FakeCompleted:
+            calls.append(list(argv))
+            assert kwargs.get("shell") in (None, False)
+            assert kwargs.get("timeout") == 1.0
+            if argv[3] == TAVILY_KEYCHAIN_ITEM:
+                return _FakeCompleted(0, "fake-tavily-token-value\n")
+            if argv[3] == GEMINI_KEYCHAIN_ITEM:
+                return _FakeCompleted(36, "")  # Keychain locked / errSecInternalComponent
+            return _FakeCompleted(44, "")  # Item not found
+
+        monkeypatch.setattr(online_mod.sys, "platform", "darwin")
+        monkeypatch.setattr(subprocess, "run", fake_run)
+
+        # 1. Keychain lookup succeeds and caches in memory (second call doesn't re-invoke security)
+        assert resolve_api_key(("TAVILY_API_KEY",), TAVILY_KEYCHAIN_ITEM) == "fake-tavily-token-value"
+        assert resolve_api_key(("TAVILY_API_KEY",), TAVILY_KEYCHAIN_ITEM) == "fake-tavily-token-value"
+        assert len(calls) == 1
+        assert calls[0] == ["/usr/bin/security", "find-generic-password", "-s", TAVILY_KEYCHAIN_ITEM, "-w"]
+
+        # 2. Locked Keychain returns None cleanly with zero exceptions
+        assert resolve_api_key(("GEMINI_API_KEY", "GOOGLE_API_KEY"), GEMINI_KEYCHAIN_ITEM) is None
+        assert resolve_api_key(("GRADIUM_API_KEY",), GRADIUM_KEYCHAIN_ITEM) is None
+
+        # 3. Environment variable ALWAYS takes precedence over Keychain
+        monkeypatch.setenv("TAVILY_API_KEY", "env-override-token")
+        assert resolve_api_key(("TAVILY_API_KEY",), TAVILY_KEYCHAIN_ITEM) == "env-override-token"
+
+        # 4. Unsafe Keychain item names are rejected without running subprocess
+        before_bad = len(calls)
+        assert resolve_api_key(("GRADIUM_API_KEY",), "../bad;item") is None
+        assert len(calls) == before_bad
+
+        # 5. Never prints secret to stdout/stderr
+        captured = capsys.readouterr()
+        assert "fake-tavily-token-value" not in captured.out
+        assert "fake-tavily-token-value" not in captured.err
+        clear_api_key_cache()
+
+    @pytest.mark.asyncio
+    async def test_connectivity_monitor_flips_broadcast_breaker_voice_and_force_offline(
+        self, tmp_path: pathlib.Path
+    ) -> None:
+        # 1. force_offline=True opens ZERO sockets and always reports online=False
+        probe_calls: list[tuple[str, int]] = []
+
+        async def spy_probe(host: str, port: int, timeout_sec: float) -> bool:
+            probe_calls.append((host, port))
+            return True
+
+        forced_breaker = OnlineCircuitBreaker(offline=False)
+        forced_mon = ConnectivityMonitor(
+            breaker=forced_breaker,
+            force_offline=True,
+            ttl_sec=0.05,
+            probe_fn=spy_probe,
+        )
+        assert await forced_mon.start() is False
+        assert await forced_mon.check(force=True) is False
+        await forced_mon.stop()
+        assert probe_calls == []
+        assert forced_mon.online is False
+        assert forced_breaker.offline is True
+
+        # 2. Live online -> offline -> online flips update breaker, VoiceOut.offline, logs & ui.sock
+        net_online = [True]
+        live_probes: list[tuple[str, int]] = []
+
+        async def controllable_probe(host: str, port: int, timeout_sec: float) -> bool:
+            live_probes.append((host, port))
+            return net_online[0]
+
+        with tempfile.TemporaryDirectory(dir="/tmp", prefix="bip_net_") as short_dir:
+            sock = pathlib.Path(short_dir) / "ui.sock"
+            telemetry = TelemetryStore(db_path=tmp_path / "net_tel.sqlite3")
+            breaker = OnlineCircuitBreaker(offline=False)
+            voice = VoiceOut(
+                voice_id=DEFAULT_GRADIUM_VOICE_ID,
+                offline=False,
+                play_audio=False,
+                voice_pack_dir=tmp_path / "empty_pack",
+            )
+            monitor = ConnectivityMonitor(
+                breaker=breaker,
+                force_offline=False,
+                ttl_sec=10.0,
+                probe_fn=controllable_probe,
+            )
+            logs: list[str] = []
+            daemon = BipDaemon(
+                socket_path=sock,
+                telemetry=telemetry,
+                breaker=breaker,
+                connectivity_monitor=monitor,
+                voice_out=voice,
+                on_log=logs.append,
+                offline=False,
+            )
+            await daemon.start()
+            client = IPCClient(sock)
+            try:
+                assert daemon.breaker.offline is False
+                assert daemon.voice is voice
+                assert voice.offline is False
+                assert len(live_probes) >= 1
+
+                # Cached check within TTL does not re-probe
+                before_cache = len(live_probes)
+                assert await monitor.check(force=False) is True
+                assert len(live_probes) == before_cache
+
+                await client.connect()
+                for _ in range(50):
+                    if daemon.ipc.client_count >= 1:
+                        break
+                    await asyncio.sleep(0.01)
+
+                # Flip online -> offline
+                net_online[0] = False
+                assert await monitor.check(force=True) is False
+                ev_off = await client.recv(timeout=2.0)
+                assert ev_off["type"] == "status"
+                assert ev_off["offline"] is True
+                assert ev_off["online"] is False
+                assert daemon.breaker.offline is True
+                assert voice.offline is True
+                assert any("[net] Connectivity changed: OFFLINE (auto)" in line for line in logs)
+
+                # Flip offline -> online
+                net_online[0] = True
+                assert await monitor.check(force=True) is True
+                ev_on = await client.recv(timeout=2.0)
+                assert ev_on["type"] == "status"
+                assert ev_on["offline"] is False
+                assert ev_on["online"] is True
+                assert daemon.breaker.offline is False
+                assert voice.offline is False
+                assert any("[net] Connectivity changed: ONLINE (auto)" in line for line in logs)
+            finally:
+                await client.close()
+                await daemon.stop()
+                telemetry.close()
+
+    @pytest.mark.asyncio
+    async def test_auto_online_offline_end_to_end_local_vs_web_search_and_chdb_replay(
+        self, tmp_path: pathlib.Path
+    ) -> None:
+        class _ScriptedBrain:
+            def __init__(self) -> None:
+                self.next_calls: list[ParsedToolCall] = []
+
+            def generate_tool_calls(self, *args: Any, **kwargs: Any) -> GenerationResult:
+                return GenerationResult(
+                    tool_calls=list(self.next_calls),
+                    plain_text="",
+                    llm_ms=5.0,
+                )
+
+        tavily_calls: list[str] = []
+
+        class _FakeTavily:
+            async def search(self, *, query: str, **kwargs: Any) -> dict[str, Any]:
+                tavily_calls.append(query)
+                return {
+                    "answer": "Berlin is 12C and sunny today.",
+                    "results": [
+                        {
+                            "title": "Berlin Weather",
+                            "url": "https://weather.example/berlin",
+                            "content": "12C sunny",
+                            "favicon": "",
+                        }
+                    ],
+                }
+
+        native_calls: list[tuple[str, dict[str, Any]]] = []
+
+        async def fake_native(tool: str, args: dict[str, Any]) -> dict[str, Any]:
+            native_calls.append((tool, dict(args)))
+            return {"ok": True, "detail": f"local:{tool}", "bytes_uploaded": 0}
+
+        net_online = [True]
+
+        async def controllable_probe(_h: str, _p: int, _t: float) -> bool:
+            return net_online[0]
+
+        with tempfile.TemporaryDirectory(dir="/tmp", prefix="bip_auto_") as short_dir:
+            sock = pathlib.Path(short_dir) / "ui.sock"
+            telemetry = TelemetryStore(db_path=tmp_path / "auto_tel.sqlite3")
+            breaker = OnlineCircuitBreaker(offline=False)
+            monitor = ConnectivityMonitor(
+                breaker=breaker,
+                force_offline=False,
+                ttl_sec=10.0,
+                probe_fn=controllable_probe,
+            )
+            brain = _ScriptedBrain()
+            tavily = TavilyService(telemetry=telemetry, breaker=breaker, client=_FakeTavily())
+            daemon = BipDaemon(
+                socket_path=sock,
+                telemetry=telemetry,
+                brain=brain,
+                breaker=breaker,
+                connectivity_monitor=monitor,
+                tavily=tavily,
+                tool_executor=fake_native,
+                offline=False,
+            )
+            await daemon.start()
+            client = IPCClient(sock)
+            await client.connect()
+            for _ in range(50):
+                if daemon.ipc.client_count >= 1:
+                    break
+                await asyncio.sleep(0.01)
+            try:
+                # 1. Everyday local command runs 100% locally with 0 B cloud even while ONLINE!
+                brain.next_calls = [
+                    ParsedToolCall(name="system_toggle", arguments={"setting": "dark_mode", "state": "on"})
+                ]
+                res_local = await daemon.run_text_turn("turn on dark mode")
+                assert res_local["status"] == "ok"
+                assert res_local["bytes_uploaded"] == 0
+                assert native_calls == [("system_toggle", {"setting": "dark_mode", "state": "on"})]
+                assert tavily_calls == []
+                await client.recv_until(lambda e: e.get("type") == "latency", timeout=2.0)
+
+                # 2. Online web_search calls Tavily cleanly & caches into chDB
+                brain.next_calls = [
+                    ParsedToolCall(name="web_search", arguments={"site": "google", "query": "Berlin weather today"})
+                ]
+                res_online_web = await daemon.run_text_turn("search Berlin weather today")
+                assert res_online_web["status"] == "ok"
+                assert res_online_web["bytes_uploaded"] > 0
+                assert tavily_calls == ["Berlin weather today"]
+                evs_online = await client.recv_until(lambda e: e.get("type") == "latency", timeout=2.0)
+                cards_online = [e for e in evs_online if e.get("type") == "answer_card"]
+                assert cards_online and cards_online[-1]["source"] == "tavily"
+
+                # 3. Flip Wi-Fi OFF -> web_search degrades cleanly to instant chDB replay (0 B cloud, 0 hangs)
+                net_online[0] = False
+                assert await monitor.check(force=True) is False
+                evs_flip = await client.recv_until(
+                    lambda e: e.get("type") == "status" and e.get("offline") is True,
+                    timeout=2.0,
+                )
+                assert evs_flip[-1]["online"] is False
+
+                res_offline_hit = await daemon.run_text_turn("search Berlin weather today")
+                assert res_offline_hit["status"] == "ok"
+                assert res_offline_hit["bytes_uploaded"] == 0
+                assert len(tavily_calls) == 1  # Zero outbound network calls!
+                evs_hit = await client.recv_until(lambda e: e.get("type") == "latency", timeout=2.0)
+                cards_hit = [e for e in evs_hit if e.get("type") == "answer_card"]
+                assert cards_hit and cards_hit[-1]["source"] == "tavily_cache"
+                assert "12C" in cards_hit[-1]["text"]
+
+                # 4. Uncached web_search while offline degrades cleanly with 0 B uploaded and zero hangs
+                brain.next_calls = [
+                    ParsedToolCall(name="web_search", arguments={"site": "google", "query": "Munich train times"})
+                ]
+                res_offline_miss = await daemon.run_text_turn("search Munich train times")
+                assert res_offline_miss["status"] == "ok"
+                assert res_offline_miss["bytes_uploaded"] == 0
+                assert len(tavily_calls) == 1
+                evs_miss = await client.recv_until(lambda e: e.get("type") == "latency", timeout=2.0)
+                cards_miss = [e for e in evs_miss if e.get("type") == "answer_card"]
+                assert cards_miss and cards_miss[-1]["source"] == "local"
+            finally:
+                await client.close()
+                await daemon.stop()
                 telemetry.close()
 
 

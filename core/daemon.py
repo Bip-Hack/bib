@@ -39,7 +39,7 @@ from urllib.parse import urlparse
 from core.browser import BrowserController
 from core.ipc import DEFAULT_SOCKET_PATH, VALID_INCOMING_TYPES, IPCServer
 from core.mlx_brain import MLXBrain, ParsedToolCall
-from core.online import GeminiEscalator, OnlineCircuitBreaker, TavilyService
+from core.online import ConnectivityMonitor, GeminiEscalator, OnlineCircuitBreaker, TavilyService
 from core.security import (
     REDACTED_SECURE_FIELD,
     REDACTED_UNTRUSTED_TEXT,
@@ -77,8 +77,12 @@ ToolExecutor = Callable[[str, dict[str, Any]], Awaitable[dict[str, Any]]]
 CaptureWindowFn = Callable[[int], Awaitable[dict[str, Any]]]
 
 DEFAULT_NATIVE_SOCKET_PATH = pathlib.Path.home() / "Library" / "Caches" / "Bip" / "native.sock"
+DEFAULT_TRACE_LOG_PATH = REPO_ROOT / "runs" / "live_traces.jsonl"
 _NATIVE_STREAM_LIMIT = 16 * 1024 * 1024  # 16 MiB for base64 1280px PNG captures
 _DAEMON_INCOMING_TYPES: frozenset[str] = VALID_INCOMING_TYPES | frozenset({"trigger_listen", "utterance", "quit"})
+_INTRA_TURN_UI_TOOLS: frozenset[str] = frozenset(
+    {"click", "type_text", "press_keys", "scroll", "escalate", "invoke_menu"}
+)
 
 _CONFIRM_APPROVE_PHRASES: frozenset[str] = frozenset(
     {
@@ -808,6 +812,46 @@ class TurnContext:
     prefill_hidden_ms: float = 0.0
 
 
+class TraceRecorder:
+    """Append-only structured JSONL trace logger for live agentic debugging & harness iteration.
+
+    Records every turn's utterance, live AX context, model raw output, parsed tool calls,
+    security decisions, execution results, latencies, and spoken response to
+    `runs/live_traces.jsonl` (never writes secrets or raw audio).
+    """
+
+    def __init__(self, path: pathlib.Path | str | None = None, *, enabled: bool = True) -> None:
+        self.enabled = bool(enabled)
+        env_path = os.environ.get("BIP_TRACE_LOG", "").strip()
+        raw_path: pathlib.Path | str
+        if path is not None:
+            raw_path = path
+        elif env_path:
+            raw_path = env_path
+        else:
+            raw_path = DEFAULT_TRACE_LOG_PATH
+        self.path = pathlib.Path(raw_path).expanduser()
+        self._lock = threading.Lock()
+
+    def record(self, event_type: str, payload: Mapping[str, Any]) -> None:
+        if not self.enabled:
+            return
+        entry: dict[str, Any] = {
+            "ts": dt.datetime.now(dt.UTC).isoformat(timespec="milliseconds"),
+            "event_type": str(event_type),
+        }
+        entry.update(payload)
+        try:
+            line = json.dumps(entry, ensure_ascii=False, default=str) + "\n"
+            with self._lock:
+                self.path.parent.mkdir(parents=True, exist_ok=True)
+                with self.path.open("a", encoding="utf-8") as fh:
+                    fh.write(line)
+        except Exception:
+            # Tracing must never interrupt live voice execution.
+            pass
+
+
 class BipDaemon:
     """Top-level offline-first Bip orchestrator connected to Swift HUD via ui.sock."""
 
@@ -825,6 +869,7 @@ class BipDaemon:
         voice_persona: str | None = None,
         browser: BrowserController | None = None,
         breaker: OnlineCircuitBreaker | None = None,
+        connectivity_monitor: ConnectivityMonitor | None = None,
         tavily: TavilyService | None = None,
         escalator: GeminiEscalator | None = None,
         native_client: NativeUDSClient | None = None,
@@ -838,8 +883,10 @@ class BipDaemon:
         spotify_command_runner: Callable[[tuple[str, ...]], Awaitable[tuple[int, str, str]]] | None = None,
         turn_memory_ttl_sec: float = SHORT_TERM_TURN_TTL_SEC,
         turn_memory_limit: int = SHORT_TERM_TURN_LIMIT,
-        model_label: str = "distil-qwen35-2b-q4",
+        model_label: str = "distil-qwen35-2b-q8",
         offline: bool = True,
+        trace_recorder: TraceRecorder | None = None,
+        trace_log_path: pathlib.Path | str | None = None,
     ) -> None:
         self.telemetry = telemetry or TelemetryStore()
         self.firewall = firewall or SecurityFirewall()
@@ -851,6 +898,7 @@ class BipDaemon:
         self._voice_persona_override = voice_persona
         self.browser = browser
         self.breaker = breaker or OnlineCircuitBreaker(offline=offline)
+        self.connectivity_monitor = connectivity_monitor
         self.tavily = tavily or TavilyService(telemetry=self.telemetry, breaker=self.breaker)
         self.escalator = escalator or GeminiEscalator(
             breaker=self.breaker,
@@ -871,6 +919,13 @@ class BipDaemon:
         self._recent_app_ts: dict[str, float] = {}
         self._last_utterance: str = ""
         self.model_label = model_label
+        if trace_recorder is not None:
+            self.trace = trace_recorder
+        elif trace_log_path is not None:
+            self.trace = TraceRecorder(trace_log_path, enabled=True)
+        else:
+            env_trace = os.environ.get("BIP_TRACE_LOG", "").strip()
+            self.trace = TraceRecorder(env_trace, enabled=bool(env_trace))
 
         self.ipc = _BipIPCServer(socket_path=socket_path, on_command=self.handle_ipc_command)
         self._context = TurnContext()
@@ -881,6 +936,14 @@ class BipDaemon:
         self._skip_next_auto_refresh = False
         self._turn_lock: asyncio.Lock | None = None
         self._turn_lock_loop: asyncio.AbstractEventLoop | None = None
+
+    @property
+    def voice(self) -> VoiceOut | None:
+        return self.voice_out
+
+    @voice.setter
+    def voice(self, value: VoiceOut | None) -> None:
+        self.voice_out = value
 
     @property
     def voice_persona(self) -> str:
@@ -925,7 +988,7 @@ class BipDaemon:
         if self.voice_out is None:
             return 0.0
         if emit_speaking:
-            await self._emit_status("speaking")
+            await self._emit_status("speaking", say=clean)
         try:
             speak_res = await self.voice_out.speak(clean, offline=self.breaker.offline)
             return speak_res.ttfb_ms
@@ -933,11 +996,31 @@ class BipDaemon:
             self._log(f"[voice] Playback warning: {exc}")
             return 0.0
 
+    async def apply_connectivity_change(self, is_online: bool, *, source: str = "auto") -> None:
+        """React to a live connectivity flip: update breaker, VoiceOut, log, and broadcast on ui.sock."""
+        offline_flag = not bool(is_online)
+        self.breaker.set_offline(offline_flag)
+        if self.voice_out is not None:
+            self.voice_out.offline = offline_flag
+        mode_str = "ONLINE" if is_online else "OFFLINE"
+        self._log(f"[net] Connectivity changed: {mode_str} ({source})")
+        self.trace.record("connectivity", {"online": bool(is_online), "source": source})
+        await self._emit_status(self._state)
+
     async def start(self) -> None:
         await self.ipc.start()
+        if self.connectivity_monitor is not None:
+            is_online = await self.connectivity_monitor.start(
+                on_change=self.apply_connectivity_change,
+            )
+            self.breaker.set_offline(not is_online)
+            if self.voice_out is not None:
+                self.voice_out.offline = not is_online
         await self._emit_status("wake_armed" if self.wake_engine.enabled else "idle")
 
     async def stop(self) -> None:
+        if self.connectivity_monitor is not None:
+            await self.connectivity_monitor.stop()
         if self._active_turn_task is not None and not self._active_turn_task.done():
             self._active_turn_task.cancel()
         for task in list(self._timer_tasks.values()):
@@ -950,17 +1033,25 @@ class BipDaemon:
             await self.browser.close()
         self.telemetry.flush()
 
-    async def _emit_status(self, state: str, *, audio_rms: float = 0.0) -> None:
+    async def _emit_status(
+        self,
+        state: str,
+        *,
+        audio_rms: float = 0.0,
+        say: str | None = None,
+    ) -> None:
         self._state = state
-        await self.ipc.broadcast(
-            {
-                "type": "status",
-                "state": state,
-                "offline": self.breaker.offline,
-                "wake_word_enabled": self.wake_engine.enabled,
-                "audio_rms": round(float(audio_rms), 4),
-            }
-        )
+        payload: dict[str, Any] = {
+            "type": "status",
+            "state": state,
+            "offline": self.breaker.offline,
+            "online": not self.breaker.offline,
+            "wake_word_enabled": self.wake_engine.enabled,
+            "audio_rms": round(float(audio_rms), 4),
+        }
+        if say:
+            payload["say"] = say
+        await self.ipc.broadcast(payload)
 
     def _record_recent_app(self, app_name: str | None) -> None:
         clean = str(app_name or "").strip()
@@ -1353,7 +1444,8 @@ class BipDaemon:
             await self._emit_status("thinking")
 
         elif ctype == "trigger_listen":
-            self._log("[ptt] Triggered via IPC (Opt+Space)")
+            self._log("[ptt] Triggered via IPC (Opt+B / Ctrl+Opt+Space / Menu Bar)")
+            self.trace.record("trigger", {"kind": "ptt_ipc", "front_app": self._context.front_app})
             if self._on_trigger_listen is not None:
                 res = self._on_trigger_listen()
                 if inspect.isawaitable(res):
@@ -1381,6 +1473,8 @@ class BipDaemon:
         elif ctype == "network_state":
             offline = bool(cmd.get("offline", True))
             self.breaker.set_offline(offline)
+            if self.voice_out is not None:
+                self.voice_out.offline = offline
             await self._emit_status(self._state)
 
         elif ctype == "cancel_turn":
@@ -1504,10 +1598,13 @@ class BipDaemon:
 
         screen_text = format_screen_block(self._context.screen_elements)
         valid_refs = [el.ref for el in self._context.screen_elements]
+        context_line = self._build_context_line()
 
         tool_calls: list[ParsedToolCall] = []
         plain_text = ""
+        raw_output = ""
         llm_ms = 0.0
+        cache_hit = False
         prefill_hidden_ms = self._context.prefill_hidden_ms
 
         if self.brain is not None:
@@ -1516,12 +1613,14 @@ class BipDaemon:
                 clean_command,
                 self._context.window_id,
                 valid_refs=valid_refs,
-                context=self._build_context_line(),
+                context=context_line,
                 screen_text=screen_text,
             )
             tool_calls = gen_result.tool_calls
             plain_text = gen_result.plain_text
+            raw_output = gen_result.raw_output
             llm_ms = gen_result.llm_ms
+            cache_hit = bool(gen_result.cache_hit)
             if gen_result.prefill_hidden_ms > 0:
                 prefill_hidden_ms = gen_result.prefill_hidden_ms
         else:
@@ -1532,10 +1631,12 @@ class BipDaemon:
         turn_redacted_pii_boxes = 0
         executed_tools: list[str] = []
         ok_calls: list[tuple[str, dict[str, Any], dict[str, Any], float]] = []
+        trace_steps: list[dict[str, Any]] = []
         turn_status = "ok"
         security_ack = ""
         awaiting_confirm = False
         spoken_ack = ""
+        just_opened_spotify = False
 
         if tool_calls:
             await self._emit_status("acting")
@@ -1571,8 +1672,24 @@ class BipDaemon:
                         alert_ev["target_rect"] = dict(effective_rect)
                     await self.ipc.broadcast(alert_ev)
 
+            step_trace: dict[str, Any] = {
+                "step": step,
+                "tool": call.name,
+                "args": dict(call.arguments),
+                "validation_ok": bool(validation.ok),
+                "validation_error": str(getattr(validation, "error", "") or ""),
+                "safety_tier": str(decision.tier.value if hasattr(decision.tier, "value") else decision.tier),
+                "decision_reason": str(decision.reason or ""),
+                "alerts": [
+                    {"rule": a.rule, "blocked": bool(a.blocked), "summary": a.summary}
+                    for a in decision.alerts
+                ],
+            }
+
             if not validation.ok or decision.tier == SafetyTier.BLOCKED:
                 turn_status = "denied"
+                step_trace["outcome"] = "denied"
+                trace_steps.append(step_trace)
                 await self.ipc.broadcast(
                     self._build_tool_event(
                         turn_id=turn_id,
@@ -1593,6 +1710,9 @@ class BipDaemon:
 
             if decision.tier == SafetyTier.CONFIRM_REQUIRED and decision.action_id is not None:
                 awaiting_confirm = True
+                step_trace["outcome"] = "confirm_required"
+                step_trace["action_id"] = decision.action_id
+                trace_steps.append(step_trace)
                 self._pending_turn_meta[decision.action_id] = {
                     "turn_id": turn_id,
                     "step": step,
@@ -1623,13 +1743,44 @@ class BipDaemon:
 
             step_t0 = time.perf_counter()
             step_res = await self._execute_tool(turn_id, call.name, call.arguments, step=step)
+            if (
+                call.name == "media_control"
+                and just_opened_spotify
+                and not bool(step_res.get("ok", True))
+            ):
+                await asyncio.sleep(0.6)
+                step_res = await self._execute_tool(turn_id, call.name, call.arguments, step=step)
             step_ms = round((time.perf_counter() - step_t0) * 1000.0, 2)
             bytes_uploaded += int(step_res.get("bytes_uploaded", 0) or 0)
             step_pii = int(step_res.get("redacted_pii_boxes", 0) or 0)
             turn_redacted_pii_boxes += step_pii
             ok = bool(step_res.get("ok", True))
+            step_trace.update(
+                {
+                    "outcome": "ok" if ok else "error",
+                    "exec_ms": step_ms,
+                    "detail": str(step_res.get("detail", "")),
+                    "bytes_uploaded": int(step_res.get("bytes_uploaded", 0) or 0),
+                    "redacted_pii_boxes": step_pii,
+                }
+            )
+            trace_steps.append(step_trace)
             if ok:
                 ok_calls.append((call.name, dict(call.arguments), step_res, step_ms))
+                if call.name == "open_app":
+                    opened_app = str(call.arguments.get("app", "")).strip()
+                    if opened_app:
+                        self._context.front_app = opened_app
+                        self._record_recent_app(opened_app)
+                        if opened_app.lower() == "spotify":
+                            just_opened_spotify = True
+                if step < len(tool_calls) and call.name in {"open_app", "open_url"}:
+                    next_tool = tool_calls[step].name
+                    if next_tool == "media_control" and just_opened_spotify and self.native_client is not None:
+                        await asyncio.sleep(0.75)
+                    elif next_tool in _INTRA_TURN_UI_TOOLS and self.native_client is not None:
+                        await asyncio.sleep(0.45)
+                        await self.refresh_context(timeout=0.8)
             else:
                 turn_status = "error"
             self._log(
@@ -1671,9 +1822,11 @@ class BipDaemon:
             )
         elif len(ok_calls) == 1:
             t_name, t_args, t_res, t_ms = ok_calls[0]
-            if t_name == "web_answer" and t_res.get("detail") == "tavily_cache":
+            if t_name in {"web_answer", "web_search"} and t_res.get("detail") == "tavily_cache":
                 cache_ms = float(t_res.get("cache_ms") if t_res.get("cache_ms") is not None else t_ms)
                 spoken_ack = format_cache_replay_ack(cache_ms, persona=self.voice_persona)
+            elif t_name in {"web_answer", "web_search"} and t_res.get("offline_fallback"):
+                spoken_ack = "I'm offline right now, and I don't have a cached answer for that yet."
             elif t_name == "escalate":
                 spoken_ack = format_escalate_ack(
                     int(t_res.get("redacted_pii_boxes", 0) or 0),
@@ -1682,7 +1835,10 @@ class BipDaemon:
             else:
                 spoken_ack = format_tool_ack(t_name, t_args, persona=self.voice_persona)
         elif tool_calls and turn_status == "error":
-            spoken_ack = FAST_TEMPLATES["error"]
+            if len(tool_calls) == 1 and tool_calls[0].name == "escalate" and self.breaker.offline:
+                spoken_ack = "I'm offline right now, so I can't escalate to Gemini."
+            else:
+                spoken_ack = FAST_TEMPLATES["error"]
 
         if not tool_calls and plain_text:
             spoken_ack = plain_text
@@ -1740,6 +1896,57 @@ class BipDaemon:
             "redacted_pii_boxes": turn_redacted_pii_boxes,
         }
         await self.ipc.broadcast(latency_event)
+        self.trace.record(
+            "turn",
+            {
+                "turn_id": turn_id,
+                "utterance_raw": command_text,
+                "utterance_resolved": clean_command,
+                "stt_ms": round(stt_ms, 2),
+                "context": {
+                    "front_app": self._context.front_app,
+                    "window_id": self._context.window_id,
+                    "window_title": self._context.window_title,
+                    "active_url": self._context.active_url,
+                    "snapshot_id": self._context.snapshot_id,
+                    "ax_ms": round(self._context.ax_ms, 2),
+                    "context_line": context_line,
+                    "recent_apps": list(self._context.recent_apps),
+                    "screen_elements_count": len(self._context.screen_elements),
+                    "screen_elements": [
+                        {
+                            "ref": el.ref,
+                            "role": el.role,
+                            "title": el.title[:80],
+                            "focused": bool(el.focused),
+                        }
+                        for el in self._context.screen_elements[:25]
+                    ],
+                },
+                "model": {
+                    "label": self.model_label,
+                    "offline": bool(self.breaker.offline),
+                    "llm_ms": round(llm_ms, 2),
+                    "prefill_hidden_ms": round(prefill_hidden_ms, 2),
+                    "cache_hit": cache_hit,
+                    "raw_output": raw_output,
+                    "plain_text": plain_text,
+                    "parsed_tool_calls": [
+                        {"name": tc.name, "arguments": dict(tc.arguments)}
+                        for tc in tool_calls
+                    ],
+                },
+                "steps": trace_steps,
+                "spoken_ack": spoken_ack,
+                "tts_ttfb_ms": round(tts_ttfb_ms, 2),
+                "exec_ms": round(exec_ms, 2),
+                "total_post_release_ms": round(total_post_release_ms, 2),
+                "bytes_uploaded": bytes_uploaded,
+                "redacted_pii_boxes": turn_redacted_pii_boxes,
+                "status": turn_status,
+                "awaiting_confirm": awaiting_confirm,
+            },
+        )
         if self._state != "confirm":
             await self._emit_status("wake_armed" if self.wake_engine.enabled else "idle")
 
@@ -1786,6 +1993,20 @@ class BipDaemon:
         if res.get("ok", True):
             self._record_completed_turn(self._last_utterance or tool, [(tool, dict(args))])
         step_pii = int(res.get("redacted_pii_boxes", 0) or 0)
+        self.trace.record(
+            "confirm_reply",
+            {
+                "action_id": action_id,
+                "turn_id": turn_id,
+                "tool": tool,
+                "args": dict(args),
+                "approved": True,
+                "exec_ok": bool(res.get("ok", True)),
+                "exec_ms": ms,
+                "detail": str(res.get("detail", "confirmed")),
+                "redacted_pii_boxes": step_pii,
+            },
+        )
         await self.ipc.broadcast(
             self._build_tool_event(
                 turn_id=turn_id,
@@ -2009,6 +2230,33 @@ class BipDaemon:
                 "detail": card.source,
                 "bytes_uploaded": card.bytes_uploaded,
                 "cache_ms": ans_ms if card.source == "tavily_cache" else None,
+                "offline_fallback": bool(card.offline_bypassed and card.source == "local"),
+            }
+
+        # Auto Online/Offline web_search: live Tavily when online (caches to chDB); instant chDB replay or clean offline fallback when offline
+        if tool == "web_search":
+            t_srch = time.perf_counter()
+            query_str = str(args.get("query", ""))
+            card = await self.tavily.answer(query_str, use_active_tab=False, active_url="")
+            srch_ms = round((time.perf_counter() - t_srch) * 1000.0, 2)
+            if card.source in {"tavily", "tavily_cache"}:
+                await self.ipc.broadcast(card.to_ipc_event(turn_id))
+                return {
+                    "ok": True,
+                    "detail": card.source,
+                    "bytes_uploaded": card.bytes_uploaded,
+                    "cache_ms": srch_ms if card.source == "tavily_cache" else None,
+                    "offline_fallback": False,
+                }
+            if not self.breaker.offline and (self._tool_executor is not None or self.native_client is not None):
+                return await self._dispatch_native_tool(tool, args)
+            await self.ipc.broadcast(card.to_ipc_event(turn_id))
+            return {
+                "ok": True if card.offline_bypassed else not bool(card.error),
+                "detail": card.source,
+                "bytes_uploaded": 0,
+                "cache_ms": None,
+                "offline_fallback": True,
             }
 
         # Built-in HUD countdown timer
@@ -2332,6 +2580,36 @@ async def run_interactive_stdin(
         stop_reader.set()
 
 
+class _OfflineFlagAction(argparse.Action):
+    """Force offline mode (`offline=True`, `auto_connectivity=False`)."""
+
+    def __call__(
+        self,
+        parser: argparse.ArgumentParser,
+        namespace: argparse.Namespace,
+        values: Any,
+        option_string: str | None = None,
+    ) -> None:
+        namespace.offline = True
+        namespace.online = False
+        namespace.auto_connectivity = False
+
+
+class _OnlineFlagAction(argparse.Action):
+    """Explicit alias for auto online/offline mode (`offline=False`, `auto_connectivity=True`)."""
+
+    def __call__(
+        self,
+        parser: argparse.ArgumentParser,
+        namespace: argparse.Namespace,
+        values: Any,
+        option_string: str | None = None,
+    ) -> None:
+        namespace.online = True
+        namespace.offline = False
+        namespace.auto_connectivity = True
+
+
 def build_arg_parser() -> argparse.ArgumentParser:
     """Build the CLI argument parser for `python -m core.daemon`."""
     default_native = (
@@ -2343,6 +2621,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     default_voice = os.environ.get("BIP_VOICE_ID") or DEFAULT_GRADIUM_VOICE_ID
 
     parser = argparse.ArgumentParser(description="Bip offline-first macOS voice agent daemon")
+    parser.set_defaults(offline=False, online=False, auto_connectivity=True)
     parser.add_argument("--socket", default=str(DEFAULT_SOCKET_PATH), help="UI Unix socket path (ui.sock)")
     parser.add_argument(
         "--native-socket",
@@ -2354,7 +2633,18 @@ def build_arg_parser() -> argparse.ArgumentParser:
         default=default_model,
         help="Local Distil MLX model directory path (default: $BIP_MODEL_PATH)",
     )
-    parser.add_argument("--online", action="store_true", help="Start with online features enabled")
+    parser.add_argument(
+        "--offline",
+        nargs=0,
+        action=_OfflineFlagAction,
+        help="Force strict offline mode (disables auto connectivity probing)",
+    )
+    parser.add_argument(
+        "--online",
+        nargs=0,
+        action=_OnlineFlagAction,
+        help="Enable auto online/offline mode (default behavior; kept as compatible alias)",
+    )
     parser.add_argument("--no-mic", action="store_true", help="Disable live microphone capture")
     parser.add_argument("--no-tts", action="store_true", help="Disable speaker TTS playback")
     parser.add_argument(
@@ -2367,8 +2657,10 @@ def build_arg_parser() -> argparse.ArgumentParser:
 
 async def _run_daemon_forever(
     socket_path: str | pathlib.Path = DEFAULT_SOCKET_PATH,
-    offline: bool = True,
+    offline: bool = False,
     *,
+    auto_connectivity: bool | None = None,
+    connectivity_monitor: ConnectivityMonitor | None = None,
     native_socket_path: str | pathlib.Path = DEFAULT_NATIVE_SOCKET_PATH,
     model_path: str = "",
     no_mic: bool = False,
@@ -2388,9 +2680,17 @@ async def _run_daemon_forever(
     if model_path and model_path.strip():
         safe_model = _validate_daemon_path(model_path.strip(), label="--model")
 
-    if offline:
-        os.environ.setdefault("HF_HUB_OFFLINE", "1")
-        os.environ.setdefault("TRANSFORMERS_OFFLINE", "1")
+    # Always keep local MLX / Whisper / ptts model loading strictly offline (zero HF network calls)
+    os.environ.setdefault("HF_HUB_OFFLINE", "1")
+    os.environ.setdefault("TRANSFORMERS_OFFLINE", "1")
+
+    force_offline = bool(offline) or (auto_connectivity is False)
+    breaker = OnlineCircuitBreaker(offline=force_offline)
+    monitor = (
+        connectivity_monitor
+        if connectivity_monitor is not None
+        else ConnectivityMonitor(breaker=breaker, force_offline=force_offline)
+    )
 
     # 1. Native UDS Client + VoiceOut + EntityResolver
     native_client = NativeUDSClient(socket_path=safe_native_socket)
@@ -2399,7 +2699,7 @@ async def _run_daemon_forever(
     try:
         voice_out = VoiceOut(
             voice_id=voice_id,
-            offline=offline,
+            offline=force_offline,
             play_audio=not no_tts,
         )
     except Exception as exc:
@@ -2411,19 +2711,41 @@ async def _run_daemon_forever(
 
     # 2. Start ui.sock immediately so BipOverlay attaches with zero timeout while models warm up
     stop_event = shutdown_event if shutdown_event is not None else asyncio.Event()
+    trace_log = os.environ.get("BIP_TRACE_LOG", "").strip() or str(DEFAULT_TRACE_LOG_PATH)
     daemon = BipDaemon(
         socket_path=safe_socket,
         telemetry=telemetry,
         entity_resolver=entity_resolver,
         voice_out=None if no_tts else voice_out,
+        breaker=breaker,
+        connectivity_monitor=monitor,
         native_client=native_client,
         on_quit=stop_event.set,
         on_log=log_fn,
         model_label=model_label,
-        offline=offline,
+        offline=force_offline,
+        trace_log_path=trace_log,
     )
     await daemon.start()
-    log_fn(f"[ipc] Bip core daemon listening on {daemon.ipc.socket_path} (offline={offline})")
+    conn_mode = "offline-forced" if force_offline else "auto"
+    daemon.trace.record(
+        "session_start",
+        {
+            "socket": str(daemon.ipc.socket_path),
+            "native_socket": str(safe_native_socket),
+            "model_path": str(safe_model) if safe_model is not None else "",
+            "model_label": model_label,
+            "mode": conn_mode,
+            "offline": bool(daemon.breaker.offline),
+            "voice_id": voice_id,
+            "no_mic": bool(no_mic),
+            "no_tts": bool(no_tts),
+        },
+    )
+    log_fn(
+        f"[ipc] Bip core daemon listening on {daemon.ipc.socket_path} "
+        f"(mode={conn_mode}, offline={daemon.breaker.offline}, trace={daemon.trace.path})"
+    )
 
     # 3. Load & pre-warm MLXBrain (in worker thread so ui.sock stays responsive)
     if safe_model is not None:
@@ -2514,8 +2836,8 @@ async def _run_daemon_forever(
             )
             await daemon._emit_status("wake_armed" if daemon.wake_engine.enabled else "idle")
             log_fn(
-                '[mic] Listening for "Hey Bip" / "OK Bip" — '
-                "press [Enter] or Opt+Space for push-to-talk, or type any command:"
+                '[mic] Listening for "Hey Bip" / "Hey Beep" / "OK Bip" — '
+                "press Opt+B, Ctrl+Opt+Space, or [Enter] for push-to-talk, or type any command:"
             )
         else:
             daemon.set_trigger_listen_handler(None)
@@ -2580,7 +2902,8 @@ def main(argv: list[str] | None = None) -> int:
         asyncio.run(
             _run_daemon_forever(
                 socket_path=args.socket,
-                offline=not args.online,
+                offline=bool(args.offline),
+                auto_connectivity=bool(args.auto_connectivity),
                 native_socket_path=args.native_socket,
                 model_path=args.model,
                 no_mic=bool(args.no_mic),

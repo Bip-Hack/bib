@@ -14,13 +14,18 @@ Guarantees:
 
 from __future__ import annotations
 
+import asyncio
 import base64
+import inspect
 import json
 import os
 import pathlib
+import re
+import subprocess
+import sys
 import tempfile
 import time
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -53,6 +58,99 @@ FALLBACK_GEMINI_MODEL = "gemini-4-neon"
 DECISION_VERIFY_MODEL = "gemini-decision-1"
 DEFAULT_TRACES_PATH = pathlib.Path("runs/escalated_traces.jsonl")
 _REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
+
+GEMINI_KEYCHAIN_ITEM = "bbh-gemini-api-key"
+TAVILY_KEYCHAIN_ITEM = "bbh-tavily-api-key"
+GRADIUM_KEYCHAIN_ITEM = "bbh-gradium-api-key"
+
+DEFAULT_CONNECTIVITY_TARGETS: tuple[tuple[str, int], ...] = (
+    ("1.1.1.1", 443),
+    ("generativelanguage.googleapis.com", 443),
+)
+
+_KEYCHAIN_ITEM_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+_KEYCHAIN_CACHE: dict[str, str | None] = {}
+
+
+def clear_api_key_cache() -> None:
+    """Clear the in-memory macOS Keychain lookup cache."""
+    _KEYCHAIN_CACHE.clear()
+
+
+def resolve_api_key(
+    env_vars: Sequence[str],
+    keychain_item: str,
+    *,
+    use_cache: bool = True,
+) -> str | None:
+    """Resolve an API key from environment variables first, then macOS Keychain.
+
+    Security guarantees:
+      - Static argv `["/usr/bin/security", "find-generic-password", "-s", item, "-w"]` (no shell).
+      - `keychain_item` validated against `^[A-Za-z0-9._-]+$`.
+      - Bounded 1.0 s timeout; never prints, logs, or writes the secret value.
+      - Caches Keychain lookup result in memory with clean `None` fallback when locked/absent.
+    """
+    for var in env_vars:
+        val = os.environ.get(var, "").strip()
+        if val:
+            return val
+
+    item = str(keychain_item or "").strip()
+    if not item or not _KEYCHAIN_ITEM_RE.fullmatch(item):
+        return None
+
+    if use_cache and item in _KEYCHAIN_CACHE:
+        return _KEYCHAIN_CACHE[item]
+
+    if sys.platform != "darwin":
+        if use_cache:
+            _KEYCHAIN_CACHE[item] = None
+        return None
+
+    secret: str | None = None
+    try:
+        proc = subprocess.run(
+            ["/usr/bin/security", "find-generic-password", "-s", item, "-w"],
+            capture_output=True,
+            text=True,
+            timeout=1.0,
+            check=False,
+        )
+        if proc.returncode == 0:
+            candidate = proc.stdout.strip()
+            if candidate:
+                secret = candidate
+    except Exception:
+        secret = None
+
+    if use_cache:
+        _KEYCHAIN_CACHE[item] = secret
+    return secret
+
+
+async def default_tcp_probe(
+    host: str,
+    port: int,
+    timeout_sec: float = 0.15,
+) -> bool:
+    """Non-blocking TCP connect probe (<150 ms) that sends 0 user bytes and closes immediately."""
+    writer: asyncio.StreamWriter | None = None
+    try:
+        _reader, writer = await asyncio.wait_for(
+            asyncio.open_connection(host, port),
+            timeout=timeout_sec,
+        )
+        return True
+    except Exception:
+        return False
+    finally:
+        if writer is not None:
+            try:
+                writer.close()
+                await asyncio.wait_for(writer.wait_closed(), timeout=0.05)
+            except Exception:
+                pass
 
 
 def _resolve_safe_read_path(
@@ -147,6 +245,142 @@ class OnlineCircuitBreaker:
             self._open_until = self._clock() + self._cooldown_sec
 
 
+class ConnectivityMonitor:
+    """Fast async online/offline detector (<150 ms TCP probe, 4.5 s cache, zero user bytes)."""
+
+    def __init__(
+        self,
+        *,
+        breaker: OnlineCircuitBreaker | None = None,
+        force_offline: bool = False,
+        ttl_sec: float = 4.5,
+        probe_timeout_sec: float = 0.15,
+        targets: Sequence[tuple[str, int]] = DEFAULT_CONNECTIVITY_TARGETS,
+        probe_fn: Callable[[str, int, float], Awaitable[bool]] | None = None,
+        clock: Callable[[], float] | None = None,
+    ) -> None:
+        self._breaker = breaker
+        self.force_offline = bool(force_offline)
+        self.ttl_sec = max(0.05, float(ttl_sec))
+        self.probe_timeout_sec = max(0.01, float(probe_timeout_sec))
+        self._targets = tuple(targets) if targets else DEFAULT_CONNECTIVITY_TARGETS
+        self._probe_fn = probe_fn if probe_fn is not None else default_tcp_probe
+        self._clock = clock or time.monotonic
+
+        self._online: bool = False if self.force_offline else (not breaker.offline if breaker is not None else True)
+        self._has_probed: bool = False
+        self._last_checked_ts: float = -1e9
+        self._on_change: Callable[[bool], Any] | None = None
+        self._poll_task: asyncio.Task[Any] | None = None
+        self._running: bool = False
+
+        if self.force_offline and self._breaker is not None:
+            self._breaker.set_offline(True)
+
+    @property
+    def online(self) -> bool:
+        return False if self.force_offline else self._online
+
+    @property
+    def offline(self) -> bool:
+        return not self.online
+
+    @property
+    def running(self) -> bool:
+        return self._running
+
+    async def _probe_once(self) -> bool:
+        if self.force_offline:
+            return False
+        for host, port in self._targets:
+            try:
+                ok = bool(await self._probe_fn(host, port, self.probe_timeout_sec))
+            except Exception:
+                ok = False
+            if ok:
+                return True
+        return False
+
+    async def _notify_change(self, is_online: bool) -> None:
+        if self._on_change is None:
+            return
+        try:
+            res = self._on_change(is_online)
+            if inspect.isawaitable(res):
+                await res
+        except Exception:
+            pass
+
+    async def check(self, *, force: bool = False, notify: bool = True) -> bool:
+        """Return current online state using 4.5 s cache unless `force=True`."""
+        if self.force_offline:
+            self._online = False
+            if self._breaker is not None:
+                self._breaker.set_offline(True)
+            return False
+
+        now = self._clock()
+        if not force and self._has_probed and (now - self._last_checked_ts) < self.ttl_sec:
+            return self._online
+
+        is_online = await self._probe_once()
+        self._last_checked_ts = self._clock()
+        prev_online = self._online
+        was_probed = self._has_probed
+        self._online = is_online
+        self._has_probed = True
+
+        if self._breaker is not None:
+            self._breaker.set_offline(not is_online)
+
+        if notify and was_probed and is_online != prev_online:
+            await self._notify_change(is_online)
+        return is_online
+
+    async def _poll_loop(self) -> None:
+        try:
+            while self._running:
+                await asyncio.sleep(self.ttl_sec)
+                if not self._running:
+                    break
+                await self.check(force=True, notify=True)
+        except asyncio.CancelledError:
+            pass
+
+    async def start(
+        self,
+        *,
+        on_change: Callable[[bool], Any] | None = None,
+    ) -> bool:
+        """Run initial connectivity probe and start background 4.5 s polling loop."""
+        if on_change is not None:
+            self._on_change = on_change
+        if self.force_offline:
+            self._online = False
+            self._running = False
+            if self._breaker is not None:
+                self._breaker.set_offline(True)
+            return False
+
+        initial_online = await self.check(force=True, notify=False)
+        if not self._running:
+            self._running = True
+            self._poll_task = asyncio.create_task(self._poll_loop())
+        return initial_online
+
+    async def stop(self) -> None:
+        """Stop background connectivity polling task cleanly."""
+        self._running = False
+        task = self._poll_task
+        self._poll_task = None
+        if task is not None and not task.done():
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+
+
 @dataclass(slots=True)
 class AnswerCardResult:
     source: str  # "tavily" | "tavily_cache" | "gemini" | "local"
@@ -187,7 +421,7 @@ class TavilyService:
     def _get_client(self) -> Any:
         if self._client is not None:
             return self._client
-        api_key = os.environ.get("TAVILY_API_KEY", "").strip()
+        api_key = resolve_api_key(("TAVILY_API_KEY",), TAVILY_KEYCHAIN_ITEM) or ""
         if not api_key or _AsyncTavilyClient is None:
             raise RuntimeError("Tavily client unavailable or TAVILY_API_KEY not set")
         self._client = _AsyncTavilyClient(api_key=api_key)
@@ -493,10 +727,7 @@ class GeminiEscalator:
     def _get_client(self) -> Any:
         if self._client is not None:
             return self._client
-        api_key = (
-            os.environ.get("GEMINI_API_KEY", "").strip()
-            or os.environ.get("GOOGLE_API_KEY", "").strip()
-        )
+        api_key = resolve_api_key(("GEMINI_API_KEY", "GOOGLE_API_KEY"), GEMINI_KEYCHAIN_ITEM) or ""
         if not api_key or _google_genai is None:
             raise RuntimeError("google-genai unavailable or GEMINI_API_KEY not set")
         self._client = _google_genai.Client(api_key=api_key)
@@ -605,7 +836,16 @@ class GeminiEscalator:
         ]
         bytes_uploaded = len(window_png) + len(goal.encode("utf-8")) + len(reason.encode("utf-8"))
 
-        client = self._get_client()
+        try:
+            client = self._get_client()
+        except Exception as exc:
+            return EscalationResult(
+                ok=False,
+                bytes_uploaded=0,
+                blocked_reason=f"Gemini escalation unavailable: {exc}",
+                redacted_pii_boxes=redacted_pii_boxes,
+                redaction_ms=redaction_ms,
+            )
         response = None
         model_used = self.primary_model
 

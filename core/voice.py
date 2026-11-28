@@ -98,8 +98,12 @@ DEFAULT_KWS_KEYWORDS_FILE = "keywords.txt"
 GRADIUM_TTS_WS_URL = "wss://api.gradium.ai/api/speech/tts"
 GRADIUM_VOICE_EMBEDDING_URL_TEMPLATE = "https://api.gradium.ai/api/voices/embeddings/{voice_id}/default/blob"
 DEFAULT_WAKE_KEYWORDS = (
-    "HH EY1 B IH1 P :1.5 #0.30 @HEY_BIP",
-    "OW1 K EY1 B IH1 P :1.5 #0.30 @OK_BIP",
+    "HH EY1 B IH1 P :1.8 #0.25 @HEY_BIP",
+    "HH EY1 B IY1 P :1.8 #0.25 @HEY_BEEP",
+    "OW1 K EY1 B IH1 P :1.8 #0.25 @OK_BIP",
+    "OW1 K EY1 B IY1 P :1.8 #0.25 @OK_BEEP",
+    "HH EY1 B IY1 B :1.6 #0.28 @HEY_BEEB",
+    "HH EY1 P IY1 P :1.6 #0.28 @HEY_PEEP",
 )
 _LEGACY_STRICT_WAKE_KEYWORDS = (
     "HH EY1 B IH1 P :1.5 #0.55 @Hey Bip",
@@ -110,6 +114,10 @@ _LEGACY_WAKE_KEYWORD_SETS: tuple[tuple[str, ...], ...] = (
     (
         "HH EY1 B IH1 P :1.5 #0.35 @HEY_BIP",
         "OW1 K EY1 B IH1 P :1.5 #0.35 @OK_BIP",
+    ),
+    (
+        "HH EY1 B IH1 P :1.5 #0.30 @HEY_BIP",
+        "OW1 K EY1 B IH1 P :1.5 #0.30 @OK_BIP",
     ),
 )
 SILENT_MIC_WARNING_TEXT = (
@@ -658,7 +666,7 @@ class WakeWordEngine:
 
     @staticmethod
     def ensure_keywords_file(path: pathlib.Path | str) -> pathlib.Path:
-        """Write default open-vocab phoneme keywords.txt for 'Hey Bip' / 'OK Bip' (#0.30)."""
+        """Write default 6-phoneme keywords.txt ('Hey Bip'/'Hey Beep'/'OK Bip'/'OK Beep') and upgrade legacy files."""
         allowed_roots = _default_allowed_roots()
         target = _resolve_contained_path(path, allowed_roots)
         safe_target = pathlib.Path(os.path.realpath(str(target)))
@@ -2034,6 +2042,14 @@ class VoiceOut:
         self._load_voice_pack_manifest()
 
     @property
+    def offline(self) -> bool:
+        return self.default_offline
+
+    @offline.setter
+    def offline(self, value: bool) -> None:
+        self.default_offline = bool(value)
+
+    @property
     def is_speaking(self) -> bool:
         return self._is_speaking
 
@@ -2406,7 +2422,9 @@ class VoiceOut:
             try:
                 client = self._gradium
                 if client is None:
-                    api_key = os.environ.get("GRADIUM_API_KEY", "").strip()
+                    from core.online import GRADIUM_KEYCHAIN_ITEM, resolve_api_key
+
+                    api_key = resolve_api_key(("GRADIUM_API_KEY",), GRADIUM_KEYCHAIN_ITEM) or ""
                     if not api_key or _gradium is None:
                         res = (
                             await asyncio.to_thread(self.speak_offline, text)
@@ -2504,13 +2522,13 @@ class VoiceOut:
 
 
 _LEADING_WAKE_RE = re.compile(
-    r"^\s*(?:(?:hey|hi|ok|okay)\s*,?\s*(?:bip|beep|bib|pip|bipp)|bip(?:\s*[,:.!?]|\s+))[\s,:.!?-]*",
+    r"^\s*(?:(?:hey|hi|ok|okay)\s*,?\s*(?:bip|beep|beeb|peep|bib|pip|bipp)|bip(?:\s*[,:.!?]|\s+))[\s,:.!?-]*",
     re.I,
 )
 
 
 def strip_leading_wake_phrase(text: str) -> str:
-    """Strip accidental leading wake phrases ('Hey Bip', 'OK Bip', 'Hey Beep') from STT text."""
+    """Strip accidental leading wake phrases ('Hey Bip', 'Hey Beep', 'OK Bip', 'OK Beep', 'Hey Beeb', 'Hey Peep') from STT text."""
     cleaned = " ".join(str(text or "").strip().split())
     if not cleaned:
         return ""
@@ -2519,7 +2537,21 @@ def strip_leading_wake_phrase(text: str) -> str:
         if updated == cleaned:
             break
         cleaned = updated
-    if cleaned.lower() in {"hey bip", "ok bip", "okay bip", "hey beep", "ok beep", "bip"}:
+    if cleaned.lower() in {
+        "hey bip",
+        "ok bip",
+        "okay bip",
+        "hey beep",
+        "ok beep",
+        "okay beep",
+        "hey beeb",
+        "ok beeb",
+        "okay beeb",
+        "hey peep",
+        "ok peep",
+        "okay peep",
+        "bip",
+    }:
         return ""
     return cleaned
 
