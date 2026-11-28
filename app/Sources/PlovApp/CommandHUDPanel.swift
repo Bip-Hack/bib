@@ -277,59 +277,123 @@ private struct CommandHUDRootView: View {
     let onApprove: @MainActor () -> Void
     let onCancel: @MainActor () -> Void
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var promptText: String = ""
+    @State private var shellRevealed: Bool = false
+    @State private var detailRevealed: Bool = false
+    @State private var actionsRevealed: Bool = false
     @FocusState private var isPromptFocused: Bool
 
+    private var surfaceKey: String {
+        if let approval = state.pendingApproval {
+            return "approval-\(approval.actionId)"
+        }
+        return state.isCommandHUDOpen ? "ask-open" : "ask-closed"
+    }
+
     var body: some View {
+        let activeAccent = accentColor
         Group {
             if let approval = state.pendingApproval {
                 approvalCardView(approval)
+                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.97, anchor: .top)))
             } else {
                 askPromptView
+                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.97, anchor: .top)))
             }
         }
-        .padding(16)
+        .padding(14)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(
-            ZStack {
+            ZStack(alignment: .top) {
                 CommandHUDVisualEffect()
-                Color.black.opacity(0.45)
+                PlovGlass.obsidianTint.opacity(0.56)
+                LinearGradient(
+                    colors: [activeAccent.opacity(0.14), Color.clear],
+                    startPoint: .top,
+                    endPoint: .center
+                )
             }
         )
-        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .strokeBorder(borderStrokeColor, lineWidth: 1.2)
+            RoundedRectangle(cornerRadius: 24, style: .continuous)
+                .strokeBorder(PlovGlass.specularStroke(accent: activeAccent, opacity: 1.0), lineWidth: 1.1)
         )
+        .shadow(color: .black.opacity(0.46), radius: 26, y: 12)
+        .shadow(color: activeAccent.opacity(0.16), radius: 22, y: 4)
+        .opacity(shellRevealed || reduceMotion ? 1 : 0)
+        .scaleEffect(shellRevealed || reduceMotion ? 1 : 0.955, anchor: .top)
+        .blur(radius: shellRevealed || reduceMotion ? 0 : 7)
+        .animation(reduceMotion ? PlovMotion.reducedFade : PlovMotion.glassSettle, value: state.pendingApproval?.actionId)
         .onChange(of: state.isCommandHUDOpen) { _, opened in
             if opened {
                 promptText = ""
                 isPromptFocused = true
+                runRevealChoreography()
+            } else if state.pendingApproval == nil {
+                shellRevealed = false
+                detailRevealed = false
+                actionsRevealed = false
+            }
+        }
+        .onChange(of: surfaceKey) { _, _ in
+            if state.isCommandHUDOpen || state.pendingApproval != nil {
+                runRevealChoreography()
             }
         }
         .onAppear {
             if state.isCommandHUDOpen {
                 isPromptFocused = true
             }
+            runRevealChoreography()
         }
     }
 
-    private var borderStrokeColor: Color {
-        if let approval = state.pendingApproval, approval.requiresConfirmation {
-            return Color(red: 1.0, green: 0.28, blue: 0.34).opacity(0.8)
+    /// Fluid blur-and-scale materialization + non-blocking staggered clarity reveal (<280ms total).
+    /// Keyboard shortcuts (Return/Escape) stay active from frame 0.
+    private func runRevealChoreography() {
+        if reduceMotion {
+            withAnimation(PlovMotion.reducedFade) {
+                shellRevealed = true
+                detailRevealed = true
+                actionsRevealed = true
+            }
+            return
         }
-        return Color(red: 0.38, green: 0.68, blue: 1.0).opacity(0.55)
+        shellRevealed = false
+        detailRevealed = false
+        actionsRevealed = false
+        withAnimation(PlovMotion.glassSettle) {
+            shellRevealed = true
+        }
+        withAnimation(PlovMotion.glassSettle.delay(0.04)) {
+            detailRevealed = true
+        }
+        withAnimation(PlovMotion.glassSettle.delay(0.075)) {
+            actionsRevealed = true
+        }
+    }
+
+    private var accentColor: Color {
+        if let approval = state.pendingApproval {
+            return approval.requiresConfirmation
+                ? BeamPalette.forMode(.alert).primary
+                : BeamPalette.forMode(.done).secondary
+        }
+        return BeamPalette.forMode(.active).secondary
     }
 
     private var askPromptView: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        let aurora = BeamPalette.forMode(.active)
+        return VStack(alignment: .leading, spacing: 11) {
             HStack(spacing: 8) {
                 Image(systemName: "sparkle")
                     .font(.system(size: 13, weight: .bold))
-                    .foregroundStyle(Color(red: 0.45, green: 0.80, blue: 1.0))
+                    .foregroundStyle(aurora.secondary)
 
                 Text("Ask Plovik")
-                    .font(.system(size: 13, weight: .semibold, design: .rounded))
+                    .font(.system(size: 13.5, weight: .semibold, design: .rounded))
                     .foregroundStyle(.white)
 
                 if let appName = state.capturedTargetAppName, !appName.isEmpty {
@@ -341,9 +405,10 @@ private struct CommandHUDRootView: View {
 
                 Spacer()
 
-                Text("Base Qwen3.5-2B · Local")
+                Text("Local Metal · 0 B")
                     .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(Color(red: 0.62, green: 0.88, blue: 1.0))
+                    .monospacedDigit()
+                    .foregroundStyle(aurora.highlight)
                     .padding(.horizontal, 8)
                     .padding(.vertical, 3)
                     .background(.white.opacity(0.08), in: Capsule())
@@ -361,7 +426,14 @@ private struct CommandHUDRootView: View {
                     }
                     .padding(.horizontal, 12)
                     .padding(.vertical, 9)
-                    .background(.white.opacity(0.10), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .background(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .fill(.white.opacity(0.09))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                    .strokeBorder(.white.opacity(0.12), lineWidth: 0.8)
+                            )
+                    )
 
                 Button {
                     onSubmitPrompt(promptText)
@@ -369,16 +441,24 @@ private struct CommandHUDRootView: View {
                     if state.isCommandSubmitting {
                         ProgressView()
                             .controlSize(.small)
-                            .frame(width: 22, height: 22)
+                            .frame(width: 24, height: 24)
                     } else {
                         Image(systemName: "arrow.up.circle.fill")
-                            .font(.system(size: 24))
-                            .foregroundStyle(Color(red: 0.32, green: 0.72, blue: 1.0))
+                            .font(.system(size: 25))
+                            .foregroundStyle(
+                                LinearGradient(
+                                    colors: [aurora.secondary, aurora.primary],
+                                    startPoint: .topLeading,
+                                    endPoint: .bottomTrailing
+                                )
+                            )
                     }
                 }
                 .buttonStyle(.plain)
                 .disabled(promptText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || state.isCommandSubmitting)
             }
+            .opacity(detailRevealed || reduceMotion ? 1 : 0)
+            .offset(y: detailRevealed || reduceMotion ? 0 : 4)
 
             HStack {
                 if let errorText = state.lastErrorMessage {
@@ -401,21 +481,23 @@ private struct CommandHUDRootView: View {
                 .keyboardShortcut(.cancelAction)
                 .buttonStyle(.plain)
                 .font(.system(size: 11.5, weight: .medium, design: .rounded))
-                .foregroundStyle(.white.opacity(0.7))
+                .foregroundStyle(.white.opacity(0.72))
             }
+            .opacity(actionsRevealed || reduceMotion ? 1 : 0)
         }
     }
 
     private func approvalCardView(_ approval: PendingApproval) -> some View {
-        let accent: Color = approval.requiresConfirmation
-            ? Color(red: 1.0, green: 0.28, blue: 0.34)
-            : Color(red: 0.25, green: 0.76, blue: 0.56)
+        let palette = approval.requiresConfirmation
+            ? BeamPalette.forMode(.alert)
+            : BeamPalette.forMode(.done)
+        let accent: Color = palette.primary
 
         return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
                 Image(systemName: approval.requiresConfirmation ? "lock.shield.fill" : "hand.point.up.left.fill")
                     .font(.system(size: 13, weight: .bold))
-                    .foregroundStyle(accent)
+                    .foregroundStyle(palette.secondary)
 
                 Text(approval.requiresConfirmation ? "Safety Hold · Approval Required" : "Plovik Pointing · Approve AXPress?")
                     .font(.system(size: 13, weight: .semibold, design: .rounded))
@@ -427,9 +509,9 @@ private struct CommandHUDRootView: View {
                     Text("\(latency) ms")
                         .font(.system(size: 11, weight: .semibold, design: .monospaced))
                         .monospacedDigit()
-                        .foregroundStyle(.white.opacity(0.85))
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 2)
+                        .foregroundStyle(palette.highlight)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 2.5)
                         .background(.white.opacity(0.10), in: Capsule())
                 }
             }
@@ -442,14 +524,29 @@ private struct CommandHUDRootView: View {
 
                 Text(approval.speech)
                     .font(.system(size: 12, weight: .regular, design: .rounded))
-                    .foregroundStyle(.white.opacity(0.74))
+                    .foregroundStyle(.white.opacity(0.76))
                     .lineLimit(2)
             }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(.white.opacity(0.055))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .strokeBorder(.white.opacity(0.09), lineWidth: 0.75)
+                    )
+            )
+            .opacity(detailRevealed || reduceMotion ? 1 : 0)
+            .offset(y: detailRevealed || reduceMotion ? 0 : 4)
+            .blur(radius: detailRevealed || reduceMotion ? 0 : 3)
 
             HStack(spacing: 10) {
                 Text(metaLine(for: approval))
                     .font(.system(size: 10.5, weight: .medium, design: .monospaced))
-                    .foregroundStyle(.white.opacity(0.55))
+                    .monospacedDigit()
+                    .foregroundStyle(.white.opacity(0.56))
                     .lineLimit(1)
 
                 Spacer()
@@ -458,12 +555,7 @@ private struct CommandHUDRootView: View {
                     onCancel()
                 }
                 .keyboardShortcut(.cancelAction)
-                .buttonStyle(.plain)
-                .font(.system(size: 12, weight: .semibold, design: .rounded))
-                .foregroundStyle(.white.opacity(0.8))
-                .padding(.horizontal, 12)
-                .padding(.vertical, 6)
-                .background(.white.opacity(0.10), in: Capsule())
+                .buttonStyle(HUDGlassActionStyle(fill: .white.opacity(0.10), isPrimary: false))
 
                 Button {
                     onApprove()
@@ -474,16 +566,13 @@ private struct CommandHUDRootView: View {
                         }
                         Text(approval.requiresConfirmation ? "Confirm & Press ↵" : "Approve (AXPress) ↵")
                     }
-                    .font(.system(size: 12, weight: .semibold, design: .rounded))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 6)
-                    .background(accent.opacity(0.88), in: Capsule())
                 }
                 .keyboardShortcut(.defaultAction)
-                .buttonStyle(.plain)
+                .buttonStyle(HUDGlassActionStyle(fill: accent.opacity(0.88), isPrimary: true))
                 .disabled(state.isApprovalExecuting)
             }
+            .opacity(actionsRevealed || reduceMotion ? 1 : 0)
+            .offset(y: actionsRevealed || reduceMotion ? 0 : 3)
         }
     }
 
@@ -509,5 +598,34 @@ private struct CommandHUDRootView: View {
         if let llm = approval.llmMs { parts.append("2B \(llm)ms") }
         if let model = approval.modelName, !model.isEmpty { parts.append(model) }
         return parts.isEmpty ? "0 bytes cloud" : parts.joined(separator: " · ")
+    }
+}
+
+/// Tactile glass capsule button style with immediate pointer-down scale(0.97) feedback
+/// and full Reduce Motion compliance.
+private struct HUDGlassActionStyle: ButtonStyle {
+    let fill: Color
+    let isPrimary: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.system(size: 12, weight: .semibold, design: .rounded))
+            .foregroundStyle(isPrimary ? .white : .white.opacity(0.86))
+            .padding(.horizontal, isPrimary ? 14 : 12)
+            .padding(.vertical, 6.5)
+            .background(
+                Capsule(style: .continuous)
+                    .fill(fill.opacity(configuration.isPressed ? 0.78 : 1.0))
+                    .overlay(
+                        Capsule(style: .continuous)
+                            .strokeBorder(
+                                .white.opacity(isPrimary ? 0.24 : 0.14),
+                                lineWidth: 0.85
+                            )
+                    )
+            )
+            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.97 : 1.0)
+            .animation(reduceMotion ? nil : PlovMotion.press, value: configuration.isPressed)
     }
 }

@@ -1,6 +1,7 @@
 import AppKit
 import os
 import PlovCore
+import QuartzCore
 import SwiftUI
 import WebKit
 
@@ -62,7 +63,14 @@ final class BuddyPanelController {
 
     func show() {
         state.isBuddyVisible = true
+        panel.alphaValue = 0
         panel.orderFrontRegardless()
+        let duration: TimeInterval = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0.14 : 0.24
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = duration
+            context.timingFunction = CAMediaTimingFunction(controlPoints: 0.23, 1.0, 0.32, 1.0)
+            panel.animator().alphaValue = 1
+        }
     }
 
     func hide() {
@@ -360,6 +368,9 @@ struct BuddyContentSurfaceView: View {
     let onToggleDemo: @MainActor () -> Void
     let onOpenFullHUD: @MainActor () -> Void
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var fallbackRevealed = false
+
     var body: some View {
         ZStack(alignment: .top) {
             // Keep WKWebView mounted behind the fallback so auto-retry flips seamlessly to live UI.
@@ -369,9 +380,25 @@ struct BuddyContentSurfaceView: View {
 
             if !isWebReady {
                 nativeFallbackCard
+                    .opacity(fallbackRevealed || reduceMotion ? 1 : 0)
+                    .scaleEffect(fallbackRevealed || reduceMotion ? 1 : 0.955, anchor: .top)
+                    .blur(radius: fallbackRevealed || reduceMotion ? 0 : 6)
+                    .onAppear {
+                        if reduceMotion {
+                            fallbackRevealed = true
+                        } else {
+                            withAnimation(PlovMotion.glassSettle) {
+                                fallbackRevealed = true
+                            }
+                        }
+                    }
+                    .onDisappear {
+                        fallbackRevealed = false
+                    }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .animation(reduceMotion ? PlovMotion.reducedFade : PlovMotion.glassSettle, value: isWebReady)
     }
 
     private var isWebReady: Bool {
@@ -450,22 +477,15 @@ struct BuddyContentSurfaceView: View {
         .background(
             ZStack {
                 VisualEffectBlurView(material: .hudWindow)
-                Color.black.opacity(0.32)
+                PlovGlass.obsidianTint.opacity(0.42)
             }
         )
-        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .strokeBorder(
-                    LinearGradient(
-                        colors: [.white.opacity(0.32), .white.opacity(0.08)],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    ),
-                    lineWidth: 1
-                )
+            RoundedRectangle(cornerRadius: 24, style: .continuous)
+                .strokeBorder(PlovGlass.specularStroke(accent: palette.secondary), lineWidth: 1)
         )
-        .shadow(color: .black.opacity(0.35), radius: 18, y: 8)
+        .shadow(color: .black.opacity(0.42), radius: 22, y: 10)
     }
 
     private var statusDotColor: Color {
@@ -572,21 +592,23 @@ private struct BuddyPanelRootView: View {
 
 struct CompactGlassButtonStyle: ButtonStyle {
     let tint: Color
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(.system(size: 11.5, weight: .semibold, design: .rounded))
             .foregroundStyle(.white)
-            .padding(.horizontal, 11)
-            .padding(.vertical, 6)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6.5)
             .background(
                 Capsule(style: .continuous)
-                    .fill(tint.opacity(configuration.isPressed ? 0.52 : 0.32))
+                    .fill(tint.opacity(configuration.isPressed ? 0.56 : 0.34))
                     .overlay(
                         Capsule(style: .continuous)
-                            .strokeBorder(.white.opacity(0.22), lineWidth: 0.8)
+                            .strokeBorder(PlovGlass.specularStroke(accent: tint, opacity: 0.9), lineWidth: 0.9)
                     )
             )
-            .scaleEffect(configuration.isPressed ? 0.97 : 1.0)
+            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.97 : 1.0)
+            .animation(reduceMotion ? nil : PlovMotion.press, value: configuration.isPressed)
     }
 }
