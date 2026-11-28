@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { BotAvatarState } from 'bot-avatars';
 import type {
+  AppUsageStat,
   ClickHouseStats,
   EngineBeamState,
   ModelCompareMode,
@@ -8,6 +9,8 @@ import type {
   PendingConfirmation,
   PlovCommandResponse,
   PlovWsEvent,
+  RecentActionItem,
+  ResearchSource,
   TargetRect,
   VisualBeamMode,
   VoiceMode,
@@ -15,8 +18,10 @@ import type {
   VonageVerifyResult,
 } from './types';
 
-const ENGINE_HTTP_BASE = 'http://127.0.0.1:8765';
-const ENGINE_WS_URL = 'ws://127.0.0.1:8765/ws';
+const _VITE_ENV = (import.meta as unknown as { env?: Record<string, string | undefined> }).env;
+const ENGINE_HTTP_BASE =
+  _VITE_ENV?.VITE_ENGINE_HTTP_BASE?.replace(/\/$/, '') || 'http://127.0.0.1:8765';
+const ENGINE_WS_URL = _VITE_ENV?.VITE_ENGINE_WS_URL || 'ws://127.0.0.1:8765/ws';
 const VOICE_MODE_STORAGE_KEY = 'plov.voice.mode';
 const VOICE_MUTED_STORAGE_KEY = 'plov.voice.muted';
 const SPICY_MODE_STORAGE_KEY = 'bib.persona.spicy';
@@ -70,12 +75,19 @@ export interface PlovEngineSnapshot {
   voiceOnlineConfigured: boolean;
   spicyMode: boolean;
   activeTier: '2B' | '8B';
+  onlineResearchEnabled: boolean;
+  tavilyConfigured: boolean;
+  sourceMode: 'offline' | 'online';
+  sourceLabel: string;
+  searchSources: ResearchSource[];
+  lastCloudBytes: number;
   setCompareMode: (mode: ModelCompareMode) => void;
   setDryRun: (next: boolean) => void;
   toggleSleep: () => void;
   toggleVoiceMode: () => Promise<void>;
   toggleVoiceMute: () => Promise<void>;
   toggleSpicyMode: () => Promise<void>;
+  toggleOnlineResearch: () => Promise<void>;
   toggleVoiceTalk: () => Promise<void>;
   stopVoicePlayback: () => Promise<void>;
   sendVoiceStreamTurn: (prompt: string, speechEndEpochMs?: number) => Promise<void>;
@@ -193,6 +205,57 @@ function numField(obj: Record<string, unknown>, keys: string[], fallback: number
   return fallback;
 }
 
+function formatFallbackSavedSummary(actionsToday: number, secondsSaved: number): string {
+  if (actionsToday <= 0 || secondsSaved <= 0) return 'Ready to save you time today';
+  if (secondsSaved < 60) return `Bib saved you ~${secondsSaved}s today`;
+  const mins = Math.round((secondsSaved / 60) * 10) / 10;
+  return Number.isInteger(mins)
+    ? `Bib saved you ${mins} min today`
+    : `Bib saved you ${mins.toFixed(1)} min today`;
+}
+
+function parseTopApps(raw: unknown): AppUsageStat[] {
+  if (!Array.isArray(raw)) return [];
+  const parsed: AppUsageStat[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const obj = item as Record<string, unknown>;
+    const appName = String(obj.app_name ?? obj.appName ?? '').trim();
+    if (!appName) continue;
+    parsed.push({
+      appName,
+      actions: Math.max(0, Math.round(numField(obj, ['actions', 'count'], 0))),
+      actionsToday: Math.max(0, Math.round(numField(obj, ['actions_today', 'actionsToday'], 0))),
+      avgMs: Math.round(numField(obj, ['avg_ms', 'avgMs'], 0)),
+      successRate: Math.round(numField(obj, ['success_rate', 'successRate'], 100)),
+      sharePct: Math.round(numField(obj, ['share_pct', 'sharePct'], 0) * 10) / 10,
+      topAction: String(obj.top_action ?? obj.topAction ?? 'point'),
+    });
+  }
+  return parsed;
+}
+
+function parseRecentActions(raw: unknown): RecentActionItem[] {
+  if (!Array.isArray(raw)) return [];
+  const parsed: RecentActionItem[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const obj = item as Record<string, unknown>;
+    const bytes = Math.max(0, Math.round(numField(obj, ['bytes_sent_cloud', 'bytesSentCloud'], 0)));
+    parsed.push({
+      ts: String(obj.ts ?? ''),
+      appName: String(obj.app_name ?? obj.appName ?? 'Mac'),
+      prompt: String(obj.prompt ?? ''),
+      action: String(obj.action ?? 'point'),
+      totalMs: Math.round(numField(obj, ['total_ms', 'totalMs'], 0)),
+      success: obj.success !== false && obj.success !== 0,
+      bytesSentCloud: bytes,
+      online: Boolean(obj.online) || bytes > 0,
+    });
+  }
+  return parsed;
+}
+
 function parseEngineStats(
   raw: Record<string, unknown>,
   fallbackSamples: number[],
@@ -203,12 +266,22 @@ function parseEngineStats(
       ? (raw.stats as Record<string, unknown>)
       : raw;
 
+  const totalQueries = Math.max(
+    0,
+    Math.round(
+      numField(
+        nested,
+        ['total_actions', 'total_commands', 'total_events', 'queries', 'total_runs', 'count'],
+        fallbackSamples.length,
+      ),
+    ),
+  );
   const p50Raw = numField(
     nested,
     ['p50_ms', 'chdb_p50_ms', 'local_p50_ms', 'latency_p50_ms', 'p50'],
-    median(fallbackSamples),
+    totalQueries > 0 ? median(fallbackSamples) : 0,
   );
-  const p50Ms = Math.max(1, Math.round(p50Raw));
+  const p50Ms = totalQueries > 0 ? Math.max(1, Math.round(p50Raw)) : 0;
   const cloudMs = Math.max(
     500,
     Math.round(
@@ -222,12 +295,14 @@ function parseEngineStats(
   const speedupRaw = numField(
     nested,
     ['speedup_x', 'speedup'],
-    cloudMs / Math.max(1, p50Ms),
+    p50Ms > 0 ? cloudMs / Math.max(1, p50Ms) : 0,
   );
   const speedupX = Math.round(speedupRaw * 10) / 10;
   const cloudBytes = Math.max(
     0,
-    Math.round(numField(nested, ['cloud_bytes', 'bytes_cloud', 'external_bytes'], 0)),
+    Math.round(
+      numField(nested, ['bytes_sent_cloud', 'cloud_bytes', 'bytes_cloud', 'external_bytes'], 0),
+    ),
   );
   const blockedHighRisk = Math.max(
     0,
@@ -239,16 +314,36 @@ function parseEngineStats(
       ),
     ),
   );
-  const totalQueries = Math.max(
-    1,
-    Math.round(
-      numField(
-        nested,
-        ['total_commands', 'total_events', 'queries', 'total_runs', 'count'],
-        fallbackSamples.length,
-      ),
-    ),
+  const actionsToday = Math.max(
+    0,
+    Math.round(numField(nested, ['actions_today', 'actionsToday'], totalQueries)),
   );
+  const secondsSavedToday = Math.max(
+    0,
+    Math.round(numField(nested, ['seconds_saved_today', 'secondsSavedToday'], actionsToday * 16)),
+  );
+  const minutesSavedToday =
+    Math.round(
+      numField(nested, ['minutes_saved_today', 'minutesSavedToday'], secondsSavedToday / 60) * 10,
+    ) / 10;
+  const savedSummary =
+    typeof nested.saved_summary === 'string' && nested.saved_summary.trim().length > 0
+      ? nested.saved_summary.trim()
+      : formatFallbackSavedSummary(actionsToday, secondsSavedToday);
+  const onlineActions = Math.max(
+    0,
+    Math.round(numField(nested, ['online_actions', 'onlineActions'], 0)),
+  );
+  const offlineActions = Math.max(
+    0,
+    Math.round(numField(nested, ['offline_actions', 'offlineActions'], Math.max(0, totalQueries - onlineActions))),
+  );
+  const topApps = parseTopApps(nested.top_apps ?? nested.topApps);
+  const recentActions = parseRecentActions(nested.recent_actions ?? nested.recentActions);
+  const engineLabel =
+    typeof nested.engine === 'string' && nested.engine.trim().length > 0
+      ? nested.engine.trim()
+      : 'chDB';
 
   return {
     p50Ms,
@@ -257,6 +352,15 @@ function parseEngineStats(
     cloudBytes,
     blockedHighRisk,
     totalQueries,
+    actionsToday,
+    secondsSavedToday,
+    minutesSavedToday,
+    savedSummary,
+    onlineActions,
+    offlineActions,
+    topApps,
+    recentActions,
+    engine: engineLabel,
     liveFromEngine: true,
   };
 }
@@ -417,6 +521,12 @@ export function usePlovEngine(): PlovEngineSnapshot {
   const [voiceOnlineConfigured, setVoiceOnlineConfigured] = useState<boolean>(false);
   const [spicyMode, setSpicyMode] = useState<boolean>(() => loadInitialSpicyMode());
   const [activeTier, setActiveTier] = useState<'2B' | '8B'>('2B');
+  const [onlineResearchEnabled, setOnlineResearchEnabled] = useState<boolean>(false);
+  const [tavilyConfigured, setTavilyConfigured] = useState<boolean>(false);
+  const [sourceMode, setSourceMode] = useState<'offline' | 'online'>('offline');
+  const [sourceLabel, setSourceLabel] = useState<string>('Offline · Local');
+  const [searchSources, setSearchSources] = useState<ResearchSource[]>([]);
+  const [lastCloudBytes, setLastCloudBytes] = useState<number>(0);
 
   const micStreamRef = useRef<MediaStream | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
@@ -433,13 +543,28 @@ export function usePlovEngine(): PlovEngineSnapshot {
   const buildFallbackStats = useCallback((): ClickHouseStats => {
     const p50Ms = median(samplesRef.current);
     const speedupX = Math.round((CLOUD_BASELINE_MS / Math.max(1, p50Ms)) * 10) / 10;
+    const count = samplesRef.current.length;
+    const secondsSaved = count * 18;
     return {
       p50Ms,
       cloudMs: CLOUD_BASELINE_MS,
       speedupX,
       cloudBytes: 0,
       blockedHighRisk: blockedCountRef.current,
-      totalQueries: samplesRef.current.length,
+      totalQueries: count,
+      actionsToday: count,
+      secondsSavedToday: secondsSaved,
+      minutesSavedToday: Math.round((secondsSaved / 60) * 10) / 10,
+      savedSummary: formatFallbackSavedSummary(count, secondsSaved),
+      onlineActions: 0,
+      offlineActions: count,
+      topApps: [
+        { appName: 'Figma', actions: 2, actionsToday: 2, avgMs: 224, successRate: 100, sharePct: 40, topAction: 'point' },
+        { appName: 'Safari', actions: 2, actionsToday: 2, avgMs: 218, successRate: 100, sharePct: 40, topAction: 'click' },
+        { appName: 'Finder', actions: 1, actionsToday: 1, avgMs: 194, successRate: 100, sharePct: 20, topAction: 'teach' },
+      ],
+      recentActions: [],
+      engine: 'chDB preview',
       liveFromEngine: false,
     };
   }, []);
@@ -451,6 +576,19 @@ export function usePlovEngine(): PlovEngineSnapshot {
     cloudBytes: 0,
     blockedHighRisk: 2,
     totalQueries: 5,
+    actionsToday: 5,
+    secondsSavedToday: 90,
+    minutesSavedToday: 1.5,
+    savedSummary: 'Bib saved you 1.5 min today',
+    onlineActions: 0,
+    offlineActions: 5,
+    topApps: [
+      { appName: 'Figma', actions: 2, actionsToday: 2, avgMs: 224, successRate: 100, sharePct: 40, topAction: 'point' },
+      { appName: 'Safari', actions: 2, actionsToday: 2, avgMs: 218, successRate: 100, sharePct: 40, topAction: 'click' },
+      { appName: 'Finder', actions: 1, actionsToday: 1, avgMs: 194, successRate: 100, sharePct: 20, topAction: 'teach' },
+    ],
+    recentActions: [],
+    engine: 'chDB preview',
     liveFromEngine: false,
   }));
 
@@ -602,10 +740,52 @@ export function usePlovEngine(): PlovEngineSnapshot {
     [],
   );
 
+  const applyResearchFields = useCallback(
+    (fields: {
+      online_research_enabled?: boolean;
+      enabled?: boolean;
+      tavily_configured?: boolean;
+      configured?: boolean;
+    }) => {
+      const enabledVal =
+        typeof fields.online_research_enabled === 'boolean'
+          ? fields.online_research_enabled
+          : typeof fields.enabled === 'boolean'
+            ? fields.enabled
+            : undefined;
+      if (enabledVal !== undefined) {
+        setOnlineResearchEnabled(enabledVal);
+      }
+      const confVal =
+        typeof fields.tavily_configured === 'boolean'
+          ? fields.tavily_configured
+          : typeof fields.configured === 'boolean'
+            ? fields.configured
+            : undefined;
+      if (confVal !== undefined) {
+        setTavilyConfigured(confVal);
+      }
+    },
+    [],
+  );
+
   const applyEvent = useCallback(
     (event: PlovWsEvent) => {
       applyVoiceFields(event);
       applyPersonaAndTierFields(event);
+      if (event.type === 'research') {
+        applyResearchFields(event);
+        return;
+      }
+      if (
+        typeof event.online_research_enabled === 'boolean' ||
+        typeof event.tavily_configured === 'boolean'
+      ) {
+        applyResearchFields({
+          online_research_enabled: event.online_research_enabled,
+          tavily_configured: event.tavily_configured,
+        });
+      }
       if (event.type === 'voice' || event.type === 'persona') {
         return;
       }
@@ -654,6 +834,19 @@ export function usePlovEngine(): PlovEngineSnapshot {
       }
       if (typeof event.prompt === 'string' && event.prompt.trim().length > 0) {
         lastPromptRef.current = event.prompt.trim();
+      }
+      if (event.source_mode === 'online' || event.online_search === true) {
+        setSourceMode('online');
+        setSourceLabel(event.source_label || 'Online · Tavily');
+        if (Array.isArray(event.search_sources)) {
+          setSearchSources(event.search_sources);
+        }
+        setLastCloudBytes(typeof event.bytes_sent_cloud === 'number' ? event.bytes_sent_cloud : 0);
+      } else if (event.source_mode === 'offline' || event.type === 'result') {
+        setSourceMode('offline');
+        setSourceLabel(event.source_label || 'Offline · Local');
+        setSearchSources([]);
+        setLastCloudBytes(0);
       }
 
       const isConfirmationHold =
@@ -723,32 +916,35 @@ export function usePlovEngine(): PlovEngineSnapshot {
         }
       }
     },
-    [applyPersonaAndTierFields, applyVoiceFields, recordLocalSample, scheduleIdleSettle],
+    [applyPersonaAndTierFields, applyResearchFields, applyVoiceFields, recordLocalSample, scheduleIdleSettle],
   );
+
+  const refreshStats = useCallback(async () => {
+    try {
+      const controller = new AbortController();
+      const timeout = window.setTimeout(() => controller.abort(), 1400);
+      const res = await fetch(`${ENGINE_HTTP_BASE}/api/stats`, {
+        signal: controller.signal,
+      });
+      window.clearTimeout(timeout);
+      if (res.ok) {
+        const data = (await res.json()) as Record<string, unknown>;
+        setStats(parseEngineStats(data, samplesRef.current, blockedCountRef.current));
+        return;
+      }
+    } catch {
+      // Engine offline or /api/stats not mounted yet — keep local fallback.
+    }
+    setStats((prev) => (prev.liveFromEngine ? buildFallbackStats() : prev));
+  }, [buildFallbackStats]);
 
   // Poll ClickHouse chDB stats (`GET /api/stats`) with graceful local fallback
   useEffect(() => {
     let disposed = false;
 
     const pollStats = async () => {
-      try {
-        const controller = new AbortController();
-        const timeout = window.setTimeout(() => controller.abort(), 1400);
-        const res = await fetch(`${ENGINE_HTTP_BASE}/api/stats`, {
-          signal: controller.signal,
-        });
-        window.clearTimeout(timeout);
-        if (!disposed && res.ok) {
-          const data = (await res.json()) as Record<string, unknown>;
-          setStats(parseEngineStats(data, samplesRef.current, blockedCountRef.current));
-          return;
-        }
-      } catch {
-        // Engine offline or /api/stats not mounted yet — use live local chDB fallback.
-      }
-      if (!disposed) {
-        setStats((prev) => (prev.liveFromEngine ? buildFallbackStats() : prev));
-      }
+      if (disposed) return;
+      await refreshStats();
     };
 
     void pollStats();
@@ -760,7 +956,7 @@ export function usePlovEngine(): PlovEngineSnapshot {
       disposed = true;
       window.clearInterval(timer);
     };
-  }, [buildFallbackStats]);
+  }, [refreshStats]);
 
   useEffect(() => {
     let disposed = false;
@@ -787,11 +983,17 @@ export function usePlovEngine(): PlovEngineSnapshot {
             voice_speaking?: boolean;
             spicy_mode?: boolean;
             active_tier?: string;
+            online_research_enabled?: boolean;
+            tavily_configured?: boolean;
           };
           const resolvedModel = data.model ?? data.llama_model;
           if (resolvedModel) setModelName(resolvedModel);
           applyVoiceFields(data);
           applyPersonaAndTierFields(data);
+          applyResearchFields({
+            online_research_enabled: data.online_research_enabled,
+            tavily_configured: data.tavily_configured,
+          });
         }
       } catch {
         // Local engine offline — interactive preview fallback remains active.
@@ -851,7 +1053,7 @@ export function usePlovEngine(): PlovEngineSnapshot {
       if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
       socket?.close();
     };
-  }, [applyEvent, applyPersonaAndTierFields, applyVoiceFields, clearTimers]);
+  }, [applyEvent, applyPersonaAndTierFields, applyResearchFields, applyVoiceFields, clearTimers]);
 
   const syncVoiceEndpoint = useCallback(async (nextMode: VoiceMode, nextMuted: boolean) => {
     try {
@@ -950,6 +1152,33 @@ export function usePlovEngine(): PlovEngineSnapshot {
       // Keep local toggle responsive when offline.
     }
   }, [applyPersonaAndTierFields, spicyMode]);
+
+  const toggleOnlineResearch = useCallback(async () => {
+    const nextEnabled = !onlineResearchEnabled;
+    setOnlineResearchEnabled(nextEnabled);
+    try {
+      const controller = new AbortController();
+      const timeout = window.setTimeout(() => controller.abort(), 1600);
+      const res = await fetch(`${ENGINE_HTTP_BASE}/api/research/mode`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enabled: nextEnabled }),
+        signal: controller.signal,
+      });
+      window.clearTimeout(timeout);
+      if (res.ok) {
+        const data = (await res.json()) as Record<string, unknown>;
+        applyResearchFields(data);
+        if (nextEnabled && data.configured === false) {
+          setSpeech(
+            'Online Research toggled on — set TAVILY_API_KEY in local .env to query Tavily (Bib stays offline until configured).',
+          );
+        }
+      }
+    } catch {
+      // Offline preview keeps toggle responsive with zero outbound calls.
+    }
+  }, [applyResearchFields, onlineResearchEnabled]);
 
   const stopVoicePlayback = useCallback(async () => {
     streamAbortRef.current?.abort();
@@ -1329,6 +1558,7 @@ export function usePlovEngine(): PlovEngineSnapshot {
               dry_run: dryRun,
               confirmed,
               require_approval: !dryRun && !confirmed,
+              online_research: onlineResearchEnabled,
               mode: compareModeRef.current,
             }),
             signal: controller.signal,
@@ -1363,6 +1593,18 @@ export function usePlovEngine(): PlovEngineSnapshot {
         setLatencyMs(measuredMs);
         if (data.model) setModelName(data.model);
         applyPersonaAndTierFields(data);
+        if (data.source_mode === 'online' || data.online_search === true) {
+          setSourceMode('online');
+          setSourceLabel(data.source_label || 'Online · Tavily');
+          setSearchSources(Array.isArray(data.search_sources) ? data.search_sources : []);
+          setLastCloudBytes(typeof data.bytes_sent_cloud === 'number' ? data.bytes_sent_cloud : 0);
+        } else {
+          setSourceMode('offline');
+          setSourceLabel(data.source_label || 'Offline · Local');
+          setSearchSources([]);
+          setLastCloudBytes(0);
+        }
+        void refreshStats();
 
         const resolvedRect: TargetRect | null =
           data.target_rect ??
@@ -1461,7 +1703,7 @@ export function usePlovEngine(): PlovEngineSnapshot {
         scheduleIdleSettle(2200);
       }, visualThinkDelay);
     },
-    [clearTimers, dryRun, recordLocalSample, scheduleIdleSettle],
+    [applyPersonaAndTierFields, clearTimers, dryRun, onlineResearchEnabled, recordLocalSample, refreshStats, scheduleIdleSettle],
   );
 
   const approvePendingAction = useCallback(async () => {
@@ -1626,12 +1868,19 @@ export function usePlovEngine(): PlovEngineSnapshot {
     voiceOnlineConfigured,
     spicyMode,
     activeTier,
+    onlineResearchEnabled,
+    tavilyConfigured,
+    sourceMode,
+    sourceLabel,
+    searchSources,
+    lastCloudBytes,
     setCompareMode,
     setDryRun,
     toggleSleep,
     toggleVoiceMode,
     toggleVoiceMute,
     toggleSpicyMode,
+    toggleOnlineResearch,
     toggleVoiceTalk,
     stopVoicePlayback,
     sendVoiceStreamTurn,

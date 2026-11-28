@@ -33,6 +33,62 @@ DEFAULT_CHDB_DIR = Path(
 )
 CLOUD_BASELINE_MS = 3000
 
+# Estimated human seconds saved per completed Bib action (used in chDB SQL analytics).
+SECONDS_SAVED_BY_ACTION: dict[str, int] = {
+    "teach": 45,
+    "web_search": 35,
+    "click": 18,
+    "double_click": 18,
+    "type": 20,
+    "hotkey": 16,
+    "scroll": 12,
+    "point": 15,
+    "highlight": 15,
+    "answer": 12,
+    "speak": 12,
+    "done": 10,
+}
+DEFAULT_SECONDS_SAVED = 12
+
+
+def _today_start_utc_str() -> str:
+    """Return local midnight converted to UTC formatted for ClickHouse DateTime64(3)."""
+    local_now = datetime.now().astimezone()
+    local_midnight = local_now.replace(hour=0, minute=0, second=0, microsecond=0)
+    return _utc_ts_chdb(local_midnight.astimezone(timezone.utc))
+
+
+def _format_saved_summary(actions_today: int, seconds_saved_today: int) -> str:
+    if actions_today <= 0 or seconds_saved_today <= 0:
+        return "Ready to save you time today"
+    if seconds_saved_today < 60:
+        return f"Bib saved you ~{seconds_saved_today}s today"
+    minutes = round(seconds_saved_today / 60.0, 1)
+    if minutes.is_integer():
+        return f"Bib saved you {int(minutes)} min today"
+    return f"Bib saved you {minutes:.1f} min today"
+
+
+def _seconds_saved_for_action(action: str, success: int | bool) -> int:
+    if not success:
+        return 0
+    return SECONDS_SAVED_BY_ACTION.get(str(action or "").lower(), DEFAULT_SECONDS_SAVED)
+
+
+def _chdb_seconds_saved_expr() -> str:
+    return (
+        "multiIf("
+        "success = 0, 0, "
+        "action = 'teach', 45, "
+        "action = 'web_search', 35, "
+        "action = 'type', 20, "
+        "action IN ('click', 'double_click'), 18, "
+        "action = 'hotkey', 16, "
+        "action IN ('point', 'highlight'), 15, "
+        "action IN ('answer', 'speak', 'scroll'), 12, "
+        "10)"
+    )
+
 # chDB 26.11 EmbeddedServer is a process-wide singleton bound to a single data directory.
 _ACTIVE_CHDB_DIR: Path | None = None
 _ACTIVE_CHDB_LOCK = threading.Lock()
@@ -443,15 +499,23 @@ class TelemetryStore:
 
     def _get_stats_chdb(self, recent_limit: int) -> dict[str, Any]:
         db = self._db
+        today_start = _today_start_utc_str()
+        saved_expr = _chdb_seconds_saved_expr()
+
         agg_rows = self._chdb_rows(
             f"""
             SELECT
                 count() AS total_actions,
+                countIf(ts >= parseDateTime64BestEffort('{today_start}', 3)) AS actions_today,
+                sum({saved_expr}) AS seconds_saved_total,
+                sumIf({saved_expr}, ts >= parseDateTime64BestEffort('{today_start}', 3)) AS seconds_saved_today,
+                countIf(bytes_sent_cloud > 0) AS online_actions,
+                countIf(bytes_sent_cloud = 0) AS offline_actions,
                 quantile(0.5)(total_ms) AS p50_ms,
                 quantile(0.95)(total_ms) AS p95_ms,
                 avg(ax_ms) AS avg_ax_ms,
                 avg(llm_ms) AS avg_llm_ms,
-                sum(bytes_sent_cloud) AS bytes_sent_cloud
+                sum(bytes_sent_cloud) AS total_bytes_sent_cloud
             FROM {db}.agent_actions
             """
         )
@@ -483,6 +547,54 @@ class TelemetryStore:
             for r in backend_rows
         }
 
+        total_actions = _safe_int(agg.get("total_actions"))
+
+        top_apps_raw = self._chdb_rows(
+            f"""
+            SELECT
+                app_name,
+                count() AS actions,
+                countIf(ts >= parseDateTime64BestEffort('{today_start}', 3)) AS actions_today,
+                avg(total_ms) AS avg_ms,
+                avg(success) * 100.0 AS success_rate,
+                topK(1)(action)[1] AS top_action,
+                max(ts) AS last_ts
+            FROM {db}.agent_actions
+            GROUP BY app_name
+            ORDER BY actions DESC, last_ts DESC
+            LIMIT 6
+            """
+        )
+        top_apps = [
+            {
+                "app_name": str(r.get("app_name") or "Unknown"),
+                "actions": _safe_int(r.get("actions")),
+                "actions_today": _safe_int(r.get("actions_today")),
+                "avg_ms": round(_safe_float(r.get("avg_ms")), 1),
+                "success_rate": round(_safe_float(r.get("success_rate")), 1),
+                "share_pct": round((_safe_int(r.get("actions")) / total_actions) * 100.0, 1)
+                if total_actions > 0
+                else 0.0,
+                "top_action": str(r.get("top_action") or "point"),
+                "last_ts": r.get("last_ts"),
+            }
+            for r in top_apps_raw
+        ]
+
+        action_rows = self._chdb_rows(
+            f"""
+            SELECT action, count() AS cnt
+            FROM {db}.agent_actions
+            GROUP BY action
+            ORDER BY cnt DESC
+            LIMIT 10
+            """
+        )
+        action_breakdown = {
+            str(r.get("action") or "noop"): _safe_int(r.get("cnt"))
+            for r in action_rows
+        }
+
         recent_raw = self._chdb_rows(
             f"""
             SELECT
@@ -507,20 +619,35 @@ class TelemetryStore:
                 "ax_backend": row.get("ax_backend") or "plov-ax",
                 "success": bool(_safe_int(row.get("success"))),
                 "bytes_sent_cloud": _safe_int(row.get("bytes_sent_cloud")),
+                "online": _safe_int(row.get("bytes_sent_cloud")) > 0,
             }
             for row in recent_raw
         ]
 
-        total_actions = _safe_int(agg.get("total_actions"))
+        actions_today = _safe_int(agg.get("actions_today"))
+        seconds_saved_today = _safe_int(agg.get("seconds_saved_today"))
+        seconds_saved_total = _safe_int(agg.get("seconds_saved_total"))
+        minutes_saved_today = round(seconds_saved_today / 60.0, 1)
+        minutes_saved_total = round(seconds_saved_total / 60.0, 1)
+        online_actions = _safe_int(agg.get("online_actions"))
+        offline_actions = _safe_int(agg.get("offline_actions"))
         p50_ms = round(_safe_float(agg.get("p50_ms")), 2) if total_actions > 0 else 0.0
         p95_ms = round(_safe_float(agg.get("p95_ms")), 2) if total_actions > 0 else 0.0
         avg_ax_ms = round(_safe_float(agg.get("avg_ax_ms")), 2) if total_actions > 0 else 0.0
         avg_llm_ms = round(_safe_float(agg.get("avg_llm_ms")), 2) if total_actions > 0 else 0.0
-        bytes_sent_cloud = _safe_int(agg.get("bytes_sent_cloud"))
+        bytes_sent_cloud = _safe_int(agg.get("total_bytes_sent_cloud"))
         speedup_x = round(CLOUD_BASELINE_MS / p50_ms, 2) if p50_ms > 0 else 0.0
 
         return {
             "total_actions": total_actions,
+            "actions_today": actions_today,
+            "seconds_saved_today": seconds_saved_today,
+            "minutes_saved_today": minutes_saved_today,
+            "seconds_saved_total": seconds_saved_total,
+            "minutes_saved_total": minutes_saved_total,
+            "saved_summary": _format_saved_summary(actions_today, seconds_saved_today),
+            "online_actions": online_actions,
+            "offline_actions": offline_actions,
             "p50_ms": p50_ms,
             "p95_ms": p95_ms,
             "avg_ax_ms": avg_ax_ms,
@@ -531,14 +658,17 @@ class TelemetryStore:
             "blocked_high_risk": blocked_high_risk,
             "traces_collected": traces_collected,
             "ax_backend_counts": ax_backend_counts,
+            "top_apps": top_apps,
+            "action_breakdown": action_breakdown,
             "recent_actions": recent_actions,
             "engine": self.engine_label,
         }
 
     def _get_stats_sqlite(self, recent_limit: int) -> dict[str, Any]:
         assert self._sqlite is not None
+        today_start = _today_start_utc_str()
         rows = self._sqlite.execute(
-            "SELECT ax_ms, llm_ms, total_ms, bytes_sent_cloud FROM agent_actions"
+            "SELECT ts, app_name, action, ax_ms, llm_ms, total_ms, success, bytes_sent_cloud FROM agent_actions"
         ).fetchall()
         total_actions = len(rows)
         totals = sorted(_safe_float(r["total_ms"]) for r in rows)
@@ -555,6 +685,72 @@ class TelemetryStore:
             else 0.0
         )
         bytes_sent_cloud = sum(_safe_int(r["bytes_sent_cloud"]) for r in rows)
+
+        actions_today = 0
+        seconds_saved_today = 0
+        seconds_saved_total = 0
+        online_actions = 0
+        offline_actions = 0
+        app_buckets: dict[str, dict[str, Any]] = {}
+        action_breakdown: dict[str, int] = {}
+
+        for r in rows:
+            ts_str = str(r["ts"] or "")
+            is_today = ts_str >= today_start
+            saved = _seconds_saved_for_action(r["action"], r["success"])
+            seconds_saved_total += saved
+            if is_today:
+                actions_today += 1
+                seconds_saved_today += saved
+            if _safe_int(r["bytes_sent_cloud"]) > 0:
+                online_actions += 1
+            else:
+                offline_actions += 1
+
+            act = str(r["action"] or "noop")
+            action_breakdown[act] = action_breakdown.get(act, 0) + 1
+
+            app_name = str(r["app_name"] or "Unknown")
+            bucket = app_buckets.setdefault(
+                app_name,
+                {
+                    "actions": 0,
+                    "actions_today": 0,
+                    "total_ms_sum": 0.0,
+                    "success_sum": 0,
+                    "action_counts": {},
+                    "last_ts": "",
+                },
+            )
+            bucket["actions"] += 1
+            if is_today:
+                bucket["actions_today"] += 1
+            bucket["total_ms_sum"] += _safe_float(r["total_ms"])
+            bucket["success_sum"] += 1 if _safe_int(r["success"]) else 0
+            bucket["action_counts"][act] = bucket["action_counts"].get(act, 0) + 1
+            if ts_str > bucket["last_ts"]:
+                bucket["last_ts"] = ts_str
+
+        top_apps = []
+        for app_name, b in sorted(
+            app_buckets.items(),
+            key=lambda kv: (-kv[1]["actions"], kv[1]["last_ts"]),
+        )[:6]:
+            top_action = max(b["action_counts"].items(), key=lambda kv: kv[1])[0]
+            top_apps.append(
+                {
+                    "app_name": app_name,
+                    "actions": b["actions"],
+                    "actions_today": b["actions_today"],
+                    "avg_ms": round(b["total_ms_sum"] / max(1, b["actions"]), 1),
+                    "success_rate": round((b["success_sum"] / max(1, b["actions"])) * 100.0, 1),
+                    "share_pct": round((b["actions"] / total_actions) * 100.0, 1)
+                    if total_actions > 0
+                    else 0.0,
+                    "top_action": top_action,
+                    "last_ts": b["last_ts"],
+                }
+            )
 
         blocked_high_risk = _safe_int(
             self._sqlite.execute(
@@ -593,12 +789,23 @@ class TelemetryStore:
                 "ax_backend": r["ax_backend"] or "plov-ax",
                 "success": bool(r["success"]),
                 "bytes_sent_cloud": _safe_int(r["bytes_sent_cloud"]),
+                "online": _safe_int(r["bytes_sent_cloud"]) > 0,
             }
             for r in recent_rows
         ]
         speedup_x = round(CLOUD_BASELINE_MS / p50_ms, 2) if p50_ms > 0 else 0.0
+        minutes_saved_today = round(seconds_saved_today / 60.0, 1)
+        minutes_saved_total = round(seconds_saved_total / 60.0, 1)
         return {
             "total_actions": total_actions,
+            "actions_today": actions_today,
+            "seconds_saved_today": seconds_saved_today,
+            "minutes_saved_today": minutes_saved_today,
+            "seconds_saved_total": seconds_saved_total,
+            "minutes_saved_total": minutes_saved_total,
+            "saved_summary": _format_saved_summary(actions_today, seconds_saved_today),
+            "online_actions": online_actions,
+            "offline_actions": offline_actions,
             "p50_ms": p50_ms,
             "p95_ms": p95_ms,
             "avg_ax_ms": avg_ax_ms,
@@ -609,9 +816,102 @@ class TelemetryStore:
             "blocked_high_risk": blocked_high_risk,
             "traces_collected": traces_collected,
             "ax_backend_counts": ax_backend_counts,
+            "top_apps": top_apps,
+            "action_breakdown": action_breakdown,
             "recent_actions": recent_actions,
             "engine": self.engine_label,
         }
+
+    def get_memory_summary(self, recent_limit: int = 8) -> dict[str, Any]:
+        """Return user-facing local action memory & analytics from ClickHouse chDB."""
+        stats = self.get_stats(recent_limit=recent_limit)
+        return {
+            "engine": stats["engine"],
+            "saved_summary": stats["saved_summary"],
+            "actions_today": stats["actions_today"],
+            "seconds_saved_today": stats["seconds_saved_today"],
+            "minutes_saved_today": stats["minutes_saved_today"],
+            "total_actions": stats["total_actions"],
+            "minutes_saved_total": stats["minutes_saved_total"],
+            "online_actions": stats["online_actions"],
+            "offline_actions": stats["offline_actions"],
+            "bytes_sent_cloud": stats["bytes_sent_cloud"],
+            "p50_ms": stats["p50_ms"],
+            "speedup_x": stats["speedup_x"],
+            "top_apps": stats["top_apps"],
+            "action_breakdown": stats["action_breakdown"],
+            "recent_actions": stats["recent_actions"],
+        }
+
+    def answer_memory_question(self, prompt: str) -> str | None:
+        """Answer direct user questions about Bib's own local ClickHouse chDB memory."""
+        cleaned = (prompt or "").strip().lower()
+        if not cleaned:
+            return None
+
+        asks_time_saved = bool(
+            re.search(
+                r"\b(?:how\s+much\s+time|how\s+many\s+minutes?|time\s+saved|minutes?\s+saved)\b",
+                cleaned,
+            )
+            and re.search(r"\b(?:bib|plov|save|saved|today|me|you)\b", cleaned)
+        )
+        asks_apps = bool(
+            re.search(
+                r"\b(?:which\s+apps?|what\s+apps?|top\s+apps?|apps?\s+i\s+(?:use|need\s+help))\b",
+                cleaned,
+            )
+            and re.search(r"\b(?:bib|plov|help|most|with|memory|stats|used)\b", cleaned)
+        )
+        asks_recent = bool(
+            re.search(
+                r"\b(?:recent\s+actions?|my\s+(?:bib\s+)?(?:memory|history|stats)|what\s+did\s+(?:we|i|bib)\s+(?:do|run)\s+(?:recently|today))\b",
+                cleaned,
+            )
+        )
+        if not (asks_time_saved or asks_apps or asks_recent):
+            return None
+
+        mem = self.get_memory_summary(recent_limit=5)
+        total = mem["total_actions"]
+        today = mem["actions_today"]
+        top_apps = mem["top_apps"]
+        recent = mem["recent_actions"]
+
+        if total == 0:
+            return (
+                f"Local ClickHouse {mem['engine']} memory is live and ready — "
+                "no actions logged yet today (0 bytes sent to cloud)."
+            )
+
+        if asks_apps and not asks_time_saved and not asks_recent:
+            app_bits = ", ".join(
+                f"{a['app_name']} ({a['actions']}×)" for a in top_apps[:3]
+            )
+            return (
+                f"From local {mem['engine']}: you ask Bib for help most in {app_bits}. "
+                f"{mem['saved_summary']} across {today} actions."
+            )
+
+        if asks_recent and not asks_time_saved:
+            snippets = "; ".join(
+                f"{r['app_name']}: {str(r['prompt'] or r['action'])[:38]}"
+                for r in recent[:3]
+            )
+            return (
+                f"Recent Bib actions ({mem['engine']}): {snippets}. "
+                f"{mem['saved_summary']} ({mem['p50_ms']:.0f} ms p50)."
+            )
+
+        top_app_note = (
+            f" Top app: {top_apps[0]['app_name']} ({top_apps[0]['actions']} actions)."
+            if top_apps
+            else ""
+        )
+        return (
+            f"{mem['saved_summary']} across {today} actions ({total} total in {mem['engine']}, "
+            f"{mem['p50_ms']:.0f} ms p50, {mem['bytes_sent_cloud']} B cloud).{top_app_note}"
+        )
 
     def list_security_events(self, limit: int = 100) -> list[dict[str, Any]]:
         bounded = max(1, min(int(limit), 500))

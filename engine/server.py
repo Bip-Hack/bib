@@ -44,6 +44,7 @@ try:
         decide_initial_route,
         is_low_confidence_2b_output,
     )
+    from .tavily_search import TavilyResearchClient, is_factual_research_question
     from .teach import (
         MAX_TEACH_STEPS,
         TEACH_PLAN_JSON_SCHEMA,
@@ -74,6 +75,7 @@ except ImportError:
         decide_initial_route,
         is_low_confidence_2b_output,
     )
+    from tavily_search import TavilyResearchClient, is_factual_research_question
     from teach import (
         MAX_TEACH_STEPS,
         TEACH_PLAN_JSON_SCHEMA,
@@ -379,8 +381,21 @@ class CommandRequest(BaseModel):
     app: str | None = None
     voice_enabled: bool | None = None
     spicy_mode: bool | None = None
+    online_research: bool | None = None
     twofa_request_id: str | None = None
     stream: bool = False
+
+
+class ResearchModeRequest(BaseModel):
+    enabled: bool | None = None
+    online_research: bool | None = None
+
+
+class ResearchSearchRequest(BaseModel):
+    query: str = Field(..., min_length=1, max_length=500)
+    max_results: int = Field(default=4, ge=1, le=6)
+    time_range: Literal["day", "week", "month", "year"] | None = None
+    voice_enabled: bool | None = None
 
 
 class SpicyToggleRequest(BaseModel):
@@ -1122,11 +1137,28 @@ async def _broadcast_persona_state(status: dict[str, Any] | None = None) -> None
     await hub.broadcast(_build_persona_ws_event(status), update_last_event=False)
 
 
+def _build_research_ws_event(status: dict[str, Any] | None = None) -> dict[str, Any]:
+    r = status if status is not None else tavily_client.get_status()
+    return {
+        "type": "research",
+        "online_research_enabled": bool(r["enabled"]),
+        "tavily_configured": bool(r["configured"]),
+        "research_ready": bool(r["ready"]),
+        "research_provider": str(r["provider"]),
+        "timestamp": _utc_now(),
+    }
+
+
+async def _broadcast_research_state(status: dict[str, Any] | None = None) -> None:
+    await hub.broadcast(_build_research_ws_event(status), update_last_event=False)
+
+
 hub = EventHub()
 skills_registry = SkillRegistry(SKILL_DIRS)
 telemetry_store = TelemetryStore()
 voice_daemon = HybridVoiceDaemon(on_speaking_change=_schedule_voice_state_broadcast)
 twofa_gate = Vonage2FAGate()
+tavily_client = TavilyResearchClient()
 ax_adapter = AgentDesktopAdapter(plov_ax_bin=AX_BIN_PATH, fallback_runner=_plov_ax_fallback_runner)
 persona_state = PersonaState()
 model_router = ModelRouter(fast_url=LLAMA_BASE_URL)
@@ -1199,6 +1231,7 @@ async def get_health() -> dict[str, Any]:
     skills = skills_registry.list_skills()
     voice_status = voice_daemon.get_status()
     twofa_status = twofa_gate.get_status()
+    research_status = tavily_client.get_status()
     router_status = await model_router.get_status(
         http_client,
         fast_ready=llama_ready,
@@ -1241,6 +1274,11 @@ async def get_health() -> dict[str, Any]:
         "voice_offline_ready": voice_status["offline_ready"],
         "twofa_provider": twofa_status["provider"],
         "twofa_sandbox_mode": twofa_status["sandbox_mode"],
+        "online_research_enabled": research_status["enabled"],
+        "tavily_configured": research_status["configured"],
+        "research_ready": research_status["ready"],
+        "research_provider": research_status["provider"],
+        "research": research_status,
         "version": "0.3.0",
     }
 
@@ -1455,9 +1493,13 @@ async def _run_teach_pipeline(
     active_step = session.active_step
     center_x, center_y = active_step.rect.center() if active_step is not None else (None, None)
 
+    logged_app_name = app_name
+    if not logged_app_name or logged_app_name == "Unknown":
+        logged_app_name = app_filter or "macOS Desktop"
+
     try:
         telemetry_store.log_action(
-            app_name=app_name,
+            app_name=logged_app_name,
             prompt=prompt,
             action="teach",
             target_id=active_step.target_id if active_step is not None else None,
@@ -1551,7 +1593,190 @@ async def run_command_endpoint(req: CommandRequest) -> Any:
 
     total_start = time.perf_counter()
     effective_spicy = persona_state.spicy_mode if req.spicy_mode is None else bool(req.spicy_mode)
+    effective_online_research = (
+        bool(req.online_research)
+        if req.online_research is not None
+        else tavily_client.online_enabled
+    )
     pre_safety = is_safety_context(req.prompt)
+    should_speak = req.voice_enabled if req.voice_enabled is not None else voice_daemon.enabled
+
+    # 0a. Local ClickHouse chDB action memory Q&A (100% offline, ~2 ms, zero LLM hallucination)
+    if not pre_safety and _find_destructive_keyword(req.prompt) is None:
+        memory_reply = telemetry_store.answer_memory_question(req.prompt)
+        if memory_reply is not None:
+            total_ms = round((time.perf_counter() - total_start) * 1000.0, 2)
+            mem_event: dict[str, Any] = {
+                "type": "result",
+                "state": "default",
+                "beam": "done",
+                "action": "memory",
+                "action_id": f"mem_{uuid.uuid4().hex[:10]}",
+                "target_id": None,
+                "target_ref": None,
+                "target_label": "",
+                "x": None,
+                "y": None,
+                "text": memory_reply,
+                "hotkey": None,
+                "keys": None,
+                "query": None,
+                "target_rect": None,
+                "window_rect": None,
+                "latency_ms": total_ms,
+                "ax_ms": 0.0,
+                "llm_ms": 0.0,
+                "exec_ms": 0.0,
+                "ax_backend": "chdb_memory",
+                "delivery": None,
+                "speech": memory_reply,
+                "mood": "happy",
+                "risk": "safe",
+                "risk_level": "safe",
+                "twofa_required": False,
+                "dry_run": req.dry_run,
+                "executed": False,
+                "requires_approval": False,
+                "requires_confirmation": False,
+                "safety_reason": None,
+                "source_mode": "offline",
+                "source_label": f"Offline · {telemetry_store.engine_label} Memory",
+                "online_search": False,
+                "search_provider": None,
+                "search_sources": [],
+                "bytes_sent_cloud": 0,
+                "pii_redacted": [],
+                "skill": "memory",
+                "app": "Bib Memory",
+                "elements_seen": 0,
+                "model": telemetry_store.engine_label,
+                "active_tier": FAST_TIER,
+                "routed_tier": FAST_TIER,
+                "routing_reason": "chdb_local_memory",
+                "spicy_mode": effective_spicy,
+                "persona_name": BIB_NAME,
+                "persona_mode": "spicy" if effective_spicy else "clean",
+                "mode": req.mode,
+                "prompt": req.prompt,
+                "timestamp": _utc_now(),
+            }
+            await hub.broadcast(mem_event)
+            if should_speak and memory_reply:
+                voice_daemon.speak_nonblocking(memory_reply, play=True)
+            return {"ok": True, **mem_event, "exec_result": None}
+
+    # 0b. Opt-in Online Research Mode (Tavily): ONLY when explicitly enabled AND factual AND non-destructive.
+    # Offline remains the default; if Wi-Fi is off or Tavily fails, falls through cleanly to local Qwen.
+    if (
+        effective_online_research
+        and tavily_client.is_configured
+        and not pre_safety
+        and _find_destructive_keyword(req.prompt) is None
+        and is_factual_research_question(req.prompt)
+    ):
+        await hub.broadcast(
+            {
+                "type": "status",
+                "state": "working",
+                "beam": "active",
+                "action": "web_search",
+                "target_rect": None,
+                "latency_ms": 0,
+                "speech": "Searching online with Tavily...",
+                "source_mode": "online",
+                "source_label": "Online · Tavily",
+                "online_search": True,
+                "search_provider": "tavily",
+                "model": "Tavily Online Research",
+                "risk": "safe",
+                "prompt": req.prompt,
+                "timestamp": _utc_now(),
+            }
+        )
+        tavily_res = await tavily_client.search(req.prompt, client=http_client)
+        if tavily_res.get("ok"):
+            total_ms = round((time.perf_counter() - total_start) * 1000.0, 2)
+            bytes_sent = int(tavily_res.get("bytes_sent_cloud") or 0)
+            answer_text = str(tavily_res.get("answer") or "").strip()
+            sources = list(tavily_res.get("sources") or [])
+            clean_query = str(tavily_res.get("query") or req.prompt)
+            pii_redacted = list(tavily_res.get("pii_redacted") or [])
+            try:
+                telemetry_store.log_action(
+                    app_name="Online Research",
+                    prompt=req.prompt,
+                    action="web_search",
+                    target_id=None,
+                    ax_ms=0.0,
+                    llm_ms=float(tavily_res.get("latency_ms") or total_ms),
+                    total_ms=total_ms,
+                    model_mode="online_tavily",
+                    ax_backend="tavily",
+                    success=True,
+                    bytes_sent_cloud=bytes_sent,
+                )
+            except Exception as exc:
+                print(f"[plov-telemetry] failed to log Tavily research action: {exc}")
+
+            online_event: dict[str, Any] = {
+                "type": "result",
+                "state": "default",
+                "beam": "done",
+                "action": "web_search",
+                "action_id": f"web_{uuid.uuid4().hex[:10]}",
+                "target_id": None,
+                "target_ref": None,
+                "target_label": "",
+                "x": None,
+                "y": None,
+                "text": answer_text,
+                "hotkey": None,
+                "keys": None,
+                "query": clean_query,
+                "target_rect": None,
+                "window_rect": None,
+                "latency_ms": total_ms,
+                "ax_ms": 0.0,
+                "llm_ms": float(tavily_res.get("latency_ms") or total_ms),
+                "exec_ms": 0.0,
+                "ax_backend": "tavily",
+                "delivery": None,
+                "speech": answer_text,
+                "mood": "happy",
+                "risk": "safe",
+                "risk_level": "safe",
+                "twofa_required": False,
+                "dry_run": req.dry_run,
+                "executed": False,
+                "requires_approval": False,
+                "requires_confirmation": False,
+                "safety_reason": None,
+                "source_mode": "online",
+                "source_label": "Online · Tavily",
+                "online_search": True,
+                "search_provider": "tavily",
+                "search_sources": sources,
+                "bytes_sent_cloud": bytes_sent,
+                "pii_redacted": pii_redacted,
+                "skill": "online-research",
+                "app": "Online Research",
+                "elements_seen": 0,
+                "model": "Tavily Online Research",
+                "active_tier": FAST_TIER,
+                "routed_tier": FAST_TIER,
+                "routing_reason": "online_research_tavily",
+                "spicy_mode": effective_spicy,
+                "persona_name": BIB_NAME,
+                "persona_mode": "spicy" if effective_spicy else "clean",
+                "mode": req.mode,
+                "prompt": req.prompt,
+                "timestamp": _utc_now(),
+            }
+            await hub.broadcast(online_event)
+            if should_speak and answer_text:
+                voice_daemon.speak_nonblocking(answer_text, play=True)
+            return {"ok": True, **online_event, "exec_result": None}
+
     routing = decide_initial_route(req.prompt, teach_mode=req.teach_mode, is_teach_intent=False)
     routed_tier: TierName = routing.tier
     routing_reason = routing.reason
@@ -1559,7 +1784,6 @@ async def run_command_endpoint(req: CommandRequest) -> Any:
     escalated_from_2b = False
     fallback_to_2b = False
     fallback_reason: str | None = None
-    should_speak = req.voice_enabled if req.voice_enabled is not None else voice_daemon.enabled
 
     if routed_tier == DEEP_TIER:
         filler_speech = persona_state.escalation_filler(
@@ -1781,12 +2005,43 @@ async def run_command_endpoint(req: CommandRequest) -> Any:
             "h": int(raw_window.get("h", 0) or 0),
         }
 
-    # If Contract v2 routed to `answer` with text=null/empty or truncated mid-sentence,
+    source_mode = "offline"
+    source_label = "Offline · Local"
+    online_search_used = False
+    search_provider: str | None = None
+    search_sources: list[dict[str, Any]] = []
+    bytes_sent_cloud = 0
+    pii_redacted: list[str] = []
+
+    # If the local model explicitly requested `web_search` and Online Research is enabled,
+    # execute Tavily with PII scrubbing and clearly label the response as Online · Tavily.
+    if action == "web_search" and not is_safety_context(req.prompt, action=action, risk=risk):
+        if effective_online_research and tavily_client.is_configured:
+            tavily_res = await tavily_client.search(
+                str(search_query or req.prompt),
+                client=http_client,
+            )
+            if tavily_res.get("ok"):
+                online_search_used = True
+                source_mode = "online"
+                source_label = "Online · Tavily"
+                search_provider = "tavily"
+                search_query = str(tavily_res.get("query") or search_query or req.prompt)
+                text_to_type = str(tavily_res.get("answer") or "").strip()
+                search_sources = list(tavily_res.get("sources") or [])
+                bytes_sent_cloud = int(tavily_res.get("bytes_sent_cloud") or 0)
+                pii_redacted = list(tavily_res.get("pii_redacted") or [])
+                llm_ms = round(llm_ms + float(tavily_res.get("latency_ms") or 0.0), 2)
+
+    # If Contract v2 routed to `answer` (or offline `web_search` fallback) with empty/truncated text,
     # generate a crisp, complete reply locally via llama-server using Bib's prompt-only persona.
     answer_safety_override = is_safety_context(req.prompt, action=action, risk=risk)
-    needs_local_answer = action in {"answer", "speak"} and (
-        not (isinstance(text_to_type, str) and text_to_type.strip())
-        or bool(decision.get("_truncated"))
+    needs_local_answer = (
+        (action in {"answer", "speak"} or (action == "web_search" and not online_search_used))
+        and (
+            not (isinstance(text_to_type, str) and text_to_type.strip())
+            or bool(decision.get("_truncated"))
+        )
     )
     if needs_local_answer:
         try:
@@ -1816,9 +2071,18 @@ async def run_command_endpoint(req: CommandRequest) -> Any:
         risk=risk,
     )
     speech = str(decision.get("speech") or default_speech)
-    if action in {"answer", "speak"} and isinstance(text_to_type, str) and text_to_type.strip():
+    if (
+        (action in {"answer", "speak"} or (action == "web_search" and isinstance(text_to_type, str) and text_to_type.strip()))
+        and isinstance(text_to_type, str)
+        and text_to_type.strip()
+    ):
         text_to_type = text_to_type.strip()
-        if not decision.get("speech") or speech.strip() == "Answering locally from screen context.":
+        if (
+            online_search_used
+            or not decision.get("speech")
+            or speech.strip() == "Answering locally from screen context."
+            or speech.startswith("Needs web search:")
+        ):
             speech = text_to_type
     mood = str(decision.get("mood") or default_mood)
 
@@ -1981,19 +2245,30 @@ async def run_command_endpoint(req: CommandRequest) -> Any:
         or executed
         or action in {"point", "highlight", "answer", "web_search", "speak", "done", "noop"}
     )
+    logged_app_name = app_name
+    if not logged_app_name or logged_app_name == "Unknown":
+        if online_search_used:
+            logged_app_name = "Online Research"
+        elif req.app:
+            logged_app_name = req.app
+        elif action in {"answer", "speak"} and not elements:
+            logged_app_name = "Bib Chat"
+        else:
+            logged_app_name = "macOS Desktop"
+
     try:
         telemetry_store.log_action(
-            app_name=app_name,
+            app_name=logged_app_name,
             prompt=req.prompt,
             action=action,
             target_id=target_id if isinstance(target_id, int) else None,
             ax_ms=ax_ms,
             llm_ms=llm_ms,
             total_ms=total_ms,
-            model_mode=req.mode,
-            ax_backend=exec_backend,
+            model_mode="online_tavily" if online_search_used else req.mode,
+            ax_backend="tavily" if online_search_used else exec_backend,
             success=action_succeeded,
-            bytes_sent_cloud=0,
+            bytes_sent_cloud=bytes_sent_cloud,
         )
         if requires_confirmation:
             telemetry_store.log_security_event(
@@ -2047,6 +2322,13 @@ async def run_command_endpoint(req: CommandRequest) -> Any:
         "requires_approval": requires_approval,
         "requires_confirmation": requires_confirmation,
         "safety_reason": destructive_reason,
+        "source_mode": source_mode,
+        "source_label": source_label,
+        "online_search": online_search_used,
+        "search_provider": search_provider,
+        "search_sources": search_sources,
+        "bytes_sent_cloud": bytes_sent_cloud,
+        "pii_redacted": pii_redacted,
         "skill": matched_skill.id if matched_skill else None,
         "app": app_name,
         "elements_seen": len(elements),
@@ -2329,6 +2611,115 @@ async def clear_teach_session(session_id: str) -> dict[str, Any]:
 @app.get("/api/stats")
 async def get_stats(recent_limit: int = 20) -> dict[str, Any]:
     return telemetry_store.get_stats(recent_limit=recent_limit)
+
+
+@app.get("/api/memory")
+async def get_memory(recent_limit: int = 10) -> dict[str, Any]:
+    """Return local ClickHouse chDB action memory & analytics for Bib and the UI."""
+    return telemetry_store.get_memory_summary(recent_limit=recent_limit)
+
+
+# ---------------------------------------------------------------------------
+# Tavily Online-Only Factual Research Endpoints (Offline Stays Default)
+# ---------------------------------------------------------------------------
+
+
+@app.get("/api/research/status")
+async def get_research_status() -> dict[str, Any]:
+    return tavily_client.get_status()
+
+
+@app.post("/api/research/mode")
+async def set_research_mode(req: ResearchModeRequest | None = None) -> dict[str, Any]:
+    explicit: bool | None = None
+    if req is not None:
+        if req.enabled is not None:
+            explicit = req.enabled
+        elif req.online_research is not None:
+            explicit = req.online_research
+    next_enabled = (not tavily_client.online_enabled) if explicit is None else bool(explicit)
+    status = tavily_client.set_online_enabled(next_enabled)
+    await _broadcast_research_state(status)
+    return status
+
+
+@app.post("/api/research/search")
+async def run_research_search(req: ResearchSearchRequest) -> dict[str, Any]:
+    """Run an explicit online Tavily factual search (requires TAVILY_API_KEY in env)."""
+    assert http_client is not None
+    if not tavily_client.is_configured:
+        return {
+            "ok": False,
+            "online": False,
+            "source_mode": "offline",
+            "source_label": "Offline · Local",
+            "provider": "tavily",
+            "query": req.query,
+            "answer": "",
+            "sources": [],
+            "bytes_sent_cloud": 0,
+            "reason": "tavily_api_key_unconfigured",
+            "message": "Set TAVILY_API_KEY in your local .env to use Online Research mode.",
+        }
+
+    result = await tavily_client.search(
+        req.query,
+        client=http_client,
+        max_results=req.max_results,
+        time_range=req.time_range,
+    )
+    if result.get("ok"):
+        bytes_sent = int(result.get("bytes_sent_cloud") or 0)
+        latency_ms = float(result.get("latency_ms") or 0.0)
+        answer_text = str(result.get("answer") or "").strip()
+        try:
+            telemetry_store.log_action(
+                app_name="Online Research",
+                prompt=req.query,
+                action="web_search",
+                target_id=None,
+                ax_ms=0.0,
+                llm_ms=latency_ms,
+                total_ms=latency_ms,
+                model_mode="online_tavily",
+                ax_backend="tavily",
+                success=True,
+                bytes_sent_cloud=bytes_sent,
+            )
+        except Exception as exc:
+            print(f"[plov-telemetry] failed to log /api/research/search: {exc}")
+
+        await hub.broadcast(
+            {
+                "type": "result",
+                "state": "default",
+                "beam": "done",
+                "action": "web_search",
+                "action_id": f"web_{uuid.uuid4().hex[:10]}",
+                "target_rect": None,
+                "window_rect": None,
+                "text": answer_text,
+                "speech": answer_text,
+                "query": result.get("query"),
+                "source_mode": "online",
+                "source_label": "Online · Tavily",
+                "online_search": True,
+                "search_provider": "tavily",
+                "search_sources": result.get("sources") or [],
+                "bytes_sent_cloud": bytes_sent,
+                "pii_redacted": result.get("pii_redacted") or [],
+                "latency_ms": latency_ms,
+                "model": "Tavily Online Research",
+                "app": "Online Research",
+                "risk": "safe",
+                "prompt": req.query,
+                "timestamp": _utc_now(),
+            }
+        )
+        should_speak = req.voice_enabled if req.voice_enabled is not None else voice_daemon.enabled
+        if should_speak and answer_text:
+            voice_daemon.speak_nonblocking(answer_text, play=True)
+    return result
 
 
 @app.get("/api/traces/export")
@@ -2711,7 +3102,7 @@ async def _iter_voice_stream_turn(req: VoiceStreamTurnRequest):
 
     try:
         telemetry_store.log_action(
-            app_name=app_name,
+            app_name=app_name or "Bib Voice",
             prompt=req.prompt,
             action="answer",
             target_id=None,
@@ -2945,6 +3336,7 @@ async def websocket_endpoint(ws: WebSocket) -> None:
     ax_status = ax_adapter.get_status()
     voice_status = voice_daemon.get_status()
     p_status = persona_state.get_status()
+    r_status = tavily_client.get_status()
     await hub.connect(
         ws,
         hello_extra={
@@ -2963,6 +3355,9 @@ async def websocket_endpoint(ws: WebSocket) -> None:
             "voice_provider": voice_status["active_provider"],
             "voice_online_configured": voice_status["online_configured"],
             "voice_speaking": voice_status["speaking"],
+            "online_research_enabled": r_status["enabled"],
+            "tavily_configured": r_status["configured"],
+            "research_ready": r_status["ready"],
         },
     )
     try:
@@ -2995,6 +3390,19 @@ async def websocket_endpoint(ws: WebSocket) -> None:
                     explicit_spicy = msg["enabled"]
                 p_next = persona_state.toggle_spicy(explicit_spicy)
                 await _broadcast_persona_state(p_next)
+            elif msg_type == "research_toggle":
+                explicit_research: bool | None = None
+                if isinstance(msg.get("enabled"), bool):
+                    explicit_research = msg["enabled"]
+                elif isinstance(msg.get("online_research"), bool):
+                    explicit_research = msg["online_research"]
+                next_r = (
+                    (not tavily_client.online_enabled)
+                    if explicit_research is None
+                    else explicit_research
+                )
+                r_next = tavily_client.set_online_enabled(next_r)
+                await _broadcast_research_state(r_next)
             elif msg_type == "voice_stop":
                 voice_daemon.stop_playback()
                 await _broadcast_voice_state()
