@@ -129,4 +129,54 @@ struct PushToTalkTests {
         #expect(denyEffects == [.cancelListening])
         #expect(machine.phase == .error(message: micDenied.guidanceMessage ?? "Denied"))
     }
+
+    @Test("Blocking permission issue names the exact System Settings pane to open")
+    func blockingIssueDeepLinksToMatchingPrivacyPane() {
+        let ready = SpeechPermissionState(
+            microphone: .authorized,
+            speechRecognition: .authorized,
+            onDeviceSupported: true,
+            whisperFallbackAvailable: false
+        )
+        #expect(ready.blockingIssue == nil)
+
+        let micDenied = SpeechPermissionState(
+            microphone: .denied,
+            speechRecognition: .authorized,
+            onDeviceSupported: true,
+            whisperFallbackAvailable: true
+        )
+        #expect(micDenied.blockingIssue == .microphone)
+        #expect(micDenied.blockingIssue?.settingsURLString.hasSuffix("Privacy_Microphone") == true)
+
+        // A prompt that never resolved (for example a bare binary under a terminal) still blocks on the mic.
+        let micUndetermined = SpeechPermissionState(
+            microphone: .notDetermined,
+            speechRecognition: .notDetermined,
+            onDeviceSupported: true,
+            whisperFallbackAvailable: false
+        )
+        #expect(micUndetermined.blockingIssue == .microphone)
+
+        let speechDenied = SpeechPermissionState(
+            microphone: .authorized,
+            speechRecognition: .denied,
+            onDeviceSupported: true,
+            whisperFallbackAvailable: false
+        )
+        #expect(speechDenied.blockingIssue == .speechRecognition)
+        #expect(speechDenied.blockingIssue?.settingsURLString.hasSuffix("Privacy_SpeechRecognition") == true)
+
+        // Denied Speech Recognition with local whisper-cli available is not a blocker.
+        let speechDeniedWithWhisper = SpeechPermissionState(
+            microphone: .authorized,
+            speechRecognition: .denied,
+            onDeviceSupported: true,
+            whisperFallbackAvailable: true
+        )
+        #expect(speechDeniedWithWhisper.blockingIssue == nil)
+
+        #expect(VoicePermissionIssue.microphone.detail(isRunningFromAppBundle: false).contains("start-sample.sh"))
+        #expect(VoicePermissionIssue.microphone.detail(isRunningFromAppBundle: true).contains("Microphone"))
+    }
 }

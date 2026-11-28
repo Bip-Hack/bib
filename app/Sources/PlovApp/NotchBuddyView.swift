@@ -352,14 +352,18 @@ struct NotchBuddyView: View {
 
     @ViewBuilder
     private var collapsedRightIndicator: some View {
-        if state.isVoiceSpeaking || state.isVoiceListening {
+        if state.isVoiceListening {
+            ListeningLevelBars(
+                level: state.voiceInputLevel,
+                barWidth: 2,
+                spacing: 1.5,
+                height: 11,
+                color: BeamPalette.forMode(.active).highlight
+            )
+        } else if state.isVoiceSpeaking {
             Image(systemName: "waveform")
                 .font(.system(size: 10.5, weight: .bold))
-                .foregroundStyle(
-                    state.isVoiceSpeaking
-                        ? Color(red: 0.30, green: 0.90, blue: 0.50)
-                        : BeamPalette.forMode(.active).highlight
-                )
+                .foregroundStyle(Color(red: 0.30, green: 0.90, blue: 0.50))
         } else if !state.isVoiceEnabled {
             Image(systemName: "speaker.slash.fill")
                 .font(.system(size: 9.5, weight: .bold))
@@ -435,14 +439,15 @@ struct NotchBuddyView: View {
                     }
 
                     NotchIconButton(
-                        systemName: state.isVoiceListening ? "waveform" : "mic.fill",
+                        systemName: "mic.fill",
                         tint: state.isVoiceListening
                             ? Color(red: 0.14, green: 0.72, blue: 1.0)
                             : Color(red: 0.31, green: 0.56, blue: 1.0),
                         helpText: state.isVoiceListening
                             ? "Stop Listening & Send to Bib"
                             : "Talk to Bib (Click Mic or Hold ⌥Space)",
-                        action: onTalkMicTapped
+                        action: onTalkMicTapped,
+                        liveLevel: state.isVoiceListening ? state.voiceInputLevel : nil
                     )
 
                     NotchIconButton(
@@ -636,14 +641,15 @@ struct NotchBuddyView: View {
             }
 
             NotchIconButton(
-                systemName: state.isVoiceListening ? "waveform" : "mic.fill",
+                systemName: "mic.fill",
                 tint: state.isVoiceListening
                     ? Color(red: 0.14, green: 0.72, blue: 1.0)
                     : Color(red: 0.31, green: 0.56, blue: 1.0),
                 helpText: state.isVoiceListening
                     ? "Stop Listening & Send to Bib"
                     : "Talk to Bib (Click Mic or Hold ⌥Space)",
-                action: onTalkMicTapped
+                action: onTalkMicTapped,
+                liveLevel: state.isVoiceListening ? state.voiceInputLevel : nil
             )
 
             NotchIconButton(
@@ -884,21 +890,32 @@ private struct NotchIconButton: View {
     let tint: Color?
     let helpText: String
     let action: @MainActor () -> Void
+    /// When set, the glyph is replaced by the live listening meter.
+    var liveLevel: VoiceInputLevel?
 
     var body: some View {
         Button(action: action) {
-            Image(systemName: systemName)
-                .font(.system(size: 10.5, weight: .semibold))
-                .foregroundStyle(.white.opacity(0.92))
-                .frame(width: 24, height: 24)
-                .background(
-                    Circle()
-                        .fill((tint ?? .white).opacity(tint == nil ? 0.13 : 0.42))
-                        .overlay(
-                            Circle()
-                                .strokeBorder(.white.opacity(0.18), lineWidth: 0.7)
-                        )
-                )
+            ZStack {
+                if let liveLevel {
+                    ListeningLevelBars(level: liveLevel, barWidth: 2.1, spacing: 1.5, height: 11.5, color: .white)
+                        .transition(.opacity.combined(with: .scale(scale: 0.7)))
+                } else {
+                    Image(systemName: systemName)
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.92))
+                        .transition(.opacity.combined(with: .scale(scale: 0.7)))
+                }
+            }
+            .animation(PlovMotion.press, value: liveLevel != nil)
+            .frame(width: 24, height: 24)
+            .background(
+                Circle()
+                    .fill((tint ?? .white).opacity(tint == nil ? 0.13 : 0.42))
+                    .overlay(
+                        Circle()
+                            .strokeBorder(.white.opacity(0.18), lineWidth: 0.7)
+                    )
+            )
         }
         .buttonStyle(NotchPressButtonStyle())
         .help(helpText)

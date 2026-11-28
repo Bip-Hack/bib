@@ -45,6 +45,9 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
             },
             onSyncOverlay: { [weak self] in
                 self?.syncStateToWebView()
+            },
+            onVoicePermissionIssue: { [weak self] _ in
+                self?.revealVoicePermissionBanner()
             }
         )
         self.speechInputController = speechInputController
@@ -340,6 +343,19 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
             return
         }
         notchDockController?.toggleExpanded()
+    }
+
+    /// Brings the Buddy surface forward so the permission banner is visible no matter where
+    /// the talk request came from (hotkey, menu bar, notch, or floating panel).
+    private func revealVoicePermissionBanner() {
+        state.isBuddyVisible = true
+        switch state.dockMode {
+        case .notch:
+            notchDockController?.show()
+            notchDockController?.expand()
+        case .floating:
+            buddyPanelController?.show()
+        }
     }
 
     private func resetBuddyPosition() {

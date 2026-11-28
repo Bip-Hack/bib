@@ -137,6 +137,8 @@ See [`distil/README.md`](distil/README.md) for the base-vs-tuned comparison mode
 ./start-sample.sh
 ```
 
+The macOS app is built, signed and opened as `app/.build/Bib.app`, so macOS asks Bib for Microphone and Speech Recognition access on the first talk.
+
 - Point it at the Distil student: `PLOV_MODEL_PATH=/path/to/bib-distil.gguf ./start-sample.sh`
 - Jury-safe clean persona: `./start-sample.sh --clean`
 - Optional online keys go in a local `.env` (copy [`.env.example`](.env.example)); never commit it.

@@ -89,6 +89,10 @@ final class PlovAppState {
     var isVoiceListening: Bool = false
     var liveTranscript: String = ""
     var voiceErrorMessage: String?
+    /// Privacy permission currently blocking voice capture; drives the in-UI Settings banner.
+    var voicePermissionIssue: VoicePermissionIssue?
+    /// Lock-backed live mic level written by the audio tap; read by the listening meter.
+    let voiceInputLevel = VoiceInputLevel()
     var isVoiceEnabled: Bool = true
     var voiceMode: String = "auto"
     var voiceProvider: String = "offline_phonon"

@@ -917,8 +917,7 @@ private struct CommandHUDRootView: View {
                     onTalkMicTapped()
                 } label: {
                     HStack(spacing: 4) {
-                        Image(systemName: state.isVoiceListening ? "waveform" : "mic.fill")
-                            .font(.system(size: 12, weight: .bold))
+                        MicGlyph(state: state, fontSize: 12)
                         if state.isVoiceListening {
                             Text("Listening")
                                 .font(.system(size: 11, weight: .semibold, design: .rounded))
