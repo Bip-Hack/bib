@@ -100,7 +100,7 @@ final class CommandHUDController {
     private let logger = Logger(subsystem: "dev.plov.app", category: "CommandHUD")
 
     private let panelWidth: CGFloat = 500
-    private let panelHeight: CGFloat = 176
+    private let panelHeight: CGFloat = 224
 
     init(state: PlovAppState) {
         self.state = state
@@ -130,6 +130,9 @@ final class CommandHUDController {
             onApprove: { [weak self] in
                 self?.approvePending()
             },
+            onAskAgain: { [weak self] in
+                self?.reopenPrompt()
+            },
             onCancel: { [weak self] in
                 self?.cancelOrDismiss()
             }
@@ -145,6 +148,16 @@ final class CommandHUDController {
         state.capturedTargetAppName = appName
         state.lastErrorMessage = nil
         state.pendingApproval = nil
+        state.commandAnswer = nil
+        state.isCommandHUDOpen = true
+        state.isCommandSubmitting = false
+        presentPanel()
+    }
+
+    func reopenPrompt() {
+        state.lastErrorMessage = nil
+        state.pendingApproval = nil
+        state.commandAnswer = nil
         state.isCommandHUDOpen = true
         state.isCommandSubmitting = false
         presentPanel()
@@ -159,6 +172,7 @@ final class CommandHUDController {
         state.isCommandHUDOpen = false
         state.isCommandSubmitting = false
         state.isApprovalExecuting = false
+        state.commandAnswer = nil
         state.lastErrorMessage = nil
         panel.orderOut(nil)
     }
@@ -195,6 +209,12 @@ final class CommandHUDController {
                 self.state.isCommandSubmitting = false
                 self.state.apply(event: event)
                 if self.state.pendingApproval != nil {
+                    self.state.isCommandHUDOpen = false
+                    self.presentPanel()
+                } else if self.state.commandAnswer != nil {
+                    if self.state.commandAnswer?.prompt.isEmpty == true {
+                        self.state.commandAnswer?.prompt = prompt
+                    }
                     self.state.isCommandHUDOpen = false
                     self.presentPanel()
                 } else {
@@ -275,6 +295,7 @@ private struct CommandHUDRootView: View {
     let state: PlovAppState
     let onSubmitPrompt: @MainActor (String) -> Void
     let onApprove: @MainActor () -> Void
+    let onAskAgain: @MainActor () -> Void
     let onCancel: @MainActor () -> Void
 
     @State private var promptText: String = ""
@@ -284,6 +305,8 @@ private struct CommandHUDRootView: View {
         Group {
             if let approval = state.pendingApproval {
                 approvalCardView(approval)
+            } else if let answer = state.commandAnswer {
+                answerCardView(answer)
             } else {
                 askPromptView
             }
@@ -304,14 +327,100 @@ private struct CommandHUDRootView: View {
         .onChange(of: state.isCommandHUDOpen) { _, opened in
             if opened {
                 promptText = ""
-                isPromptFocused = true
+                Task { @MainActor in
+                    isPromptFocused = true
+                }
             }
         }
         .onAppear {
             if state.isCommandHUDOpen {
-                isPromptFocused = true
+                Task { @MainActor in
+                    isPromptFocused = true
+                }
             }
         }
+    }
+
+    private func answerCardView(_ answer: CommandAnswer) -> some View {
+        let accent = Color(red: 0.35, green: 0.80, blue: 0.62)
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Image(systemName: "bubble.left.and.text.bubble.right.fill")
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundStyle(accent)
+
+                Text(answer.action == "web_search" ? "Plovik · Web Search Ready" : "Plovik · Local Reply")
+                    .font(.system(size: 13, weight: .semibold, design: .rounded))
+                    .foregroundStyle(.white)
+
+                Spacer()
+
+                if let latency = answer.latencyMs {
+                    Text("\(latency) ms")
+                        .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                        .monospacedDigit()
+                        .foregroundStyle(.white.opacity(0.85))
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background(.white.opacity(0.10), in: Capsule())
+                }
+            }
+
+            if !answer.prompt.isEmpty {
+                Text("You: \(answer.prompt)")
+                    .font(.system(size: 11, weight: .medium, design: .rounded))
+                    .foregroundStyle(.white.opacity(0.55))
+                    .lineLimit(1)
+            }
+
+            ScrollView {
+                Text(answer.text)
+                    .font(.system(size: 14, weight: .medium, design: .rounded))
+                    .foregroundStyle(.white)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(maxHeight: 82)
+
+            HStack(spacing: 10) {
+                Text(answerMetaLine(for: answer))
+                    .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                    .foregroundStyle(.white.opacity(0.55))
+                    .lineLimit(1)
+
+                Spacer()
+
+                Button("Done ⎋") {
+                    onCancel()
+                }
+                .keyboardShortcut(.cancelAction)
+                .buttonStyle(.plain)
+                .font(.system(size: 12, weight: .semibold, design: .rounded))
+                .foregroundStyle(.white.opacity(0.8))
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(.white.opacity(0.10), in: Capsule())
+
+                Button("Ask Again ↵") {
+                    onAskAgain()
+                }
+                .keyboardShortcut(.defaultAction)
+                .buttonStyle(.plain)
+                .font(.system(size: 12, weight: .semibold, design: .rounded))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 6)
+                .background(accent.opacity(0.88), in: Capsule())
+            }
+        }
+    }
+
+    private func answerMetaLine(for answer: CommandAnswer) -> String {
+        var parts: [String] = ["0 bytes cloud"]
+        if let model = answer.modelName, !model.isEmpty {
+            parts.append(model)
+        }
+        return parts.joined(separator: " · ")
     }
 
     private var borderStrokeColor: Color {

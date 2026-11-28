@@ -122,4 +122,30 @@ struct PlovCoreTests {
         #expect(event.latencyMs == 342)
         #expect(event.windowRect == TargetRect(x: 40, y: 60, width: 960, height: 640))
     }
+
+    @Test("Decodes plain chat answer event and prefers text over placeholder speech")
+    func decodesPlainChatAnswerEvent() throws {
+        let payload = """
+        {
+          "state": "default",
+          "beam": "done",
+          "action": "answer",
+          "prompt": "hey",
+          "text": "Hey! How can I help you on your Mac today?",
+          "speech": "Answering locally from screen context.",
+          "latency_ms": 412.2,
+          "model": "Qwen3.5-2B-Q4_K_M",
+          "risk": "safe",
+          "requires_approval": false
+        }
+        """
+
+        let event = try JSONDecoder().decode(PlovEvent.self, from: Data(payload.utf8))
+        #expect(event.action == "answer")
+        #expect(event.prompt == "hey")
+        #expect(event.text == "Hey! How can I help you on your Mac today?")
+        #expect(event.speech == "Hey! How can I help you on your Mac today?")
+        #expect(event.requiresApproval == false)
+        #expect(event.targetRect == nil)
+    }
 }

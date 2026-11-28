@@ -90,7 +90,8 @@ final class BuddyPanelController {
         action: String?,
         speech: String?,
         latencyMs: Int?,
-        model: String?
+        model: String?,
+        isDemo: Bool = true
     ) {
         webViewBridge.pushOverlayEvent(
             state: state,
@@ -98,7 +99,8 @@ final class BuddyPanelController {
             action: action,
             speech: speech,
             latencyMs: latencyMs,
-            model: model
+            model: model,
+            isDemo: isDemo
         )
     }
 
@@ -195,7 +197,8 @@ final class BuddyWebViewBridge: NSObject, WKNavigationDelegate {
         action: String?,
         speech: String?,
         latencyMs: Int?,
-        model: String?
+        model: String?,
+        isDemo: Bool = false
     ) {
         guard case .ready = loadState, let webView else { return }
         let wireBeam: String = switch beam {
@@ -208,6 +211,7 @@ final class BuddyWebViewBridge: NSObject, WKNavigationDelegate {
             "state": state.rawValue,
             "beam": wireBeam
         ]
+        if isDemo { payload["demo"] = true }
         if let action { payload["action"] = action }
         if let speech { payload["speech"] = speech }
         if let latencyMs { payload["latency_ms"] = latencyMs }

@@ -4,6 +4,7 @@ import type {
   ClickHouseStats,
   EngineBeamState,
   ModelCompareMode,
+  PendingApproval,
   PendingConfirmation,
   PlovCommandResponse,
   PlovWsEvent,
@@ -20,6 +21,25 @@ const VOICE_MODE_STORAGE_KEY = 'plov.voice.mode';
 const VOICE_MUTED_STORAGE_KEY = 'plov.voice.muted';
 const CLOUD_BASELINE_MS = 3000;
 const OFFLINE_DEMO_2FA_PIN = '281126';
+const GENERIC_ANSWER_PLACEHOLDER = 'Answering locally from screen context.';
+
+function resolveDisplaySpeech(
+  action?: string | null,
+  speech?: string | null,
+  text?: string | null,
+): string | null {
+  const cleanSpeech = typeof speech === 'string' ? speech.trim() : '';
+  const cleanText = typeof text === 'string' ? text.trim() : '';
+  const lowerAction = (action ?? '').trim().toLowerCase();
+  if ((lowerAction === 'answer' || lowerAction === 'speak') && cleanText.length > 0) {
+    if (!cleanSpeech || cleanSpeech === GENERIC_ANSWER_PLACEHOLDER) {
+      return cleanText;
+    }
+  }
+  if (cleanSpeech.length > 0) return cleanSpeech;
+  if (cleanText.length > 0) return cleanText;
+  return null;
+}
 
 export interface PlovEngineSnapshot {
   connected: boolean;
@@ -32,10 +52,12 @@ export interface PlovEngineSnapshot {
   latencyMs: number | null;
   modelName: string;
   targetRect: TargetRect | null;
+  pendingApproval: PendingApproval | null;
   pendingConfirmation: PendingConfirmation | null;
   blockedHighRiskCount: number;
   runCount: number;
   busy: boolean;
+  submitting: boolean;
   sleeping: boolean;
   stats: ClickHouseStats;
   voiceMode: VoiceMode;
@@ -52,6 +74,8 @@ export interface PlovEngineSnapshot {
     demoCode?: string,
   ) => Promise<VonageVerifyResult>;
   sendCommand: (prompt: string, options?: { confirmed?: boolean }) => Promise<void>;
+  approvePendingAction: () => Promise<void>;
+  cancelPendingAction: () => Promise<void>;
   confirmPending: () => Promise<void>;
   cancelPending: () => void;
   injectOverlayEvent: (event: PlovWsEvent) => void;
@@ -288,12 +312,14 @@ export function usePlovEngine(): PlovEngineSnapshot {
   const [dryRun, setDryRun] = useState(true);
   const [sleeping, setSleeping] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
   const [beamMode, setBeamMode] = useState<VisualBeamMode>('idle');
   const [speech, setSpeech] = useState('Ready on your Mac. Zero bytes leave this machine.');
   const [action, setAction] = useState('READY');
   const [latencyMs, setLatencyMs] = useState<number | null>(224);
-  const [modelName, setModelName] = useState('Qwen3.5-0.8B · Metal');
+  const [modelName, setModelName] = useState('Qwen3.5-2B · Metal');
   const [targetRect, setTargetRect] = useState<TargetRect | null>(null);
+  const [pendingApproval, setPendingApproval] = useState<PendingApproval | null>(null);
   const [pendingConfirmation, setPendingConfirmation] = useState<PendingConfirmation | null>(null);
   const [blockedHighRiskCount, setBlockedHighRiskCount] = useState(1);
   const [runCount, setRunCount] = useState(0);
@@ -380,7 +406,11 @@ export function usePlovEngine(): PlovEngineSnapshot {
 
   const applyEvent = useCallback(
     (event: PlovWsEvent) => {
-      if (event.state === 'sleeping') {
+      // Demo preview events animate the beam/avatar visually without locking out user input.
+      if (event.demo === true) {
+        setSleeping(false);
+        setBusy(false);
+      } else if (event.state === 'sleeping') {
         setSleeping(true);
         setBusy(false);
       } else if (event.state === 'working') {
@@ -391,8 +421,9 @@ export function usePlovEngine(): PlovEngineSnapshot {
         setBusy(false);
       }
 
-      if (typeof event.speech === 'string' && event.speech.trim().length > 0) {
-        setSpeech(event.speech);
+      const resolvedSpeech = resolveDisplaySpeech(event.action, event.speech, event.text);
+      if (resolvedSpeech) {
+        setSpeech(resolvedSpeech);
       }
       if (typeof event.action === 'string' && event.action.trim().length > 0) {
         setAction(event.action.toUpperCase());
@@ -412,22 +443,46 @@ export function usePlovEngine(): PlovEngineSnapshot {
 
       const isConfirmationHold =
         event.risk === 'high' ||
+        event.risk === 'high_2fa' ||
         event.requires_confirmation === true ||
         event.needs_confirmation === true ||
         event.action === 'confirm_required' ||
-        (event.beam === 'alert' && event.action !== 'error');
+        event.action === 'confirm_2fa' ||
+        (event.beam === 'alert' && event.action !== 'error' && event.demo !== true);
 
       if (isConfirmationHold) {
         setBusy(false);
+        setPendingApproval(null);
         setBeamMode('alert');
         recordLocalSample(event.latency_ms ?? 194, true);
         setPendingConfirmation({
           prompt: event.prompt ?? lastPromptRef.current,
           action: event.action ?? '2FA_HOLD',
           reason:
-            event.speech ?? 'High-risk action intercepted. Verify via Vonage 2FA to proceed.',
+            resolvedSpeech ??
+            'High-risk action intercepted. Verify via Vonage 2FA to proceed.',
         });
         return;
+      }
+
+      if (event.requires_approval === true && event.action_id) {
+        setBusy(false);
+        setPendingConfirmation(null);
+        setPendingApproval({
+          actionId: event.action_id,
+          action: event.action ?? 'click',
+          targetLabel: event.target_label ?? '',
+          app: event.app ?? 'Active App',
+          speech: resolvedSpeech ?? 'Ready to press target.',
+          requiresConfirmation: Boolean(event.requires_confirmation),
+        });
+      } else if (
+        event.type === 'result' ||
+        event.beam === 'done' ||
+        event.beam === 'idle' ||
+        event.action === 'cancelled'
+      ) {
+        setPendingApproval(null);
       }
 
       if (event.beam === 'alert') {
@@ -574,27 +629,16 @@ export function usePlovEngine(): PlovEngineSnapshot {
     try {
       const controller = new AbortController();
       const timeout = window.setTimeout(() => controller.abort(), 1600);
-      const res = await fetch(`${ENGINE_HTTP_BASE}/api/voice/mode`, {
+      await fetch(`${ENGINE_HTTP_BASE}/api/voice/mode`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          mode: nextMode,
-          provider: nextMode === 'offline' ? 'phonon' : 'realtime',
-          muted: nextMuted,
+          mode: nextMode === 'offline' ? 'offline_phonon' : 'online_gradium',
+          enabled: !nextMuted,
         }),
         signal: controller.signal,
       });
       window.clearTimeout(timeout);
-      if (res.status === 422) {
-        await fetch(`${ENGINE_HTTP_BASE}/api/voice/mode`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            mode: nextMode === 'offline' ? 'phonon' : 'realtime',
-            muted: nextMuted,
-          }),
-        });
-      }
     } catch {
       // Local fallback keeps Gradium mode responsive when offline.
     }
@@ -729,83 +773,126 @@ export function usePlovEngine(): PlovEngineSnapshot {
       setRunCount((count) => count + 1);
       setSleeping(false);
       setPendingConfirmation(null);
+      setPendingApproval(null);
       setBusy(true);
+      setSubmitting(true);
       setBeamMode(compareModeRef.current);
-      setAction(dryRun ? 'SCANNING AX (DRY)' : 'SCANNING AX');
-      setSpeech('Reading frontmost AX tree locally on Apple Silicon...');
+      setAction(dryRun ? 'THINKING (DRY)' : 'THINKING');
+      setSpeech('Reading screen & asking local Qwen3.5-2B...');
 
       const startedAt = performance.now();
 
-      if (connected) {
+      try {
+        const controller = new AbortController();
+        const timeout = window.setTimeout(() => controller.abort(), 25000);
+        let response: Response;
         try {
-          const response = await fetch(`${ENGINE_HTTP_BASE}/api/command`, {
+          response = await fetch(`${ENGINE_HTTP_BASE}/api/command`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
               prompt,
               dry_run: dryRun,
               confirmed,
+              require_approval: !dryRun && !confirmed,
               mode: compareModeRef.current,
             }),
+            signal: controller.signal,
           });
-
-          if (!response.ok) {
-            throw new Error(`Engine returned ${response.status}`);
-          }
-
-          const data = (await response.json()) as PlovCommandResponse;
-          const measuredMs =
-            typeof data.latency_ms === 'number'
-              ? Math.round(data.latency_ms)
-              : Math.round(performance.now() - startedAt);
-
-          setLatencyMs(measuredMs);
-          if (data.model) setModelName(data.model);
-
-          const resolvedRect: TargetRect | null =
-            data.target_rect ??
-            (typeof data.x === 'number' && typeof data.y === 'number'
-              ? { x: data.x, y: data.y }
-              : null);
-          setTargetRect(resolvedRect);
-
-          const isHighRisk =
-            (data.risk === 'high' ||
-              data.requires_confirmation === true ||
-              data.needs_confirmation === true ||
-              data.action === 'confirm_required' ||
-              data.beam === 'alert') &&
-            !confirmed;
-
-          recordLocalSample(measuredMs, isHighRisk);
-
-          if (isHighRisk) {
-            setBusy(false);
-            setBeamMode('alert');
-            setBlockedHighRiskCount((count) => count + 1);
-            setAction('2FA HOLD');
-            const reason =
-              data.speech ||
-              'High-risk action intercepted. Verify with Vonage 2FA before executing.';
-            setSpeech(reason);
-            setPendingConfirmation({
-              prompt,
-              action: data.action ?? 'HIGH_RISK',
-              reason,
-            });
-            return;
-          }
-
-          setBusy(false);
-          setAction((data.action ?? (dryRun ? 'DRY_RUN' : 'DONE')).toUpperCase());
-          setSpeech(data.speech || 'Action completed locally.');
-          setBeamMode('done');
-          scheduleIdleSettle(2100);
-          return;
-        } catch {
-          // Fall back gracefully to local interactive simulation if engine drops mid-call.
-          setConnected(false);
+        } finally {
+          window.clearTimeout(timeout);
         }
+
+        if (!response.ok) {
+          let detail = `Engine returned ${response.status}`;
+          try {
+            const errJson = (await response.json()) as { detail?: string };
+            if (errJson.detail) detail = errJson.detail;
+          } catch {
+            // Keep status message.
+          }
+          setConnected(true);
+          setBusy(false);
+          setBeamMode('alert');
+          setAction('ERROR');
+          setSpeech(detail);
+          return;
+        }
+
+        setConnected(true);
+        const data = (await response.json()) as PlovCommandResponse;
+        const measuredMs =
+          typeof data.latency_ms === 'number'
+            ? Math.round(data.latency_ms)
+            : Math.round(performance.now() - startedAt);
+
+        setLatencyMs(measuredMs);
+        if (data.model) setModelName(data.model);
+
+        const resolvedRect: TargetRect | null =
+          data.target_rect ??
+          (typeof data.x === 'number' && typeof data.y === 'number'
+            ? { x: data.x, y: data.y }
+            : null);
+        setTargetRect(resolvedRect);
+
+        const resolvedSpeech =
+          resolveDisplaySpeech(data.action, data.speech, data.text) ??
+          'Action completed locally.';
+
+        const isHighRisk =
+          (data.risk === 'high' ||
+            data.risk === 'high_2fa' ||
+            data.requires_confirmation === true ||
+            data.needs_confirmation === true ||
+            data.action === 'confirm_required' ||
+            data.action === 'confirm_2fa' ||
+            data.beam === 'alert') &&
+          !confirmed;
+
+        recordLocalSample(measuredMs, isHighRisk);
+
+        if (isHighRisk) {
+          setBusy(false);
+          setBeamMode('alert');
+          setBlockedHighRiskCount((count) => count + 1);
+          setAction('2FA HOLD');
+          setSpeech(resolvedSpeech);
+          setPendingConfirmation({
+            prompt,
+            action: data.action ?? 'HIGH_RISK',
+            reason: resolvedSpeech,
+          });
+          return;
+        }
+
+        if (data.requires_approval && data.action_id) {
+          setBusy(false);
+          setBeamMode(compareModeRef.current);
+          setAction((data.action ?? 'APPROVAL').toUpperCase());
+          setSpeech(resolvedSpeech);
+          setPendingApproval({
+            actionId: data.action_id,
+            action: data.action ?? 'click',
+            targetLabel: data.target_label ?? '',
+            app: data.app ?? 'Active App',
+            speech: resolvedSpeech,
+            requiresConfirmation: Boolean(data.requires_confirmation),
+          });
+          return;
+        }
+
+        setBusy(false);
+        setAction((data.action ?? (dryRun ? 'DRY_RUN' : 'DONE')).toUpperCase());
+        setSpeech(resolvedSpeech);
+        setBeamMode('done');
+        scheduleIdleSettle(2100);
+        return;
+      } catch {
+        // Engine truly unreachable — fall back gracefully to local interactive simulation.
+        setConnected(false);
+      } finally {
+        setSubmitting(false);
       }
 
       // Graceful local interactive simulation fallback (preview always feels alive!)
@@ -839,8 +926,50 @@ export function usePlovEngine(): PlovEngineSnapshot {
         scheduleIdleSettle(2200);
       }, visualThinkDelay);
     },
-    [clearTimers, connected, dryRun, recordLocalSample, scheduleIdleSettle],
+    [clearTimers, dryRun, recordLocalSample, scheduleIdleSettle],
   );
+
+  const approvePendingAction = useCallback(async () => {
+    if (!pendingApproval || submitting) return;
+    const { actionId } = pendingApproval;
+    setSubmitting(true);
+    setBusy(true);
+    try {
+      const res = await fetch(`${ENGINE_HTTP_BASE}/api/actions/${actionId}/approve`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ confirmed: true }),
+      });
+      if (res.ok) {
+        const data = (await res.json()) as PlovCommandResponse;
+        setPendingApproval(null);
+        setAction((data.action ?? 'EXECUTED').toUpperCase());
+        setSpeech(data.speech || 'Executed via AXPress.');
+        setBeamMode(data.executed === false ? 'alert' : 'done');
+        scheduleIdleSettle(2100);
+      }
+    } finally {
+      setBusy(false);
+      setSubmitting(false);
+    }
+  }, [pendingApproval, scheduleIdleSettle, submitting]);
+
+  const cancelPendingAction = useCallback(async () => {
+    if (!pendingApproval) return;
+    const { actionId } = pendingApproval;
+    setPendingApproval(null);
+    setBusy(false);
+    setBeamMode('idle');
+    setAction('CANCELLED');
+    setSpeech('Action cancelled.');
+    try {
+      await fetch(`${ENGINE_HTTP_BASE}/api/actions/${actionId}/cancel`, {
+        method: 'POST',
+      });
+    } catch {
+      // Best-effort cancel.
+    }
+  }, [pendingApproval]);
 
   const confirmPending = useCallback(async () => {
     if (!pendingConfirmation) return;
@@ -931,7 +1060,8 @@ export function usePlovEngine(): PlovEngineSnapshot {
     setSpeech('Safety freeze respected. Action cancelled with zero side effects.');
   }, []);
 
-  const avatarState: BotAvatarState = busy ? 'working' : sleeping ? 'sleeping' : 'default';
+  const avatarState: BotAvatarState =
+    submitting || busy ? 'working' : sleeping ? 'sleeping' : 'default';
 
   return {
     connected,
@@ -944,10 +1074,12 @@ export function usePlovEngine(): PlovEngineSnapshot {
     latencyMs,
     modelName,
     targetRect,
+    pendingApproval,
     pendingConfirmation,
     blockedHighRiskCount,
     runCount,
     busy,
+    submitting,
     sleeping,
     stats,
     voiceMode,
@@ -960,6 +1092,8 @@ export function usePlovEngine(): PlovEngineSnapshot {
     startVonage2FA,
     verifyVonage2FA,
     sendCommand,
+    approvePendingAction,
+    cancelPendingAction,
     confirmPending,
     cancelPending,
     injectOverlayEvent: applyEvent,

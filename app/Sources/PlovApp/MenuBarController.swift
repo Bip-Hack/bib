@@ -313,15 +313,16 @@ final class MenuBarController: NSObject, NSMenuDelegate {
 
     @discardableResult
     private func dispatchShortcut(characters: String, keyCode: UInt16, modifierRawValue: UInt) -> Bool {
-        let flags = NSEvent.ModifierFlags(rawValue: modifierRawValue)
+        let primaryFlags = NSEvent.ModifierFlags(rawValue: modifierRawValue)
+            .intersection([.command, .option, .control, .shift])
 
-        // Primary summon hotkey: Option+Space (keyCode 49)
-        if flags == [.option] && (keyCode == 49 || characters == " ") {
+        // Primary summon hotkey: Option+Space (keyCode 49), resilient to Caps Lock / Fn flags.
+        if primaryFlags == [.option] && (keyCode == 49 || characters == " ") {
             onAskPlovik()
             return true
         }
 
-        guard flags == [.option, .command] else { return false }
+        guard primaryFlags == [.option, .command] else { return false }
 
         switch characters {
         case "p":

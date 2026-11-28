@@ -275,7 +275,8 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
             action: state.actionLabel,
             speech: state.speech,
             latencyMs: state.latencyMs,
-            model: state.modelName
+            model: state.modelName,
+            isDemo: state.isDemoPreviewActive
         )
     }
 }

@@ -291,6 +291,12 @@ def _load_contract_system_prompt() -> str:
 
 BASE_SYSTEM_PROMPT = _load_contract_system_prompt()
 
+CONVERSATIONAL_SYSTEM_PROMPT = (
+    "You are Plov, a helpful, concise macOS desktop buddy running 100% locally on Apple Silicon "
+    "(0 bytes sent to the cloud). Reply in 1-3 short, friendly sentences matching the user's language "
+    "(English or German). Use the active screen summary only when relevant to the question."
+)
+
 # ---------------------------------------------------------------------------
 # Pydantic Contracts
 # ---------------------------------------------------------------------------
@@ -323,9 +329,11 @@ class ActionApproveRequest(BaseModel):
 
 
 class VoiceModeRequest(BaseModel):
-    mode: VoiceMode
+    mode: str = "auto"
     enabled: bool | None = None
     voice_enabled: bool | None = None
+    muted: bool | None = None
+    provider: str | None = None
 
 
 class VoiceSpeakRequest(BaseModel):
@@ -642,10 +650,73 @@ def render_decision_template(
     if action == "web_search":
         return (f"Needs web search: {query or 'external lookup'}.", "focused")
     if action in {"answer", "speak"}:
-        return ("Answering locally from screen context.", "happy")
+        cleaned = (text or "").strip()
+        return (cleaned if cleaned else "Answering locally from screen context.", "happy")
     if action == "done":
-        return ("Already done on screen.", "happy")
+        cleaned = (text or "").strip()
+        return (cleaned if cleaned else "Already done on screen.", "happy")
     return ("Ready.", "happy")
+
+
+def _extract_partial_answer_text(raw_content: str) -> str | None:
+    """Best-effort salvage of a truncated JSON answer string when max_tokens clips decode."""
+    match = re.search(r'"text"\s*:\s*"((?:[^"\\]|\\.)*)', raw_content)
+    if not match:
+        return None
+    raw_snippet = match.group(1)
+    try:
+        decoded = json.loads(f'"{raw_snippet}"')
+    except json.JSONDecodeError:
+        decoded = raw_snippet.replace('\\"', '"').replace("\\n", " ").strip()
+    cleaned = str(decoded).strip()
+    return cleaned if cleaned else None
+
+
+def _build_answer_context_summary(ax_data: dict[str, Any] | None) -> str:
+    if not ax_data:
+        return "Active app: Unknown."
+    app = ax_data.get("app") or {}
+    window = ax_data.get("window") or {}
+    app_name = str(app.get("name") or "Unknown").strip() or "Unknown"
+    window_title = str(window.get("title") or app_name).strip()[:MAX_CONTRACT_TITLE_CHARS] or app_name
+    pruned = prune_elements_contract_v2(ax_data.get("elements") or [], max_elements=25)
+    titles = [f"{el['role']}: {el['title']}" for el in pruned if el.get("title")]
+    if titles:
+        return f"Active app: {app_name} (window: {window_title}). Visible UI: " + "; ".join(titles[:20])
+    return f"Active app: {app_name} (window: {window_title})."
+
+
+async def generate_local_answer(
+    client: httpx.AsyncClient,
+    prompt: str,
+    ax_data: dict[str, Any] | None,
+    skill: SkillPlugin | None = None,
+) -> tuple[str, float]:
+    """Generate a concise conversational reply 100% locally via llama-server when Contract v2 returns text=null."""
+    context_summary = _build_answer_context_summary(ax_data)
+    skill_hint = f" Active skill: {skill.name}." if skill else ""
+    system_prompt = CONVERSATIONAL_SYSTEM_PROMPT + skill_hint
+    payload: dict[str, Any] = {
+        "model": "local",
+        "temperature": 0.2,
+        "max_tokens": 160,
+        "stream": False,
+        "cache_prompt": True,
+        "chat_template_kwargs": {"enable_thinking": False},
+        "messages": [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": f"Screen context: {context_summary}\nUser: {prompt.strip()}"},
+        ],
+    }
+
+    t0 = time.perf_counter()
+    resp = await client.post(f"{LLAMA_BASE_URL}/v1/chat/completions", json=payload, timeout=30.0)
+    elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+    if resp.status_code != 200:
+        return "", elapsed_ms
+    body = resp.json()
+    content = str(body["choices"][0]["message"].get("content") or "").strip()
+    return content, elapsed_ms
 
 
 def _format_elements_for_prompt(ax_data: dict[str, Any], limit: int = MAX_CONTRACT_ELEMENTS) -> str:
@@ -692,7 +763,7 @@ async def query_local_llm(
     payload: dict[str, Any] = {
         "model": "local",
         "temperature": 0.0,
-        "max_tokens": 64,
+        "max_tokens": 256,
         "stream": False,
         "cache_prompt": True,
         "chat_template_kwargs": {"enable_thinking": False},
@@ -722,8 +793,22 @@ async def query_local_llm(
 
     body = resp.json()
     model_used = Path(str(body.get("model") or DEFAULT_MODEL_NAME)).stem
-    content = body["choices"][0]["message"]["content"]
-    parsed = json.loads(content)
+    content = str(body["choices"][0]["message"].get("content") or "")
+    try:
+        parsed = json.loads(content)
+    except json.JSONDecodeError:
+        # If long answer text hit max_tokens mid-JSON, recover cleanly as an answer action
+        # instead of surfacing a false 503 "llama-server unavailable" error.
+        salvaged = _extract_partial_answer_text(content)
+        parsed = {
+            "action": "answer",
+            "target_id": None,
+            "text": salvaged,
+            "keys": None,
+            "query": None,
+            "risk": "safe",
+            "_truncated": True,
+        }
     return parsed, llm_ms, model_used
 
 
@@ -1009,6 +1094,23 @@ async def run_command_endpoint(req: CommandRequest) -> dict[str, Any]:
             "h": int(raw_window.get("h", 0) or 0),
         }
 
+    # If Contract v2 routed to `answer` with text=null/empty or truncated mid-sentence,
+    # generate a crisp, complete reply locally via llama-server (0 bytes cloud).
+    needs_local_answer = action in {"answer", "speak"} and (
+        not (isinstance(text_to_type, str) and text_to_type.strip())
+        or bool(decision.get("_truncated"))
+    )
+    if needs_local_answer:
+        try:
+            generated_reply, answer_ms = await generate_local_answer(
+                http_client, req.prompt, ax_data, matched_skill
+            )
+            llm_ms = round(llm_ms + answer_ms, 2)
+            if generated_reply:
+                text_to_type = generated_reply
+        except Exception as exc:
+            print(f"[plov-engine] local answer generation fallback failed: {exc}")
+
     default_speech, default_mood = render_decision_template(
         action=action,
         target_label=target_label,
@@ -1018,6 +1120,10 @@ async def run_command_endpoint(req: CommandRequest) -> dict[str, Any]:
         risk=risk,
     )
     speech = str(decision.get("speech") or default_speech)
+    if action in {"answer", "speak"} and isinstance(text_to_type, str) and text_to_type.strip():
+        text_to_type = text_to_type.strip()
+        if not decision.get("speech"):
+            speech = text_to_type
     mood = str(decision.get("mood") or default_mood)
 
     # 6. CRITICAL SAFETY INVARIANT: Strict destructive-action guard + Vonage 2FA gate
@@ -1442,8 +1548,31 @@ async def get_voice_status() -> dict[str, Any]:
 
 @app.post("/api/voice/mode")
 async def set_voice_mode(req: VoiceModeRequest) -> dict[str, Any]:
-    enabled = req.enabled if req.enabled is not None else req.voice_enabled
-    return voice_daemon.set_mode(req.mode, enabled=enabled)
+    raw_mode = (req.mode or "auto").strip().lower()
+    mode_map: dict[str, VoiceMode] = {
+        "auto": "auto",
+        "offline": "offline_phonon",
+        "phonon": "offline_phonon",
+        "offline_phonon": "offline_phonon",
+        "online": "online_gradium",
+        "realtime": "online_gradium",
+        "online_gradium": "online_gradium",
+    }
+    normalized_mode = mode_map.get(raw_mode)
+    if normalized_mode is None:
+        raise HTTPException(
+            status_code=422,
+            detail=f"Unsupported voice mode '{req.mode}'. Expected auto, offline_phonon, or online_gradium.",
+        )
+    if req.enabled is not None:
+        enabled: bool | None = req.enabled
+    elif req.voice_enabled is not None:
+        enabled = req.voice_enabled
+    elif req.muted is not None:
+        enabled = not req.muted
+    else:
+        enabled = None
+    return voice_daemon.set_mode(normalized_mode, enabled=enabled)
 
 
 @app.post("/api/voice/speak")
