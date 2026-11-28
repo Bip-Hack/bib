@@ -1,0 +1,69 @@
+# Plov - Agent Instructions
+
+<!-- Single source of truth for AI coding agents working in this repository. CLAUDE.md points here. -->
+
+## Project Overview
+
+Plov is a **macOS Desktop-first, 100% offline AI cursor buddy** built for Big Berlin Hack 2026.
+It adapts the clean menu bar companion pattern of [HeyClicky](https://github.com/farzaa/clicky) (MIT) and replaces cloud dependencies with a local Apple Silicon pipeline:
+
+- **macOS App (`app/`)**: Menu bar-only (`LSUIElement=true`) SwiftUI + AppKit app. Borderless non-activating `NSPanel` buddy HUD, full-screen transparent pointing/highlight overlay, batched `AXUIElementCopyMultipleAttributeValues` capture (`33-108 ms`), and `CGEvent` execution.
+- **Local Engine (`engine/`)**: Persistent Python 3.12 daemon hosting `llama-server` (Metal GPU, strict JSON schema), embedded ClickHouse `chDB` (`2.7 ms` queries), hybrid Gradium Voice (Realtime API online + `55 MB` Phonon `ptts` offline), and Vonage Verify v2 2FA gating.
+- **Distil Pipeline (`distil/`)**: Distil Labs fine-tuning (`visual_task: false`, `task: question-answering`, `output_is_json: true`), PEFT LoRA -> GGUF / merged GGUF conversion, and reproducible held-out evals comparing Base vs. Distilled models.
+- **Web (`web/`) & Video (`video/`)**: Demo showcase page and 2-minute submission video assets.
+
+Phase 2 / stretch only: iPhone `MultipeerConnectivity` remote. Keep Desktop rock-solid first.
+
+---
+
+## Core Architecture Contracts
+
+1. **Desktop-First Local Loop**: All core inference runs against `127.0.0.1` (`llama-server` + `engine/`). Wi-Fi OFF must never crash the app; online-only integrations (Gradium Realtime, Vonage Verify, ClickHouse Cloud) must degrade cleanly when offline.
+2. **Batched Accessibility Capture**: Always use batched `AXUIElementCopyMultipleAttributeValues` with bounded BFS node budgets (e.g., 150 nodes). Never do unbatched recursive AX DFS across large Chrome/Electron trees.
+3. **Strict JSON Actions**: Every local SLM call uses `enable_thinking: false` and `--json-schema` / OpenAI-compatible `response_format` JSON schema enforcement.
+4. **Persistent `chDB` Process**: Never spawn a fresh Python subprocess per `chDB` query (`import chdb` takes ~5s). Keep `chDB` inside the persistent `engine/` daemon so queries execute in ~2-5 ms. Pin **Python 3.12**.
+5. **Hybrid Gradium Voice**: Use Gradium Realtime Voice API when online (satisfies partner challenge requirement) and fall back seamlessly to local Gradium Phonon (`ptts`, `gradium/phonon-31m-en`, Apache 2.0) when offline.
+6. **Parallel Distil Student Safety Net**: Always train a standard dense `Qwen3-0.6B` or `Qwen3-1.7B` alongside `Qwen3.5-0.8B` so GGUF/LoRA conversion has a zero-risk fallback.
+
+---
+
+## Hard Security & Hygiene Rules
+
+- **NEVER commit API keys, tokens, `.env` files, `*.key` files, or model weights (`*.gguf`, `*.bin`, `*.safetensors`).**
+- **NEVER include personal contact info** (phone numbers, WhatsApp, home addresses, personal Apple team/device identifiers) in public docs, code, READMEs, or videos.
+- **NEVER add an agent name as a Git commit `Co-Authored-By` trailer.**
+- **NEVER include conversational greetings or direct human forms of address** in commits, code, comments, PRs, or documentation.
+- **Do NOT run `xcodebuild` casually on signed TCC-trusted bundles** without checking whether it invalidates macOS Accessibility / Screen Recording permissions; prefer running from Xcode when testing TCC flows.
+- **Keep disk usage lean**: avoid downloading multi-GB models (>1.5 GB) or duplicate Python venvs. Share one Python 3.12 venv.
+
+---
+
+## Code Style & Conventions
+
+### General Clarity (HeyClicky Style)
+- Optimize for clarity over cleverness. Anyone joining mid-hackathon should understand a file in 30 seconds.
+- Use descriptive, explicit variable and method names. Avoid single-letter names outside trivial loop counters.
+- Keep comments focused on **why** (especially AppKit bridging, TCC quirks, and offline fallbacks), not narrating obvious syntax.
+
+### Swift / SwiftUI (`app/`)
+- Use SwiftUI for views; bridge to AppKit (`NSPanel`, `NSStatusItem`, `NSHostingView`) only where macOS requires it.
+- Keep all UI state updates on `@MainActor`.
+- Use `async/await` for async work; never block the main thread on AX capture or local HTTP calls.
+
+### Python (`engine/`, `distil/`)
+- Target **Python 3.12** (`uv`).
+- Type-hint public functions and Pydantic/dataclass JSON schemas so Swift and Python contracts stay locked in sync.
+- Bind local servers strictly to `127.0.0.1` (never `0.0.0.0` unless explicitly required and authenticated) to keep Aikido security scans clean.
+
+---
+
+## Key Documentation
+
+- [`README.md`](README.md) — Overview, architecture, partner matrix, quickstart
+- [`docs/JUDGING.md`](docs/JUDGING.md) — Exact Big Berlin Hack rules, tracks, prizes, and deadlines
+- [`docs/FEASIBILITY.md`](docs/FEASIBILITY.md) — Live M1 Max benchmarks and verified pitfalls
+- [`docs/IDEAS_50.md`](docs/IDEAS_50.md) — Researched offline use cases and shortlist
+
+## Keeping This File Current
+
+Update `AGENTS.md` whenever you add a major module, change the local HTTP/JSON contract between `app/` and `engine/`, or change build/run commands.
