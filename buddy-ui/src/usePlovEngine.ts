@@ -469,8 +469,7 @@ export function usePlovEngine(): PlovEngineSnapshot {
       } else if (typeof rawMode === 'string' && rawMode.trim().length > 0) {
         const lower = rawMode.trim().toLowerCase();
         const uiMode: VoiceMode =
-          (lower === 'online_gradium' || lower === 'online' || rawProvider === 'online_gradium') &&
-          onlineConfiguredVal !== false
+          lower === 'online_gradium' || lower === 'online' || rawProvider === 'online_gradium'
             ? 'online'
             : 'offline';
         setVoiceMode(uiMode);
