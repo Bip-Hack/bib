@@ -20,10 +20,12 @@ Phase 2 / stretch only: iPhone `MultipeerConnectivity` remote. Keep Desktop rock
 
 1. **Desktop-First Local Loop**: All core inference runs against `127.0.0.1` (`llama-server` + `engine/`). Wi-Fi OFF must never crash the app; online-only integrations (Gradium Realtime, Vonage Verify, ClickHouse Cloud) must degrade cleanly when offline.
 2. **Batched Accessibility Capture**: Always use batched `AXUIElementCopyMultipleAttributeValues` with bounded BFS node budgets (e.g., 150 nodes). Never do unbatched recursive AX DFS across large Chrome/Electron trees.
-3. **Strict JSON Actions**: Every local SLM call uses `enable_thinking: false` and `--json-schema` / OpenAI-compatible `response_format` JSON schema enforcement.
-4. **Persistent `chDB` Process**: Never spawn a fresh Python subprocess per `chDB` query (`import chdb` takes ~5s). Keep `chDB` inside the persistent `engine/` daemon so queries execute in ~2-5 ms. Pin **Python 3.12**.
-5. **Hybrid Gradium Voice**: Use Gradium Realtime Voice API when online (satisfies partner challenge requirement) and fall back seamlessly to local Gradium Phonon (`ptts`, `gradium/phonon-31m-en`, Apache 2.0) when offline.
-6. **Parallel Distil Student Safety Net**: Always train a standard dense `Qwen3-0.6B` or `Qwen3-1.7B` alongside `Qwen3.5-0.8B` so GGUF/LoRA conversion has a zero-risk fallback.
+3. **Strict Compact JSON Actions**: Every local SLM call uses `enable_thinking: false` and `--json-schema` / OpenAI-compatible `response_format` JSON schema enforcement. Keep MVP schemas tight (5–6 fields, ~45 tokens -> ~400 ms full valid JSON) and parse with standard `JSONDecoder` — avoid fragile partial-JSON SSE hacks.
+4. **Dual-Mode Base-vs-Distil Client**: `PlovSLMClient` must support **both** `llama-server` `POST /lora-adapters` (`scale: 0.0` vs `1.0`) AND a 2-port fallback (`:8080` Base / `:8081` Distil) in case `Qwen3.5-0.8B` requires a merged GGUF.
+5. **Border Beam Restraint (`libraries.dev/beam`)**: Smoke-compile `BorderBeamKit` in Xcode / signed `xcodebuild` early and keep a 25-line `TimelineView + AngularGradient` fallback ready. Cap at **max 2 simultaneous beams** (active window + target `AXFrame`, zero idle full-5K shader) so Metal GPU stays clear for `llama-server`.
+6. **Persistent `chDB` Process**: Never spawn a fresh Python subprocess per `chDB` query (`import chdb` takes ~5s). Keep `chDB` (and persistent `stockfish 19` UCI + `python-chess`) inside the single `engine/` Python 3.12 daemon so queries execute in ~2-5 ms.
+7. **Hybrid Gradium Voice**: Use Gradium Realtime Voice API when online (satisfies partner challenge requirement) and fall back seamlessly to local Gradium Phonon (`ptts`, `gradium/phonon-31m-en`, Apache 2.0) when offline.
+8. **Parallel Distil Student Safety Net**: Always train a standard dense `Qwen3-0.6B` or `Qwen3-1.7B` alongside `Qwen3.5-0.8B` so GGUF/LoRA conversion has a zero-risk fallback.
 
 ---
 
@@ -60,6 +62,10 @@ Phase 2 / stretch only: iPhone `MultipeerConnectivity` remote. Keep Desktop rock
 ## Key Documentation
 
 - [`README.md`](README.md) — Overview, architecture, partner matrix, quickstart
+- [`docs/VERIFIER_VERDICT.md`](docs/VERIFIER_VERDICT.md) — Audited build choice (Option B-Gated) and 4 critical build-trap fixes
+- [`docs/CLICKY_ARCHITECTURE.md`](docs/CLICKY_ARCHITECTURE.md) — HeyClicky adaptation blueprint + Liquid Glass & `BorderBeamKit` UI spec
+- [`docs/CHESS_COACH.md`](docs/CHESS_COACH.md) — Plov Chess MVP plan, Stockfish + Distil schema & programmatic eval
+- [`docs/CREATIVE_TASKS.md`](docs/CREATIVE_TASKS.md) — 15 creative offline macOS buddy tasks & shortlist
 - [`docs/JUDGING.md`](docs/JUDGING.md) — Exact Big Berlin Hack rules, tracks, prizes, and deadlines
 - [`docs/FEASIBILITY.md`](docs/FEASIBILITY.md) — Live M1 Max benchmarks and verified pitfalls
 - [`docs/IDEAS_50.md`](docs/IDEAS_50.md) — Researched offline use cases and shortlist

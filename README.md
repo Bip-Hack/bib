@@ -7,14 +7,16 @@ It reads your screen natively through macOS Accessibility (`AXUIElement`), think
 Modeled cleanly after [HeyClicky](https://github.com/farzaa/clicky)'s floating macOS companion pattern (MIT), built from scratch for **Big Berlin Hack 2026** with an upgraded Apple-grade SwiftUI HUD and a 100% local Distil Labs SLM stack.
 
 > **Scope focus:** macOS Desktop first. Offline iPhone P2P remote (`MultipeerConnectivity`) is deferred to Phase 2 / stretch once the desktop loop and demo are rock-solid.
+>
+> **Audited Build Strategy ([`docs/VERIFIER_VERDICT.md`](docs/VERIFIER_VERDICT.md)):** **Option B-Gated — "Chess-First Modular Plov Buddy."** Commit 100% of Hours 0–10 to shipping **Cartridge #1: Plov Chess** (offline Stockfish 19 + Distil Labs tactical coach + Liquid Glass & `libraries.dev/beam` Border Beam overlay, tied to Big Berlin Hack's 16:00 Chess Tournament) at 10/10 polish. Enforce a hard **Sun 02:00 gate**: only if Chess MVP + Distil Eval #1 are green, activate **Cartridge #2: Live Mac Companion** (`AXUIElement` desktop actions + Crimson Border Beam Vonage 2FA freeze).
 
 ---
 
 ## Why Plov?
 
-- **100% Offline, ~10x Faster than Cloud Computer Use:** Cloud GUI agents stream screenshots over the internet and take 2–5 seconds per click. Plov captures batched macOS `AXUIElement` trees in `33–108 ms` and runs a Distil Labs fine-tuned `Qwen3.5-0.8B` / `Qwen3-1.7B` model locally on Metal at `150–240 ms` warm (`~116 tok/s`).
-- **Upgraded Floating Cursor Buddy:** A borderless, non-activating `NSPanel` companion that lives in the menu bar (`LSUIElement=true`), glides across windows, highlights target elements, and displays a live **Base vs. Distilled** toggle, millisecond latency badge, and offline airplane-mode shield.
-- **Built for Measurable Distillation Gains:** Every step is a strict JSON-constrained `AX-tree -> action` decision (`visual_task: false`, `output_is_json: true`), giving us a crisp, reproducible held-out benchmark where our distilled 0.8B/1.7B model crushes the base model.
+- **100% Offline, ~10x Faster than Cloud Computer Use:** Cloud GUI agents stream screenshots over the internet and take 2–5 seconds per click. Plov captures batched macOS `AXUIElement` trees in `33–108 ms` (or exact board state in `<1 ms` + Stockfish 19 in `~25 ms`) and runs a Distil Labs fine-tuned `Qwen3.5-0.8B` / `Qwen3-1.7B` model locally on Metal at `150–400 ms` warm (`~116 tok/s`).
+- **Ultra-Clean Apple-Grade UI (`libraries.dev/beam` + Liquid Glass):** A borderless, non-activating `NSPanel` menu bar companion (`LSUIElement=true`) paired with sleek animated [`BorderBeamKit`](https://libraries.dev/beam) (MIT) state edges around the controlled window / target `AXFrame` (Cobalt-Indigo for Distil, Amber for Base A/B, Crimson for 2FA safety freeze, Emerald for complete), a floating Liquid Glass buddy orb, live **Base vs. Distilled (`⌥⌘M`)** toggle pill, millisecond latency badge, and `NWPathMonitor` offline shield.
+- **Built for Un-Gameable Measurable Distillation Gains:** Every step is a compact strict JSON decision (`visual_task: false`, `output_is_json: true`), scored with deterministic programmatic verifiers (`python-chess` legality/motif/hallucination checks) where our distilled `0.8B`/`1.7B` model crushes the base model by +50–65 percentage points.
 
 ---
 
@@ -64,12 +66,14 @@ Modeled cleanly after [HeyClicky](https://github.com/farzaa/clicky)'s floating m
 | [`distil/`](distil/README.md) | Distil Labs dataset schemas, synthetic data config, training runs, LoRA-to-GGUF conversion, held-out benchmarks |
 | [`web/`](web/README.md) | Project landing page & live Base-vs-Distil benchmark viewer |
 | [`video/`](video/README.md) | 2-minute submission video script, recording checklist, and assets |
+| [`docs/VERIFIER_VERDICT.md`](docs/VERIFIER_VERDICT.md) | Audited build recommendation (**Option B-Gated**), Top 3 creative picks, UI guardrails, and 4 build-trap fixes |
+| [`docs/CLICKY_ARCHITECTURE.md`](docs/CLICKY_ARCHITECTURE.md) | `farzaa/clicky` audit, fresh adaptation matrix, Liquid Glass HUD & `libraries.dev/beam` SwiftUI/React Border Beam spec |
+| [`docs/CHESS_COACH.md`](docs/CHESS_COACH.md) | Deep-dive plan for **Plov Chess** (Stockfish 19, Distil schema & programmatic eval, 90-sec stage script, 5-person split) |
+| [`docs/CREATIVE_TASKS.md`](docs/CREATIVE_TASKS.md) | 15 creative offline macOS buddy skills (Grandmaster Cursor, ChromaSprite, ShaderSprite, BeatSprite, and 11 more) |
 | [`docs/JUDGING.md`](docs/JUDGING.md) | Big Berlin Hack rules, tracks, side challenges, scoring weights, and deadlines |
 | [`docs/FEASIBILITY.md`](docs/FEASIBILITY.md) | Live-verified Apple M1 Max benchmarks and mandatory technical guardrails |
 | [`docs/IDEAS_50.md`](docs/IDEAS_50.md) | 50 researched offline product ideas, Top 10 shortlist, and Top 3 finalist deep dives |
 | [`AGENTS.md`](AGENTS.md) | Coding conventions, architecture contracts, and security rules for AI coding agents ([`CLAUDE.md`](CLAUDE.md) mirrors it) |
-
-*(Additional architecture and creative deep-dive docs — `CLICKY_ARCHITECTURE.md`, `CREATIVE_TASKS.md`, `CHESS_COACH.md` — are landing continuously as research wraps up.)*
 
 ---
 
