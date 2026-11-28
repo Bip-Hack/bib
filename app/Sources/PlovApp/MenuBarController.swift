@@ -8,6 +8,9 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     private let state: PlovAppState
     private let onAskPlovik: @MainActor () -> Void
     private let onToggleBuddy: @MainActor () -> Void
+    private let onSelectDockMode: @MainActor (NotchDockMode) -> Void
+    private let onToggleSimulateNotch: @MainActor () -> Void
+    private let onToggleNotchExpand: @MainActor () -> Void
     private let onCycleDemoBeam: @MainActor () -> Void
     private let onClearBeam: @MainActor () -> Void
     private let onOpenFullHUD: @MainActor () -> Void
@@ -18,6 +21,10 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     private let menu = NSMenu()
     private var statusSummaryItem: NSMenuItem?
     private var toggleBuddyItem: NSMenuItem?
+    private var toggleNotchExpandItem: NSMenuItem?
+    private var dockInNotchItem: NSMenuItem?
+    private var floatingWindowItem: NSMenuItem?
+    private var simulateNotchItem: NSMenuItem?
     private var demoBeamItem: NSMenuItem?
 
     private var globalKeyMonitor: Any?
@@ -27,6 +34,9 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         state: PlovAppState,
         onAskPlovik: @escaping @MainActor () -> Void,
         onToggleBuddy: @escaping @MainActor () -> Void,
+        onSelectDockMode: @escaping @MainActor (NotchDockMode) -> Void,
+        onToggleSimulateNotch: @escaping @MainActor () -> Void,
+        onToggleNotchExpand: @escaping @MainActor () -> Void,
         onCycleDemoBeam: @escaping @MainActor () -> Void,
         onClearBeam: @escaping @MainActor () -> Void,
         onOpenFullHUD: @escaping @MainActor () -> Void,
@@ -36,6 +46,9 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         self.state = state
         self.onAskPlovik = onAskPlovik
         self.onToggleBuddy = onToggleBuddy
+        self.onSelectDockMode = onSelectDockMode
+        self.onToggleSimulateNotch = onToggleSimulateNotch
+        self.onToggleNotchExpand = onToggleNotchExpand
         self.onCycleDemoBeam = onCycleDemoBeam
         self.onClearBeam = onClearBeam
         self.onOpenFullHUD = onOpenFullHUD
@@ -100,7 +113,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         menu.addItem(askPlovik)
 
         let toggleBuddy = NSMenuItem(
-            title: "Hide Floating Buddy",
+            title: "Hide Buddy",
             action: #selector(handleToggleBuddy),
             keyEquivalent: "b"
         )
@@ -108,6 +121,47 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         toggleBuddy.target = self
         menu.addItem(toggleBuddy)
         toggleBuddyItem = toggleBuddy
+
+        let toggleNotchExpand = NSMenuItem(
+            title: "Expand Notch Buddy",
+            action: #selector(handleToggleNotchExpand),
+            keyEquivalent: "n"
+        )
+        toggleNotchExpand.keyEquivalentModifierMask = [.option, .command]
+        toggleNotchExpand.target = self
+        menu.addItem(toggleNotchExpand)
+        toggleNotchExpandItem = toggleNotchExpand
+
+        menu.addItem(.separator())
+
+        let dockInNotch = NSMenuItem(
+            title: "Dock in Notch",
+            action: #selector(handleSelectNotchDock),
+            keyEquivalent: ""
+        )
+        dockInNotch.target = self
+        menu.addItem(dockInNotch)
+        dockInNotchItem = dockInNotch
+
+        let floatingWindow = NSMenuItem(
+            title: "Floating Window",
+            action: #selector(handleSelectFloatingWindow),
+            keyEquivalent: ""
+        )
+        floatingWindow.target = self
+        menu.addItem(floatingWindow)
+        floatingWindowItem = floatingWindow
+
+        let simulateNotch = NSMenuItem(
+            title: "Simulate Notch (Preview)",
+            action: #selector(handleToggleSimulateNotch),
+            keyEquivalent: ""
+        )
+        simulateNotch.target = self
+        menu.addItem(simulateNotch)
+        simulateNotchItem = simulateNotch
+
+        menu.addItem(.separator())
 
         let demoBeam = NSMenuItem(
             title: "Cycle Demo BorderBeam Preview",
@@ -169,7 +223,27 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     func menuNeedsUpdate(_ menu: NSMenu) {
         let latencyPart = state.latencyMs.map { " · \($0) ms" } ?? ""
         statusSummaryItem?.title = "\(state.connectionState.rawValue) · \(state.beamMode.label)\(latencyPart)"
-        toggleBuddyItem?.title = state.isBuddyVisible ? "Hide Floating Buddy" : "Show Floating Buddy"
+
+        let buddyKindLabel = state.dockMode == .notch ? "Notch Buddy" : "Floating Buddy"
+        toggleBuddyItem?.title = state.isBuddyVisible ? "Hide \(buddyKindLabel)" : "Show \(buddyKindLabel)"
+
+        toggleNotchExpandItem?.isHidden = state.dockMode != .notch || !state.isBuddyVisible
+        toggleNotchExpandItem?.title = state.notchState == .expanded
+            ? "Collapse Notch Buddy"
+            : "Expand Notch Buddy"
+
+        let notchSubtitle: String = switch state.notchGeometry.kind {
+        case .hardware: "Dock in Notch"
+        case .simulated: "Dock in Notch (Simulated)"
+        case .topEdgePill: "Dock in Notch (Top Pill)"
+        }
+        dockInNotchItem?.title = notchSubtitle
+        dockInNotchItem?.state = state.dockMode == .notch ? .on : .off
+        floatingWindowItem?.state = state.dockMode == .floating ? .on : .off
+
+        simulateNotchItem?.state = state.simulateNotch ? .on : .off
+        simulateNotchItem?.isHidden = state.hasHardwareNotch
+
         demoBeamItem?.title = state.isDemoPreviewActive
             ? "Next Demo Beam State (\(state.beamMode.label))"
             : "Preview BorderBeam Overlay"
@@ -256,6 +330,9 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         case "b":
             onToggleBuddy()
             return true
+        case "n":
+            onToggleNotchExpand()
+            return true
         case "d":
             onCycleDemoBeam()
             return true
@@ -274,6 +351,10 @@ final class MenuBarController: NSObject, NSMenuDelegate {
 
     @objc private func handleAskPlovik() { onAskPlovik() }
     @objc private func handleToggleBuddy() { onToggleBuddy() }
+    @objc private func handleSelectNotchDock() { onSelectDockMode(.notch) }
+    @objc private func handleSelectFloatingWindow() { onSelectDockMode(.floating) }
+    @objc private func handleToggleSimulateNotch() { onToggleSimulateNotch() }
+    @objc private func handleToggleNotchExpand() { onToggleNotchExpand() }
     @objc private func handleCycleDemoBeam() { onCycleDemoBeam() }
     @objc private func handleClearBeam() { onClearBeam() }
     @objc private func handleOpenFullHUD() { onOpenFullHUD() }

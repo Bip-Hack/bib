@@ -30,7 +30,7 @@ struct OverlayCanvasView: View {
                     .transition(.opacity.combined(with: .scale(scale: 0.96)))
                 }
 
-                if isPrimaryScreen {
+                if isPrimaryScreen && !(state.dockMode == .notch && state.isBuddyVisible) {
                     stageStatusPill
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                         .padding(.top, 38)
