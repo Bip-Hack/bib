@@ -1,7 +1,7 @@
 import { useEffect, useRef } from 'react';
 import { bip } from '../bip';
 import { useInView } from '../hooks/useMedia';
-import { createBipLoaf, type BipLoaf } from '../bip/bipLoaf.js';
+import { createBip, type BipCat } from '../bip/bipCat.js';
 
 /**
  * "Meet BIP": the stage for the 3D object.
@@ -22,9 +22,9 @@ export function BipObject() {
     const slot = slotRef.current;
     const stage = stageRef.current;
     if (!slot || !stage) return;
-    let loaf: BipLoaf | null = null;
+    let loaf: BipCat | null = null;
     try {
-      loaf = createBipLoaf(slot);
+      loaf = createBip(slot, { quality: 'high' });
       requestAnimationFrame(() => stage.setAttribute('data-live', 'true'));
     } catch {
       return;

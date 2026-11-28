@@ -1937,3 +1937,8 @@ html.is-overlay #root {
     animation: none !important;
   }
 }
+
+/* live three.js cat: sits over the static render and replaces it once running */
+.bip-mascot__frame { position: relative; }
+.bip-mascot__live { position: absolute; inset: 0; pointer-events: none; }
+.bip-mascot[data-live="true"] .bip-mascot__body { visibility: hidden; animation: none; }

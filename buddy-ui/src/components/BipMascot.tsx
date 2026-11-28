@@ -1,4 +1,6 @@
+import { useEffect, useRef, useState } from 'react';
 import type { MascotState } from '../bip/mood';
+import { createBip, type BipCat, type BipCatState } from '../bip/bipCat.js';
 import { BipEyes } from './BipEyes';
 
 // The BIP mascot slot ("Loaf": a fluffy black loaf cat). Same state API the live version will
@@ -24,6 +26,7 @@ interface BipMascotProps {
 }
 
 const BODY_SRC = '/bip/loaf-body.webp';
+// The live cat follows the pointer itself; `follow` only applies to the static fallback eyes.
 
 export function BipMascot({
   state,
@@ -35,10 +38,37 @@ export function BipMascot({
   label,
   onPoke,
 }: BipMascotProps) {
+  const liveRef = useRef<HTMLDivElement>(null);
+  const catRef = useRef<BipCat | null>(null);
+  const [live, setLive] = useState(false);
+
+  // The live three.js cat (built from the approved render). If WebGL fails, the static render
+  // with code-drawn eyes below stays visible.
+  useEffect(() => {
+    const el = liveRef.current;
+    if (!el) return;
+    try {
+      catRef.current = createBip(el, { quality: variant === 'badge' ? 'low' : 'medium', eyeColor, state: state as BipCatState });
+      setLive(true);
+    } catch {
+      catRef.current = null;
+    }
+    return () => {
+      catRef.current?.destroy();
+      catRef.current = null;
+    };
+    // mount once per variant
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [variant]);
+  useEffect(() => { catRef.current?.setState(state as BipCatState); }, [state]);
+  useEffect(() => { catRef.current?.setEyeColor(eyeColor); }, [eyeColor]);
+  useEffect(() => { catRef.current?.setLevel(level); }, [level]);
+
   return (
     <div
       className={`bip-mascot bip-mascot--${variant} ${className ?? ''}`}
       data-state={state}
+      data-live={live ? 'true' : 'false'}
       role="img"
       aria-label={label}
       onClick={onPoke}
@@ -48,6 +78,7 @@ export function BipMascot({
           <img src={BODY_SRC} alt="" draggable={false} decoding="async" />
           <BipEyes className="bip-mascot__eyes" state={state} color={eyeColor} level={level} follow={follow} />
         </div>
+        <div ref={liveRef} className="bip-mascot__live" aria-hidden="true" />
       </div>
     </div>
   );
