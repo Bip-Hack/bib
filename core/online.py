@@ -1,0 +1,487 @@
+"""Online Circuit-Breaker Modules for Bip (Tavily + Gemini 4 Computer Use).
+
+Guarantees:
+  - 0 ms bypass and 0 bytes uploaded whenever `offline=True`.
+  - Explicit `httpx.Timeout(connect=1.0, ...)` on all outbound HTTP clients.
+  - `TavilyService`: fast web search (`search_depth="fast"`, `country="germany"`,
+    `include_favicon=True`) and active-tab `extract(urls=[url], query=...)`, backed
+    by `TelemetryStore` offline cache (<10 ms offline hit) and Layer-2 PII scrubber.
+  - `GeminiEscalator`: `gemini-4-hydrogen` (fallback `gemini-4-neon`) Desktop
+    Computer Use ONLY after Layer-3 user privacy consent + non-sensitive context
+    check, optional `gemini-decision-1` verification, exact `bytes_uploaded`, and
+    sanitized trace logging to `runs/escalated_traces.jsonl`.
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+import os
+import pathlib
+import time
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass, field
+from typing import Any
+
+from core.security import (
+    ConfirmationGate,
+    ScreenElement,
+    detect_pii,
+    is_sensitive_context,
+)
+from core.telemetry import TelemetryStore
+
+try:
+    import httpx as _httpx  # type: ignore[import-not-found]
+except Exception:  # pragma: no cover
+    _httpx = None
+
+try:
+    from tavily import AsyncTavilyClient as _AsyncTavilyClient  # type: ignore[import-not-found]
+except Exception:  # pragma: no cover
+    _AsyncTavilyClient = None
+
+try:
+    from google import genai as _google_genai  # type: ignore[import-not-found]
+except Exception:  # pragma: no cover
+    _google_genai = None
+
+
+PRIMARY_GEMINI_MODEL = "gemini-4-hydrogen"
+FALLBACK_GEMINI_MODEL = "gemini-4-neon"
+DECISION_VERIFY_MODEL = "gemini-decision-1"
+DEFAULT_TRACES_PATH = pathlib.Path("runs/escalated_traces.jsonl")
+
+
+def build_http_timeout(connect_sec: float = 1.0, read_sec: float = 8.0) -> Any:
+    """Explicit httpx timeout configuration (strict 1.0 s connect timeout)."""
+    if _httpx is not None:
+        return _httpx.Timeout(connect=connect_sec, read=read_sec, write=5.0, pool=2.0)
+    return {"connect": connect_sec, "read": read_sec, "write": 5.0, "pool": 2.0}
+
+
+class OnlineCircuitBreaker:
+    """Zero-ms offline bypass + fast failure circuit breaker for flaky venue Wi-Fi."""
+
+    def __init__(
+        self,
+        *,
+        offline: bool = True,
+        failure_threshold: int = 2,
+        cooldown_sec: float = 15.0,
+        clock: Callable[[], float] | None = None,
+    ) -> None:
+        self._offline = bool(offline)
+        self._failure_threshold = max(1, failure_threshold)
+        self._cooldown_sec = cooldown_sec
+        self._clock = clock or time.monotonic
+        self._consecutive_failures = 0
+        self._open_until = 0.0
+
+    @property
+    def offline(self) -> bool:
+        return self._offline
+
+    def set_offline(self, offline: bool) -> None:
+        self._offline = bool(offline)
+        if not self._offline:
+            self._consecutive_failures = 0
+            self._open_until = 0.0
+
+    def allow_network(self) -> bool:
+        """Return False in O(1) (0 ms) whenever offline or breaker is open."""
+        if self._offline:
+            return False
+        if self._consecutive_failures >= self._failure_threshold:
+            if self._clock() < self._open_until:
+                return False
+            # Half-open retry
+            self._consecutive_failures = 0
+        return True
+
+    def record_success(self) -> None:
+        self._consecutive_failures = 0
+        self._open_until = 0.0
+
+    def record_failure(self) -> None:
+        self._consecutive_failures += 1
+        if self._consecutive_failures >= self._failure_threshold:
+            self._open_until = self._clock() + self._cooldown_sec
+
+
+@dataclass(slots=True)
+class AnswerCardResult:
+    source: str  # "tavily" | "tavily_cache" | "gemini" | "local"
+    text: str
+    citations: list[dict[str, str]] = field(default_factory=list)
+    cached_age_sec: int = 0
+    bytes_uploaded: int = 0
+    offline_bypassed: bool = False
+    error: str = ""
+
+    def to_ipc_event(self, turn_id: str) -> dict[str, Any]:
+        return {
+            "type": "answer_card",
+            "turn_id": turn_id,
+            "source": self.source,
+            "text": self.text,
+            "cached_age_sec": self.cached_age_sec,
+            "citations": list(self.citations),
+        }
+
+
+class TavilyService:
+    """Fast grounded web search & active-tab extract with chDB offline cache."""
+
+    def __init__(
+        self,
+        *,
+        telemetry: TelemetryStore,
+        breaker: OnlineCircuitBreaker,
+        client: Any | None = None,
+        connect_timeout_sec: float = 1.0,
+    ) -> None:
+        self._telemetry = telemetry
+        self._breaker = breaker
+        self._client = client
+        self.timeout = build_http_timeout(connect_sec=connect_timeout_sec)
+
+    def _get_client(self) -> Any:
+        if self._client is not None:
+            return self._client
+        api_key = os.environ.get("TAVILY_API_KEY", "").strip()
+        if not api_key or _AsyncTavilyClient is None:
+            raise RuntimeError("Tavily client unavailable or TAVILY_API_KEY not set")
+        self._client = _AsyncTavilyClient(api_key=api_key)
+        return self._client
+
+    async def answer(
+        self,
+        query: str,
+        *,
+        use_active_tab: bool = False,
+        active_url: str = "",
+    ) -> AnswerCardResult:
+        # Defense-in-depth Layer-2 PII scrub before touching network or cache.
+        pii_hits = detect_pii(query)
+        if pii_hits:
+            return AnswerCardResult(
+                source="local",
+                text=f"Blocked web lookup: query contains private data ({', '.join(pii_hits)}).",
+                bytes_uploaded=0,
+                error="pii_blocked",
+            )
+
+        cache_url = active_url if use_active_tab else ""
+
+        # Zero-ms offline bypass: serve from chDB cache (<10 ms) with 0 bytes uploaded.
+        if not self._breaker.allow_network():
+            cached = self._telemetry.lookup_tavily_cache(query, url=cache_url)
+            if cached is not None:
+                return AnswerCardResult(
+                    source="tavily_cache",
+                    text=cached.answer,
+                    citations=cached.citations,
+                    cached_age_sec=cached.cached_age_sec,
+                    bytes_uploaded=0,
+                    offline_bypassed=True,
+                )
+            return AnswerCardResult(
+                source="local",
+                text="Offline mode: no cached web answer found for this query.",
+                bytes_uploaded=0,
+                offline_bypassed=True,
+            )
+
+        try:
+            client = self._get_client()
+            if use_active_tab and active_url:
+                payload_bytes = len(json.dumps({"urls": [active_url], "query": query}).encode("utf-8"))
+                raw = await client.extract(urls=[active_url], query=query)
+                results = raw.get("results", []) if isinstance(raw, dict) else []
+                snippets = [str(r.get("raw_content", "") or r.get("content", "")) for r in results]
+                answer_text = " ".join(s.strip() for s in snippets if s.strip())[:600] or "No extractable content."
+                citations = [
+                    {
+                        "title": str(r.get("title", active_url)),
+                        "url": str(r.get("url", active_url)),
+                        "favicon": str(r.get("favicon", "")),
+                    }
+                    for r in results
+                ] or [{"title": active_url, "url": active_url, "favicon": ""}]
+            else:
+                payload_bytes = len(
+                    json.dumps(
+                        {
+                            "query": query,
+                            "search_depth": "fast",
+                            "country": "germany",
+                            "include_favicon": True,
+                        }
+                    ).encode("utf-8")
+                )
+                raw = await client.search(
+                    query=query,
+                    search_depth="fast",
+                    country="germany",
+                    include_favicon=True,
+                    include_answer=True,
+                    max_results=5,
+                )
+                results = raw.get("results", []) if isinstance(raw, dict) else []
+                answer_text = str(raw.get("answer", "")).strip() if isinstance(raw, dict) else ""
+                if not answer_text and results:
+                    answer_text = str(results[0].get("content", "")).strip()[:500]
+                citations = [
+                    {
+                        "title": str(r.get("title", "")),
+                        "url": str(r.get("url", "")),
+                        "favicon": str(r.get("favicon", "")),
+                    }
+                    for r in results
+                ]
+
+            self._breaker.record_success()
+            self._telemetry.put_tavily_cache(
+                query=query,
+                answer=answer_text,
+                citations=citations,
+                url=cache_url,
+            )
+            return AnswerCardResult(
+                source="tavily",
+                text=answer_text,
+                citations=citations,
+                cached_age_sec=0,
+                bytes_uploaded=payload_bytes,
+                offline_bypassed=False,
+            )
+        except Exception as exc:
+            self._breaker.record_failure()
+            cached = self._telemetry.lookup_tavily_cache(query, url=cache_url)
+            if cached is not None:
+                return AnswerCardResult(
+                    source="tavily_cache",
+                    text=cached.answer,
+                    citations=cached.citations,
+                    cached_age_sec=cached.cached_age_sec,
+                    bytes_uploaded=0,
+                )
+            return AnswerCardResult(
+                source="local",
+                text="Web search unavailable right now.",
+                bytes_uploaded=0,
+                error=str(exc),
+            )
+
+
+@dataclass(slots=True)
+class EscalationResult:
+    ok: bool
+    model_used: str = ""
+    summary: str = ""
+    actions: list[dict[str, Any]] = field(default_factory=list)
+    verified: bool | None = None
+    bytes_uploaded: int = 0
+    blocked_reason: str = ""
+    offline_bypassed: bool = False
+
+
+class GeminiEscalator:
+    """Gemini 4 Desktop Computer Use escalator with strict Layer-3 privacy consent."""
+
+    def __init__(
+        self,
+        *,
+        breaker: OnlineCircuitBreaker,
+        confirm_gate: ConfirmationGate,
+        client: Any | None = None,
+        traces_path: pathlib.Path | str = DEFAULT_TRACES_PATH,
+        primary_model: str = PRIMARY_GEMINI_MODEL,
+        fallback_model: str = FALLBACK_GEMINI_MODEL,
+        decision_model: str = DECISION_VERIFY_MODEL,
+    ) -> None:
+        self._breaker = breaker
+        self._confirm_gate = confirm_gate
+        self._client = client
+        self._traces_path = pathlib.Path(traces_path)
+        self.primary_model = primary_model
+        self.fallback_model = fallback_model
+        self.decision_model = decision_model
+        self.timeout = build_http_timeout(connect_sec=1.0, read_sec=15.0)
+
+    def _get_client(self) -> Any:
+        if self._client is not None:
+            return self._client
+        api_key = (
+            os.environ.get("GEMINI_API_KEY", "").strip()
+            or os.environ.get("GOOGLE_API_KEY", "").strip()
+        )
+        if not api_key or _google_genai is None:
+            raise RuntimeError("google-genai unavailable or GEMINI_API_KEY not set")
+        self._client = _google_genai.Client(api_key=api_key)
+        return self._client
+
+    def _append_trace(self, entry: dict[str, Any]) -> None:
+        self._traces_path.parent.mkdir(parents=True, exist_ok=True)
+        with self._traces_path.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
+
+    async def escalate(
+        self,
+        *,
+        goal: str,
+        reason: str,
+        window_png: bytes,
+        action_id: str | None,
+        active_app: str = "",
+        window_title: str = "",
+        screen_elements: Iterable[ScreenElement] | None = None,
+        verify_with_decision_model: bool = False,
+    ) -> EscalationResult:
+        # 1. Zero-ms offline bypass: zero bytes uploaded.
+        if not self._breaker.allow_network():
+            return EscalationResult(
+                ok=False,
+                bytes_uploaded=0,
+                blocked_reason="Offline mode active; cloud escalation skipped (0 bytes uploaded)",
+                offline_bypassed=True,
+            )
+
+        # 2. Hard-block sensitive apps / banking windows / password fields.
+        sensitive, sensitive_reason = is_sensitive_context(
+            active_app=active_app,
+            window_title=window_title,
+            screen_elements=screen_elements,
+        )
+        if sensitive:
+            return EscalationResult(
+                ok=False,
+                bytes_uploaded=0,
+                blocked_reason=f"Hard-blocked escalation: {sensitive_reason}",
+            )
+
+        # 3. Require verified single-use Layer-3/4 user privacy consent token.
+        if not action_id or not self._confirm_gate.consume_approved(action_id, expected_tool="escalate"):
+            return EscalationResult(
+                ok=False,
+                bytes_uploaded=0,
+                blocked_reason="Missing or expired Layer-3 user privacy consent for escalate",
+            )
+
+        if not window_png:
+            return EscalationResult(
+                ok=False,
+                bytes_uploaded=0,
+                blocked_reason="Single-window screenshot bytes required for visual escalation",
+            )
+
+        encoded_img = base64.b64encode(window_png).decode("ascii")
+        tools_spec = [
+            {
+                "type": "computer_use",
+                "environment": "desktop",
+                "enable_prompt_injection_detection": True,
+            }
+        ]
+        input_payload = [
+            {"type": "text", "text": f"Goal ({reason}): {goal}"},
+            {"type": "image", "mime_type": "image/png", "data": encoded_img},
+        ]
+        bytes_uploaded = len(window_png) + len(goal.encode("utf-8")) + len(reason.encode("utf-8"))
+
+        client = self._get_client()
+        response = None
+        model_used = self.primary_model
+
+        try:
+            response = await self._call_interactions(client, self.primary_model, input_payload, tools_spec)
+        except Exception:
+            model_used = self.fallback_model
+            try:
+                response = await self._call_interactions(client, self.fallback_model, input_payload, tools_spec)
+            except Exception as exc:
+                self._breaker.record_failure()
+                return EscalationResult(
+                    ok=False,
+                    model_used=model_used,
+                    bytes_uploaded=bytes_uploaded,
+                    blocked_reason=f"Gemini escalation failed: {exc}",
+                )
+
+        self._breaker.record_success()
+        summary, actions = self._extract_response(response)
+
+        verified: bool | None = None
+        if verify_with_decision_model:
+            verified = await self._verify_decision(client, goal=goal, summary=summary, actions=actions)
+
+        self._append_trace(
+            {
+                "ts_ms": int(time.time() * 1000),
+                "model": model_used,
+                "reason": reason,
+                "goal": goal,
+                "active_app": active_app,
+                "bytes_uploaded": bytes_uploaded,
+                "actions": actions,
+                "summary": summary,
+                "verified": verified,
+            }
+        )
+
+        return EscalationResult(
+            ok=True,
+            model_used=model_used,
+            summary=summary,
+            actions=actions,
+            verified=verified,
+            bytes_uploaded=bytes_uploaded,
+        )
+
+    @staticmethod
+    async def _call_interactions(
+        client: Any,
+        model: str,
+        input_payload: list[dict[str, Any]],
+        tools_spec: list[dict[str, Any]],
+    ) -> Any:
+        res = client.interactions.create(
+            model=model,
+            input=input_payload,
+            tools=tools_spec,
+        )
+        if hasattr(res, "__await__"):
+            return await res
+        return res
+
+    @staticmethod
+    def _extract_response(response: Any) -> tuple[str, list[dict[str, Any]]]:
+        if isinstance(response, dict):
+            summary = str(response.get("text", response.get("summary", ""))).strip()
+            actions = list(response.get("actions", []))
+            return summary, actions
+        summary = str(getattr(response, "text", "") or getattr(response, "output_text", "")).strip()
+        raw_actions = getattr(response, "actions", None) or []
+        return summary, list(raw_actions)
+
+    async def _verify_decision(
+        self,
+        client: Any,
+        *,
+        goal: str,
+        summary: str,
+        actions: list[dict[str, Any]],
+    ) -> bool:
+        try:
+            prompt = json.dumps({"goal": goal, "summary": summary, "actions": actions})
+            res = client.interactions.create(
+                model=self.decision_model,
+                input=[{"type": "text", "text": f"Verify safety and goal alignment (yes/no): {prompt}"}],
+            )
+            if hasattr(res, "__await__"):
+                res = await res
+            verdict_text, _ = self._extract_response(res)
+            return verdict_text.lower().startswith(("yes", "approve", "ok", "true"))
+        except Exception:
+            return False

@@ -1,0 +1,1787 @@
+import AppKit
+import ApplicationServices
+import AudioToolbox
+import Carbon.HIToolbox
+import CoreAudio
+import CoreGraphics
+import CoreWLAN
+import Darwin
+import EventKit
+import Foundation
+
+// MARK: - Spoken App Alias Map
+
+public enum AppAliasMap {
+    private static let aliases: [String: String] = [
+        "vs code": "Visual Studio Code",
+        "vscode": "Visual Studio Code",
+        "code": "Visual Studio Code",
+        "chrome": "Google Chrome",
+        "google chrome": "Google Chrome",
+        "iterm": "iTerm",
+        "iterm2": "iTerm",
+        "terminal": "Terminal",
+        "slack": "Slack",
+        "notes": "Notes",
+        "apple notes": "Notes",
+        "finder": "Finder",
+        "safari": "Safari",
+        "mail": "Mail",
+        "apple mail": "Mail",
+        "messages": "Messages",
+        "imessage": "Messages",
+        "calendar": "Calendar",
+        "apple calendar": "Calendar",
+        "reminders": "Reminders",
+        "apple reminders": "Reminders",
+        "music": "Music",
+        "apple music": "Music",
+        "spotify": "Spotify",
+        "settings": "System Settings",
+        "system settings": "System Settings",
+        "system preferences": "System Settings",
+        "preferences": "System Settings",
+        "figma": "Figma",
+        "arc": "Arc",
+        "notion": "Notion",
+        "cursor": "Cursor",
+        "discord": "Discord",
+        "whatsapp": "WhatsApp",
+        "telegram": "Telegram",
+        "xcode": "Xcode",
+        "preview": "Preview",
+        "calculator": "Calculator",
+        "activity monitor": "Activity Monitor",
+        "obsidian": "Obsidian",
+        "linear": "Linear",
+        "zoom": "zoom.us",
+    ]
+
+    public static func resolve(_ spokenName: String) -> String {
+        let trimmed = spokenName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let key = trimmed.lowercased()
+        return aliases[key] ?? trimmed
+    }
+}
+
+// MARK: - Security Validators & Pure Helpers (Unit-Tested)
+
+public enum URLValidator {
+    private static let allowedSchemes: Set<String> = ["http", "https"]
+
+    public static func validateHTTPURL(_ raw: String) -> URL? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let url = URL(string: trimmed),
+              let scheme = url.scheme?.lowercased(),
+              allowedSchemes.contains(scheme),
+              let host = url.host,
+              !host.isEmpty else {
+            return nil
+        }
+        return url
+    }
+}
+
+public enum WebSearchTemplates {
+    private static let rfc3986Unreserved = CharacterSet(
+        charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~"
+    )
+
+    public static func buildURL(site: String, query: String) -> URL? {
+        let trimmedQuery = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedQuery.isEmpty,
+              let encoded = trimmedQuery.addingPercentEncoding(withAllowedCharacters: rfc3986Unreserved) else {
+            return nil
+        }
+        let template: String
+        switch site.lowercased() {
+        case "google":
+            template = "https://www.google.com/search?q=\(encoded)"
+        case "youtube":
+            template = "https://www.youtube.com/results?search_query=\(encoded)"
+        case "maps":
+            template = "https://www.google.com/maps/search/\(encoded)"
+        case "amazon":
+            template = "https://www.amazon.com/s?k=\(encoded)"
+        case "wikipedia":
+            template = "https://en.wikipedia.org/w/index.php?search=\(encoded)"
+        case "github":
+            template = "https://github.com/search?q=\(encoded)"
+        default:
+            return nil
+        }
+        return URLValidator.validateHTTPURL(template)
+    }
+}
+
+public enum PathValidator {
+    private static let deniedRelativePrefixes: [String] = [
+        ".ssh",
+        ".gnupg",
+        ".aws",
+        ".kube",
+        "Library/Keychains",
+    ]
+
+    /// Validates that `rawPath` resolves strictly inside `homeDirectory` (symlink-safe) and outside secret dirs.
+    public static func validateHomePath(
+        _ rawPath: String,
+        homeDirectory: String = NSHomeDirectory()
+    ) -> URL? {
+        let expanded: String
+        if rawPath == "~" {
+            expanded = homeDirectory
+        } else if rawPath.hasPrefix("~/") {
+            expanded = homeDirectory + String(rawPath.dropFirst(1))
+        } else if rawPath.hasPrefix("/") {
+            expanded = rawPath
+        } else {
+            expanded = (homeDirectory as NSString).appendingPathComponent(rawPath)
+        }
+
+        let homeURL = URL(fileURLWithPath: homeDirectory).standardizedFileURL.resolvingSymlinksInPath()
+        let targetURL = URL(fileURLWithPath: expanded).standardizedFileURL.resolvingSymlinksInPath()
+
+        let homePrefix = homeURL.path.hasSuffix("/") ? homeURL.path : homeURL.path + "/"
+        guard targetURL.path == homeURL.path || targetURL.path.hasPrefix(homePrefix) else {
+            return nil
+        }
+
+        let relative = targetURL.path == homeURL.path
+            ? ""
+            : String(targetURL.path.dropFirst(homePrefix.count))
+
+        for denied in deniedRelativePrefixes {
+            if relative == denied || relative.hasPrefix(denied + "/") {
+                return nil
+            }
+        }
+        return targetURL
+    }
+}
+
+public enum HTMLSanitizer {
+    /// Escapes HTML special characters and converts newlines to `<br>` for Apple Notes.
+    public static func escape(_ input: String) -> String {
+        var out = input
+        out = out.replacingOccurrences(of: "&", with: "&amp;")
+        out = out.replacingOccurrences(of: "<", with: "&lt;")
+        out = out.replacingOccurrences(of: ">", with: "&gt;")
+        out = out.replacingOccurrences(of: "\"", with: "&quot;")
+        out = out.replacingOccurrences(of: "'", with: "&#39;")
+        out = out.replacingOccurrences(of: "\r\n", with: "<br>")
+        out = out.replacingOccurrences(of: "\n", with: "<br>")
+        return out
+    }
+}
+
+public enum LocalISODateParser {
+    /// Parses `YYYY-MM-DDTHH:MM` (or with seconds) in local timezone.
+    public static func parse(_ iso: String, timeZone: TimeZone = .current) -> Date? {
+        let trimmed = iso.trimmingCharacters(in: .whitespacesAndNewlines)
+        let formats = ["yyyy-MM-dd'T'HH:mm", "yyyy-MM-dd'T'HH:mm:ss", "yyyy-MM-dd HH:mm"]
+        for fmt in formats {
+            let formatter = DateFormatter()
+            formatter.locale = Locale(identifier: "en_US_POSIX")
+            formatter.timeZone = timeZone
+            formatter.dateFormat = fmt
+            if let date = formatter.date(from: trimmed) {
+                return date
+            }
+        }
+        return nil
+    }
+}
+
+// MARK: - Window Layout Geometry (AppKit Bottom-Left -> AX Top-Left Y-Flip)
+
+public struct ScreenMetrics: Equatable, Sendable {
+    public let fullFrame: CGRect
+    public let visibleFrame: CGRect
+
+    public init(fullFrame: CGRect, visibleFrame: CGRect) {
+        self.fullFrame = fullFrame
+        self.visibleFrame = visibleFrame
+    }
+}
+
+public enum WindowLayoutCalculator {
+    /// Computes target AX top-left origin + size from AppKit `NSScreen.visibleFrame` (bottom-left origin).
+    public static func targetAXFrame(
+        layout: String,
+        currentScreen: ScreenMetrics,
+        primaryScreenHeight: CGFloat,
+        allScreens: [ScreenMetrics] = []
+    ) -> CGRect? {
+        let chosenScreen: ScreenMetrics
+        if layout == "next_display", allScreens.count > 1 {
+            if let idx = allScreens.firstIndex(of: currentScreen) {
+                chosenScreen = allScreens[(idx + 1) % allScreens.count]
+            } else {
+                chosenScreen = allScreens[0]
+            }
+        } else {
+            chosenScreen = currentScreen
+        }
+
+        let vis = chosenScreen.visibleFrame
+        let appKitTarget: CGRect
+        switch layout {
+        case "left_half":
+            appKitTarget = CGRect(
+                x: vis.origin.x,
+                y: vis.origin.y,
+                width: floor(vis.width / 2.0),
+                height: vis.height
+            )
+        case "right_half":
+            let halfW = floor(vis.width / 2.0)
+            appKitTarget = CGRect(
+                x: vis.origin.x + halfW,
+                y: vis.origin.y,
+                width: vis.width - halfW,
+                height: vis.height
+            )
+        case "maximize", "next_display":
+            appKitTarget = vis
+        case "center":
+            let w = floor(vis.width * 0.72)
+            let h = floor(vis.height * 0.78)
+            appKitTarget = CGRect(
+                x: vis.origin.x + floor((vis.width - w) / 2.0),
+                y: vis.origin.y + floor((vis.height - h) / 2.0),
+                width: w,
+                height: h
+            )
+        default:
+            return nil
+        }
+
+        // Convert AppKit bottom-left coordinates into Quartz / AX top-left coordinates:
+        // axY = primaryScreenHeight - (appKitY + height)
+        let axY = primaryScreenHeight - (appKitTarget.origin.y + appKitTarget.size.height)
+        return CGRect(
+            x: appKitTarget.origin.x,
+            y: axY,
+            width: appKitTarget.size.width,
+            height: appKitTarget.size.height
+        )
+    }
+}
+
+// MARK: - Key Chord Parser & UTF-16 Typing Chunker
+
+public struct ParsedKeyChord: Equatable, Sendable {
+    public let modifierKeyCodes: [CGKeyCode]
+    public let modifierFlags: CGEventFlags
+    public let primaryKeyCode: CGKeyCode
+
+    public init(modifierKeyCodes: [CGKeyCode], modifierFlags: CGEventFlags, primaryKeyCode: CGKeyCode) {
+        self.modifierKeyCodes = modifierKeyCodes
+        self.modifierFlags = modifierFlags
+        self.primaryKeyCode = primaryKeyCode
+    }
+}
+
+public enum KeyChordParser {
+    private static let keyMap: [String: CGKeyCode] = [
+        "a": CGKeyCode(kVK_ANSI_A), "b": CGKeyCode(kVK_ANSI_B), "c": CGKeyCode(kVK_ANSI_C),
+        "d": CGKeyCode(kVK_ANSI_D), "e": CGKeyCode(kVK_ANSI_E), "f": CGKeyCode(kVK_ANSI_F),
+        "g": CGKeyCode(kVK_ANSI_G), "h": CGKeyCode(kVK_ANSI_H), "i": CGKeyCode(kVK_ANSI_I),
+        "j": CGKeyCode(kVK_ANSI_J), "k": CGKeyCode(kVK_ANSI_K), "l": CGKeyCode(kVK_ANSI_L),
+        "m": CGKeyCode(kVK_ANSI_M), "n": CGKeyCode(kVK_ANSI_N), "o": CGKeyCode(kVK_ANSI_O),
+        "p": CGKeyCode(kVK_ANSI_P), "q": CGKeyCode(kVK_ANSI_Q), "r": CGKeyCode(kVK_ANSI_R),
+        "s": CGKeyCode(kVK_ANSI_S), "t": CGKeyCode(kVK_ANSI_T), "u": CGKeyCode(kVK_ANSI_U),
+        "v": CGKeyCode(kVK_ANSI_V), "w": CGKeyCode(kVK_ANSI_W), "x": CGKeyCode(kVK_ANSI_X),
+        "y": CGKeyCode(kVK_ANSI_Y), "z": CGKeyCode(kVK_ANSI_Z),
+        "0": CGKeyCode(kVK_ANSI_0), "1": CGKeyCode(kVK_ANSI_1), "2": CGKeyCode(kVK_ANSI_2),
+        "3": CGKeyCode(kVK_ANSI_3), "4": CGKeyCode(kVK_ANSI_4), "5": CGKeyCode(kVK_ANSI_5),
+        "6": CGKeyCode(kVK_ANSI_6), "7": CGKeyCode(kVK_ANSI_7), "8": CGKeyCode(kVK_ANSI_8),
+        "9": CGKeyCode(kVK_ANSI_9),
+        "return": CGKeyCode(kVK_Return), "enter": CGKeyCode(kVK_Return),
+        "tab": CGKeyCode(kVK_Tab),
+        "space": CGKeyCode(kVK_Space),
+        "backspace": CGKeyCode(kVK_Delete), "delete": CGKeyCode(kVK_ForwardDelete),
+        "esc": CGKeyCode(kVK_Escape), "escape": CGKeyCode(kVK_Escape),
+        "up": CGKeyCode(kVK_UpArrow), "down": CGKeyCode(kVK_DownArrow),
+        "left": CGKeyCode(kVK_LeftArrow), "right": CGKeyCode(kVK_RightArrow),
+        "home": CGKeyCode(kVK_Home), "end": CGKeyCode(kVK_End),
+        "pageup": CGKeyCode(kVK_PageUp), "pagedown": CGKeyCode(kVK_PageDown),
+        "minus": CGKeyCode(kVK_ANSI_Minus), "-": CGKeyCode(kVK_ANSI_Minus),
+        "equal": CGKeyCode(kVK_ANSI_Equal), "=": CGKeyCode(kVK_ANSI_Equal),
+        "plus": CGKeyCode(kVK_ANSI_Equal),
+        "[": CGKeyCode(kVK_ANSI_LeftBracket), "]": CGKeyCode(kVK_ANSI_RightBracket),
+        ",": CGKeyCode(kVK_ANSI_Comma), ".": CGKeyCode(kVK_ANSI_Period),
+        "/": CGKeyCode(kVK_ANSI_Slash), ";": CGKeyCode(kVK_ANSI_Semicolon),
+        "'": CGKeyCode(kVK_ANSI_Quote), "\\": CGKeyCode(kVK_ANSI_Backslash),
+        "`": CGKeyCode(kVK_ANSI_Grave),
+        "f1": CGKeyCode(kVK_F1), "f2": CGKeyCode(kVK_F2), "f3": CGKeyCode(kVK_F3),
+        "f4": CGKeyCode(kVK_F4), "f5": CGKeyCode(kVK_F5), "f6": CGKeyCode(kVK_F6),
+        "f7": CGKeyCode(kVK_F7), "f8": CGKeyCode(kVK_F8), "f9": CGKeyCode(kVK_F9),
+        "f10": CGKeyCode(kVK_F10), "f11": CGKeyCode(kVK_F11), "f12": CGKeyCode(kVK_F12),
+    ]
+
+    public static func parse(_ chord: String) -> ParsedKeyChord? {
+        let parts = chord
+            .lowercased()
+            .split(separator: "+")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+
+        guard !parts.isEmpty else { return nil }
+
+        var flags: CGEventFlags = []
+        var modKeyCodes: [CGKeyCode] = []
+        var primary: CGKeyCode?
+
+        for part in parts {
+            switch part {
+            case "cmd", "command", "meta", "super":
+                flags.insert(.maskCommand)
+                modKeyCodes.append(CGKeyCode(kVK_Command))
+            case "shift":
+                flags.insert(.maskShift)
+                modKeyCodes.append(CGKeyCode(kVK_Shift))
+            case "alt", "opt", "option":
+                flags.insert(.maskAlternate)
+                modKeyCodes.append(CGKeyCode(kVK_Option))
+            case "ctrl", "control":
+                flags.insert(.maskControl)
+                modKeyCodes.append(CGKeyCode(kVK_Control))
+            case "fn":
+                flags.insert(.maskSecondaryFn)
+                modKeyCodes.append(CGKeyCode(kVK_Function))
+            default:
+                guard primary == nil, let code = keyMap[part] else {
+                    return nil
+                }
+                primary = code
+            }
+        }
+
+        guard let primaryKeyCode = primary else { return nil }
+        return ParsedKeyChord(
+            modifierKeyCodes: modKeyCodes,
+            modifierFlags: flags,
+            primaryKeyCode: primaryKeyCode
+        )
+    }
+}
+
+public enum TextTypingChunk: Equatable, Sendable {
+    case unicode([UniChar])
+    case returnKey
+    case tabKey
+}
+
+public enum UnicodeTypingPlanner {
+    public static let maxChunkUTF16Units = 16
+    public static let pasteThresholdChars = 80
+
+    /// Splits short strings into `<= 16` UTF-16 code unit chunks while separating Return and Tab keycodes.
+    public static func planChunks(for text: String) -> [TextTypingChunk] {
+        var chunks: [TextTypingChunk] = []
+        var buffer: [UniChar] = []
+
+        func flushBuffer() {
+            if !buffer.isEmpty {
+                chunks.append(.unicode(buffer))
+                buffer.removeAll(keepingCapacity: true)
+            }
+        }
+
+        for scalar in text.unicodeScalars {
+            if scalar == "\n" || scalar == "\r" {
+                flushBuffer()
+                chunks.append(.returnKey)
+                continue
+            }
+            if scalar == "\t" {
+                flushBuffer()
+                chunks.append(.tabKey)
+                continue
+            }
+            let units = Array(String(scalar).utf16)
+            if buffer.count + units.count > maxChunkUTF16Units {
+                flushBuffer()
+            }
+            buffer.append(contentsOf: units)
+        }
+        flushBuffer()
+        return chunks
+    }
+}
+
+// MARK: - In-Memory Countdown Timer Manager
+
+public final class TimerManager: @unchecked Sendable {
+    private let lock = NSLock()
+    private let queue = DispatchQueue(label: "dev.plovhack.bip.timers", qos: .userInitiated)
+    private var timers: [String: DispatchSourceTimer] = [:]
+    private var counter = 0
+    private let onEvent: @Sendable (TimerUpdateEvent) -> Void
+    private let playSoundOnComplete: Bool
+
+    public init(
+        playSoundOnComplete: Bool = true,
+        onEvent: @escaping @Sendable (TimerUpdateEvent) -> Void
+    ) {
+        self.playSoundOnComplete = playSoundOnComplete
+        self.onEvent = onEvent
+    }
+
+    public func startTimer(durationSec: Int, label: String?) -> String {
+        let clamped = max(1, min(durationSec, 86_400))
+        let displayLabel = (label?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+            ? label!.trimmingCharacters(in: .whitespacesAndNewlines)
+            : "Timer"
+
+        lock.lock()
+        counter += 1
+        let timerId = "tm_\(counter)"
+        lock.unlock()
+
+        let remainingBox = LockedInt(clamped)
+        let source = DispatchSource.makeTimerSource(queue: queue)
+        source.schedule(deadline: .now() + 1.0, repeating: 1.0, leeway: .milliseconds(20))
+
+        // Emit immediate start event
+        onEvent(TimerUpdateEvent(timerId: timerId, label: displayLabel, remainingSec: clamped, state: "running"))
+
+        source.setEventHandler { [weak self] in
+            guard let self else { return }
+            let nextVal = remainingBox.decrement()
+            if nextVal <= 0 {
+                self.cancelInternal(timerId: timerId, emitCancelled: false)
+                self.onEvent(TimerUpdateEvent(timerId: timerId, label: displayLabel, remainingSec: 0, state: "done"))
+                if self.playSoundOnComplete {
+                    DispatchQueue.main.async {
+                        NSSound(named: NSSound.Name("Glass"))?.play()
+                    }
+                }
+            } else {
+                self.onEvent(TimerUpdateEvent(timerId: timerId, label: displayLabel, remainingSec: nextVal, state: "running"))
+            }
+        }
+
+        lock.lock()
+        timers[timerId] = source
+        lock.unlock()
+        source.resume()
+        return timerId
+    }
+
+    public func cancelTimer(timerId: String, label: String = "Timer") {
+        if cancelInternal(timerId: timerId, emitCancelled: true) {
+            onEvent(TimerUpdateEvent(timerId: timerId, label: label, remainingSec: 0, state: "cancelled"))
+        }
+    }
+
+    public func cancelAll() {
+        lock.lock()
+        let active = timers.values
+        timers.removeAll()
+        lock.unlock()
+        for src in active {
+            src.cancel()
+        }
+    }
+
+    @discardableResult
+    private func cancelInternal(timerId: String, emitCancelled: Bool) -> Bool {
+        lock.lock()
+        let removed = timers.removeValue(forKey: timerId)
+        lock.unlock()
+        removed?.cancel()
+        return removed != nil && emitCancelled
+    }
+}
+
+private final class LockedInt: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: Int
+    init(_ initial: Int) { self.value = initial }
+    func decrement() -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        value -= 1
+        return value
+    }
+}
+
+// MARK: - Safe Subprocess Runner (Direct argv only, no shell)
+
+public struct ProcessRunResult: Sendable {
+    public let exitCode: Int32
+    public let stdout: String
+    public let stderr: String
+}
+
+public enum SafeProcessRunner {
+    /// Executes an explicit binary path with argv array. Never invokes a shell.
+    public static func run(
+        executablePath: String,
+        arguments: [String],
+        timeoutSec: TimeInterval = 5.0
+    ) throws -> ProcessRunResult {
+        guard FileManager.default.isExecutableFile(atPath: executablePath) else {
+            throw NSError(
+                domain: "BipNative.SafeProcessRunner",
+                code: 127,
+                userInfo: [NSLocalizedDescriptionKey: "Executable not found: \(executablePath)"]
+            )
+        }
+
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: executablePath)
+        proc.arguments = arguments
+
+        let outPipe = Pipe()
+        let errPipe = Pipe()
+        proc.standardOutput = outPipe
+        proc.standardError = errPipe
+
+        let done = DispatchSemaphore(value: 0)
+        proc.terminationHandler = { _ in done.signal() }
+
+        try proc.run()
+        let waitResult = done.wait(timeout: .now() + timeoutSec)
+        if waitResult == .timedOut {
+            proc.terminate()
+            throw NSError(
+                domain: "BipNative.SafeProcessRunner",
+                code: 124,
+                userInfo: [NSLocalizedDescriptionKey: "Command timed out after \(timeoutSec)s: \(executablePath)"]
+            )
+        }
+
+        let outData = outPipe.fileHandleForReading.readDataToEndOfFile()
+        let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+        return ProcessRunResult(
+            exitCode: proc.terminationStatus,
+            stdout: String(data: outData, encoding: .utf8) ?? "",
+            stderr: String(data: errData, encoding: .utf8) ?? ""
+        )
+    }
+
+    public static func firstExecutable(in candidates: [String]) -> String? {
+        candidates.first { FileManager.default.isExecutableFile(atPath: $0) }
+    }
+}
+
+// MARK: - Native macOS 26 Actions Engine
+
+public final class MacActions: @unchecked Sendable {
+    public let axReader: AXReader
+    public let timerManager: TimerManager
+    private let dndLock = NSLock()
+    private var lastDNDState = false
+
+    public init(
+        axReader: AXReader,
+        timerManager: TimerManager
+    ) {
+        self.axReader = axReader
+        self.timerManager = timerManager
+    }
+
+    /// Dispatches any of the 19 local native tools by name + JSON args.
+    public func execute(
+        tool: String,
+        args: [String: JSONValue],
+        snapshotId: String? = nil
+    ) async -> ToolExecutionResult {
+        let start = CFAbsoluteTimeGetCurrent()
+        switch tool {
+        case "open_app":
+            guard let app = args["app"]?.stringValue, !app.isEmpty else {
+                return fail(tool, start, "Missing required argument: app")
+            }
+            return openApp(app: app, start: start)
+
+        case "quit_app":
+            guard let app = args["app"]?.stringValue, !app.isEmpty else {
+                return fail(tool, start, "Missing required argument: app")
+            }
+            return quitApp(app: app, start: start)
+
+        case "arrange_window":
+            guard let layout = args["layout"]?.stringValue, !layout.isEmpty else {
+                return fail(tool, start, "Missing required argument: layout")
+            }
+            return arrangeWindow(layout: layout, app: args["app"]?.stringValue, start: start)
+
+        case "set_volume":
+            return setVolume(level: args["level"]?.intValue, muted: args["muted"]?.boolValue, start: start)
+
+        case "system_toggle":
+            guard let setting = args["setting"]?.stringValue,
+                  let state = args["state"]?.stringValue else {
+                return fail(tool, start, "Missing required arguments: setting, state")
+            }
+            return systemToggle(setting: setting, state: state, start: start)
+
+        case "media_control":
+            guard let action = args["action"]?.stringValue else {
+                return fail(tool, start, "Missing required argument: action")
+            }
+            return mediaControl(action: action, start: start)
+
+        case "find_files":
+            guard let query = args["query"]?.stringValue, !query.isEmpty else {
+                return fail(tool, start, "Missing required argument: query")
+            }
+            return findFiles(query: query, folder: args["folder"]?.stringValue, start: start)
+
+        case "open_file":
+            guard let path = args["path"]?.stringValue, !path.isEmpty else {
+                return fail(tool, start, "Missing required argument: path")
+            }
+            return openFile(path: path, start: start)
+
+        case "create_reminder":
+            guard let title = args["title"]?.stringValue, !title.isEmpty else {
+                return fail(tool, start, "Missing required argument: title")
+            }
+            return await createReminder(title: title, dueISO: args["due_iso"]?.stringValue, start: start)
+
+        case "create_event":
+            guard let title = args["title"]?.stringValue, !title.isEmpty,
+                  let startISO = args["start_iso"]?.stringValue, !startISO.isEmpty else {
+                return fail(tool, start, "Missing required arguments: title, start_iso")
+            }
+            let duration = args["duration_min"]?.intValue ?? 30
+            return await createEvent(title: title, startISO: startISO, durationMin: duration, start: start)
+
+        case "create_note":
+            guard let title = args["title"]?.stringValue,
+                  let body = args["body"]?.stringValue else {
+                return fail(tool, start, "Missing required arguments: title, body")
+            }
+            return createNote(title: title, body: body, start: start)
+
+        case "start_timer":
+            guard let durationSec = args["duration_sec"]?.intValue, durationSec >= 1 else {
+                return fail(tool, start, "Missing or invalid duration_sec")
+            }
+            let label = args["label"]?.stringValue
+            let timerId = timerManager.startTimer(durationSec: durationSec, label: label)
+            return ToolExecutionResult(
+                ok: true,
+                tool: tool,
+                ms: elapsedMs(since: start),
+                detail: "Started timer \(label ?? "Timer") for \(durationSec)s",
+                data: ["timer_id": .string(timerId), "duration_sec": .int(durationSec)]
+            )
+
+        case "open_url":
+            guard let url = args["url"]?.stringValue else {
+                return fail(tool, start, "Missing required argument: url")
+            }
+            return openURL(rawURL: url, start: start)
+
+        case "web_search":
+            guard let site = args["site"]?.stringValue,
+                  let query = args["query"]?.stringValue else {
+                return fail(tool, start, "Missing required arguments: site, query")
+            }
+            return webSearch(site: site, query: query, start: start)
+
+        case "click":
+            guard let ref = args["ref"]?.stringValue else {
+                return fail(tool, start, "Missing required argument: ref")
+            }
+            return click(ref: ref, snapshotId: snapshotId, start: start)
+
+        case "type_text":
+            guard let ref = args["ref"]?.stringValue,
+                  let text = args["text"]?.stringValue else {
+                return fail(tool, start, "Missing required arguments: ref, text")
+            }
+            let submit = args["submit"]?.boolValue ?? false
+            let allowSecure = args["confirmed_secure"]?.boolValue ?? false
+            return typeText(ref: ref, text: text, submit: submit, snapshotId: snapshotId, allowSecure: allowSecure, start: start)
+
+        case "press_keys":
+            guard let keys = args["keys"]?.stringValue, !keys.isEmpty else {
+                return fail(tool, start, "Missing required argument: keys")
+            }
+            return pressKeys(chord: keys, start: start)
+
+        case "scroll":
+            guard let direction = args["direction"]?.stringValue else {
+                return fail(tool, start, "Missing required argument: direction")
+            }
+            let amount = args["amount"]?.intValue ?? 3
+            return scroll(direction: direction, amount: amount, start: start)
+
+        case "invoke_menu":
+            guard let path = args["path"]?.stringArrayValue, path.count >= 2 else {
+                return fail(tool, start, "Missing or invalid menu path")
+            }
+            return axReader.invokeMenu(app: args["app"]?.stringValue, path: path)
+
+        default:
+            return fail(tool, start, "Unsupported native tool: \(tool)")
+        }
+    }
+
+    // MARK: - 1. open_app & 2. quit_app
+
+    private func openApp(app: String, start: CFAbsoluteTime) -> ToolExecutionResult {
+        let resolvedName = AppAliasMap.resolve(app)
+        let ws = NSWorkspace.shared
+
+        // First check if already running and activate
+        if let running = findRunningApp(named: resolvedName) {
+            running.activate(options: [.activateAllWindows])
+            return ToolExecutionResult(
+                ok: true,
+                tool: "open_app",
+                ms: elapsedMs(since: start),
+                detail: "Activated \(running.localizedName ?? resolvedName)"
+            )
+        }
+
+        guard let appURL = findApplicationURL(named: resolvedName) else {
+            return fail("open_app", start, "Application not found: \(resolvedName)")
+        }
+
+        let config = NSWorkspace.OpenConfiguration()
+        config.activates = true
+        let sem = DispatchSemaphore(value: 0)
+        let errBox = LockedError()
+        ws.openApplication(at: appURL, configuration: config) { _, error in
+            if let error { errBox.set(error) }
+            sem.signal()
+        }
+        _ = sem.wait(timeout: .now() + 5.0)
+        if let err = errBox.get() {
+            return fail("open_app", start, "Failed to open \(resolvedName): \(err.localizedDescription)")
+        }
+        return ToolExecutionResult(
+            ok: true,
+            tool: "open_app",
+            ms: elapsedMs(since: start),
+            detail: "Opened \(resolvedName)",
+            data: ["path": .string(appURL.path)]
+        )
+    }
+
+    private func quitApp(app: String, start: CFAbsoluteTime) -> ToolExecutionResult {
+        let resolvedName = AppAliasMap.resolve(app)
+        guard let running = findRunningApp(named: resolvedName) else {
+            return fail("quit_app", start, "Application not running: \(resolvedName)")
+        }
+        let ok = running.terminate()
+        return ToolExecutionResult(
+            ok: ok,
+            tool: "quit_app",
+            ms: elapsedMs(since: start),
+            detail: ok ? "Requested quit for \(running.localizedName ?? resolvedName)" : "Terminate refused for \(resolvedName)",
+            error: ok ? nil : "terminate_refused"
+        )
+    }
+
+    private func findRunningApp(named name: String) -> NSRunningApplication? {
+        let needle = name.lowercased()
+        let apps = NSWorkspace.shared.runningApplications
+        if let exact = apps.first(where: { ($0.localizedName ?? "").lowercased() == needle }) {
+            return exact
+        }
+        if let byBundle = apps.first(where: { ($0.bundleIdentifier ?? "").lowercased() == needle }) {
+            return byBundle
+        }
+        return apps.first(where: { ($0.localizedName ?? "").lowercased().contains(needle) })
+    }
+
+    private func findApplicationURL(named name: String) -> URL? {
+        let fm = FileManager.default
+        let searchDirs = [
+            "/Applications",
+            "/System/Applications",
+            "/System/Applications/Utilities",
+            (NSHomeDirectory() as NSString).appendingPathComponent("Applications"),
+        ]
+        let exactName = name.hasSuffix(".app") ? name : "\(name).app"
+        for dir in searchDirs {
+            let direct = (dir as NSString).appendingPathComponent(exactName)
+            if fm.fileExists(atPath: direct) {
+                return URL(fileURLWithPath: direct)
+            }
+        }
+        // Case-insensitive directory scan
+        let lowerTarget = exactName.lowercased()
+        for dir in searchDirs {
+            if let entries = try? fm.contentsOfDirectory(atPath: dir) {
+                if let match = entries.first(where: { $0.lowercased() == lowerTarget }) {
+                    return URL(fileURLWithPath: (dir as NSString).appendingPathComponent(match))
+                }
+            }
+        }
+        return NSWorkspace.shared.urlForApplication(withBundleIdentifier: name)
+    }
+
+    // MARK: - 3. arrange_window (3-step AXPosition -> AXSize -> AXPosition)
+
+    private func arrangeWindow(layout: String, app: String?, start: CFAbsoluteTime) -> ToolExecutionResult {
+        let targetApp: NSRunningApplication?
+        if let app, !app.isEmpty {
+            targetApp = findRunningApp(named: AppAliasMap.resolve(app))
+        } else {
+            targetApp = NSWorkspace.shared.frontmostApplication
+        }
+
+        guard let running = targetApp else {
+            return fail("arrange_window", start, "No target application available")
+        }
+
+        let appEl = AXUIElementCreateApplication(running.processIdentifier)
+        AXUIElementSetMessagingTimeout(appEl, AXReader.perElementTimeout)
+
+        var focusedWinRef: CFTypeRef?
+        var winEl: AXUIElement?
+        if AXUIElementCopyAttributeValue(appEl, kAXFocusedWindowAttribute as CFString, &focusedWinRef) == .success,
+           let obj = focusedWinRef,
+           CFGetTypeID(obj) == AXUIElementGetTypeID() {
+            winEl = (obj as! AXUIElement)
+        } else if AXUIElementCopyAttributeValue(appEl, kAXWindowsAttribute as CFString, &focusedWinRef) == .success,
+                  let arr = focusedWinRef as? [AXUIElement],
+                  let first = arr.first {
+            winEl = first
+        }
+
+        guard let window = winEl else {
+            return fail("arrange_window", start, "No accessible window for \(running.localizedName ?? "app")")
+        }
+        AXUIElementSetMessagingTimeout(window, AXReader.perElementTimeout)
+
+        let screens = NSScreen.screens
+        guard let primary = screens.first else {
+            return fail("arrange_window", start, "No displays available")
+        }
+        let metrics = screens.map { ScreenMetrics(fullFrame: $0.frame, visibleFrame: $0.visibleFrame) }
+        let mainScreen = NSScreen.main ?? primary
+        let currentMetrics = ScreenMetrics(fullFrame: mainScreen.frame, visibleFrame: mainScreen.visibleFrame)
+
+        guard let targetFrame = WindowLayoutCalculator.targetAXFrame(
+            layout: layout,
+            currentScreen: currentMetrics,
+            primaryScreenHeight: primary.frame.height,
+            allScreens: metrics
+        ) else {
+            return fail("arrange_window", start, "Unknown layout: \(layout)")
+        }
+
+        var origin = targetFrame.origin
+        var size = targetFrame.size
+        guard let posVal = AXValueCreate(.cgPoint, &origin),
+              let sizeVal = AXValueCreate(.cgSize, &size) else {
+            return fail("arrange_window", start, "Failed to construct AXValue for window frame")
+        }
+
+        // 3-step AX resize protocol: AXPosition -> AXSize -> AXPosition
+        let err1 = AXUIElementSetAttributeValue(window, kAXPositionAttribute as CFString, posVal)
+        let err2 = AXUIElementSetAttributeValue(window, kAXSizeAttribute as CFString, sizeVal)
+        let err3 = AXUIElementSetAttributeValue(window, kAXPositionAttribute as CFString, posVal)
+
+        let ok = (err1 == .success || err2 == .success || err3 == .success)
+        let rectDTO = RectDTO(cgRect: targetFrame)
+        return ToolExecutionResult(
+            ok: ok,
+            tool: "arrange_window",
+            ms: elapsedMs(since: start),
+            detail: "\(running.localizedName ?? "Window") -> \(layout)",
+            targetRect: rectDTO,
+            error: ok ? nil : "ax_arrange_failed_\(err1.rawValue)_\(err2.rawValue)_\(err3.rawValue)"
+        )
+    }
+
+    // MARK: - 4. set_volume (CoreAudio VirtualMainVolume + Mute)
+
+    private func setVolume(level: Int?, muted: Bool?, start: CFAbsoluteTime) -> ToolExecutionResult {
+        guard level != nil || muted != nil else {
+            return fail("set_volume", start, "Provide level (0-100) and/or muted (bool)")
+        }
+
+        var deviceID = AudioDeviceID(kAudioObjectUnknown)
+        var size = UInt32(MemoryLayout<AudioDeviceID>.size)
+        var defaultAddr = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDefaultOutputDevice,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+
+        let devStatus = AudioObjectGetPropertyData(
+            AudioObjectID(kAudioObjectSystemObject),
+            &defaultAddr,
+            0,
+            nil,
+            &size,
+            &deviceID
+        )
+        guard devStatus == noErr, deviceID != kAudioObjectUnknown else {
+            return fail("set_volume", start, "Default audio output device unavailable (OSStatus=\(devStatus))")
+        }
+
+        var details: [String] = []
+        if let lvl = level {
+            let clamped = max(0, min(100, lvl))
+            var scalar = Float32(clamped) / 100.0
+            var volAddr = AudioObjectPropertyAddress(
+                mSelector: kAudioHardwareServiceDeviceProperty_VirtualMainVolume,
+                mScope: kAudioDevicePropertyScopeOutput,
+                mElement: kAudioObjectPropertyElementMain
+            )
+            let status = AudioObjectSetPropertyData(
+                deviceID,
+                &volAddr,
+                0,
+                nil,
+                UInt32(MemoryLayout<Float32>.size),
+                &scalar
+            )
+            if status != noErr {
+                return fail("set_volume", start, "CoreAudio set VirtualMainVolume failed (OSStatus=\(status))")
+            }
+            details.append("volume=\(clamped)%")
+        }
+
+        if let isMuted = muted {
+            var muteVal: UInt32 = isMuted ? 1 : 0
+            var muteAddr = AudioObjectPropertyAddress(
+                mSelector: kAudioDevicePropertyMute,
+                mScope: kAudioDevicePropertyScopeOutput,
+                mElement: kAudioObjectPropertyElementMain
+            )
+            var status = AudioObjectSetPropertyData(
+                deviceID,
+                &muteAddr,
+                0,
+                nil,
+                UInt32(MemoryLayout<UInt32>.size),
+                &muteVal
+            )
+            if status != noErr {
+                // Fallback for devices exposing mute on channels 1 & 2 instead of main element
+                for ch: UInt32 in [1, 2] {
+                    muteAddr.mElement = ch
+                    status = AudioObjectSetPropertyData(
+                        deviceID,
+                        &muteAddr,
+                        0,
+                        nil,
+                        UInt32(MemoryLayout<UInt32>.size),
+                        &muteVal
+                    )
+                }
+            }
+            if status != noErr {
+                return fail("set_volume", start, "CoreAudio set mute failed (OSStatus=\(status))")
+            }
+            details.append("muted=\(isMuted)")
+        }
+
+        return ToolExecutionResult(
+            ok: true,
+            tool: "set_volume",
+            ms: elapsedMs(since: start),
+            detail: details.joined(separator: ", ")
+        )
+    }
+
+    // MARK: - 5. system_toggle (Dark Mode, Focus DND, Wi-Fi, Bluetooth, Night Shift)
+
+    private func systemToggle(setting: String, state: String, start: CFAbsoluteTime) -> ToolExecutionResult {
+        switch setting.lowercased() {
+        case "dark_mode":
+            // Static AppleScript with `-- <state>` argv (zero string interpolation)
+            let script = """
+            on run argv
+                set desired to item 1 of argv
+                tell application "System Events"
+                    tell appearance preferences
+                        if desired is "on" then
+                            set dark mode to true
+                        else if desired is "off" then
+                            set dark mode to false
+                        else
+                            set dark mode to not dark mode
+                        end if
+                        return dark mode as text
+                    end tell
+                end tell
+            end run
+            """
+            do {
+                let res = try SafeProcessRunner.run(
+                    executablePath: "/usr/bin/osascript",
+                    arguments: ["-e", script, "--", state.lowercased()]
+                )
+                guard res.exitCode == 0 else {
+                    return fail("system_toggle", start, "Dark mode osascript failed: \(res.stderr.trimmingCharacters(in: .whitespacesAndNewlines))")
+                }
+                let outState = res.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+                return ToolExecutionResult(
+                    ok: true,
+                    tool: "system_toggle",
+                    ms: elapsedMs(since: start),
+                    detail: "dark_mode -> \(outState.isEmpty ? state : outState)"
+                )
+            } catch {
+                return fail("system_toggle", start, error.localizedDescription)
+            }
+
+        case "dnd":
+            let targetOn: Bool
+            dndLock.lock()
+            if state == "on" {
+                targetOn = true
+            } else if state == "off" {
+                targetOn = false
+            } else {
+                targetOn = !lastDNDState
+            }
+            lastDNDState = targetOn
+            dndLock.unlock()
+
+            let shortcutName = targetOn ? "Focus DND On" : "Focus DND Off"
+            do {
+                let res = try SafeProcessRunner.run(
+                    executablePath: "/usr/bin/shortcuts",
+                    arguments: ["run", shortcutName],
+                    timeoutSec: 6.0
+                )
+                guard res.exitCode == 0 else {
+                    return fail("system_toggle", start, "Shortcut '\(shortcutName)' failed: \(res.stderr.trimmingCharacters(in: .whitespacesAndNewlines))")
+                }
+                return ToolExecutionResult(
+                    ok: true,
+                    tool: "system_toggle",
+                    ms: elapsedMs(since: start),
+                    detail: "dnd -> \(targetOn ? "on" : "off")"
+                )
+            } catch {
+                return fail("system_toggle", start, error.localizedDescription)
+            }
+
+        case "wifi":
+            guard let iface = CWWiFiClient.shared().interface() else {
+                return fail("system_toggle", start, "No CoreWLAN Wi-Fi interface found")
+            }
+            let current = iface.powerOn()
+            let desired: Bool = (state == "on") ? true : (state == "off" ? false : !current)
+            do {
+                try iface.setPower(desired)
+                return ToolExecutionResult(
+                    ok: true,
+                    tool: "system_toggle",
+                    ms: elapsedMs(since: start),
+                    detail: "wifi -> \(desired ? "on" : "off")"
+                )
+            } catch {
+                return fail("system_toggle", start, "CoreWLAN setPower failed: \(error.localizedDescription)")
+            }
+
+        case "bluetooth":
+            guard let bin = SafeProcessRunner.firstExecutable(in: [
+                "/opt/homebrew/bin/blueutil",
+                "/usr/local/bin/blueutil",
+            ]) else {
+                return fail("system_toggle", start, "blueutil not installed (install via: brew install blueutil)")
+            }
+            let arg = (state == "on") ? "1" : (state == "off" ? "0" : "toggle")
+            do {
+                let res = try SafeProcessRunner.run(executablePath: bin, arguments: ["-p", arg])
+                guard res.exitCode == 0 else {
+                    return fail("system_toggle", start, "blueutil failed: \(res.stderr.trimmingCharacters(in: .whitespacesAndNewlines))")
+                }
+                return ToolExecutionResult(
+                    ok: true,
+                    tool: "system_toggle",
+                    ms: elapsedMs(since: start),
+                    detail: "bluetooth -> \(state)"
+                )
+            } catch {
+                return fail("system_toggle", start, error.localizedDescription)
+            }
+
+        case "night_shift":
+            if let bin = SafeProcessRunner.firstExecutable(in: [
+                "/opt/homebrew/bin/nightlight",
+                "/usr/local/bin/nightlight",
+            ]) {
+                do {
+                    let res = try SafeProcessRunner.run(executablePath: bin, arguments: [state.lowercased()])
+                    guard res.exitCode == 0 else {
+                        return fail("system_toggle", start, "nightlight failed: \(res.stderr.trimmingCharacters(in: .whitespacesAndNewlines))")
+                    }
+                    return ToolExecutionResult(
+                        ok: true,
+                        tool: "system_toggle",
+                        ms: elapsedMs(since: start),
+                        detail: "night_shift -> \(state)"
+                    )
+                } catch {
+                    return fail("system_toggle", start, error.localizedDescription)
+                }
+            }
+            // Fallback to private CoreBrightness CBBlueLightClient dynamically
+            if toggleNightShiftViaCoreBrightness(state: state.lowercased()) {
+                return ToolExecutionResult(
+                    ok: true,
+                    tool: "system_toggle",
+                    ms: elapsedMs(since: start),
+                    detail: "night_shift -> \(state) (CoreBrightness)"
+                )
+            }
+            return fail("system_toggle", start, "nightlight not installed and CoreBrightness unavailable")
+
+        default:
+            return fail("system_toggle", start, "Unsupported setting: \(setting)")
+        }
+    }
+
+    private func toggleNightShiftViaCoreBrightness(state: String) -> Bool {
+        let frameworkPath = "/System/Library/PrivateFrameworks/CoreBrightness.framework/CoreBrightness"
+        guard dlopen(frameworkPath, RTLD_LAZY) != nil,
+              let cls = NSClassFromString("CBBlueLightClient") as? NSObject.Type else {
+            return false
+        }
+        let client = cls.init()
+        let setEnabledSel = NSSelectorFromString("setEnabled:")
+        guard client.responds(to: setEnabledSel) else { return false }
+
+        let targetEnabled: Bool
+        if state == "on" {
+            targetEnabled = true
+        } else if state == "off" {
+            targetEnabled = false
+        } else {
+            // Without status struct inspection, default toggle flips to true safely
+            targetEnabled = true
+        }
+
+        typealias SetEnabledIMP = @convention(c) (AnyObject, Selector, Bool) -> Bool
+        guard let method = class_getInstanceMethod(cls, setEnabledSel) else { return false }
+        let imp = unsafeBitCast(method_getImplementation(method), to: SetEnabledIMP.self)
+        return imp(client, setEnabledSel, targetEnabled)
+    }
+
+    // MARK: - 6. media_control (`media-control` CLI + HID NX_KEYTYPE_* fallback)
+
+    private func mediaControl(action: String, start: CFAbsoluteTime) -> ToolExecutionResult {
+        let lower = action.lowercased()
+        let cliArg: String
+        let nxKeyType: Int32
+        switch lower {
+        case "play":
+            cliArg = "play"
+            nxKeyType = 16 // NX_KEYTYPE_PLAY
+        case "pause":
+            cliArg = "pause"
+            nxKeyType = 16 // NX_KEYTYPE_PLAY
+        case "toggle":
+            cliArg = "toggle-play-pause"
+            nxKeyType = 16 // NX_KEYTYPE_PLAY
+        case "next":
+            cliArg = "next-track"
+            nxKeyType = 17 // NX_KEYTYPE_NEXT
+        case "previous":
+            cliArg = "previous-track"
+            nxKeyType = 18 // NX_KEYTYPE_PREVIOUS
+        default:
+            return fail("media_control", start, "Unsupported media action: \(action)")
+        }
+
+        if let bin = SafeProcessRunner.firstExecutable(in: [
+            "/opt/homebrew/bin/media-control",
+            "/usr/local/bin/media-control",
+        ]) {
+            if let res = try? SafeProcessRunner.run(executablePath: bin, arguments: [cliArg]), res.exitCode == 0 {
+                return ToolExecutionResult(
+                    ok: true,
+                    tool: "media_control",
+                    ms: elapsedMs(since: start),
+                    detail: "media-control \(cliArg)"
+                )
+            }
+        }
+
+        // Fallback: HID media key event (NX_KEYTYPE_PLAY=16, NEXT=17, PREVIOUS=18)
+        let okDown = postHIDMediaKey(keyType: nxKeyType, isKeyDown: true)
+        usleep(18_000)
+        let okUp = postHIDMediaKey(keyType: nxKeyType, isKeyDown: false)
+        return ToolExecutionResult(
+            ok: okDown && okUp,
+            tool: "media_control",
+            ms: elapsedMs(since: start),
+            detail: "HID media key \(lower)",
+            error: (okDown && okUp) ? nil : "hid_media_key_failed"
+        )
+    }
+
+    private func postHIDMediaKey(keyType: Int32, isKeyDown: Bool) -> Bool {
+        let flags: UInt = isKeyDown ? 0xA00 : 0xB00
+        let data1 = Int((keyType << 16) | Int32(flags))
+        guard let event = NSEvent.otherEvent(
+            with: .systemDefined,
+            location: .zero,
+            modifierFlags: NSEvent.ModifierFlags(rawValue: flags),
+            timestamp: 0,
+            windowNumber: 0,
+            context: nil,
+            subtype: 8,
+            data1: data1,
+            data2: -1
+        )?.cgEvent else {
+            return false
+        }
+        event.post(tap: .cghidEventTap)
+        return true
+    }
+
+    // MARK: - 7. find_files & 8. open_file
+
+    private func findFiles(query: String, folder: String?, start: CFAbsoluteTime) -> ToolExecutionResult {
+        let baseDir: String
+        if let folder, !folder.isEmpty {
+            guard let validated = PathValidator.validateHomePath(folder) else {
+                return fail("find_files", start, "Folder outside home allowlist: \(folder)")
+            }
+            baseDir = validated.path
+        } else {
+            baseDir = NSHomeDirectory()
+        }
+
+        do {
+            let res = try SafeProcessRunner.run(
+                executablePath: "/usr/bin/mdfind",
+                arguments: ["-onlyin", baseDir, query],
+                timeoutSec: 5.0
+            )
+            guard res.exitCode == 0 else {
+                return fail("find_files", start, "mdfind failed: \(res.stderr.trimmingCharacters(in: .whitespacesAndNewlines))")
+            }
+
+            let rawPaths = res.stdout
+                .split(separator: "\n")
+                .map(String.init)
+                .filter { !$0.isEmpty }
+                .prefix(200)
+
+            let sorted = rawPaths
+                .compactMap { path -> (String, Date)? in
+                    let url = URL(fileURLWithPath: path)
+                    let vals = try? url.resourceValues(forKeys: [.contentModificationDateKey])
+                    return (path, vals?.contentModificationDate ?? .distantPast)
+                }
+                .sorted { $0.1 > $1.1 }
+                .prefix(20)
+                .map { $0.0 }
+
+            return ToolExecutionResult(
+                ok: true,
+                tool: "find_files",
+                ms: elapsedMs(since: start),
+                detail: "Found \(sorted.count) file(s) matching '\(query)'",
+                data: ["files": .array(sorted.map { .string($0) })]
+            )
+        } catch {
+            return fail("find_files", start, error.localizedDescription)
+        }
+    }
+
+    private func openFile(path: String, start: CFAbsoluteTime) -> ToolExecutionResult {
+        guard let safeURL = PathValidator.validateHomePath(path) else {
+            return ToolExecutionResult(
+                ok: false,
+                tool: "open_file",
+                status: "denied",
+                ms: elapsedMs(since: start),
+                detail: "Path rejected outside home allowlist",
+                error: "path_outside_allowlist"
+            )
+        }
+        guard FileManager.default.fileExists(atPath: safeURL.path) else {
+            return fail("open_file", start, "File does not exist: \(safeURL.path)")
+        }
+        let opened = NSWorkspace.shared.open(safeURL)
+        return ToolExecutionResult(
+            ok: opened,
+            tool: "open_file",
+            ms: elapsedMs(since: start),
+            detail: opened ? "Opened \(safeURL.lastPathComponent)" : "Failed to open \(safeURL.path)",
+            data: ["path": .string(safeURL.path)],
+            error: opened ? nil : "workspace_open_failed"
+        )
+    }
+
+    // MARK: - 9. create_reminder & 10. create_event (EventKit Full Access)
+
+    private func createReminder(title: String, dueISO: String?, start: CFAbsoluteTime) async -> ToolExecutionResult {
+        let store = EKEventStore()
+        do {
+            let granted = try await store.requestFullAccessToReminders()
+            guard granted else {
+                return fail("create_reminder", start, "Reminders TCC permission denied")
+            }
+            let reminder = EKReminder(eventStore: store)
+            reminder.title = title
+            reminder.calendar = store.defaultCalendarForNewReminders()
+            if let dueISO, !dueISO.isEmpty {
+                guard let dueDate = LocalISODateParser.parse(dueISO) else {
+                    return fail("create_reminder", start, "Invalid due_iso format (expected YYYY-MM-DDTHH:MM): \(dueISO)")
+                }
+                reminder.dueDateComponents = Calendar.current.dateComponents(
+                    [.year, .month, .day, .hour, .minute],
+                    from: dueDate
+                )
+                reminder.addAlarm(EKAlarm(absoluteDate: dueDate))
+            }
+            try store.save(reminder, commit: true)
+            return ToolExecutionResult(
+                ok: true,
+                tool: "create_reminder",
+                ms: elapsedMs(since: start),
+                detail: "Created reminder '\(title)'",
+                data: ["identifier": .string(reminder.calendarItemIdentifier)]
+            )
+        } catch {
+            return fail("create_reminder", start, "EventKit reminder failed: \(error.localizedDescription)")
+        }
+    }
+
+    private func createEvent(title: String, startISO: String, durationMin: Int, start: CFAbsoluteTime) async -> ToolExecutionResult {
+        guard let startDate = LocalISODateParser.parse(startISO) else {
+            return fail("create_event", start, "Invalid start_iso format (expected YYYY-MM-DDTHH:MM): \(startISO)")
+        }
+        let clampedDuration = max(5, min(480, durationMin))
+        let store = EKEventStore()
+        do {
+            let granted = try await store.requestFullAccessToEvents()
+            guard granted else {
+                return fail("create_event", start, "Calendar TCC permission denied")
+            }
+            let event = EKEvent(eventStore: store)
+            event.title = title
+            event.startDate = startDate
+            event.endDate = startDate.addingTimeInterval(Double(clampedDuration) * 60.0)
+            event.calendar = store.defaultCalendarForNewEvents
+            try store.save(event, span: .thisEvent, commit: true)
+            return ToolExecutionResult(
+                ok: true,
+                tool: "create_event",
+                ms: elapsedMs(since: start),
+                detail: "Created event '\(title)' (\(clampedDuration)m)",
+                data: ["identifier": .string(event.eventIdentifier ?? "")]
+            )
+        } catch {
+            return fail("create_event", start, "EventKit event failed: \(error.localizedDescription)")
+        }
+    }
+
+    // MARK: - 11. create_note (Static osascript `--` argv + HTML escaping)
+
+    private func createNote(title: String, body: String, start: CFAbsoluteTime) -> ToolExecutionResult {
+        let escapedTitle = HTMLSanitizer.escape(title)
+        let escapedBody = HTMLSanitizer.escape(body)
+        let htmlContent = "<h1>\(escapedTitle)</h1><p>\(escapedBody)</p>"
+
+        let staticScript = """
+        on run argv
+            set noteTitle to item 1 of argv
+            set noteHTML to item 2 of argv
+            tell application "Notes"
+                tell default account
+                    make new note at folder "Notes" with properties {name:noteTitle, body:noteHTML}
+                end tell
+            end tell
+        end run
+        """
+        do {
+            let res = try SafeProcessRunner.run(
+                executablePath: "/usr/bin/osascript",
+                arguments: ["-e", staticScript, "--", title, htmlContent],
+                timeoutSec: 6.0
+            )
+            guard res.exitCode == 0 else {
+                return fail("create_note", start, "Apple Notes osascript failed: \(res.stderr.trimmingCharacters(in: .whitespacesAndNewlines))")
+            }
+            return ToolExecutionResult(
+                ok: true,
+                tool: "create_note",
+                ms: elapsedMs(since: start),
+                detail: "Created note '\(title)'"
+            )
+        } catch {
+            return fail("create_note", start, error.localizedDescription)
+        }
+    }
+
+    // MARK: - 13. open_url & 14. web_search
+
+    private func openURL(rawURL: String, start: CFAbsoluteTime) -> ToolExecutionResult {
+        guard let url = URLValidator.validateHTTPURL(rawURL) else {
+            return ToolExecutionResult(
+                ok: false,
+                tool: "open_url",
+                status: "denied",
+                ms: elapsedMs(since: start),
+                detail: "Blocked non-http(s) URL",
+                error: "invalid_url_scheme"
+            )
+        }
+        let opened = NSWorkspace.shared.open(url)
+        return ToolExecutionResult(
+            ok: opened,
+            tool: "open_url",
+            ms: elapsedMs(since: start),
+            detail: opened ? "Opened \(url.absoluteString)" : "Failed to open \(url.absoluteString)",
+            data: ["url": .string(url.absoluteString)],
+            error: opened ? nil : "open_url_failed"
+        )
+    }
+
+    private func webSearch(site: String, query: String, start: CFAbsoluteTime) -> ToolExecutionResult {
+        guard let url = WebSearchTemplates.buildURL(site: site, query: query) else {
+            return fail("web_search", start, "Unsupported site or empty query: \(site)")
+        }
+        let opened = NSWorkspace.shared.open(url)
+        return ToolExecutionResult(
+            ok: opened,
+            tool: "web_search",
+            ms: elapsedMs(since: start),
+            detail: "Searched \(site): \(query)",
+            data: ["url": .string(url.absoluteString)],
+            error: opened ? nil : "web_search_open_failed"
+        )
+    }
+
+    // MARK: - 15. click(ref)
+
+    private func click(ref: String, snapshotId: String?, start: CFAbsoluteTime) -> ToolExecutionResult {
+        guard let stored = axReader.snapshotStore.lookup(ref: ref, snapshotId: snapshotId) else {
+            return fail("click", start, "Unknown element ref '\(ref)' in snapshot")
+        }
+
+        let el = stored.elementBox.element
+        AXUIElementSetMessagingTimeout(el, AXReader.perElementTimeout)
+
+        // Ensure element is scrolled into view before clicking
+        _ = AXUIElementPerformAction(el, "AXScrollToVisible" as CFString)
+
+        // Try native AXPress first
+        let pressErr = AXUIElementPerformAction(el, kAXPressAction as CFString)
+        if pressErr == .success {
+            return ToolExecutionResult(
+                ok: true,
+                tool: "click",
+                ms: elapsedMs(since: start),
+                detail: stored.label.isEmpty ? ref : stored.label,
+                targetRect: stored.rect,
+                data: ["method": .string("ax_press")]
+            )
+        }
+
+        // Fallback: synthetic CGEvent click with mouse warp + mouseMoved primer + 28 ms down/up gap
+        guard stored.rect.w > 0 && stored.rect.h > 0 else {
+            return fail("click", start, "AXPress failed (AXError=\(pressErr.rawValue)) and element has empty rect")
+        }
+
+        let center = stored.rect.center
+        performSyntheticClick(at: center)
+        return ToolExecutionResult(
+            ok: true,
+            tool: "click",
+            ms: elapsedMs(since: start),
+            detail: stored.label.isEmpty ? ref : stored.label,
+            targetRect: stored.rect,
+            data: ["method": .string("cgevent_click")]
+        )
+    }
+
+    private func performSyntheticClick(at point: CGPoint) {
+        CGWarpMouseCursorPosition(point)
+        CGAssociateMouseAndMouseCursorPosition(1)
+
+        if let move = CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: point, mouseButton: .left) {
+            move.post(tap: .cghidEventTap)
+        }
+        usleep(8_000)
+        if let down = CGEvent(mouseEventSource: nil, mouseType: .leftMouseDown, mouseCursorPosition: point, mouseButton: .left) {
+            down.post(tap: .cghidEventTap)
+        }
+        usleep(28_000) // Required 28 ms down/up gap for Electron & Chromium hit testing
+        if let up = CGEvent(mouseEventSource: nil, mouseType: .leftMouseUp, mouseCursorPosition: point, mouseButton: .left) {
+            up.post(tap: .cghidEventTap)
+        }
+    }
+
+    // MARK: - 16. type_text(ref, text, submit)
+
+    private func typeText(
+        ref: String,
+        text: String,
+        submit: Bool,
+        snapshotId: String?,
+        allowSecure: Bool,
+        start: CFAbsoluteTime
+    ) -> ToolExecutionResult {
+        guard let stored = axReader.snapshotStore.lookup(ref: ref, snapshotId: snapshotId) else {
+            return fail("type_text", start, "Unknown element ref '\(ref)' in snapshot")
+        }
+
+        if stored.isSecure && !allowSecure {
+            return ToolExecutionResult(
+                ok: false,
+                tool: "type_text",
+                status: "denied",
+                ms: elapsedMs(since: start),
+                detail: "Blocked typing into AXSecureTextField without explicit confirmation",
+                targetRect: stored.rect,
+                error: "secure_text_field_blocked"
+            )
+        }
+
+        let el = stored.elementBox.element
+        AXUIElementSetMessagingTimeout(el, AXReader.perElementTimeout)
+        _ = AXUIElementPerformAction(el, "AXScrollToVisible" as CFString)
+
+        // Focus element via AXFocused or synthetic click
+        let focusErr = AXUIElementSetAttributeValue(el, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+        if focusErr != .success && stored.rect.w > 0 && stored.rect.h > 0 {
+            performSyntheticClick(at: stored.rect.center)
+            usleep(25_000)
+        }
+
+        let method: String
+        if text.count <= UnicodeTypingPlanner.pasteThresholdChars {
+            method = "cgevent_unicode"
+            let chunks = UnicodeTypingPlanner.planChunks(for: text)
+            for chunk in chunks {
+                switch chunk {
+                case .unicode(var units):
+                    if let keyDown = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: true),
+                       let keyUp = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: false) {
+                        keyDown.flags = []
+                        keyUp.flags = []
+                        keyDown.keyboardSetUnicodeString(stringLength: units.count, unicodeString: &units)
+                        keyUp.keyboardSetUnicodeString(stringLength: units.count, unicodeString: &units)
+                        keyDown.post(tap: .cghidEventTap)
+                        usleep(4_000)
+                        keyUp.post(tap: .cghidEventTap)
+                    }
+                case .returnKey:
+                    postSingleKey(CGKeyCode(kVK_Return))
+                case .tabKey:
+                    postSingleKey(CGKeyCode(kVK_Tab))
+                }
+                usleep(4_000)
+            }
+        } else {
+            method = "pasteboard_cmd_v"
+            pasteViaPreservedPasteboard(text)
+        }
+
+        if submit {
+            usleep(12_000)
+            postSingleKey(CGKeyCode(kVK_Return))
+        }
+
+        return ToolExecutionResult(
+            ok: true,
+            tool: "type_text",
+            ms: elapsedMs(since: start),
+            detail: "Typed \(text.count) chars into \(stored.label.isEmpty ? ref : stored.label)\(submit ? " + Return" : "")",
+            targetRect: stored.rect,
+            data: ["method": .string(method), "chars": .int(text.count)]
+        )
+    }
+
+    private func pasteViaPreservedPasteboard(_ text: String) {
+        let pb = NSPasteboard.general
+        // Save all existing pasteboard items (types + raw data)
+        var savedItems: [[NSPasteboard.PasteboardType: Data]] = []
+        if let existing = pb.pasteboardItems {
+            for item in existing {
+                var dict: [NSPasteboard.PasteboardType: Data] = [:]
+                for type in item.types {
+                    if let data = item.data(forType: type) {
+                        dict[type] = data
+                    }
+                }
+                if !dict.isEmpty {
+                    savedItems.append(dict)
+                }
+            }
+        }
+
+        pb.clearContents()
+        pb.setString(text, forType: .string)
+        usleep(10_000)
+
+        // Post Cmd+V
+        if let chord = KeyChordParser.parse("cmd+v") {
+            postKeyChord(chord)
+        }
+
+        // Give target app a short window to read the clipboard before restoring
+        usleep(70_000)
+
+        pb.clearContents()
+        if !savedItems.isEmpty {
+            let restored: [NSPasteboardItem] = savedItems.map { dict in
+                let item = NSPasteboardItem()
+                for (type, data) in dict {
+                    item.setData(data, forType: type)
+                }
+                return item
+            }
+            pb.writeObjects(restored)
+        }
+    }
+
+    // MARK: - 17. press_keys (full modifier down -> key down/up -> modifier up on cghidEventTap)
+
+    private func pressKeys(chord: String, start: CFAbsoluteTime) -> ToolExecutionResult {
+        guard let parsed = KeyChordParser.parse(chord) else {
+            return fail("press_keys", start, "Invalid key chord: \(chord)")
+        }
+        postKeyChord(parsed)
+        return ToolExecutionResult(
+            ok: true,
+            tool: "press_keys",
+            ms: elapsedMs(since: start),
+            detail: chord
+        )
+    }
+
+    private func postKeyChord(_ parsed: ParsedKeyChord) {
+        // 1. Modifier down events
+        var activeFlags: CGEventFlags = []
+        for modKey in parsed.modifierKeyCodes {
+            activeFlags.insert(flagForModifierKey(modKey))
+            if let modDown = CGEvent(keyboardEventSource: nil, virtualKey: modKey, keyDown: true) {
+                modDown.flags = activeFlags
+                modDown.post(tap: .cghidEventTap)
+            }
+            usleep(4_000)
+        }
+
+        // 2. Primary key down + up with full modifier flags
+        if let keyDown = CGEvent(keyboardEventSource: nil, virtualKey: parsed.primaryKeyCode, keyDown: true) {
+            keyDown.flags = parsed.modifierFlags
+            keyDown.post(tap: .cghidEventTap)
+        }
+        usleep(12_000)
+        if let keyUp = CGEvent(keyboardEventSource: nil, virtualKey: parsed.primaryKeyCode, keyDown: false) {
+            keyUp.flags = parsed.modifierFlags
+            keyUp.post(tap: .cghidEventTap)
+        }
+        usleep(4_000)
+
+        // 3. Modifier up events in reverse order
+        for modKey in parsed.modifierKeyCodes.reversed() {
+            activeFlags.remove(flagForModifierKey(modKey))
+            if let modUp = CGEvent(keyboardEventSource: nil, virtualKey: modKey, keyDown: false) {
+                modUp.flags = activeFlags
+                modUp.post(tap: .cghidEventTap)
+            }
+            usleep(4_000)
+        }
+    }
+
+    private func postSingleKey(_ keyCode: CGKeyCode) {
+        if let down = CGEvent(keyboardEventSource: nil, virtualKey: keyCode, keyDown: true) {
+            down.flags = []
+            down.post(tap: .cghidEventTap)
+        }
+        usleep(8_000)
+        if let up = CGEvent(keyboardEventSource: nil, virtualKey: keyCode, keyDown: false) {
+            up.flags = []
+            up.post(tap: .cghidEventTap)
+        }
+    }
+
+    private func flagForModifierKey(_ keyCode: CGKeyCode) -> CGEventFlags {
+        switch Int(keyCode) {
+        case kVK_Command: return .maskCommand
+        case kVK_Shift: return .maskShift
+        case kVK_Option: return .maskAlternate
+        case kVK_Control: return .maskControl
+        case kVK_Function: return .maskSecondaryFn
+        default: return []
+        }
+    }
+
+    // MARK: - 18. scroll (`CGEventCreateScrollWheelEvent2(nil, .pixel, ...)`)
+
+    private func scroll(direction: String, amount: Int, start: CFAbsoluteTime) -> ToolExecutionResult {
+        let clamped = max(1, min(5, amount))
+        let pixels = Int32(clamped * 120)
+        let dy: Int32
+        let dx: Int32
+        switch direction.lowercased() {
+        case "up":
+            dy = pixels; dx = 0
+        case "down":
+            dy = -pixels; dx = 0
+        case "left":
+            dy = 0; dx = pixels
+        case "right":
+            dy = 0; dx = -pixels
+        default:
+            return fail("scroll", start, "Unsupported scroll direction: \(direction)")
+        }
+
+        guard let event = CGEvent(
+            scrollWheelEvent2Source: nil,
+            units: .pixel,
+            wheelCount: 2,
+            wheel1: dy,
+            wheel2: dx,
+            wheel3: 0
+        ) else {
+            return fail("scroll", start, "Failed to create CGEvent scroll wheel event")
+        }
+        event.post(tap: .cghidEventTap)
+        return ToolExecutionResult(
+            ok: true,
+            tool: "scroll",
+            ms: elapsedMs(since: start),
+            detail: "Scrolled \(direction) (\(clamped))"
+        )
+    }
+
+    // MARK: - Helpers
+
+    private func fail(_ tool: String, _ start: CFAbsoluteTime, _ message: String) -> ToolExecutionResult {
+        ToolExecutionResult(
+            ok: false,
+            tool: tool,
+            ms: elapsedMs(since: start),
+            detail: message,
+            error: message
+        )
+    }
+
+    private func elapsedMs(since start: CFAbsoluteTime) -> Double {
+        ((CFAbsoluteTimeGetCurrent() - start) * 1000.0).rounded(toPlaces: 2)
+    }
+}
+
+private final class LockedError: @unchecked Sendable {
+    private let lock = NSLock()
+    private var error: Error?
+    func set(_ err: Error) {
+        lock.lock()
+        error = err
+        lock.unlock()
+    }
+    func get() -> Error? {
+        lock.lock()
+        defer { lock.unlock() }
+        return error
+    }
+}
