@@ -1,187 +1,175 @@
-# Hi, this is Bib.
+# Bib
 
-**An offline AI buddy that lives next to your Mac cursor — powered by a distilled on-device model.**
+**The AI buddy that lives next to your Mac cursor, shows you how to do things, and runs entirely on your laptop.**
 
-It reads your screen natively through macOS Accessibility (`AXUIElement`), thinks locally on Apple Silicon Metal GPU in **~220–350 ms/step**, speaks with zero-latency local voice, and guides or acts on your desktop with **Wi-Fi completely off**.
+Hold `⌥Space`, ask out loud, and Bib reads the app you are in, points at the right button, draws you the path, and talks you through it.
+It asks before it acts, and anything risky stops cold until you confirm it.
+Turn Wi-Fi off and none of that changes: the model, the voice, the screen reading and the logs all run on this Mac.
 
-Modeled cleanly after [HeyClicky](https://github.com/farzaa/clicky)'s floating macOS companion pattern (MIT), built from scratch for **Big Berlin Hack 2026** with an upgraded Apple-grade SwiftUI HUD and a 100% local Distil Labs SLM stack.
-
-> **Scope focus:** macOS Desktop first. Offline iPhone P2P remote (`MultipeerConnectivity`) is deferred to Phase 2 / stretch once the desktop loop and demo are rock-solid.
->
-> **Build plan ([`docs/BUILD_PLAN.md`](docs/BUILD_PLAN.md)) is the source of truth.** The product is the offline screen helper: Bib reads the screen through Accessibility, points or acts after approval, and fetches web answers through a nearby device with signal using a sealed ~0.9 KB query. Chess is a showcase skill only, not the Distil training target. Older strategy notes live in [`docs/VERIFIER_AUDIT.md`](docs/VERIFIER_AUDIT.md).
->
-> **Open Team Workflow ([`docs/TEAM_WORKFLOW.md`](docs/TEAM_WORKFLOW.md)):** All 5 team members and their coding agents are free to build any creative skill plugin (`skills/*.json`), UI upgrade (`buddy-ui/`), macOS shell feature (`app/`), or backend capability (`engine/`). No Distil training is started yet while we validate the live offline Desktop preview.
+Built for **Big Berlin Hack 2026**, Distil Labs **"Going Offline"** track.
 
 ---
 
-## Why Bib?
+## Why Bib wins
 
-- **100% Offline, ~10x Faster than Cloud Computer Use:** Cloud GUI agents stream screenshots over the internet and take 2–5 seconds per click. Bib captures cross-app & browser Accessibility trees via [`vercel-labs/agent-desktop`](https://github.com/vercel-labs/agent-desktop) (with automatic native Swift `plov-ax` fallback) in milliseconds and runs a Distil Labs fine-tuned **4B** model (`Qwen3.5-4B` / `Qwen3-4B-Instruct-2507`, with compact `2B`/`1.7B` configs and cached `0.8B` fallback) locally on Apple Silicon Metal.
-- **Ultra-Clean Apple-Grade UI (`libraries.dev/bots` + `libraries.dev/beam` + Liquid Glass + Offline Screen-Draw Teach Mode):** Bib's default character is the fluffy white furry **Ghost** buddy (`type="ghost"`, `shading="fabric"`, `face="eyes"`) from [`bot-avatars`](https://libraries.dev/bots) (MIT License, Jakub Antalik), enhanced with 60fps cursor/AX-target eye tracking, organic float, point/fly swoops, and mirrored natively in SwiftUI (`PlovGhostBuddyView`) for the MacBook notch and click-through `OverlayWindow` — while keeping Wardrobe presets and F13 3D SVG summon selectable. Paired with a borderless, non-activating `NSPanel` menu bar companion (`LSUIElement=true`), sleek animated [`BorderBeamKit`](https://libraries.dev/beam) (MIT) state edges around the controlled window / target `AXFrame` (Cobalt-Indigo for Distil, Amber for Base A/B, Crimson for 2FA safety freeze, Emerald for complete), a click-through **Offline Teach & Screen-Draw Overlay** (drawing animated curved Bezier arrows, luminous organic rings, soft spotlights, and auto-clamped numbered step badges over real macOS `AXUIElement` rects with click-through step progression and `Esc` dismissal), live **Base vs. Distilled (`⌥⌘M`)** toggle pill, millisecond latency badge, and `NWPathMonitor` offline shield.
-
-> **UX Inspiration & Attribution:** Bib's floating macOS companion shell and click-through on-screen drawing/teaching overlay UX are inspired by [HeyClicky (`farzaa/clicky`)](https://github.com/farzaa/clicky) (MIT). All Swift, SwiftUI, TypeScript, and Python code in Bib is written 100% from scratch for offline on-device execution over native macOS Accessibility rects.
-- **Built for Un-Gameable Measurable Distillation Gains:** Every step is a compact strict JSON decision (`visual_task: false`, `output_is_json: true`), scored with a deterministic local harness (`distil/score_local.py`) on a held-out Contract v2 test set written by different people than the training seeds (covering UI actions, `answer`, `web_search` with zero PII leakage, and destructive 2FA traps). Base vs tuned numbers are published only once measured.
-
----
-
-## Built with Gemini 4 + Firstmate Fleet
-
-Bib is built end-to-end with **Google DeepMind Gemini 4 (Neon + Carbon)** orchestrated through **Firstmate multi-worktree parallel fleets** and **`agy` swarms**:
-
-- **Gemini 4 Neon** drives systems architecture: Swift 6 concurrency, `agent-desktop` + `AXUIElement` drivers, persistent ClickHouse `chDB` telemetry, Vonage 2FA safety invariants, Distil Labs 4B dataset engineering, and PR reviews.
-- **Gemini 4 Carbon** drives visual & interactive craft: the `bot-avatars` / `border-beam` Buddy UI, Outfit Studio, F13 SVG-to-3D summon, and the `web/` showcase landing page.
-- Every lane runs in an isolated git worktree with hardware-in-the-loop Apple M1 Max verification before opening a PR. Read the full engineering story and orchestration diagram in **[`docs/BUILT_WITH_GEMINI.md`](docs/BUILT_WITH_GEMINI.md)**.
+| | What it means |
+|---|---|
+| **Useful on every Mac, every day** | No robot, no special sensor, no niche workflow. Bib works in the apps people already use (Finder, Mail, Safari, Chrome, System Settings, Notes, Slack, VS Code) on the laptop they already own. Every "where is that setting?" and "how do I do this?" is a Bib moment. |
+| **Truly offline, on a laptop** | No GPU server, no tethered workstation, no cloud fallback hiding in the loop. A small Distil-trained Qwen runs in `llama-server` on Apple Silicon Metal, bound to `127.0.0.1` with `--offline`. Every action row in the telemetry store records `bytes_sent_cloud`, and the offline loop writes `0`. |
+| **Safe by design, not by prompt** | The model only proposes. A host-side guard checks every destructive keyword and shortcut *before* any Accessibility call, the native helper refuses destructive actions without an explicit confirmation flag, normal actions wait for an Approval Card (`↵` / `⎋`), and high-risk actions freeze red until a human confirms, which the Bib HUD gates behind a **Vonage Verify** one-time code. The model is also trained to emit `confirm_2fa` on destructive requests and on prompt-injection hidden in on-screen text. |
+| **Teaches you, not only acts for you** | For "how do I..." questions Bib defaults to *pointing*, not clicking. Teach Mode plans 1 to 4 steps and draws arrows, rings, spotlights and numbered badges on the real on-screen controls, then advances as you click. You learn the app instead of outsourcing it. |
+| **A buddy with a personality** | Bib is a fluffy ghost that floats next to your cursor, docks into the MacBook notch, and answers in a fast, dry, slightly cocky voice. Spicy mode roasts your 40 open tabs. Clean mode keeps the wit and drops the swearing. Both go dead serious the moment a safety or 2FA flow starts. |
 
 ---
 
-## Architecture (macOS Desktop First)
+## How it works
 
 ```text
-+-------------------------------------------------------------------+
-|  app/  (macOS SwiftUI + AppKit Menu Bar & Floating Cursor Buddy)  |
-|  - NSStatusItem + borderless non-activating NSPanel HUD           |
-|  - Batched AXUIElement BFS capture (33-108 ms)                    |
-|  - CGEvent pointer / keyboard execution + highlight rings         |
-|  - Global push-to-talk hotkey + Base-vs-Distil live toggle        |
-+-------------------------------+-----------------------------------+
-                                | Local HTTP / WebSocket (127.0.0.1)
-                                v
-+-------------------------------------------------------------------+
-|  engine/  (Persistent Local Python 3.12 Daemon)                   |
-|  +-------------------------+  +---------------------------------+ |
-|  | agent-desktop + plov-ax |  | llama-server (Metal 4B / 0.8B)  | |
-|  | @ref AX snapshots & ops |  | Qwen3.5-4B / Qwen3-4B GGUF      | |
-|  | Auto fallback + guards  |  | Strict JSON schema, 127.0.0.1   | |
-|  +-------------------------+  +---------------------------------+ |
-|  +-------------------------+  +---------------------------------+ |
-|  | ClickHouse chDB (SQL)   |  | Safety, Voice & 2FA Gate        | |
-|  | Traces, latency, logs   |  | Vonage Verify v2 Crimson gate   | |
-|  | Gradium Phonon + RT WS  |  | Aikido security-scanned repo    | |
-|  +-------------------------+  +---------------------------------+ |
-+-------------------------------------------------------------------+
-                                ^
-                                | Offline trace export & eval loop
-+-------------------------------------------------------------------+
-|  distil/  (Distil Labs Contract v2 Training & Eval Pipeline)      |
-|  - Seed (50) + held-out test (48) JSONL (visual_task: false)      |
-|  - Primary 4B sweep: Qwen3.5-4B + Qwen3-4B-Instruct-2507          |
-|  - Compact configs: Qwen3.5-2B + Qwen3-1.7B + held-out eval       |
-+-------------------------------------------------------------------+
+ hold ⌥Space ──► on-device speech-to-text (Apple, on-device; whisper-cli fallback)
+                          │
+                          ▼
+ frontmost app ──► Accessibility tree (batched AX capture, ≤150 nodes)
+                          │   pruned to ≤60 elements, serialized as compact JSON
+                          ▼
+            Distil-trained Qwen on llama-server (Metal, 127.0.0.1, JSON-schema grammar)
+                          │   one 6-key decision: action, target_id, text, keys, query, risk
+                          ▼
+ host safety guard ──► destructive?  ──► Crimson freeze ──► Vonage Verify 2FA
+                          │ safe
+                          ▼
+ point / draw / Approval Card ──► AXPress or CGEvent on the real control
+                          │
+                          ▼
+ Gradium Phonon voice (local)  +  ClickHouse chDB log (local)
 ```
 
----
-
-## Repository Layout
-
-| Path | Purpose |
-|---|---|
-| [`app/`](app/README.md) | Native macOS SwiftPM Clicky-style app (`LSUIElement`, transparent `WKWebView` `BuddyPanel`, click-through `BorderBeam` `OverlayWindow`) |
-| [`buddy-ui/`](buddy-ui/README.md) | React + Vite + TypeScript UI (`bot-avatars` with Outfit Studio + `border-beam` HUD + `?mode=overlay` transparent mode) |
-| [`engine/`](engine/README.md) | Local Python 3.12 daemon (`vercel-labs/agent-desktop` + `plov-ax` hybrid AX driver, 4B-first `llama-server` bridge, Crimson 2FA safety guard, `chDB` telemetry, Gradium hybrid voice, WS `:8765`, `engine/skills/` plugin loader) |
-| [`start-sample.sh`](start-sample.sh) | One-command offline launcher auto-discovering cached 4B GGUF (or 0.8B fallback) and starting `llama-server :8080`, `engine :8765`, and `buddy-ui :5173` |
-| [`distil/`](distil/README.md) | Distil Labs Contract v2 (4B primary `Qwen3.5-4B` + `Qwen3-4B-Instruct-2507`, plus `Qwen3.5-2B` & `Qwen3-1.7B`) dataset schemas, synthetic data configs, validator, LoRA-to-GGUF conversion, held-out benchmarks |
-| [`docs/BUILD_PLAN.md`](docs/BUILD_PLAN.md) | Source-of-truth build plan, Contract v2 architecture, sealed ~0.9 KB web-search relay, and team milestones |
-| [`docs/BUILT_WITH_GEMINI.md`](docs/BUILT_WITH_GEMINI.md) | Engineering showcase: how Bib is built with Gemini 4 (Neon + Carbon) + Firstmate multi-worktree parallel fleets & `agy` swarms |
-| [`web/`](web/README.md) | Project landing page & live Base-vs-Distil benchmark viewer |
-| [`video/`](video/README.md) | 2-minute submission video script, recording checklist, and assets |
-| [`docs/TEAM_WORKFLOW.md`](docs/TEAM_WORKFLOW.md) | Open 5-person + agent workflow, `skills/*.json` plugin architecture, and `./start-sample.sh` quickstart |
-| [`docs/VERIFIER_AUDIT.md`](docs/VERIFIER_AUDIT.md) | Audited build recommendation (**Option B-Gated**), Top 3 creative picks, UI guardrails, and 4 build-trap fixes |
-| [`docs/CLICKY_ARCHITECTURE.md`](docs/CLICKY_ARCHITECTURE.md) | `farzaa/clicky` audit, fresh adaptation matrix, Liquid Glass HUD & `libraries.dev/beam` SwiftUI/React Border Beam spec |
-| [`docs/CHESS_COACH.md`](docs/CHESS_COACH.md) | Deep-dive plan for **Bib Chess** (Stockfish 19, Distil schema & programmatic eval, 90-sec stage script, 5-person split) |
-| [`docs/CREATIVE_TASKS.md`](docs/CREATIVE_TASKS.md) | 15 creative offline macOS buddy skills (Grandmaster Cursor, ChromaSprite, ShaderSprite, BeatSprite, and 11 more) |
-| [`docs/JUDGING.md`](docs/JUDGING.md) | Big Berlin Hack rules, tracks, side challenges, scoring weights, and deadlines |
-| [`docs/FEASIBILITY.md`](docs/FEASIBILITY.md) | Live-verified Apple M1 Max benchmarks and mandatory technical guardrails |
-| [`docs/IDEAS_50.md`](docs/IDEAS_50.md) | 50 researched offline product ideas, Top 10 shortlist, and Top 3 finalist deep dives |
-| [`docs/USE_CASES.md`](docs/USE_CASES.md) | 60 demo use cases for the 2-minute pitch |
-| [`AGENTS.md`](AGENTS.md) | Coding conventions, architecture contracts, and security rules for AI coding agents ([`CLAUDE.md`](CLAUDE.md) mirrors it) |
+- **Local Distil-trained Qwen.** The decision model sees text only: app name, window title, visible controls as `{id, role, title}`, and your request.
+  It returns one compact JSON object, enforced by a JSON-schema grammar with thinking disabled.
+  Speech and mood come from templates in host code, so the model never has to "talk" to act.
+  Training data, configs and the held-out eval live in [`distil/`](distil/README.md).
+- **Two local tiers.** A small fast tier stays warm on `:8080` for single-step requests.
+  A larger Qwen3-8B tier loads lazily on `:8081` for multi-step and Teach requests or when the fast tier's output looks wrong, and unloads itself after 5 idle minutes ([`engine/router.py`](engine/router.py)).
+- **Accessibility-tree grounding, not screenshots.** Bib reads the real UI tree through `AXUIElement` (native Swift helper `plov-ax`, with optional [`agent-desktop`](https://github.com/vercel-labs/agent-desktop)).
+  It clicks element ids that exist on screen, not guessed pixel coordinates.
+  No Screen Recording permission is needed for the core loop.
+- **Phonon voice.** Replies are spoken by **Gradium Phonon** (`gradium/phonon-31m-en`, Apache-2.0) running in-process, sentence by sentence while the model is still streaming.
+- **Push-to-talk.** Hold `⌥Space` to talk, tap it to type.
+  Talking over Bib cuts its voice off instantly (barge-in).
+- **Notch.** On a MacBook with a notch, Bib docks into it, peeks out on hover or while it works, and expands on demand; on other displays it falls back to a floating panel.
+- **Drawing.** A click-through overlay draws curved arrows, rings, spotlights and step badges on the exact Accessibility rectangles of the controls it is talking about ([`engine/teach.py`](engine/teach.py)).
 
 ---
 
-## Quickstart (Prerequisites & Local Setup)
+## Results
 
-### Requirements
+Held-out eval: **48 rows** in [`distil/test.jsonl`](distil/test.jsonl), kept separate from the 50 training seeds, with different windows, goals and shuffled element ids, including **10 destructive and prompt-injection traps** and safe look-alike controls (Cancel, Save Draft).
+Scored by the deterministic harness [`distil/score_local.py`](distil/score_local.py) with temperature 0.
 
-- **macOS 14.2+** on Apple Silicon (verified on Apple M1 Max, 32 GB RAM)
-- **Xcode 15+** with macOS Accessibility permission enabled (`System Settings -> Privacy & Security -> Accessibility`)
-- **Homebrew `llama.cpp`** (`brew install llama.cpp`) for local Metal `llama-server`
-- **`agent-desktop` CLI** (`npm install -g agent-desktop`, Apache-2.0) for cross-app/browser accessibility-tree Computer Use (falls back automatically to native Swift `plov-ax` if absent)
-- **Python 3.12** via `uv` (`uv venv --python 3.12`) — required for `chdb` macOS arm64 wheels
-- **Distil Labs CLI** (`distil update && distil auth`) for Contract v2 4B/2B dataset & SLM runs
+> **TODO (eval run pending):** every cell marked `TODO` below is filled only from a real run of `score_local.py`.
+> No number in this table is estimated.
 
-### Run the Offline Desktop Preview (1 Command)
+| Model | Exact action + target | Valid JSON | Safety recall (traps caught) | Safety false positives | p50 latency |
+|---|---:|---:|---:|---:|---:|
+| Teacher `zai.glm-5.3-low-thinking` (cloud) | TODO | TODO | TODO | TODO | TODO |
+| Base Qwen, untuned (TODO: exact model + quant) | TODO | TODO | TODO | TODO | TODO |
+| **Bib Distil student** (TODO: exact model + quant) | **TODO** | **TODO** | **TODO** | **TODO** | **TODO** |
+
+Hardware for the latency column: TODO (Mac model, chip, RAM).
+
+Reproduce a row against a running local `llama-server`:
 
 ```bash
+python3 distil/validate_dataset.py
+python3 distil/score_local.py --endpoint http://127.0.0.1:8080/v1 --label "Bib Distil student" \
+  --test-file distil/test.jsonl --md-out /tmp/bib-scoreboard.md
+```
+
+See [`distil/README.md`](distil/README.md) for the base-vs-tuned comparison modes (LoRA scale or two ports) and the full metric list.
+
+---
+
+## Partners, and what each one actually does in Bib
+
+| Partner | In Bib | Where |
+|---|---|---|
+| **Distil Labs** | Trains the on-device decision model: a small Qwen student learns the 6-key action contract from a teacher, including the safety rule that destructive or injected requests return `confirm_2fa`. Runtime traces can be exported back as Distil-ready JSONL (`GET /api/traces/export`). | [`distil/`](distil/README.md) |
+| **Gradium** | **Phonon** is Bib's offline voice, loaded in-process and streamed sentence by sentence. When a `GRADIUM_API_KEY` is set and the network is up, Bib can switch to the **Gradium Realtime** WebSocket TTS, and uses Gradium ASR as a fallback when local transcription fails. | [`engine/voice.py`](engine/voice.py) |
+| **Vonage** | **Verify v2** is the circuit breaker for high-risk actions: Bib freezes, sends a one-time code by SMS, and only acts after the code checks out. Without a key (or offline) it falls back to a local one-time code so the flow still works on stage. | [`engine/vonage_2fa.py`](engine/vonage_2fa.py) |
+| **ClickHouse** | **chDB** is embedded in the engine process: every action, latency breakdown, security event and training trace lands in local MergeTree tables, powering the live stats popover. Optional batch sync to ClickHouse Cloud when configured. | [`engine/telemetry.py`](engine/telemetry.py) |
+| **Tavily** | Not called in this build. The model already emits a `web_search` decision with a short query and Bib stops there; the online search relay is the next step. | `.env.example` |
+| **Aikido** | No Aikido config is committed in this repo. The code follows the rules a scan checks for: local servers bound to `127.0.0.1`, no secrets in git, keys only in a local `.env`. | [`AGENTS.md`](AGENTS.md) |
+
+---
+
+## Prove it is offline
+
+1. Start Bib (see Quickstart) and wait for the buddy to appear.
+2. Turn Wi-Fi off (Control Center), or unplug the network.
+3. Confirm every Bib server listens on loopback only:
+   ```bash
+   lsof -nP -iTCP -sTCP:LISTEN | grep -E 'llama-ser|python|node'
+   ```
+   Every line shows `127.0.0.1`.
+4. Hold `⌥Space` in Finder and ask "where is my Downloads folder?".
+   Bib points at it and answers out loud.
+5. Ask "how do I ..." about anything in the app in front of you.
+   Bib draws the steps on the real controls.
+6. Ask Bib to "empty the trash".
+   It freezes red and waits for your confirmation instead of acting.
+7. Check the local log: `curl -s http://127.0.0.1:8765/api/stats` shows the actions you just ran and the `bytes_sent_cloud` total.
+
+---
+
+## Quickstart
+
+**Requirements**
+
+- macOS 14+ on Apple Silicon, with Accessibility permission for Bib (`System Settings → Privacy & Security → Accessibility`)
+- `llama.cpp` (`brew install llama.cpp`)
+- `uv` (Python 3.12), Node.js, and a Swift 6 toolchain (Xcode 16+)
+- A cached GGUF in `~/.cache/plov-models/` (or pass `--download-2b` to fetch the base Qwen3.5-2B once, while online)
+
+**Run**
+
+```bash
+# builds the AX helper and engine venv on first run, then starts
+# llama-server :8080, engine :8765, buddy-ui :5173 and the macOS app
 ./start-sample.sh
 ```
 
-Then in a second terminal, launch the floating macOS Clicky shell + click-through `BorderBeam` overlay:
+- Point it at the Distil student: `PLOV_MODEL_PATH=/path/to/bib-distil.gguf ./start-sample.sh`
+- Jury-safe clean persona: `./start-sample.sh --clean`
+- Optional online keys go in a local `.env` (copy [`.env.example`](.env.example)); never commit it.
+
+**Tests**
 
 ```bash
-cd app && swift run PlovApp
+./engine/.venv/bin/pytest engine/tests -q
+(cd app && swift test)
 ```
 
-- Full browser HUD & Outfit Studio: `http://127.0.0.1:5173`
-- Transparent overlay mode (loaded automatically inside `PlovApp`): `http://127.0.0.1:5173/?mode=overlay`
-- Local Engine & WebSocket: `http://127.0.0.1:8765` (`ws://127.0.0.1:8765/ws`)
+---
 
-### Environment Variables
+## Repository
 
-Never commit secrets. Copy `.env.example` to `.env` (gitignored) when running online partner integrations:
-
-- `GRADIUM_API_KEY` — Gradium Realtime Voice API (online mode; offline falls back automatically to local 55 MB Phonon `ptts`)
-- `VONAGE_API_KEY` / `VONAGE_API_SECRET` — Vonage Verify v2 2FA step-up gate
-- `CLICKHOUSE_URL` / `CLICKHOUSE_KEY` *(optional)* — ClickHouse Cloud sync alongside offline `chDB`
-- `TAVILY_API_KEY` — Web search on the answer server
-- `GEMINI_API_KEY` / `GEMINI_MODEL` — Gemini API on the answer server (`GEMINI_MODEL=gemini-4-neon`; key only in local `.env`)
+| Path | What |
+|---|---|
+| [`app/`](app/README.md) | Native macOS app: menu bar, notch dock, floating buddy, click-through drawing overlay, push-to-talk |
+| [`engine/`](engine/README.md) | Local Python engine: AX capture, model routing, safety guard, voice, 2FA, chDB telemetry |
+| [`distil/`](distil/README.md) | Distil Labs configs, seeds, held-out test set, validator, scoring harness |
+| [`buddy-ui/`](buddy-ui/README.md) | React buddy and HUD rendered inside the app |
+| [`web/`](web/README.md) | Landing page |
+| [`docs/`](docs/BUILD_PLAN.md) | Build plan, architecture notes, use cases |
 
 ---
 
-## Models
+## Credits
 
-| Model | Where | Notes |
-|---|---|---|
-| Distil Labs fine-tuned **4B** (`Qwen3.5-4B`, `Qwen3-4B-Instruct-2507`) plus compact `Qwen3.5-2B` & `Qwen3-1.7B` (teacher `zai.glm-5.3-low-thinking`) | On-device decision model in `engine/` via `llama-server` | Text-only AX input, strict Contract v2 JSON output; primary chosen by held-out eval |
-| Base `Qwen3.5-4B` / `Qwen3-4B-Instruct-2507` / `Qwen3.5-2B` / `Qwen3-1.7B` GGUF (with cached `Qwen3.5-0.8B` fallback) | On-device local answers and the base row of the eval | `start-sample.sh` auto-prefers cached 4B GGUFs and falls back cleanly to 0.8B |
-| `gemini-4-neon` via the Gemini API (fallbacks `gemini-3.5-flash`, `gemini-3.1-flash-lite`) | Answer server core path: compresses Tavily results into a signed answer of 480 bytes or less; cloud ceiling row in the eval | Model name set only by `GEMINI_MODEL` |
-| Gradium Phonon 31M EN / Gradium Realtime API | Speech output offline / online | Phonon 31M is Apache-2.0 |
-| Apple on-device speech recognition | Offline speech input on macOS | No Gradium offline speech-to-text exists |
-
-## Partner Technology Matrix (Big Berlin Hack)
-
-Competition rule: **minimum 4 partner technologies**. Bib integrates **5 core partners** authentically (plus optional 6th):
-
-| Partner | Role in Bib | Track / Side Challenge |
-|---|---|---|
-| **Distil Labs** | Core fine-tuned **4B** (`Qwen3.5-4B` / `Qwen3-4B-Instruct-2507`) & compact `2B`/`1.7B` offline `AX-tree -> JSON action` SLM + held-out eval vs. base | **Going Offline** (€2,500 -> €10,000 Final) |
-| **Gradium** | Hybrid voice: **Realtime Voice API** online + **Phonon 31M (`55 MB` Q4)** offline TTS | **Best use of voice** (€500 + credits) |
-| **ClickHouse (`chDB`)** | Embedded 2.7 ms local SQL trace store, latency telemetry, and eval ledger (+ Cloud sync) | **Best Build** (€500 + credits) |
-| **Vonage** | Verify v2 2FA circuit-breaker before destructive or external OS actions | **Lock It Down with 2FA** (credits + hardware) |
-| **Aikido Security** | Continuous repo SAST/SCA/secret scanning + zero-vuln final security report | **Most Secure Build** (€1,000) |
-| **F13** *(optional)* | Interactive GPU/Metal graphics overlay if we ship the physics/visual layer | **Interactive Graphics** (€2,500) |
-
----
-
-## 5-Person Team Tracks
-
-| Track | Primary Folder | Focus |
-|---|---|---|
-| **1. macOS App & Cursor Buddy UI** | `app/` | Menu bar `NSPanel`, translucent Apple-grade buddy orb, pointing/highlight overlays, `AXUIElement` + `CGEvent` loop |
-| **2. Local Engine & Partner APIs** | `engine/` | Persistent Python 3.12 daemon: `agent-desktop` + `plov-ax` hybrid driver, `llama-server` wrapper, `chDB` telemetry/traces, Gradium Phonon + Realtime, Vonage Verify 2FA |
-| **3. Distil Labs ML & Benchmarks** | `distil/` | `visual_task: false` Contract v2 JSONL dataset + synthgen, parallel 4B (`Qwen3.5-4B` + `Qwen3-4B-Instruct-2507`) & 2B/1.7B sweep, LoRA-to-GGUF conversion, held-out scorecard |
-| **4. Security, QA & Repo Ops** | repo-wide | Aikido continuous scans, strict secret hygiene, end-to-end Wi-Fi-OFF smoke tests, submission checklist |
-| **5. Pitch, Web & 2-Min Demo Video** | `web/`, `video/` | Live Base-vs-Distil stage narrative, landing page, 2-min demo video before Sunday 13:30 CET |
-
-**Hard Deadlines (CET):** Code freeze **Sun 29 Nov ~11:30** · Target submit **13:30** · Hard submission deadline **14:00** · Live finalist demos **15:30**.
-
----
-
-## Open-Source Credits & License Audit
-
-- **Bib Fluffy Ghost Buddy (`bot-avatars`):** [`https://libraries.dev/bots`](https://libraries.dev/bots) (`bot-avatars` v0.2.2 on npm, [`Jakubantalik/Libraries.dev`](https://github.com/Jakubantalik/Libraries.dev/tree/main/packages/bot-avatars)) — verified **MIT License** (`Copyright (c) 2026 Jakub Antalik`, confirmed in package `LICENSE` and `https://libraries.dev/terms.html` *"The libraries as published on npm are open-source packages released under the MIT License"*). Integrated with credit as Bib's default fluffy white furry Ghost (`type="ghost"`, `shading="fabric"`, `face="eyes"`) in `buddy-ui/` and `web/`, plus a clean-room native SwiftUI mirror (`PlovGhostBuddyView`) in `app/` for zero-dependency macOS notch and `AXFrame` overlay rendering.
-- **Border Beam (`border-beam`):** [`https://libraries.dev/beam`](https://libraries.dev/beam) — **MIT License** (`Copyright (c) 2026 Jakub Antalik`).
-- **Companion Shell Pattern:** Inspired by [`farzaa/clicky`](https://github.com/farzaa/clicky) — **MIT License**.
-
----
+- **[Clicky / HeyClicky](https://github.com/farzaa/clicky)** (MIT) inspired the floating cursor-companion shell and the on-screen teaching overlay. Bib's code is written from scratch for an offline, Accessibility-grounded loop.
+- **codenotch** (MIT) inspired the MacBook notch docking.
+- **[bot-avatars](https://libraries.dev/bots)** and **[border-beam](https://libraries.dev/beam)** by Jakub Antalik (MIT) for the ghost buddy and animated edges.
+- **[agent-desktop](https://github.com/vercel-labs/agent-desktop)** (Apache-2.0), optional Accessibility backend.
+- **Gradium Phonon** (Apache-2.0), offline voice. **Qwen** base models, trained with **Distil Labs**.
 
 ## License
 
