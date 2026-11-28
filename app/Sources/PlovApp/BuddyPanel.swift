@@ -26,6 +26,8 @@ final class BuddyPanelController {
         state: PlovAppState,
         webViewBridge: BuddyWebViewBridge? = nil,
         onToggleDemo: @escaping @MainActor () -> Void,
+        onAdvanceTeachStep: @escaping @MainActor () -> Void,
+        onClearAnnotations: @escaping @MainActor () -> Void,
         onOpenFullHUD: @escaping @MainActor () -> Void
     ) {
         self.state = state
@@ -52,6 +54,8 @@ final class BuddyPanelController {
             state: state,
             bridge: self.webViewBridge,
             onToggleDemo: onToggleDemo,
+            onAdvanceTeachStep: onAdvanceTeachStep,
+            onClearAnnotations: onClearAnnotations,
             onOpenFullHUD: onOpenFullHUD
         )
         let hostingView = NSHostingView(rootView: rootView)
@@ -90,7 +94,8 @@ final class BuddyPanelController {
         action: String?,
         speech: String?,
         latencyMs: Int?,
-        model: String?
+        model: String?,
+        isDemo: Bool = true
     ) {
         webViewBridge.pushOverlayEvent(
             state: state,
@@ -98,7 +103,8 @@ final class BuddyPanelController {
             action: action,
             speech: speech,
             latencyMs: latencyMs,
-            model: model
+            model: model,
+            isDemo: isDemo
         )
     }
 
@@ -195,7 +201,8 @@ final class BuddyWebViewBridge: NSObject, WKNavigationDelegate {
         action: String?,
         speech: String?,
         latencyMs: Int?,
-        model: String?
+        model: String?,
+        isDemo: Bool = false
     ) {
         guard case .ready = loadState, let webView else { return }
         let wireBeam: String = switch beam {
@@ -208,6 +215,7 @@ final class BuddyWebViewBridge: NSObject, WKNavigationDelegate {
             "state": state.rawValue,
             "beam": wireBeam
         ]
+        if isDemo { payload["demo"] = true }
         if let action { payload["action"] = action }
         if let speech { payload["speech"] = speech }
         if let latencyMs { payload["latency_ms"] = latencyMs }
@@ -492,6 +500,8 @@ private struct BuddyPanelRootView: View {
     let state: PlovAppState
     let bridge: BuddyWebViewBridge
     let onToggleDemo: @MainActor () -> Void
+    let onAdvanceTeachStep: @MainActor () -> Void
+    let onClearAnnotations: @MainActor () -> Void
     let onOpenFullHUD: @MainActor () -> Void
 
     @State private var isHovering = false
@@ -538,8 +548,32 @@ private struct BuddyPanelRootView: View {
                     .fill(.white.opacity(isHovering || !isWebReady ? 0.42 : 0.14))
                     .frame(width: 34, height: 4)
 
-                if isHovering || !isWebReady {
+                if isHovering || !isWebReady || state.hasActiveAnnotations {
                     Spacer()
+
+                    if let teach = state.teachSession, !teach.isCompleted {
+                        Button(action: onAdvanceTeachStep) {
+                            Image(systemName: "forward.frame.fill")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(Color(red: 0.55, green: 0.88, blue: 1.0))
+                                .frame(width: 20, height: 20)
+                                .background(.black.opacity(0.65), in: Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .help("Next Teach Step")
+                    }
+
+                    if state.hasActiveAnnotations {
+                        Button(action: onClearAnnotations) {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 10, weight: .bold))
+                                .foregroundStyle(Color(red: 1.0, green: 0.55, blue: 0.50))
+                                .frame(width: 20, height: 20)
+                                .background(.black.opacity(0.65), in: Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .help("Clear Overlay Drawings (Esc)")
+                    }
 
                     Button(action: onToggleDemo) {
                         Image(systemName: state.beamMode.isVisible ? "sparkles.rectangle.stack.fill" : "sparkles")

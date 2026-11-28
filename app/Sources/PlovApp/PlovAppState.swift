@@ -32,6 +32,18 @@ public struct PendingApproval: Sendable, Equatable {
     }
 }
 
+/// Conversational reply or local answer displayed inside the native Ask Plovik HUD.
+public struct CommandAnswer: Sendable, Equatable {
+    public var prompt: String
+    public var action: String
+    public var text: String
+    public var appName: String
+    public var latencyMs: Int?
+    public var llmMs: Int?
+    public var modelName: String?
+    public var query: String?
+}
+
 /// Shared UI state for the Plov macOS shell.
 @MainActor
 @Observable
@@ -51,13 +63,19 @@ final class PlovAppState {
     var isDemoPreviewActive: Bool = false
     var demoStepIndex: Int = 0
 
-    // Interactive Ask HUD + Approval Card state
+    // Offline Screen-Drawing & Multi-Step Teach Mode state
+    var isTeachModeEnabled: Bool = false
+    var teachSession: TeachSessionState?
+    var standaloneAnnotations: [OverlayAnnotation] = []
+
+    // Interactive Ask HUD + Approval Card + Answer Card state
     var isCommandHUDOpen: Bool = false
     var isCommandSubmitting: Bool = false
     var isApprovalExecuting: Bool = false
     var capturedTargetPID: Int32?
     var capturedTargetAppName: String?
     var pendingApproval: PendingApproval?
+    var commandAnswer: CommandAnswer?
     var lastErrorMessage: String?
 
     var dockMode: NotchDockMode
@@ -84,11 +102,22 @@ final class PlovAppState {
         notchStateMachine.state
     }
 
+    var activeAnnotations: [OverlayAnnotation] {
+        if let teachSession, !teachSession.annotations.isEmpty {
+            return teachSession.annotations
+        }
+        return standaloneAnnotations
+    }
+
+    var hasActiveAnnotations: Bool {
+        !activeAnnotations.isEmpty
+    }
+
     var isActivityActive: Bool {
-        if isPaused && !beamMode.isVisible && pendingApproval == nil && !isCommandHUDOpen {
+        if isPaused && !beamMode.isVisible && !hasActiveAnnotations && pendingApproval == nil && commandAnswer == nil && !isCommandHUDOpen {
             return false
         }
-        if beamMode.isVisible || buddyState == .working || isVoiceListening || pendingApproval != nil || isCommandHUDOpen {
+        if beamMode.isVisible || hasActiveAnnotations || buddyState == .working || isVoiceListening || pendingApproval != nil || commandAnswer != nil || isCommandHUDOpen {
             return true
         }
         if let speech, !speech.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -144,7 +173,7 @@ final class PlovAppState {
     /// Returns `true` when an active beam was cleared so callers can sync the WebView.
     @discardableResult
     func togglePauseOrStop() -> Bool {
-        if beamMode.isVisible || buddyState == .working {
+        if beamMode.isVisible || hasActiveAnnotations || buddyState == .working {
             isVoiceListening = false
             clearBeam()
             return true
@@ -158,7 +187,7 @@ final class PlovAppState {
     func apply(event: PlovEvent) {
         doneFadeTask?.cancel()
         isDemoPreviewActive = false
-        if event.state == .working || event.beam.isVisible {
+        if event.state == .working || event.beam.isVisible || !event.teachSteps.isEmpty || !event.annotations.isEmpty {
             isPaused = false
         }
 
@@ -173,10 +202,43 @@ final class PlovAppState {
         modelName = event.model
         lastDelivery = event.delivery
 
+        if event.state == .working {
+            commandAnswer = nil
+        }
+
+        if event.action == "teach_cleared" || event.action == "cancelled" {
+            teachSession = nil
+            standaloneAnnotations = []
+        } else if !event.teachSteps.isEmpty {
+            let activeIndex = event.teachActiveStep
+                ?? event.teachSteps.firstIndex(where: { $0.status == .active })
+                ?? (event.teachSteps.allSatisfy { $0.status == .completed } ? event.teachSteps.count : 0)
+            let session = TeachSessionState(
+                sessionId: event.teachSessionId ?? event.actionId ?? "teach-local",
+                goal: event.teachGoal ?? event.speech ?? "Visual Guide",
+                steps: event.teachSteps,
+                activeStepIndex: activeIndex,
+                annotations: event.annotations.isEmpty ? nil : event.annotations
+            )
+            teachSession = session
+            standaloneAnnotations = []
+            if session.isCompleted {
+                beamMode = .done
+                scheduleDoneAutoFade(delayMs: 2600)
+            }
+        } else if !event.annotations.isEmpty {
+            teachSession = nil
+            standaloneAnnotations = event.annotations
+        } else if event.beam == .idle {
+            teachSession = nil
+            standaloneAnnotations = []
+        }
+
         if event.requiresApproval, let actionId = event.actionId, !actionId.isEmpty {
             isCommandSubmitting = false
             isApprovalExecuting = false
             lastErrorMessage = nil
+            commandAnswer = nil
             pendingApproval = PendingApproval(
                 actionId: actionId,
                 action: event.action ?? "click",
@@ -198,11 +260,32 @@ final class PlovAppState {
             return
         }
 
+        let lowerAction = event.action?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+        if lowerAction == "answer" || lowerAction == "speak" || lowerAction == "web_search" {
+            let replyText = (event.text?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+                ? event.text
+                : event.speech)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if !replyText.isEmpty {
+                commandAnswer = CommandAnswer(
+                    prompt: event.prompt ?? "",
+                    action: lowerAction,
+                    text: replyText,
+                    appName: event.appName ?? capturedTargetAppName ?? "Desktop",
+                    latencyMs: event.latencyMs,
+                    llmMs: event.llmMs,
+                    modelName: event.model,
+                    query: event.query
+                )
+            }
+        }
+
         if event.beam == .done || event.beam == .idle || event.action == "cancelled" {
             isApprovalExecuting = false
             pendingApproval = nil
             if event.beam == .done {
-                let fadeMs = (event.action == "point" || event.action == "highlight") ? 3600 : 1800
+                let fadeMs = (lowerAction == "teach")
+                    ? 2600
+                    : ((lowerAction == "point" || lowerAction == "highlight") ? 3600 : 1800)
                 scheduleDoneAutoFade(delayMs: fadeMs)
             }
         }
@@ -220,6 +303,129 @@ final class PlovAppState {
         speech = nil
         lastDelivery = nil
         pendingApproval = nil
+        commandAnswer = nil
+        teachSession = nil
+        standaloneAnnotations = []
+        syncNotchActivity()
+    }
+
+    /// Advances the active multi-step teach session by one step.
+    /// Returns the session ID if synced progression occurred so callers can notify the engine.
+    @discardableResult
+    func advanceTeachStep() -> String? {
+        guard var session = teachSession else { return nil }
+        guard session.advance() else { return nil }
+        applyUpdatedTeachSession(session)
+        return session.sessionId
+    }
+
+    /// Steps back one step in the active teach session.
+    func previousTeachStep() {
+        guard var session = teachSession else { return }
+        guard session.previous() else { return }
+        applyUpdatedTeachSession(session)
+    }
+
+    /// Processes a click-through global mouse down in CG top-left coordinates.
+    /// Returns the session ID when the click landed on the active step's AX rect and advanced it.
+    @discardableResult
+    func handleTeachClick(atCGPoint point: CGPoint) -> String? {
+        guard var session = teachSession, !session.isCompleted else { return nil }
+        guard session.handleClick(atCGPoint: point, slop: 10) else { return nil }
+        applyUpdatedTeachSession(session)
+        return session.sessionId
+    }
+
+    /// Launches a 100% offline 3-step visual teaching preview so the animated arrows,
+    /// organic rings, spotlights, and step badges can be inspected without a live LLM.
+    func startDemoTeachPreview() {
+        doneFadeTask?.cancel()
+        isDemoPreviewActive = true
+        isPaused = false
+
+        let bounds = NSScreen.screens.first?.frame ?? CGRect(x: 0, y: 0, width: 1440, height: 900)
+        let step1Rect = TargetRect(
+            x: Double((bounds.width * 0.24).rounded()),
+            y: Double((bounds.height * 0.28).rounded()),
+            width: 148,
+            height: 36
+        )
+        let step2Rect = TargetRect(
+            x: Double((bounds.width * 0.44).rounded()),
+            y: Double((bounds.height * 0.44).rounded()),
+            width: 176,
+            height: 38
+        )
+        let step3Rect = TargetRect(
+            x: Double((bounds.width * 0.64).rounded()),
+            y: Double((bounds.height * 0.56).rounded()),
+            width: 164,
+            height: 40
+        )
+
+        let steps = [
+            TeachStep(
+                step: 1,
+                title: "Click File",
+                instruction: "Open the File menu to start exporting.",
+                action: "click",
+                targetId: 1,
+                targetLabel: "File",
+                rect: step1Rect,
+                status: .active,
+                kind: .ring
+            ),
+            TeachStep(
+                step: 2,
+                title: "Choose Export PDF",
+                instruction: "Select Export as PDF from the submenu.",
+                action: "click",
+                targetId: 2,
+                targetLabel: "Export as PDF",
+                rect: step2Rect,
+                status: .upcoming,
+                kind: .spotlight
+            ),
+            TeachStep(
+                step: 3,
+                title: "Click Save",
+                instruction: "Confirm the destination and save locally.",
+                action: "click",
+                targetId: 3,
+                targetLabel: "Save",
+                rect: step3Rect,
+                status: .upcoming,
+                kind: .ring
+            )
+        ]
+
+        let session = TeachSessionState(
+            sessionId: "demo-teach-local",
+            goal: "Export document as PDF",
+            steps: steps,
+            activeStepIndex: 0
+        )
+        applyUpdatedTeachSession(session)
+    }
+
+    private func applyUpdatedTeachSession(_ session: TeachSessionState) {
+        doneFadeTask?.cancel()
+        teachSession = session
+        standaloneAnnotations = []
+        if session.isCompleted {
+            beamMode = .done
+            buddyState = .default
+            targetRect = session.steps.last?.rect
+            actionLabel = "Guide Complete"
+            speech = "Guide complete: \(session.goal)."
+            scheduleDoneAutoFade(delayMs: 2600)
+        } else if let current = session.currentStep {
+            beamMode = .active
+            buddyState = .default
+            targetRect = current.rect
+            actionLabel = "Step \(current.step)/\(session.totalCount) · \(current.title)"
+            speech = "Step \(current.step) of \(session.totalCount): \(current.title)."
+        }
         syncNotchActivity()
     }
 
@@ -324,6 +530,8 @@ final class PlovAppState {
                 self.lastDelivery = nil
                 self.actionLabel = nil
                 self.speech = nil
+                self.teachSession = nil
+                self.standaloneAnnotations = []
                 self.isDemoPreviewActive = false
                 self.syncNotchActivity()
             }

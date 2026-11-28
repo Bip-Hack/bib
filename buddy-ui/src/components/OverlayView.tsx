@@ -88,6 +88,10 @@ export function OverlayView({
             beamMode={engine.beamMode}
             targetRect={engine.targetRect}
             pendingConfirmation={null}
+            pendingApproval={engine.pendingApproval}
+            approving={engine.submitting}
+            onApprovePending={() => void engine.approvePendingAction()}
+            onCancelPending={() => void engine.cancelPendingAction()}
             compact
           />
         )}
@@ -226,7 +230,7 @@ export function OverlayView({
               <button
                 type="submit"
                 className="send-btn send-btn--sm"
-                disabled={!draft.trim() || engine.busy}
+                disabled={!draft.trim() || engine.submitting}
                 aria-label="Send local command"
               >
                 <ArrowUp size={14} />

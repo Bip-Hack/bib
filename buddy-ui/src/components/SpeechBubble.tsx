@@ -1,6 +1,11 @@
-import { ShieldAlert } from 'lucide-react';
+import { Check, ShieldAlert, X } from 'lucide-react';
 import { BEAM_SPECS } from '../beamConfig';
-import type { PendingConfirmation, TargetRect, VisualBeamMode } from '../types';
+import type {
+  PendingApproval,
+  PendingConfirmation,
+  TargetRect,
+  VisualBeamMode,
+} from '../types';
 
 interface SpeechBubbleProps {
   speech: string;
@@ -8,6 +13,10 @@ interface SpeechBubbleProps {
   beamMode: VisualBeamMode;
   targetRect: TargetRect | null;
   pendingConfirmation: PendingConfirmation | null;
+  pendingApproval?: PendingApproval | null;
+  approving?: boolean;
+  onApprovePending?: () => void;
+  onCancelPending?: () => void;
   compact?: boolean;
 }
 
@@ -17,6 +26,10 @@ export function SpeechBubble({
   beamMode,
   targetRect,
   pendingConfirmation,
+  pendingApproval = null,
+  approving = false,
+  onApprovePending,
+  onCancelPending,
   compact = false,
 }: SpeechBubbleProps) {
   const spec = BEAM_SPECS[beamMode];
@@ -45,6 +58,29 @@ export function SpeechBubble({
       </div>
 
       <p className="speech-bubble__text">{speech}</p>
+
+      {pendingApproval && !pendingConfirmation && (
+        <div className="speech-bubble__approval">
+          <button
+            type="button"
+            className="speech-approval-btn speech-approval-btn--confirm"
+            disabled={approving}
+            onClick={onApprovePending}
+          >
+            <Check size={12} />
+            <span>{approving ? 'Pressing...' : 'Approve (AXPress)'}</span>
+          </button>
+          <button
+            type="button"
+            className="speech-approval-btn speech-approval-btn--cancel"
+            disabled={approving}
+            onClick={onCancelPending}
+          >
+            <X size={12} />
+            <span>Cancel</span>
+          </button>
+        </div>
+      )}
 
       {pendingConfirmation && !compact && (
         <div className="speech-bubble__confirm-hint">

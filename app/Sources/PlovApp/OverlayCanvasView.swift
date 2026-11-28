@@ -7,6 +7,7 @@ import SwiftUI
 struct OverlayCanvasView: View {
     let screenFrame: CGRect
     let primaryScreenHeight: CGFloat
+    let topSafeInset: CGFloat
     let isPrimaryScreen: Bool
     let state: PlovAppState
 
@@ -18,7 +19,7 @@ struct OverlayCanvasView: View {
                 perimeterOrWindowBeam
                     .transition(.opacity)
 
-                if let targetLocalRect = mappedTargetRect {
+                if !state.hasActiveAnnotations, let targetLocalRect = mappedTargetRect {
                     TargetAXHighlightView(
                         rect: targetLocalRect,
                         screenSize: screenFrame.size,
@@ -30,10 +31,28 @@ struct OverlayCanvasView: View {
                     .transition(.opacity.combined(with: .scale(scale: 0.96)))
                 }
 
-                if isPrimaryScreen && !(state.dockMode == .notch && state.isBuddyVisible) {
+                if !state.hasActiveAnnotations && isPrimaryScreen && !(state.dockMode == .notch && state.isBuddyVisible) {
                     stageStatusPill
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                        .padding(.top, 38)
+                        .padding(.top, max(38, topSafeInset + 10))
+                        .transition(.opacity.combined(with: .move(edge: .top)))
+                }
+            }
+
+            if state.hasActiveAnnotations {
+                TeachOverlayLayerView(
+                    annotations: state.activeAnnotations,
+                    screenFrame: screenFrame,
+                    primaryScreenHeight: primaryScreenHeight,
+                    topSafeInset: topSafeInset,
+                    isPrimaryScreen: isPrimaryScreen
+                )
+                .transition(.opacity)
+
+                if isPrimaryScreen, let session = state.teachSession {
+                    TeachProgressBannerView(session: session)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                        .padding(.top, max(44, topSafeInset + 14))
                         .transition(.opacity.combined(with: .move(edge: .top)))
                 }
             }
@@ -41,6 +60,8 @@ struct OverlayCanvasView: View {
         .frame(width: screenFrame.width, height: screenFrame.height)
         .animation(.spring(response: 0.28, dampingFraction: 0.84), value: state.beamMode)
         .animation(.spring(response: 0.22, dampingFraction: 0.82), value: state.targetRect)
+        .animation(.spring(response: 0.28, dampingFraction: 0.84), value: state.teachSession?.activeStepIndex)
+        .animation(.easeOut(duration: 0.2), value: state.hasActiveAnnotations)
         .allowsHitTesting(false)
     }
 

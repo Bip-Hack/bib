@@ -87,6 +87,8 @@ final class NotchDockController {
         webViewBridge: BuddyWebViewBridge,
         onToggleVoice: @escaping @MainActor () -> Void,
         onTogglePauseOrStop: @escaping @MainActor () -> Void,
+        onAdvanceTeachStep: @escaping @MainActor () -> Void,
+        onClearAnnotations: @escaping @MainActor () -> Void,
         onToggleDemo: @escaping @MainActor () -> Void,
         onOpenFullHUD: @escaping @MainActor () -> Void,
         onSwitchToFloating: @escaping @MainActor () -> Void
@@ -123,6 +125,8 @@ final class NotchDockController {
             },
             onToggleVoice: onToggleVoice,
             onTogglePauseOrStop: onTogglePauseOrStop,
+            onAdvanceTeachStep: onAdvanceTeachStep,
+            onClearAnnotations: onClearAnnotations,
             onToggleDemo: onToggleDemo,
             onOpenFullHUD: onOpenFullHUD,
             onSwitchToFloating: onSwitchToFloating
