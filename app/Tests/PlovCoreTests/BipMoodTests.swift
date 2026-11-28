@@ -48,3 +48,23 @@ struct BipMoodTests {
         #expect(BipEyeTheme.load(from: defaults) == .porcelain)
     }
 }
+
+@Suite("NotchAnswerLayout")
+struct NotchAnswerLayoutTests {
+    @Test("Short replies fit in the notch, long ones go to the panel")
+    func fitRule() {
+        #expect(NotchAnswerLayout.fits("Not much, just keeping your screen company. What's up with you?"))
+        #expect(!NotchAnswerLayout.fits(String(repeating: "This is a long answer that keeps going. ", count: 8)))
+        #expect(!NotchAnswerLayout.fits("One\nTwo\nThree\nFour\nFive"))
+        #expect(!NotchAnswerLayout.fits("   "))
+    }
+
+    @Test("Notch answer height follows the text and stays bounded")
+    func depthFollowsText() {
+        let one = NotchAnswerLayout.depth(for: "Hi.", headerBand: 32)
+        let three = NotchAnswerLayout.depth(for: String(repeating: "word ", count: 30), headerBand: 32)
+        #expect(one < three)
+        #expect(three <= 32 + CGFloat(NotchAnswerLayout.maxLines) * NotchAnswerLayout.lineHeight + 60)
+        #expect(NotchAnswerLayout.depth(for: "Hi.", headerBand: 0) >= 30)
+    }
+}

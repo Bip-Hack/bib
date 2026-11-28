@@ -14,7 +14,14 @@ enum BipSnapshotRunner {
             : FileManager.default.currentDirectoryPath + "/bip-snapshots"
         let directory = URL(fileURLWithPath: outputPath, isDirectory: true)
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        BipSnapshotRenderer(directory: directory).renderAll()
+        let renderer = BipSnapshotRenderer(directory: directory)
+        // `--bip-snapshots <dir> answer` renders only the notch-answer set.
+        if arguments.dropFirst(flagIndex + 2).contains("answer") {
+            renderer.renderNotchAnswers()
+        } else {
+            renderer.renderAll()
+            renderer.renderNotchAnswers()
+        }
         return true
     }
 }
@@ -141,6 +148,172 @@ private struct BipSnapshotRenderer {
         state.activeComparison = nil
         state.voicePermissionIssue = nil
         state.isGlassPanelOpen = false
+        state.isNotchAnswerVisible = false
+    }
+
+    // MARK: Answers out of the notch
+
+    private static let shortAnswer = "Not much! Just hanging out in your notch. What are we working on?"
+    private static let longAnswer = """
+        Your build failed because the signing team is missing for the app target.
+
+        Open the target settings, pick your team under Signing & Capabilities, then build again. \
+        If the team list is empty, sign in to your Apple ID in Xcode settings first.
+        """
+
+    func renderNotchAnswers() {
+        let notchModel: (NotchEdge, Bool) -> BibNotchModel = { edge, joined in
+            let model = BibNotchModel()
+            model.edge = edge
+            model.joinedCutout = joined && edge == .top ? cutout : nil
+            return model
+        }
+
+        // 1. Listening: the notch pill with the waveform between the eyes.
+        reset(dockState: .collapsed, theme: .porcelain)
+        state.isVoiceListening = true
+        state.voiceInputLevel.update(rms: 0.1)
+        saveComposite(name: "a01-listening", model: notchModel(.top, true))
+
+        // 2. Short answer growing out of the notch (speaking, then settled).
+        reset(dockState: .collapsed, theme: .porcelain)
+        seedAnswer(Self.shortAnswer, prompt: "Hey, what's up?")
+        state.isNotchAnswerVisible = true
+        state.isVoiceSpeaking = true
+        saveComposite(name: "a02-short-answer-speaking", model: notchModel(.top, true))
+        state.isVoiceSpeaking = false
+        saveComposite(name: "a03-short-answer", model: notchModel(.top, true))
+
+        // 3. Short -> panel expand: the notch answer, the panel dropping out of it, settled.
+        for (index, scale) in [0.25, 0.6].enumerated() {
+            reset(dockState: .collapsed, theme: .porcelain)
+            seedAnswer(Self.shortAnswer, prompt: "Hey, what's up?")
+            state.isGlassPanelOpen = true
+            saveComposite(name: "a0\(4 + index)-expand-\(Int(scale * 100))", model: notchModel(.top, true), panelScaleY: scale)
+        }
+        reset(dockState: .collapsed, theme: .porcelain)
+        seedAnswer(Self.shortAnswer, prompt: "Hey, what's up?")
+        state.isGlassPanelOpen = true
+        saveComposite(name: "a06-expand-settled", model: notchModel(.top, true), panelScaleY: 1)
+
+        // 4. Long answer in the attached panel, while speaking (waveform clipped, Clear inside).
+        reset(dockState: .collapsed, theme: .porcelain)
+        seedAnswer(Self.longAnswer, prompt: "What does this build error mean?")
+        state.isGlassPanelOpen = true
+        state.isVoiceSpeaking = true
+        state.beamMode = .active
+        state.targetRect = TargetRect(x: 600, y: 320, width: 180, height: 36)
+        saveComposite(name: "a07-long-answer-panel", model: notchModel(.top, true), panelScaleY: 1)
+
+        // 5. Approval and danger in the attached panel.
+        reset(dockState: .collapsed, theme: .porcelain)
+        seedAnswer("Found Export PDF in the File menu. Press it?", prompt: "Export this as a PDF")
+        state.pendingApproval = Self.sampleApproval(requiresConfirmation: false)
+        state.isGlassPanelOpen = true
+        saveComposite(name: "a08-approval-panel", model: notchModel(.top, true), panelScaleY: 1)
+
+        reset(dockState: .collapsed, theme: .porcelain)
+        seedAnswer("This moves 2,400 EUR. Confirm with the code sent to your phone.", prompt: "Pay the invoice")
+        state.pendingApproval = Self.sampleApproval(requiresConfirmation: true)
+        state.isGlassPanelOpen = true
+        saveComposite(name: "a09-danger-panel", model: notchModel(.top, true), panelScaleY: 1)
+
+        // 6. Type-to-BIP bar hanging from the notch.
+        reset(dockState: .collapsed, theme: .porcelain)
+        state.isGlassPanelOpen = true
+        saveComposite(name: "a10-bar-attached", model: notchModel(.top, true), panelScaleY: 1)
+
+        // 7. Mac without a notch: the free notch at top center answers the same way.
+        reset(dockState: .collapsed, theme: .porcelain)
+        seedAnswer(Self.shortAnswer, prompt: "Hey, what's up?")
+        state.isNotchAnswerVisible = true
+        state.latencyMs = 412
+        saveComposite(name: "a11-no-notch-short-answer", model: notchModel(.top, false))
+        reset(dockState: .collapsed, theme: .porcelain)
+        seedAnswer(Self.longAnswer, prompt: "What does this build error mean?")
+        state.isGlassPanelOpen = true
+        saveComposite(name: "a12-no-notch-long-answer", model: notchModel(.top, false), panelScaleY: 1)
+
+        // 8. Side edge: the notch on the left keeps its stage; the answer opens beside it.
+        reset(dockState: .collapsed, theme: .porcelain)
+        seedAnswer(Self.shortAnswer, prompt: "Hey, what's up?")
+        state.isNotchAnswerVisible = true
+        state.isGlassPanelOpen = true
+        state.isVoiceSpeaking = true
+        saveSideEdge(name: "a13-left-edge-answer")
+    }
+
+    private func seedAnswer(_ text: String, prompt: String) {
+        state.latencyMs = 298
+        state.modelName = "Qwen3.5-2B"
+        state.panelSession.setUserText(prompt, live: false)
+        state.panelSession.setBibText(text, revealInstantly: true)
+        state.panelSession.finishBibTurn()
+    }
+
+    private var noopNotchActions: BibNotchActions {
+        BibNotchActions(
+            onApprove: {}, onAdjust: {}, onDecline: {}, onClear: {},
+            onTalk: {}, onType: {}, onToggleVoice: {}, onOpenChat: {}, onCollapse: {}
+        )
+    }
+
+    private func panelView(attached: Bool) -> some View {
+        let metrics = BibGlassPanelMetrics()
+        let presentation = BibPanelPresentation()
+        presentation.isVisible = true
+        presentation.isAttachedToNotch = attached
+        presentation.notchCarriesEyes = true
+        return BibGlassPanelView(
+            state: state,
+            session: state.panelSession,
+            presentation: presentation,
+            metrics: metrics,
+            visibleScreenHeight: 900,
+            actions: BibGlassPanelActions(
+                close: {}, submit: { _ in }, approve: {}, declineApproval: {},
+                toggleMute: {}, toggleCompare: {}, tapMic: {}, panelFrameChanged: { _ in }
+            )
+        )
+        .frame(width: metrics.expandedWidth + metrics.windowMargin * 2, height: 640, alignment: .top)
+    }
+
+    /// Notch plus (optionally) the glass panel hanging from it, as one screen.
+    private func saveComposite(name: String, model: BibNotchModel, panelScaleY: CGFloat? = nil) {
+        let metrics = BibGlassPanelMetrics()
+        let band = model.joinedCutout?.height ?? NotchLayout.bodySize(edge: .top, presentation: .stage, cutout: nil).depth
+        let sceneSize = CGSize(width: 1100, height: panelScaleY == nil ? 420 : 720)
+        let view = BipSnapshotDesktop(size: sceneSize, edge: .top, cutout: model.joinedCutout) {
+            ZStack(alignment: .top) {
+                if let panelScaleY {
+                    // Mid-morph frames: the same top-seam reveal the live panel animates.
+                    panelView(attached: true)
+                        .mask(alignment: .top) {
+                            Rectangle().frame(height: metrics.windowMargin + 420 * panelScaleY + (panelScaleY >= 1 ? 400 : 0))
+                        }
+                        .offset(y: band - metrics.windowMargin)
+                }
+                BibNotchView(state: state, model: model, actions: noopNotchActions)
+                    .environment(\.notchRendersSettled, true)
+            }
+        }
+        save(view, size: sceneSize, name: name)
+    }
+
+    /// Notch on the left edge with the panel opened beside it (side edges never grow answers).
+    private func saveSideEdge(name: String) {
+        let model = BibNotchModel()
+        model.edge = .left
+        let sceneSize = CGSize(width: 1100, height: 720)
+        let view = BipSnapshotDesktop(size: sceneSize, edge: .left, cutout: nil) {
+            HStack(alignment: .center, spacing: -60) {
+                BibNotchView(state: state, model: model, actions: noopNotchActions)
+                    .environment(\.notchRendersSettled, true)
+                panelView(attached: false)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        save(view, size: sceneSize, name: name)
     }
 
     private func saveNotch(name: String, model: BibNotchModel) {

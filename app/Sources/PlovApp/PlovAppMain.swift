@@ -203,10 +203,30 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
                 },
                 onToggleCompareMode: { [weak self] in
                     self?.toggleCompareModeAndSync()
+                },
+                onFoldAnswer: { [weak self] in
+                    self?.glassPanelController?.foldNotchAnswer()
+                },
+                onExpandAnswer: { [weak self] in
+                    self?.glassPanelController?.expandNotchAnswer()
+                },
+                onStopSpeaking: { [weak self] in
+                    self?.glassPanelController?.stopSpeaking()
                 }
             )
         )
         self.notchController = notchController
+        // Answers grow out of the notch; the panel, when needed, hangs from it.
+        glassPanelController.notchAnchor = { [weak notchController] in
+            notchController?.panelAnchor
+        }
+        glassPanelController.notchHostsAnswers = { [weak notchController, weak self] in
+            guard let notchController, let self else { return false }
+            return self.state.dockMode == .notch && notchController.isVisible && notchController.hostsAnswers
+        }
+        glassPanelController.onClear = { [weak self] in
+            self?.clearFromNotch()
+        }
         // Clicking the notch opens the glass panel out of it.
         notchController.chatPanel = glassPanelController
         glassPanelController.approvalIsDockedInNotch = { [weak self] in

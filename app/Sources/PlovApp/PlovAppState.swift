@@ -76,6 +76,8 @@ final class PlovAppState {
     /// The glass panel is on screen. While it owns the conversation, the screen-edge glow
     /// flows into it instead of lingering as a perimeter beam.
     var isGlassPanelOpen: Bool = false
+    /// A short answer is growing out of the notch itself (instead of the glass panel).
+    var isNotchAnswerVisible: Bool = false
     let panelSession = BibPanelSession()
     var isCommandSubmitting: Bool = false
     var isApprovalExecuting: Bool = false
