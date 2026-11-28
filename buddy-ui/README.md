@@ -1,33 +1,40 @@
-# Bib Buddy UI (`buddy-ui/`)
+# BIP web panel and overlay (`buddy-ui/`)
 
-React + Vite + TypeScript companion UI for Bib, combining [`bot-avatars`](https://libraries.dev/bots), [`border-beam`](https://libraries.dev/beam), **F13 native SVG-to-3D buddy generation**, and minimal partner HUD controls.
+React + Vite + TypeScript. Two surfaces, one engine connection (`usePlovEngine`, `127.0.0.1:8765`):
 
-## Features
+- **Control panel**, `http://127.0.0.1:5173`: what the app opens from the notch (Settings > Developer > Web buddy / Full HUD).
+  BIP in the middle, the current answer under it, the conversation below, settings and local memory in a quiet rail.
+- **Overlay**, `http://127.0.0.1:5173/?mode=overlay`: hosted in the app's transparent 380×420 floating panel
+  (`app/Sources/PlovApp/BuddyPanel.swift`). Just BIP and a speech bubble; the background stays transparent and the top
+  28 px are left to the native drag bar.
 
-- **Animated Bib Fluffy Ghost Buddy (`PlovGhostBuddy` + `bot-avatars`, MIT)**: Defaults to the fluffy white furry `ghost` character (`shading="fabric"`, `face="eyes"`, `#F4F2FA`) from [`bot-avatars`](https://libraries.dev/bots) (MIT License, Jakub Antalik) with 60fps spring-damped cursor/AX-target tracking, weightless idle float, natural 3–5s blinking, thinking aurora halo, `point`/`fly` swoop-tilt, happy squash-and-stretch bounce, and crimson 2FA alert glow — while keeping all Wardrobe presets and F13 custom 3D silhouettes selectable.
-- **F13 Native SVG -> 3D `BotAvatar` Generator (`src/f13/`)**:
-  - `svgNormalize.ts` extracts the primary `<path d="...">` from raw SVG output or path data and normalizes coordinates into the `100×100` body box centered on `(50, 50)`.
-  - `f13Client.ts` connects to `VITE_F13_API_URL` + `VITE_F13_API_KEY` when configured, ships **5 built-in crisp local vector silhouettes** (*Berlin Bear*, *Chess Knight*, *Cyber Fox*, *Lightning Bolt*, *Rocket*), and caches every summoned buddy in `localStorage` (`plov.f13.buddies`) for 100% Airplane Mode playback.
-  - **F13 Vector Summon** tab inside `OutfitPopover.tsx` with prompt input, 1-click silhouettes, live `100×100` SVG preview, *Cached for Offline* badge, and instant 3D plush `<BotAvatar path={...} />` live swap.
-- **Minimal Partner Controls**:
-  - **ClickHouse `chDB` Live Stats Pill & Popover**: Polls `GET /api/stats` (with local fallback) comparing `chDB` `p50 ms` vs. `3,000 ms` cloud baseline, `speedup_x`, `0 bytes cloud`, and blocked high-risk count.
-  - **Gradium Voice Pill**: Toggles `Offline Phonon` vs. `Online Realtime` via `POST /api/voice/mode` plus mute/unmute control.
-  - **Vonage 2FA Verification Modal**: Triggered on Crimson `BorderBeam` safety holds (`requires_confirmation` / `beam: "alert"`), providing 1-click **Start Vonage 2FA** (`POST /api/2fa/start`), 6-digit OTP verification (`POST /api/2fa/verify`), and Cancel.
-- **Dual Modes**:
-  - Full Browser Stage: `http://127.0.0.1:5173`
-  - Transparent macOS `WKWebView` `BuddyPanel` (`380×420`): `http://127.0.0.1:5173/?mode=overlay`
+Design language: `design/BIP_DESIGN.md` (warm blacks, porcelain text, one light = BIP's eyes, morph never swap).
 
-## Quickstart
+## What's in it
+
+- **Mascot slot** (`components/BipMascot.tsx`): the "Loaf" cat render (`public/bip/loaf-body.webp`, the round-6 V2 render with
+  its painted eyes removed) with BIP's eyes drawn live in SVG on top (`components/BipEyes.tsx`, poses in `bip/eyePoses.ts`).
+  Engine state maps to an expression in `bip/mood.ts`: idle = deadpan (smug with the Spicy personality), listening = tall eyes,
+  thinking = narrowed and sliding, approval = looking down at the card, danger = flat red bars and everything still,
+  done = `^ ^`. Props are `state`, `eyeColor`, `level`, so a richer animated build can replace the internals.
+- **One answer surface** (`components/Morph.tsx`) that springs between a line, an approval card and the safety hold.
+  Words arrive on a cascade, a waveform in the eye colour shows while BIP listens, thinks or speaks, and a source line says
+  where the answer came from (this Mac, chDB memory, or Tavily with the bytes sent).
+- **Approval** (Return / Esc) and **Vonage 2FA hold** with a keypad (`components/SafetyHold.tsx`). Offline, the preview code
+  is `281126`.
+- **Base vs BIP compare** (⌥⌘C), **online research** toggle, **ClickHouse chDB memory** (time saved, top apps, recent
+  actions, "Ask BIP about today"), Teach steps, voice, personality, dry run / execute, nap, eye colour
+  (Porcelain / Ice / Ember, shared with the website through `localStorage` key `bip-eye-theme`, or `?theme=`).
+- **Bridge for the app**: `window.plovOverlay.pushEvent(event)` and `window.plovOverlay.runPrompt(prompt)`.
+
+Without the engine everything still works through the built-in preview (simulated answers, approvals and the 2FA flow).
+
+## Run and check
 
 ```bash
 npm --prefix buddy-ui install
-npm --prefix buddy-ui run dev
-```
-
-Verify unit tests, types, and production bundle:
-
-```bash
-npm --prefix buddy-ui test
+npm --prefix buddy-ui run dev        # 127.0.0.1:5173
 npm --prefix buddy-ui run typecheck
+npm --prefix buddy-ui test
 npm --prefix buddy-ui run build
 ```

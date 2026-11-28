@@ -1,11 +1,5 @@
-import type {
-  BotAvatarFace,
-  BotAvatarGlasses,
-  BotAvatarHat,
-  BotAvatarShading,
-  BotAvatarState,
-  BotAvatarType,
-} from 'bot-avatars';
+/** Engine activity state on the wire (`state` in ws events). */
+export type BuddyActivityState = 'default' | 'working' | 'sleeping';
 
 export type EngineBeamState = 'idle' | 'active' | 'base' | 'alert' | 'done';
 
@@ -149,7 +143,7 @@ export interface CompareStatus {
 
 export interface PlovWsEvent {
   type?: string;
-  state?: BotAvatarState;
+  state?: BuddyActivityState | string;
   beam?: EngineBeamState;
   action?: string;
   action_id?: string | null;
@@ -204,6 +198,10 @@ export interface PlovWsEvent {
   compare_scoreboard?: CompareScoreboard | null;
   compare_status?: CompareStatus | null;
   cleared?: boolean;
+  teach_session_id?: string | null;
+  teach_goal?: string | null;
+  teach_active_step?: number | null;
+  teach_steps?: TeachStepWire[] | null;
 }
 
 export interface PlovCommandResponse {
@@ -249,6 +247,9 @@ export interface PlovCommandResponse {
   comparison?: CompareResult | null;
   compare_scoreboard?: CompareScoreboard | null;
   trained_fallback_to_base?: boolean;
+  teach_goal?: string | null;
+  teach_active_step?: number | null;
+  teach_steps?: TeachStepWire[] | null;
 }
 
 export interface PendingApproval {
@@ -258,30 +259,6 @@ export interface PendingApproval {
   app: string;
   speech: string;
   requiresConfirmation: boolean;
-}
-
-export interface BuddyOutfit {
-  presetId: string | null;
-  type: BotAvatarType;
-  /** Optional F13 normalized 100x100 SVG path fed directly into `<BotAvatar path={...} />`. */
-  customBuddyId?: string | null;
-  customName?: string | null;
-  customPath?: string | null;
-  shading: BotAvatarShading;
-  face: BotAvatarFace;
-  hat: BotAvatarHat;
-  glasses: BotAvatarGlasses;
-  headphones: boolean;
-  bowTie: boolean;
-  color: string;
-  accessoryColor: string;
-}
-
-export interface OutfitPreset {
-  id: string;
-  name: string;
-  tagline: string;
-  outfit: Omit<BuddyOutfit, 'presetId' | 'customBuddyId' | 'customPath' | 'customName'>;
 }
 
 export interface PendingConfirmation {
@@ -295,4 +272,28 @@ export interface DemoPrompt {
   label: string;
   prompt: string;
   category: 'creative' | 'desktop' | 'safety';
+}
+
+/** One step of a Teach sequence as the engine sends it (`engine/teach.py` TeachStep). */
+export interface TeachStepWire {
+  step?: number;
+  title?: string;
+  instruction?: string;
+  action?: string;
+  target_label?: string;
+  status?: 'completed' | 'active' | 'upcoming' | string;
+  kind?: string;
+}
+
+export interface TeachStep {
+  step: number;
+  title: string;
+  instruction: string;
+  status: 'completed' | 'active' | 'upcoming';
+}
+
+export interface TeachSession {
+  goal: string;
+  activeStep: number;
+  steps: TeachStep[];
 }
