@@ -371,6 +371,10 @@ export function StageView({
             onDecline={() => void engine.cancelPendingAction()}
             onToggleMute={() => void engine.toggleVoiceMute()}
             onFocusInput={() => inputRef.current?.focus()}
+            action={engine.action}
+            sourceMode={engine.sourceMode}
+            searchSources={engine.searchSources}
+            cloudBytes={engine.lastCloudBytes}
           />
 
           {/* Active Buddy Card wrapped in BorderBeam */}

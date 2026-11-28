@@ -1,5 +1,16 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Keyboard, Maximize2, Minimize2, ShieldAlert, Volume2, VolumeX, X } from 'lucide-react';
+import {
+  Database,
+  Globe,
+  Keyboard,
+  Lock,
+  Maximize2,
+  Minimize2,
+  ShieldAlert,
+  Volume2,
+  VolumeX,
+  X,
+} from 'lucide-react';
 import {
   cleanAnswerText,
   extendRevealSchedule,
@@ -9,7 +20,7 @@ import {
   waveformSamples,
   type WaveformMode,
 } from '../glassPanel';
-import type { PendingApproval, PendingConfirmation } from '../types';
+import type { PendingApproval, PendingConfirmation, ResearchSource } from '../types';
 
 interface GlassAnswerPanelProps {
   prompt: string;
@@ -30,6 +41,11 @@ interface GlassAnswerPanelProps {
   onDecline: () => void;
   onToggleMute: () => void;
   onFocusInput: () => void;
+  /** Engine action label; `MEMORY` marks answers recalled from local chDB memory. */
+  action?: string;
+  sourceMode?: 'offline' | 'online';
+  searchSources?: ResearchSource[];
+  cloudBytes?: number;
 }
 
 /**
@@ -57,6 +73,10 @@ export function GlassAnswerPanel({
   onDecline,
   onToggleMute,
   onFocusInput,
+  action = '',
+  sourceMode = 'offline',
+  searchSources = [],
+  cloudBytes = 0,
 }: GlassAnswerPanelProps) {
   const [expanded, setExpanded] = useState(false);
   const [dismissedKey, setDismissedKey] = useState<string | null>(null);
@@ -142,10 +162,14 @@ export function GlassAnswerPanel({
         )}
 
         {answerText && !busy && !listening && !pendingApproval && (
-          <span className="glass-chip">
-            <span>On this Mac · {modelLabel}</span>
-            {latencyMs !== null && <span className="glass-chip__dim">{latencyLabel(latencyMs)}</span>}
-          </span>
+          <SourceChip
+            modelLabel={modelLabel}
+            latencyMs={latencyMs}
+            action={action}
+            sourceMode={sourceMode}
+            searchSources={searchSources}
+            cloudBytes={cloudBytes}
+          />
         )}
       </div>
 
@@ -170,6 +194,61 @@ export function GlassAnswerPanel({
         </button>
       </footer>
     </section>
+  );
+}
+
+/**
+ * Where the answer came from, like the reference's "libretexts.org +5" chip: the first web
+ * source plus a count when Bib researched online (Tavily), chDB memory when recalled locally,
+ * otherwise the on-device model.
+ */
+function SourceChip({
+  modelLabel,
+  latencyMs,
+  action,
+  sourceMode,
+  searchSources,
+  cloudBytes,
+}: {
+  modelLabel: string;
+  latencyMs: number | null;
+  action: string;
+  sourceMode: 'offline' | 'online';
+  searchSources: ResearchSource[];
+  cloudBytes: number;
+}) {
+  if (sourceMode === 'online' && searchSources.length > 0) {
+    const [first, ...rest] = searchSources;
+    return (
+      <span className="glass-chip-row">
+        <a
+          className="glass-chip glass-chip--link"
+          href={first.url}
+          target="_blank"
+          rel="noopener noreferrer"
+          title={`${first.title} (sent ${cloudBytes} bytes to Tavily)`}
+        >
+          <Globe size={11} />
+          <span>{first.domain || first.title}</span>
+        </a>
+        {rest.length > 0 && <span className="glass-chip glass-chip--count">+{rest.length}</span>}
+      </span>
+    );
+  }
+  if (action.toUpperCase() === 'MEMORY') {
+    return (
+      <span className="glass-chip" title="Recalled offline from local ClickHouse chDB memory">
+        <Database size={11} />
+        <span>chDB memory · offline</span>
+      </span>
+    );
+  }
+  return (
+    <span className="glass-chip">
+      <Lock size={10} />
+      <span>On this Mac · {modelLabel}</span>
+      {latencyMs !== null && <span className="glass-chip__dim">{latencyLabel(latencyMs)}</span>}
+    </span>
   );
 }
 

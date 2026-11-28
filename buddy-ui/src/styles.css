@@ -3575,6 +3575,31 @@ input {
   animation: glass-fade-up 300ms ease-out both;
 }
 
+.glass-chip-row {
+  align-self: flex-start;
+  display: inline-flex;
+  gap: 6px;
+  margin-top: 18px;
+}
+
+.glass-chip-row .glass-chip {
+  margin-top: 0;
+}
+
+.glass-chip--link {
+  text-decoration: none;
+  transition: background 150ms ease, color 150ms ease;
+}
+
+.glass-chip--link:hover {
+  color: rgba(255, 255, 255, 0.78);
+  background: rgba(255, 255, 255, 0.12);
+}
+
+.glass-chip--count {
+  padding: 0 9px;
+}
+
 .glass-chip__dim {
   color: rgba(255, 255, 255, 0.34);
   font-variant-numeric: tabular-nums;
