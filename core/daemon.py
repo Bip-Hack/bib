@@ -16,8 +16,17 @@ import argparse
 import asyncio
 import base64
 import datetime as dt
+import inspect
+import io
 import json
+import os
 import pathlib
+import re
+import select
+import signal
+import sys
+import tempfile
+import threading
 import time
 import uuid
 from collections.abc import Awaitable, Callable, Mapping, Sequence
@@ -26,7 +35,7 @@ from typing import Any
 from urllib.parse import urlparse
 
 from core.browser import BrowserController
-from core.ipc import DEFAULT_SOCKET_PATH, IPCServer
+from core.ipc import DEFAULT_SOCKET_PATH, VALID_INCOMING_TYPES, IPCServer
 from core.mlx_brain import MLXBrain, ParsedToolCall
 from core.online import GeminiEscalator, OnlineCircuitBreaker, TavilyService
 from core.security import (
@@ -43,17 +52,23 @@ from core.telemetry import (
     TelemetryStore,
 )
 from core.voice import (
+    DEFAULT_GRADIUM_VOICE_ID,
+    DEFAULT_GRADIUM_VOICE_NAME,
     FAST_TEMPLATES,
+    REPO_ROOT,
     EntityResolver,
+    LiveAudioController,
     OfflineSTT,
     VoiceOut,
     WakeWordEngine,
+    create_silero_vad,
     format_cache_replay_ack,
     format_compound_ack,
     format_escalate_ack,
     format_security_ack,
     format_tool_ack,
     resolve_voice_persona,
+    scan_installed_apps,
 )
 
 ToolExecutor = Callable[[str, dict[str, Any]], Awaitable[dict[str, Any]]]
@@ -61,6 +76,153 @@ CaptureWindowFn = Callable[[int], Awaitable[dict[str, Any]]]
 
 DEFAULT_NATIVE_SOCKET_PATH = pathlib.Path.home() / "Library" / "Caches" / "Bip" / "native.sock"
 _NATIVE_STREAM_LIMIT = 16 * 1024 * 1024  # 16 MiB for base64 1280px PNG captures
+_DAEMON_INCOMING_TYPES: frozenset[str] = VALID_INCOMING_TYPES | frozenset({"trigger_listen", "utterance"})
+
+_CONFIRM_APPROVE_PHRASES: frozenset[str] = frozenset(
+    {
+        "yes",
+        "yeah",
+        "yep",
+        "yup",
+        "confirm",
+        "confirmed",
+        "do it",
+        "go ahead",
+        "proceed",
+        "approve",
+        "approved",
+        "yes please",
+        "ja",
+        "bestätigen",
+        "bestatigen",
+    }
+)
+_CONFIRM_CANCEL_PHRASES: frozenset[str] = frozenset(
+    {
+        "no",
+        "nope",
+        "nah",
+        "cancel",
+        "stop",
+        "abort",
+        "deny",
+        "denied",
+        "never mind",
+        "nevermind",
+        "nein",
+        "abbrechen",
+    }
+)
+_CONFIRM_PUNCT_RE = re.compile(r"[^\w\säöüß]+", re.I)
+
+
+def _parse_confirmation_intent(text: str) -> bool | None:
+    """Return True for explicit voice/text approval, False for cancel, None for normal command."""
+    cleaned = " ".join(_CONFIRM_PUNCT_RE.sub(" ", str(text or "").strip().lower()).split())
+    if not cleaned:
+        return None
+    if cleaned in _CONFIRM_APPROVE_PHRASES:
+        return True
+    if cleaned in _CONFIRM_CANCEL_PHRASES:
+        return False
+    return None
+
+
+def _daemon_allowed_roots() -> tuple[pathlib.Path, ...]:
+    """Allowlisted canonical roots for CLI socket and MLX model paths."""
+    home = pathlib.Path.home()
+    return (
+        REPO_ROOT,
+        home / "Library" / "Caches" / "Bip",
+        home / "Projects",
+        home / ".cache",
+        pathlib.Path.cwd(),
+        pathlib.Path(tempfile.gettempdir()),
+        pathlib.Path("/tmp"),
+        pathlib.Path("/private/tmp"),
+    )
+
+
+def _validate_daemon_path(raw: str | pathlib.Path, *, label: str) -> pathlib.Path:
+    """Validate and canonicalize a daemon CLI path, rejecting null bytes, `..`, and root escapes."""
+    raw_str = os.fspath(raw)
+    if not isinstance(raw_str, str) or not raw_str.strip():
+        raise ValueError(f"{label} must be a non-empty path")
+    if "\x00" in raw_str:
+        raise ValueError(f"Null byte not allowed in {label}")
+    raw_path = pathlib.Path(raw_str)
+    if ".." in raw_path.parts:
+        raise ValueError(f"Path traversal ('..') not allowed in {label}: {raw_str}")
+    resolved = raw_path.expanduser().resolve()
+    resolved_str = os.path.realpath(str(resolved))
+    for root in _daemon_allowed_roots():
+        try:
+            root_resolved = root.expanduser().resolve()
+            root_str = os.path.realpath(str(root_resolved))
+            if resolved.is_relative_to(root_resolved) and os.path.commonpath([root_str, resolved_str]) == root_str:
+                return resolved
+        except (OSError, ValueError):
+            continue
+    raise ValueError(f"{label} outside allowed roots: {resolved}")
+
+
+def _derive_model_label(model_path: pathlib.Path) -> str:
+    """Build a compact readable model label for telemetry and HUD latency cards."""
+    parts = [p for p in model_path.parts if p and p != "/"]
+    if len(parts) >= 3 and parts[-2].lower() == "mlx":
+        return f"{parts[-3]}/{parts[-1]}"
+    if len(parts) >= 2:
+        return f"{parts[-2]}/{parts[-1]}"
+    return model_path.name or "local-mlx"
+
+
+class _BipIPCServer(IPCServer):
+    """IPCServer subclass additionally accepting `trigger_listen` and `utterance` commands."""
+
+    async def _handle_client(
+        self,
+        reader: asyncio.StreamReader,
+        writer: asyncio.StreamWriter,
+    ) -> None:
+        self._clients.add(writer)
+        try:
+            while not reader.at_eof():
+                line = await reader.readline()
+                if not line:
+                    break
+                text = line.decode("utf-8", errors="replace").strip()
+                if not text:
+                    continue
+                try:
+                    msg = json.loads(text)
+                except json.JSONDecodeError:
+                    await self._send_one(
+                        writer,
+                        {
+                            "type": "status",
+                            "state": "error",
+                            "offline": True,
+                            "wake_word_enabled": False,
+                            "audio_rms": 0.0,
+                        },
+                    )
+                    continue
+                if not isinstance(msg, dict):
+                    continue
+                msg_type = str(msg.get("type", ""))
+                if msg_type not in _DAEMON_INCOMING_TYPES:
+                    continue
+                if self._on_command is not None:
+                    await self._on_command(msg)
+        except (asyncio.CancelledError, ConnectionResetError, BrokenPipeError):
+            pass
+        finally:
+            self._clients.discard(writer)
+            try:
+                writer.close()
+                await writer.wait_closed()
+            except Exception:
+                pass
 
 _SETTING_LABELS: dict[str, str] = {
     "dark_mode": "Dark Mode",
@@ -364,14 +526,14 @@ class NativeUDSClient:
                 except (FileNotFoundError, ConnectionRefusedError) as exc:
                     await self._close_unlocked()
                     return {"ok": False, "error": f"native_uds_unavailable: {exc}"}
+                except TimeoutError as exc:
+                    await self._close_unlocked()
+                    return {"ok": False, "error": f"native_uds_timeout: {exc}"}
                 except (ConnectionResetError, BrokenPipeError, OSError) as exc:
                     last_exc = exc
                     await self._close_unlocked()
                     if attempt == 0:
                         continue
-                except TimeoutError as exc:
-                    await self._close_unlocked()
-                    return {"ok": False, "error": f"native_uds_timeout: {exc}"}
                 except Exception as exc:
                     await self._close_unlocked()
                     return {"ok": False, "error": f"native_uds_error: {exc}"}
@@ -389,13 +551,15 @@ class NativeUDSClient:
         app: str | None = None,
         goal: str | None = None,
         max_elements: int = 40,
+        *,
+        timeout: float | None = None,
     ) -> dict[str, Any]:
         params: dict[str, Any] = {"max_elements": int(max_elements)}
         if app is not None:
             params["app"] = app
         if goal is not None:
             params["goal"] = goal
-        return await self.call("snapshot", params)
+        return await self.call("snapshot", params, timeout=timeout)
 
     async def execute_tool(
         self,
@@ -406,7 +570,7 @@ class NativeUDSClient:
         params: dict[str, Any] = {"tool": tool, "args": dict(args)}
         if snapshot_id is not None:
             params["snapshot_id"] = snapshot_id
-        return await self.call("execute_tool", params)
+        return await self.call("execute_tool", params, timeout=max(self.read_timeout, 8.0))
 
     async def capture_window(
         self,
@@ -432,6 +596,7 @@ class TurnContext:
     window_title: str = ""
     active_url: str = ""
     snapshot_id: str | None = None
+    window_rect: dict[str, float] | None = None
     screen_elements: list[ScreenElement] = field(default_factory=list)
     ax_ms: float = 0.0
     prefill_hidden_ms: float = 0.0
@@ -459,6 +624,8 @@ class BipDaemon:
         native_client: NativeUDSClient | None = None,
         capture_window_fn: CaptureWindowFn | None = None,
         tool_executor: ToolExecutor | None = None,
+        on_trigger_listen: Callable[[], Any] | None = None,
+        on_log: Callable[[str], None] | None = None,
         model_label: str = "distil-qwen35-2b-q4",
         offline: bool = True,
     ) -> None:
@@ -481,26 +648,67 @@ class BipDaemon:
         self.native_client = native_client
         self._capture_window_fn = capture_window_fn
         self._tool_executor = tool_executor
+        self._on_trigger_listen = on_trigger_listen
+        self._on_log = on_log
         self.model_label = model_label
 
-        self.ipc = IPCServer(socket_path=socket_path, on_command=self.handle_ipc_command)
+        self.ipc = _BipIPCServer(socket_path=socket_path, on_command=self.handle_ipc_command)
         self._context = TurnContext()
         self._active_turn_task: asyncio.Task[Any] | None = None
         self._timer_tasks: dict[str, asyncio.Task[Any]] = {}
         self._pending_turn_meta: dict[str, dict[str, Any]] = {}
         self._state = "idle"
+        self._skip_next_auto_refresh = False
+        self._turn_lock: asyncio.Lock | None = None
+        self._turn_lock_loop: asyncio.AbstractEventLoop | None = None
 
     @property
     def voice_persona(self) -> str:
         return resolve_voice_persona(self._voice_persona_override)
 
+    def _log(self, msg: str) -> None:
+        if self._on_log is not None:
+            self._on_log(msg)
+
+    def set_trigger_listen_handler(self, handler: Callable[[], Any] | None) -> None:
+        self._on_trigger_listen = handler
+
+    def _get_turn_lock(self) -> asyncio.Lock:
+        loop = asyncio.get_running_loop()
+        if self._turn_lock is None or self._turn_lock_loop is not loop:
+            self._turn_lock = asyncio.Lock()
+            self._turn_lock_loop = loop
+        return self._turn_lock
+
+    def get_stt_prompt_hints(self) -> tuple[list[str], list[str], list[str]]:
+        """Collect active app and live screen element labels for Whisper `initial_prompt`."""
+        apps: list[str] = []
+        if self._context.front_app:
+            apps.append(self._context.front_app)
+        apps.extend(name for name, _ in self.entity_resolver._entries.get("app", ())[:20])
+        labels = [
+            el.title
+            for el in self._context.screen_elements
+            if el.title and el.title not in {REDACTED_UNTRUSTED_TEXT, REDACTED_SECURE_FIELD}
+        ][:30]
+        contacts = [name for name, _ in self.entity_resolver._entries.get("contact", ())[:10]]
+        return (apps, labels, contacts)
+
     async def _speak_line(self, text: str, *, emit_speaking: bool = True) -> float:
-        if self.voice_out is None or not text.strip():
+        clean = text.strip()
+        if not clean:
+            return 0.0
+        self._log(f"[bip] {clean}")
+        if self.voice_out is None:
             return 0.0
         if emit_speaking:
             await self._emit_status("speaking")
-        speak_res = await self.voice_out.speak(text, offline=self.breaker.offline)
-        return speak_res.ttfb_ms
+        try:
+            speak_res = await self.voice_out.speak(clean, offline=self.breaker.offline)
+            return speak_res.ttfb_ms
+        except Exception as exc:
+            self._log(f"[voice] Playback warning: {exc}")
+            return 0.0
 
     async def start(self) -> None:
         await self.ipc.start()
@@ -540,6 +748,7 @@ class BipDaemon:
         window_title: str | None = None,
         active_url: str | None = None,
         snapshot_id: str | None = None,
+        window_rect: Mapping[str, Any] | None = None,
         ax_ms: float = 0.0,
         turn_id: str = "",
     ) -> list[dict[str, Any]]:
@@ -572,6 +781,12 @@ class BipDaemon:
             self._context.active_url = active_url
         if snapshot_id is not None:
             self._context.snapshot_id = snapshot_id
+        if window_rect is not None:
+            self._context.window_rect = {
+                str(k): float(v)
+                for k, v in window_rect.items()
+                if isinstance(v, (int, float))
+            }
         self._context.screen_elements = sanitized
         self._context.ax_ms = ax_ms
         self.entity_resolver.update_screen_labels([el.title for el in sanitized if el.title])
@@ -590,6 +805,67 @@ class BipDaemon:
             )
             ipc_alerts.append(alert.to_ipc_event(turn_id or "snapshot"))
         return ipc_alerts
+
+    def update_context(
+        self,
+        *,
+        front_app: str | None = None,
+        window_id: int | str | None = None,
+        window_title: str | None = None,
+        active_url: str | None = None,
+        snapshot_id: str | None = None,
+        window_rect: Mapping[str, Any] | None = None,
+        screen_elements: Sequence[ScreenElement | dict[str, Any]] | None = None,
+        ax_ms: float = 0.0,
+    ) -> list[dict[str, Any]]:
+        """Convenience helper to update active TurnContext and EntityResolver."""
+        elems = self._context.screen_elements if screen_elements is None else screen_elements
+        return self.update_screen_snapshot(
+            elems,
+            front_app=front_app,
+            window_id=window_id,
+            window_title=window_title,
+            active_url=active_url,
+            snapshot_id=snapshot_id,
+            window_rect=window_rect,
+            ax_ms=ax_ms,
+        )
+
+    async def refresh_context(self, *, timeout: float = 1.2) -> bool:
+        """Query BipNative AX `snapshot` RPC (bounded timeout) to refresh live screen context.
+
+        Preserves existing `self._context` unchanged if BipNative is unavailable, times out,
+        or returns an empty/error payload (e.g., headless tests without a live native socket).
+        """
+        if self.native_client is None:
+            return False
+        try:
+            snap = await self.native_client.snapshot(timeout=timeout)
+        except Exception:
+            return False
+        if not isinstance(snap, Mapping) or not snap.get("ok", False):
+            return False
+
+        raw_elements = snap.get("elements")
+        raw_front_app = snap.get("front_app")
+        has_elements = isinstance(raw_elements, list)
+        has_front_app = isinstance(raw_front_app, str) and bool(raw_front_app.strip())
+        if not has_elements and not has_front_app:
+            return False
+
+        raw_rect = snap.get("window_rect")
+        alert_events = self.update_screen_snapshot(
+            raw_elements if has_elements else self._context.screen_elements,
+            front_app=str(raw_front_app) if has_front_app else None,
+            window_id=snap.get("window_id") if snap.get("window_id") is not None else None,
+            window_title=str(snap["window_title"]) if isinstance(snap.get("window_title"), str) else None,
+            snapshot_id=str(snap["snapshot_id"]) if isinstance(snap.get("snapshot_id"), str) and snap["snapshot_id"] else None,
+            window_rect=raw_rect if isinstance(raw_rect, Mapping) else None,
+            ax_ms=float(snap.get("ax_ms", 0.0) or 0.0),
+        )
+        for ev in alert_events:
+            await self.ipc.broadcast(ev)
+        return True
 
     def _elements_by_ref(self) -> dict[str, ScreenElement]:
         return {el.ref: el for el in self._context.screen_elements}
@@ -681,6 +957,7 @@ class BipDaemon:
 
             alert_events: list[dict[str, Any]] = []
             if "screen_elements" in cmd and isinstance(cmd["screen_elements"], list):
+                self._skip_next_auto_refresh = True
                 alert_events = self.update_screen_snapshot(
                     cmd["screen_elements"],
                     front_app=front_app,
@@ -691,14 +968,17 @@ class BipDaemon:
                 for ev in alert_events:
                     await self.ipc.broadcast(ev)
             elif self.native_client is not None:
-                snap = await self.native_client.snapshot(app=front_app or None)
+                snap = await self.native_client.snapshot(app=front_app or None, timeout=1.2)
                 if snap.get("ok", False) and isinstance(snap.get("elements"), list):
+                    self._skip_next_auto_refresh = True
+                    raw_rect = snap.get("window_rect")
                     alert_events = self.update_screen_snapshot(
                         snap["elements"],
                         front_app=str(snap.get("front_app") or front_app),
                         window_id=snap.get("window_id", window_id),
                         window_title=str(snap.get("window_title") or window_title),
                         snapshot_id=str(snap.get("snapshot_id") or "") or None,
+                        window_rect=raw_rect if isinstance(raw_rect, Mapping) else None,
                         ax_ms=float(snap.get("ax_ms", 0.0) or 0.0),
                     )
                     for ev in alert_events:
@@ -718,7 +998,8 @@ class BipDaemon:
             await self._emit_status("prefilling", audio_rms=0.15)
             if self.brain is not None:
                 screen_text = format_screen_block(self._context.screen_elements)
-                self._context.prefill_hidden_ms = self.brain.begin_speculative_prefill(
+                self._context.prefill_hidden_ms = await asyncio.to_thread(
+                    self.brain.begin_speculative_prefill,
                     self._build_context_line(),
                     screen_text,
                     window_id,
@@ -728,10 +1009,18 @@ class BipDaemon:
         elif ctype == "ptt_up":
             await self._emit_status("thinking")
 
-        elif ctype == "text_command":
+        elif ctype == "trigger_listen":
+            if self._on_trigger_listen is not None:
+                res = self._on_trigger_listen()
+                if inspect.isawaitable(res):
+                    await res
+            else:
+                await self._emit_status("listening", audio_rms=0.25)
+
+        elif ctype in {"text_command", "utterance"}:
             text = str(cmd.get("text", "")).strip()
             if text:
-                await self.run_text_turn(text)
+                await self.handle_utterance(text)
 
         elif ctype == "confirm_reply":
             action_id = str(cmd.get("action_id", ""))
@@ -781,7 +1070,60 @@ class BipDaemon:
     # Full Turn Execution Pipeline
     # ------------------------------------------------------------------
 
+    async def handle_utterance(
+        self,
+        command_text: str,
+        *,
+        stt_ms: float = 0.0,
+        refresh_context: bool = True,
+    ) -> dict[str, Any]:
+        """Serialized entrypoint for live voice, Push-to-Talk, Terminal text, and IPC turns.
+
+        Handles:
+          1. Pending Crimson Lock confirmation via voice/text ('yes'/'confirm'/'ja' or 'no'/'cancel'/'nein').
+          2. Live BipNative AX context refresh before inference (when not preceded by an explicit snapshot).
+          3. Full EntityResolver -> MLXBrain -> SecurityFirewall -> Tool execution -> VoiceOut turn.
+        """
+        async with self._get_turn_lock():
+            if self._pending_turn_meta:
+                confirm_intent = _parse_confirmation_intent(command_text)
+                if confirm_intent is not None:
+                    action_id = next(reversed(self._pending_turn_meta))
+                    meta = self._pending_turn_meta.get(action_id, {})
+                    tool_name = str(meta.get("tool", "unknown"))
+                    turn_id = str(meta.get("turn_id", f"t_{uuid.uuid4().hex[:8]}"))
+                    verb = "Approved" if confirm_intent else "Cancelled"
+                    self._log(f"[confirm] {verb} pending action {action_id} ({tool_name})")
+                    await self._handle_confirm_reply(action_id, approved=confirm_intent)
+                    if not confirm_intent:
+                        await self._speak_line(FAST_TEMPLATES["cancelled"])
+                    return {
+                        "turn_id": turn_id,
+                        "status": "confirmed" if confirm_intent else "cancelled",
+                        "action_id": action_id,
+                        "approved": confirm_intent,
+                        "tools": [tool_name],
+                        "bytes_uploaded": 0,
+                        "redacted_pii_boxes": 0,
+                    }
+
+            if self._skip_next_auto_refresh:
+                self._skip_next_auto_refresh = False
+            elif refresh_context and self.native_client is not None:
+                await self.refresh_context(timeout=1.2)
+
+            return await self._run_text_turn_unlocked(command_text, stt_ms=stt_ms)
+
     async def run_text_turn(
+        self,
+        command_text: str,
+        *,
+        stt_ms: float = 0.0,
+    ) -> dict[str, Any]:
+        """Execute a complete voice/text turn (delegates to serialized `handle_utterance`)."""
+        return await self.handle_utterance(command_text, stt_ms=stt_ms)
+
+    async def _run_text_turn_unlocked(
         self,
         command_text: str,
         *,
@@ -814,7 +1156,8 @@ class BipDaemon:
         prefill_hidden_ms = self._context.prefill_hidden_ms
 
         if self.brain is not None:
-            gen_result = self.brain.generate_tool_calls(
+            gen_result = await asyncio.to_thread(
+                self.brain.generate_tool_calls,
                 clean_command,
                 self._context.window_id,
                 valid_refs=valid_refs,
@@ -933,6 +1276,10 @@ class BipDaemon:
                 ok_calls.append((call.name, dict(call.arguments), step_res, step_ms))
             else:
                 turn_status = "error"
+            self._log(
+                f"[exec] {call.name}({json.dumps(call.arguments, separators=(',', ':'))}) "
+                f"-> {'ok' if ok else 'error'} ({step_ms:.0f} ms)"
+            )
 
             await self.ipc.broadcast(
                 self._build_tool_event(
@@ -1364,26 +1711,437 @@ class BipDaemon:
         return await self._dispatch_native_tool(tool, args)
 
 
-async def _run_daemon_forever(socket_path: str, offline: bool) -> None:
-    daemon = BipDaemon(socket_path=socket_path, offline=offline)
-    await daemon.start()
-    print(f"Bip core daemon listening on {daemon.ipc.socket_path} (offline={offline})")
+# ---------------------------------------------------------------------------
+# Interactive Terminal Input & Real Production Daemon Boot
+# ---------------------------------------------------------------------------
+
+
+def _default_log(msg: str) -> None:
+    print(msg, flush=True)
+
+
+async def dispatch_terminal_line(
+    raw_line: str,
+    *,
+    daemon: BipDaemon,
+    audio_controller: LiveAudioController | None = None,
+    log_fn: Callable[[str], None] = _default_log,
+) -> str:
+    """Dispatch one interactive Terminal line: empty [Enter] -> PTT, quit -> stop, text -> turn."""
+    stripped = raw_line.strip()
+    if not stripped:
+        if audio_controller is not None and audio_controller.mic_active:
+            triggered = audio_controller.trigger_ptt(source="enter")
+            if not triggered:
+                log_fn("[ptt] Already listening...")
+            return "ptt"
+        log_fn("[ptt] Microphone disabled/unavailable — type any command (or 'quit' to exit):")
+        return "noop"
+
+    if stripped.lower() in {"quit", "exit", ":q", "/quit"}:
+        log_fn("[bip] Shutting down...")
+        return "quit"
+
+    await daemon.handle_utterance(stripped)
+    return "command"
+
+
+def _read_lines_from_fd(
+    fd: int,
+    stop_event: threading.Event,
+    loop: asyncio.AbstractEventLoop,
+    queue: asyncio.Queue[str | None],
+) -> None:
+    """Poll a POSIX file descriptor cleanly with select() so Ctrl+C stops within 100 ms."""
+    buf = b""
     try:
-        while True:
-            await asyncio.sleep(3600)
+        while not stop_event.is_set():
+            try:
+                ready, _, _ = select.select([fd], [], [], 0.1)
+            except (OSError, ValueError):
+                break
+            if not ready:
+                continue
+            try:
+                chunk = os.read(fd, 4096)
+            except OSError:
+                break
+            if not chunk:
+                if buf:
+                    text = buf.decode("utf-8", errors="replace")
+                    buf = b""
+                    loop.call_soon_threadsafe(queue.put_nowait, text)
+                break
+            buf += chunk
+            while b"\n" in buf:
+                raw_line, buf = buf.split(b"\n", 1)
+                text = raw_line.rstrip(b"\r").decode("utf-8", errors="replace")
+                loop.call_soon_threadsafe(queue.put_nowait, text)
+    finally:
+        if not loop.is_closed():
+            try:
+                loop.call_soon_threadsafe(queue.put_nowait, None)
+            except RuntimeError:
+                pass
+
+
+def _read_lines_from_stream(
+    stream: Any,
+    stop_event: threading.Event,
+    loop: asyncio.AbstractEventLoop,
+    queue: asyncio.Queue[str | None],
+) -> None:
+    """Fallback line reader for non-fd streams (e.g. io.StringIO in unit tests)."""
+    try:
+        while not stop_event.is_set():
+            line = stream.readline()
+            if line == "":
+                break
+            loop.call_soon_threadsafe(queue.put_nowait, str(line).rstrip("\r\n"))
+    finally:
+        if not loop.is_closed():
+            try:
+                loop.call_soon_threadsafe(queue.put_nowait, None)
+            except RuntimeError:
+                pass
+
+
+async def run_interactive_stdin(
+    stream: Any,
+    *,
+    daemon: BipDaemon,
+    audio_controller: LiveAudioController | None = None,
+    shutdown_event: asyncio.Event | None = None,
+    log_fn: Callable[[str], None] = _default_log,
+) -> None:
+    """Async interactive Terminal stdin loop handling text commands, [Enter] PTT, quit, and EOF."""
+    if stream is None:
+        return
+    try:
+        if getattr(stream, "closed", False):
+            return
+    except Exception:
+        return
+
+    is_tty = False
+    try:
+        is_tty = bool(stream.isatty())
+    except Exception:
+        is_tty = False
+
+    fd: int | None = None
+    try:
+        raw_fd = stream.fileno()
+        if isinstance(raw_fd, int) and raw_fd >= 0:
+            fd = raw_fd
+    except (AttributeError, io.UnsupportedOperation, OSError, ValueError):
+        fd = None
+
+    loop = asyncio.get_running_loop()
+    line_queue: asyncio.Queue[str | None] = asyncio.Queue()
+    stop_reader = threading.Event()
+
+    if fd is not None:
+        reader_thread = threading.Thread(
+            target=_read_lines_from_fd,
+            args=(fd, stop_reader, loop, line_queue),
+            name="bip-stdin-reader",
+            daemon=True,
+        )
+    else:
+        reader_thread = threading.Thread(
+            target=_read_lines_from_stream,
+            args=(stream, stop_reader, loop, line_queue),
+            name="bip-stdin-reader",
+            daemon=True,
+        )
+    reader_thread.start()
+
+    lines_processed = 0
+    try:
+        while shutdown_event is None or not shutdown_event.is_set():
+            get_task = asyncio.create_task(line_queue.get())
+            if shutdown_event is not None:
+                stop_task = asyncio.create_task(shutdown_event.wait())
+                done, pending = await asyncio.wait(
+                    {get_task, stop_task},
+                    return_when=asyncio.FIRST_COMPLETED,
+                )
+                for p in pending:
+                    p.cancel()
+                if stop_task in done and shutdown_event.is_set():
+                    break
+                line = get_task.result()
+            else:
+                line = await get_task
+
+            if line is None:
+                # EOF: exit cleanly on interactive TTY (Ctrl+D) or after piped commands complete;
+                # if detached with /dev/null (0 lines read), keep daemon alive serving mic & ui.sock.
+                if shutdown_event is not None and (is_tty or lines_processed > 0):
+                    shutdown_event.set()
+                break
+
+            lines_processed += 1
+            action = await dispatch_terminal_line(
+                line,
+                daemon=daemon,
+                audio_controller=audio_controller,
+                log_fn=log_fn,
+            )
+            if action == "quit":
+                if shutdown_event is not None:
+                    shutdown_event.set()
+                break
     except asyncio.CancelledError:
         pass
     finally:
+        stop_reader.set()
+
+
+def build_arg_parser() -> argparse.ArgumentParser:
+    """Build the CLI argument parser for `python -m core.daemon`."""
+    default_native = (
+        os.environ.get("BIP_NATIVE_SOCK")
+        or os.environ.get("BIP_NATIVE_SOCKET")
+        or str(DEFAULT_NATIVE_SOCKET_PATH)
+    )
+    default_model = os.environ.get("BIP_MODEL_PATH") or ""
+    default_voice = os.environ.get("BIP_VOICE_ID") or DEFAULT_GRADIUM_VOICE_ID
+
+    parser = argparse.ArgumentParser(description="Bip offline-first macOS voice agent daemon")
+    parser.add_argument("--socket", default=str(DEFAULT_SOCKET_PATH), help="UI Unix socket path (ui.sock)")
+    parser.add_argument(
+        "--native-socket",
+        default=default_native,
+        help="BipNative Unix socket path (native.sock)",
+    )
+    parser.add_argument(
+        "--model",
+        default=default_model,
+        help="Local Distil MLX model directory path (default: $BIP_MODEL_PATH)",
+    )
+    parser.add_argument("--online", action="store_true", help="Start with online features enabled")
+    parser.add_argument("--no-mic", action="store_true", help="Disable live microphone capture")
+    parser.add_argument("--no-tts", action="store_true", help="Disable speaker TTS playback")
+    parser.add_argument(
+        "--voice-id",
+        default=default_voice,
+        help=f"Gradium/ptts voice ID (default: {DEFAULT_GRADIUM_VOICE_ID})",
+    )
+    return parser
+
+
+async def _run_daemon_forever(
+    socket_path: str | pathlib.Path = DEFAULT_SOCKET_PATH,
+    offline: bool = True,
+    *,
+    native_socket_path: str | pathlib.Path = DEFAULT_NATIVE_SOCKET_PATH,
+    model_path: str = "",
+    no_mic: bool = False,
+    no_tts: bool = False,
+    voice_id: str = DEFAULT_GRADIUM_VOICE_ID,
+    telemetry: TelemetryStore | None = None,
+    brain_factory: Callable[[str], Any] | None = None,
+    stdin_stream: Any = None,
+    enable_stdin: bool = True,
+    shutdown_event: asyncio.Event | None = None,
+    log_fn: Callable[[str], None] = _default_log,
+) -> BipDaemon:
+    """Boot real Bip daemon: ui.sock + MLXBrain + BipNative + VoiceOut + Mic/KWS/STT + Terminal."""
+    safe_socket = _validate_daemon_path(socket_path, label="--socket")
+    safe_native_socket = _validate_daemon_path(native_socket_path, label="--native-socket")
+    safe_model: pathlib.Path | None = None
+    if model_path and model_path.strip():
+        safe_model = _validate_daemon_path(model_path.strip(), label="--model")
+
+    if offline:
+        os.environ.setdefault("HF_HUB_OFFLINE", "1")
+        os.environ.setdefault("TRANSFORMERS_OFFLINE", "1")
+
+    # 1. Native UDS Client + VoiceOut + EntityResolver
+    native_client = NativeUDSClient(socket_path=safe_native_socket)
+    voice_out: VoiceOut | None = None
+    voice_name = DEFAULT_GRADIUM_VOICE_NAME if voice_id == DEFAULT_GRADIUM_VOICE_ID else voice_id
+    try:
+        voice_out = VoiceOut(
+            voice_id=voice_id,
+            offline=offline,
+            play_audio=not no_tts,
+        )
+    except Exception as exc:
+        log_fn(f"[voice] Warning: could not initialize VoiceOut ({exc}); continuing text-only")
+        voice_out = None
+
+    entity_resolver = EntityResolver(apps=scan_installed_apps())
+    model_label = _derive_model_label(safe_model) if safe_model is not None else "mock-rule-mode"
+
+    # 2. Start ui.sock immediately so BipOverlay attaches with zero timeout while models warm up
+    daemon = BipDaemon(
+        socket_path=safe_socket,
+        telemetry=telemetry,
+        entity_resolver=entity_resolver,
+        voice_out=None if no_tts else voice_out,
+        native_client=native_client,
+        on_log=log_fn,
+        model_label=model_label,
+        offline=offline,
+    )
+    await daemon.start()
+    log_fn(f"[ipc] Bip core daemon listening on {daemon.ipc.socket_path} (offline={offline})")
+
+    # 3. Load & pre-warm MLXBrain (in worker thread so ui.sock stays responsive)
+    if safe_model is not None:
+        t_brain0 = time.perf_counter()
+        factory = brain_factory if brain_factory is not None else (lambda p: MLXBrain(model_path=p))
+        brain = factory(str(safe_model))
+        await asyncio.to_thread(brain.load)
+        brain_ms = (time.perf_counter() - t_brain0) * 1000.0
+        daemon.brain = brain
+        log_fn(f"[brain] Loaded Distil MLX model: {safe_model} ({brain_ms:.0f} ms)")
+    else:
+        log_fn("[brain] Running in deterministic mock/rule mode (no --model specified)")
+
+    # 4. Probe BipNative health over native.sock
+    native_health = await native_client.health()
+    if native_health.get("ok"):
+        log_fn(
+            f"[native] Connected to BipNative at {safe_native_socket} "
+            f"(pid={native_health.get('pid', '?')}, "
+            f"accessibility={native_health.get('accessibility_trusted', False)}, "
+            f"screen_recording={native_health.get('screen_recording_trusted', False)})"
+        )
+    else:
+        log_fn(
+            f"[native] Warning: BipNative not reachable at {safe_native_socket} "
+            f"({native_health.get('error', 'unavailable')}); will auto-reconnect on turns"
+        )
+
+    # 5. Report VoiceOut readiness
+    if no_tts:
+        wav_cnt = voice_out.prerecorded_count if voice_out is not None else 0
+        log_fn(f"[voice] {voice_name} ({voice_id}) muted (--no-tts; {wav_cnt} studio WAVs available)")
+    elif voice_out is not None:
+        ptts_note = "offline ptts" if voice_out.has_offline_embedding else "offline ptts fallback"
+        log_fn(
+            f"[voice] {voice_name} ({voice_out.voice_id}) ready "
+            f"({voice_out.prerecorded_count} studio WAVs + {ptts_note})"
+        )
+
+    # 6. Live Audio Controller (WakeWord -> Silero VAD -> OfflineSTT Whisper)
+    audio_controller: LiveAudioController | None = None
+    if no_mic:
+        daemon.wake_engine.set_enabled(False)
+        log_fn("[mic] Disabled (--no-mic) — type any command (or 'quit' to exit):")
+    else:
+        vad_fn, vad_reset_fn = await asyncio.to_thread(create_silero_vad)
+        try:
+            live_wake = await asyncio.to_thread(
+                WakeWordEngine.from_local_models,
+                enabled=True,
+                vad_fn=vad_fn,
+            )
+            daemon.wake_engine = live_wake
+        except Exception as exc:
+            log_fn(f"[wake] Local sherpa-onnx KWS unavailable ({exc}); Push-to-Talk [Enter] remains active")
+            daemon.wake_engine = WakeWordEngine(enabled=False, vad_fn=vad_fn)
+
+        stt = OfflineSTT(vad_fn=vad_fn)
+        daemon.stt = stt
+        try:
+            stt_warm_ms = await asyncio.to_thread(stt.preload, warmup=True)
+            log_fn(f"[stt] Whisper large-v3-turbo pre-warmed ({stt_warm_ms:.0f} ms)")
+        except Exception as exc:
+            log_fn(f"[stt] Warning: Whisper pre-warm skipped ({exc})")
+
+        async def _on_audio_transcript(transcript: str, stt_ms: float) -> None:
+            await daemon.handle_utterance(transcript, stt_ms=stt_ms)
+
+        async def _on_audio_status(state: str, rms: float) -> None:
+            await daemon._emit_status(state, audio_rms=rms)
+
+        audio_controller = LiveAudioController(
+            wake_engine=daemon.wake_engine,
+            stt=stt,
+            on_transcript=_on_audio_transcript,
+            on_status=_on_audio_status,
+            on_log=log_fn,
+            voice_out=daemon.voice_out,
+            get_prompt_hints=daemon.get_stt_prompt_hints,
+            vad_fn=vad_fn,
+            vad_reset_fn=vad_reset_fn,
+        )
+        daemon.set_trigger_listen_handler(lambda: audio_controller.trigger_ptt(source="ipc"))
+        mic_ok = await audio_controller.start()
+        if mic_ok:
+            await daemon._emit_status("wake_armed" if daemon.wake_engine.enabled else "idle")
+            log_fn(
+                '[mic] Listening for "Hey Bip" / "OK Bip" — '
+                "press [Enter] for push-to-talk, or type any command:"
+            )
+
+    # 7. Run Interactive Terminal stdin loop alongside audio + IPC until shutdown
+    stop_event = shutdown_event if shutdown_event is not None else asyncio.Event()
+    loop = asyncio.get_running_loop()
+    installed_signals: list[int] = []
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        try:
+            loop.add_signal_handler(sig, stop_event.set)
+            installed_signals.append(sig)
+        except (NotImplementedError, RuntimeError, ValueError):
+            pass
+
+    stdin_task: asyncio.Task[Any] | None = None
+    if enable_stdin:
+        target_stream = sys.stdin if stdin_stream is None else stdin_stream
+        stdin_task = asyncio.create_task(
+            run_interactive_stdin(
+                target_stream,
+                daemon=daemon,
+                audio_controller=audio_controller,
+                shutdown_event=stop_event,
+                log_fn=log_fn,
+            )
+        )
+
+    try:
+        await stop_event.wait()
+    except asyncio.CancelledError:
+        pass
+    finally:
+        for sig in installed_signals:
+            try:
+                loop.remove_signal_handler(sig)
+            except Exception:
+                pass
+        if stdin_task is not None and not stdin_task.done():
+            stdin_task.cancel()
+            try:
+                await stdin_task
+            except asyncio.CancelledError:
+                pass
+        if audio_controller is not None:
+            await audio_controller.stop()
         await daemon.stop()
+        daemon.telemetry.close()
+    return daemon
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Bip offline-first macOS voice agent daemon")
-    parser.add_argument("--socket", default=str(DEFAULT_SOCKET_PATH), help="Unix socket path")
-    parser.add_argument("--online", action="store_true", help="Start with online features enabled")
+    parser = build_arg_parser()
     args = parser.parse_args(argv)
     try:
-        asyncio.run(_run_daemon_forever(socket_path=args.socket, offline=not args.online))
+        asyncio.run(
+            _run_daemon_forever(
+                socket_path=args.socket,
+                offline=not args.online,
+                native_socket_path=args.native_socket,
+                model_path=args.model,
+                no_mic=bool(args.no_mic),
+                no_tts=bool(args.no_tts),
+                voice_id=str(args.voice_id),
+            )
+        )
     except KeyboardInterrupt:
         return 0
     return 0

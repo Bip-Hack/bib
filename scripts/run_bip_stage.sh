@@ -5,8 +5,9 @@ set -euo pipefail
 #
 # Modes:
 #   Default (live stage): Starts signed /Applications/Bip.app (native.sock),
-#                         waits up to 5s for native.sock, starts core.daemon
-#                         (ui.sock), waits for ui.sock, and launches BipOverlay.
+#                         waits up to 5s for native.sock, launches BipOverlay
+#                         once ui.sock is ready, and runs core.daemon in the
+#                         foreground TTY for live voice, [Enter] PTT & typing.
 #   --mock-overlay:       Launches ONLY BipOverlay --mock (+ optional --lights-out / --loop).
 #   --check:              Preflight verification of Bip.app, BipOverlay, .venv,
 #                         ~/Documents/BipDemo, and cached offline models (no GUI).
@@ -30,10 +31,15 @@ OFFLINE=1
 MODEL_PATH=""
 LIGHTS_OUT=0
 LOOP_MOCK=0
+NO_MIC=0
+NO_TTS=0
 
 NATIVE_PID=""
 DAEMON_PID=""
 OVERLAY_PID=""
+WATCHER_PID=""
+OVERLAY_PID_FILE="${CACHE_DIR}/overlay.pid"
+OVERLAY_LOG="${CACHE_DIR}/overlay.log"
 CLEANED_UP=0
 LIVE_STARTED=0
 
@@ -45,7 +51,7 @@ Usage:
   ./scripts/run_bip_stage.sh [options]
 
 Modes:
-  (default)           Live stage mode: Bip.app -> core.daemon -> BipOverlay
+  (default)           Live stage mode: Bip.app -> foreground core.daemon -> BipOverlay
   --mock-overlay      Launch ONLY BipOverlay --mock (7-beat 21-tool choreography preview)
   --check             Preflight check without launching GUI windows
 
@@ -53,6 +59,8 @@ Options:
   --offline           Force offline mode (default: sets HF_HUB_OFFLINE=1)
   --online            Enable online mode (passes --online to core.daemon)
   --model <path>      Local distilled MLX student model directory (sets BIP_MODEL_PATH)
+  --no-mic            Disable live microphone capture (Terminal text input remains active)
+  --no-tts            Disable speaker TTS audio playback
   --lights-out        Start BipOverlay with pitch-black Lights Out curtain (toggle: Opt+Cmd+L)
   --loop              Loop --mock-overlay choreography continuously
   --native-socket <p> Override BipNative socket path (default: ~/Library/Caches/Bip/native.sock)
@@ -89,6 +97,14 @@ while [[ $# -gt 0 ]]; do
       ;;
     --model=*)
       MODEL_PATH="${1#--model=}"
+      shift
+      ;;
+    --no-mic)
+      NO_MIC=1
+      shift
+      ;;
+    --no-tts)
+      NO_TTS=1
       shift
       ;;
     --lights-out)
@@ -145,14 +161,19 @@ cleanup() {
   fi
   CLEANED_UP=1
 
-  if [[ "${LIVE_STARTED}" -eq 1 ]] || [[ -n "${OVERLAY_PID}" ]] || [[ -n "${DAEMON_PID}" ]] || [[ -n "${NATIVE_PID}" ]]; then
+  if [[ -z "${OVERLAY_PID}" && -f "${OVERLAY_PID_FILE}" ]]; then
+    OVERLAY_PID="$(cat "${OVERLAY_PID_FILE}" 2>/dev/null || true)"
+  fi
+
+  if [[ "${LIVE_STARTED}" -eq 1 ]] || [[ -n "${OVERLAY_PID}" ]] || [[ -n "${DAEMON_PID}" ]] || [[ -n "${NATIVE_PID}" ]] || [[ -n "${WATCHER_PID}" ]]; then
     echo ""
     echo "[stage] Shutting down Bip cleanly..."
+    stop_pid_gracefully "${WATCHER_PID}" "overlay-watcher"
     stop_pid_gracefully "${OVERLAY_PID}" "BipOverlay"
     stop_pid_gracefully "${DAEMON_PID}" "core.daemon"
     stop_pid_gracefully "${NATIVE_PID}" "BipNative"
     if [[ "${LIVE_STARTED}" -eq 1 ]]; then
-      rm -f "${UI_SOCK}" "${NATIVE_SOCK}"
+      rm -f "${UI_SOCK}" "${NATIVE_SOCK}" "${OVERLAY_PID_FILE}"
     fi
     echo "[stage] Shutdown complete."
   fi
@@ -428,14 +449,16 @@ PYEOF
 IFS='|' read -r NATIVE_PID AX_TRUSTED SR_TRUSTED <<< "${HEALTH_INFO}"
 echo "[stage 1/3] BipNative ready (pid=${NATIVE_PID:-unknown}, accessibility=${AX_TRUSTED:-?}, screen_recording=${SR_TRUSTED:-?})"
 
-# 2. Start Python core.daemon on ui.sock
+# 2. Configure Python core.daemon on ui.sock (runs in foreground TTY so Andrii sees live logs
+#    and can press [Enter] for Push-to-Talk or type commands directly).
+export BIP_NATIVE_SOCK="${NATIVE_SOCK}"
 export BIP_NATIVE_SOCKET="${NATIVE_SOCK}"
 export BIP_VOICE_ID="${BIP_VOICE_ID:-CUBXfiuKCI89YAL4}"
 if [[ -z "${BIP_PTTS_VOICE_PATH:-}" && -f "${BIP_ROOT}/models/voices/${BIP_VOICE_ID}.safetensors" ]]; then
   export BIP_PTTS_VOICE_PATH="${BIP_ROOT}/models/voices/${BIP_VOICE_ID}.safetensors"
 fi
 
-DAEMON_ARGS=(-m core.daemon --socket "${UI_SOCK}")
+DAEMON_ARGS=(-m core.daemon --socket "${UI_SOCK}" --native-socket "${NATIVE_SOCK}")
 if [[ "${OFFLINE}" -eq 1 ]]; then
   export HF_HUB_OFFLINE=1
   export TRANSFORMERS_OFFLINE=1
@@ -450,46 +473,50 @@ fi
 
 if [[ -n "${MODEL_PATH}" ]]; then
   export BIP_MODEL_PATH="${MODEL_PATH}"
-  # Forward --model if core.daemon CLI accepts it
-  if (cd "${BIP_ROOT}" && "${VENV_PY}" -m core.daemon --help 2>&1 | grep -Fq -- "--model"); then
-    DAEMON_ARGS+=(--model "${MODEL_PATH}")
-  fi
+  DAEMON_ARGS+=(--model "${MODEL_PATH}")
 fi
 
-echo "[stage 2/3] Starting core.daemon [${MODE_LABEL}] -> ${UI_SOCK}..."
-(
-  cd "${BIP_ROOT}"
-  exec "${VENV_PY}" "${DAEMON_ARGS[@]}"
-) &
-DAEMON_PID=$!
-
-# Wait up to 10 seconds for ui.sock ready
-UI_READY=0
-for _ in $(seq 1 200); do
-  if ! kill -0 "${DAEMON_PID}" 2>/dev/null; then
-    echo "ERROR: core.daemon exited prematurely while starting." >&2
-    exit 1
-  fi
-  if [[ -S "${UI_SOCK}" ]]; then
-    UI_READY=1
-    break
-  fi
-  sleep 0.05
-done
-if [[ "${UI_READY}" -ne 1 ]]; then
-  echo "ERROR: Timed out waiting for ${UI_SOCK}" >&2
-  exit 1
+if [[ "${NO_MIC}" -eq 1 ]]; then
+  DAEMON_ARGS+=(--no-mic)
 fi
-echo "[stage 2/3] core.daemon ready (pid=${DAEMON_PID})"
 
-# 3. Launch BipOverlay connected to ui.sock
+if [[ "${NO_TTS}" -eq 1 ]]; then
+  DAEMON_ARGS+=(--no-tts)
+fi
+
+# 3. Spawn background watcher that launches BipOverlay as soon as ui.sock appears
 OVERLAY_ARGS=(--socket "${UI_SOCK}")
 if [[ "${LIGHTS_OUT}" -eq 1 ]]; then
   OVERLAY_ARGS+=(--lights-out)
 fi
 
-echo "[stage 3/3] Launching BipOverlay -> ${UI_SOCK} (Ctrl+C to stop all services)..."
-"${OVERLAY_BIN}" "${OVERLAY_ARGS[@]}" &
-OVERLAY_PID=$!
+rm -f "${OVERLAY_PID_FILE}"
+(
+  UI_READY=0
+  for _ in $(seq 1 600); do
+    if [[ -S "${UI_SOCK}" ]]; then
+      UI_READY=1
+      break
+    fi
+    sleep 0.05
+  done
+  if [[ "${UI_READY}" -eq 1 ]]; then
+    "${OVERLAY_BIN}" "${OVERLAY_ARGS[@]}" >"${OVERLAY_LOG}" 2>&1 &
+    local_ov_pid=$!
+    echo "${local_ov_pid}" > "${OVERLAY_PID_FILE}"
+    echo "[stage 3/3] BipOverlay attached to ${UI_SOCK} (pid=${local_ov_pid})"
+  else
+    echo "[stage 3/3][WARN] Timed out waiting for ${UI_SOCK}; BipOverlay not launched." >&2
+  fi
+) &
+WATCHER_PID=$!
 
-wait "${OVERLAY_PID}"
+echo "[stage 2/3] Launching core.daemon in foreground [${MODE_LABEL}] -> ${UI_SOCK} (Ctrl+C or 'quit' to stop)..."
+set +e
+(
+  cd "${BIP_ROOT}"
+  "${VENV_PY}" "${DAEMON_ARGS[@]}"
+)
+DAEMON_RC=$?
+set -e
+exit "${DAEMON_RC}"

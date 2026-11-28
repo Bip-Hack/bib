@@ -23,10 +23,11 @@ import pathlib
 import re
 import struct
 import tempfile
+import threading
 import time
 import wave
 from collections import deque
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -85,6 +86,15 @@ REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
 DEFAULT_VOICE_PACK_DIR = REPO_ROOT / "assets" / "voice_pack"
 DEFAULT_MODELS_DIR = REPO_ROOT / "models"
 DEFAULT_PTTS_VOICES_DIR = DEFAULT_MODELS_DIR / "voices"
+DEFAULT_KWS_MODEL_DIR = DEFAULT_MODELS_DIR / "sherpa-onnx-kws-zipformer-zh-en-3M-2025-12-20"
+DEFAULT_WHISPER_MODEL_DIR = DEFAULT_MODELS_DIR / "whisper-large-v3-turbo"
+DEFAULT_WHISPER_PROCESSOR_DIR = DEFAULT_MODELS_DIR / "whisper-large-v3-turbo-processor"
+DEFAULT_WHISPER_REPO = "mlx-community/whisper-large-v3-turbo"
+DEFAULT_KWS_ENCODER_FILE = "encoder-epoch-13-avg-2-chunk-8-left-64.onnx"
+DEFAULT_KWS_DECODER_FILE = "decoder-epoch-13-avg-2-chunk-8-left-64.onnx"
+DEFAULT_KWS_JOINER_FILE = "joiner-epoch-13-avg-2-chunk-8-left-64.onnx"
+DEFAULT_KWS_TOKENS_FILE = "tokens.txt"
+DEFAULT_KWS_KEYWORDS_FILE = "keywords.txt"
 GRADIUM_TTS_WS_URL = "wss://api.gradium.ai/api/speech/tts"
 GRADIUM_VOICE_EMBEDDING_URL_TEMPLATE = "https://api.gradium.ai/api/voices/embeddings/{voice_id}/default/blob"
 DEFAULT_WAKE_KEYWORDS = (
@@ -687,6 +697,101 @@ class WakeWordEngine:
         self._armed_since_ts = None
         self._saw_followup_speech = False
 
+    def reset_stream(self) -> None:
+        """Reset underlying sherpa-onnx KWS stream state (used during TTS echo suppression)."""
+        self._reset_kws_stream()
+
+    @property
+    def has_spotter(self) -> bool:
+        return self._kws_spotter is not None
+
+    @classmethod
+    def from_local_models(
+        cls,
+        kws_dir: pathlib.Path | str | None = None,
+        *,
+        enabled: bool = True,
+        vad_fn: Callable[[Sequence[float] | Any, int], float] | None = None,
+        clock: Callable[[], float] | None = None,
+    ) -> WakeWordEngine:
+        """Load offline sherpa-onnx KeywordSpotter from local `models/sherpa-onnx-kws-...`."""
+        if _sherpa_onnx is None:
+            raise RuntimeError("sherpa_onnx is not installed")
+        target_dir = kws_dir if kws_dir is not None else DEFAULT_KWS_MODEL_DIR
+        safe_kws_dir = _resolve_contained_path(target_dir, _default_allowed_roots())
+        if not safe_kws_dir.is_dir():
+            raise FileNotFoundError(f"sherpa-onnx KWS model directory not found: {safe_kws_dir}")
+
+        encoder_path = _resolve_contained_path(safe_kws_dir / DEFAULT_KWS_ENCODER_FILE, (safe_kws_dir,))
+        decoder_path = _resolve_contained_path(safe_kws_dir / DEFAULT_KWS_DECODER_FILE, (safe_kws_dir,))
+        joiner_path = _resolve_contained_path(safe_kws_dir / DEFAULT_KWS_JOINER_FILE, (safe_kws_dir,))
+        tokens_path = _resolve_contained_path(safe_kws_dir / DEFAULT_KWS_TOKENS_FILE, (safe_kws_dir,))
+        for req_path in (encoder_path, decoder_path, joiner_path, tokens_path):
+            if not req_path.is_file():
+                raise FileNotFoundError(f"Missing KWS model asset: {req_path}")
+
+        kw_path = cls.ensure_keywords_file(safe_kws_dir / DEFAULT_KWS_KEYWORDS_FILE)
+        spotter = _sherpa_onnx.KeywordSpotter(
+            tokens=str(tokens_path),
+            encoder=str(encoder_path),
+            decoder=str(decoder_path),
+            joiner=str(joiner_path),
+            keywords_file=str(kw_path),
+            num_threads=2,
+            sample_rate=16_000,
+            feature_dim=80,
+            keywords_score=1.5,
+            keywords_threshold=0.25,
+        )
+        return cls(
+            enabled=enabled,
+            keywords_file=kw_path,
+            vad_fn=vad_fn,
+            kws_spotter=spotter,
+            clock=clock,
+        )
+
+
+def create_silero_vad() -> tuple[
+    Callable[[Sequence[float] | Any, int], float] | None,
+    Callable[[], None] | None,
+]:
+    """Load local Silero VAD model and return thread-safe `(vad_fn, reset_fn)` pair."""
+    if _silero_vad is None or _np is None:
+        return (None, None)
+    try:
+        import torch  # type: ignore[import-not-found]
+    except Exception:
+        return (None, None)
+
+    try:
+        vad_model = _silero_vad.load_silero_vad(onnx=False)
+    except Exception:
+        try:
+            vad_model = _silero_vad.load_silero_vad(onnx=True)
+        except Exception:
+            return (None, None)
+
+    lock = threading.Lock()
+
+    def _vad_fn(frame: Sequence[float] | Any, sr: int) -> float:
+        arr = _np.asarray(frame, dtype=_np.float32).reshape(-1)
+        if arr.size != 512:
+            if arr.size > 512:
+                arr = arr[:512]
+            else:
+                arr = _np.pad(arr, (0, 512 - arr.size))
+        with lock:
+            with torch.no_grad():
+                return float(vad_model(torch.from_numpy(arr), int(sr)).item())
+
+    def _reset_fn() -> None:
+        with lock:
+            if hasattr(vad_model, "reset_states"):
+                vad_model.reset_states()
+
+    return (_vad_fn, _reset_fn)
+
 
 # ---------------------------------------------------------------------------
 # OfflineSTT: mlx-audio Whisper large-v3-turbo with <=120-token prompt & VAD gate
@@ -718,6 +823,9 @@ def build_initial_prompt(
     return " ".join(tokens[:limit])
 
 
+_PROMPT_ECHO_RE = re.compile(r"^(?:bip\s+macos\s+commands[:.,\s]*)+$", re.I)
+
+
 @dataclass(slots=True)
 class STTResult:
     text: str
@@ -727,12 +835,23 @@ class STTResult:
     initial_prompt_tokens: int = 0
 
 
+def _default_stt_model_id() -> str:
+    """Prefer local offline `models/whisper-large-v3-turbo` bundle when present on disk."""
+    try:
+        safe_dir = _resolve_contained_path(DEFAULT_WHISPER_MODEL_DIR, _default_allowed_roots())
+        if (safe_dir / "weights.safetensors").is_file() and (safe_dir / "tokenizer.json").is_file():
+            return str(safe_dir)
+    except ValueError:
+        pass
+    return DEFAULT_WHISPER_REPO
+
+
 class OfflineSTT:
     """Noise-hardened offline Whisper large-v3-turbo wrapper via mlx-audio."""
 
     def __init__(
         self,
-        model_id: str | pathlib.Path = "mlx-community/whisper-large-v3-turbo",
+        model_id: str | pathlib.Path | None = None,
         *,
         sample_rate: int = 16_000,
         min_voiced_ms: float = 250.0,
@@ -740,10 +859,11 @@ class OfflineSTT:
         vad_fn: Callable[[Sequence[float] | Any, int], float] | None = None,
         transcribe_fn: Callable[..., Any] | None = None,
     ) -> None:
-        raw_model_id = os.fspath(model_id)
+        resolved_arg: str | pathlib.Path = _default_stt_model_id() if model_id is None else model_id
+        raw_model_id = os.fspath(resolved_arg)
         if "\x00" in raw_model_id or ".." in pathlib.Path(raw_model_id).parts:
             raise ValueError(f"Unsafe STT model_id: {raw_model_id!r}")
-        if isinstance(model_id, pathlib.Path) or raw_model_id.startswith(("/", "~", ".")):
+        if isinstance(resolved_arg, pathlib.Path) or raw_model_id.startswith(("/", "~", ".")):
             self.model_id = str(_resolve_contained_path(raw_model_id, _default_allowed_roots()))
         else:
             self.model_id = raw_model_id
@@ -752,6 +872,54 @@ class OfflineSTT:
         self.vad_threshold = vad_threshold
         self._vad_fn = vad_fn
         self._transcribe_fn = transcribe_fn
+        self._model: Any | None = None
+        self._model_lock = threading.Lock()
+
+    def load(self) -> Any:
+        """Load and cache the offline mlx-audio Whisper model with local processor."""
+        if self._model is not None:
+            return self._model
+        with self._model_lock:
+            if self._model is not None:
+                return self._model
+            if _mlx_audio is None:
+                raise RuntimeError("mlx-audio STT backend is not installed")
+            from mlx_audio import stt as mlx_stt  # type: ignore[import-not-found]
+
+            os.environ.setdefault("HF_HUB_OFFLINE", "1")
+            os.environ.setdefault("TRANSFORMERS_OFFLINE", "1")
+            model = mlx_stt.load(self.model_id)
+            if getattr(model, "_processor", None) is None:
+                from transformers import WhisperProcessor  # type: ignore[import-not-found]
+
+                proc_src = "openai/whisper-large-v3-turbo"
+                try:
+                    safe_proc = _resolve_contained_path(DEFAULT_WHISPER_PROCESSOR_DIR, _default_allowed_roots())
+                    if safe_proc.is_dir():
+                        proc_src = str(safe_proc)
+                except ValueError:
+                    pass
+                model._processor = WhisperProcessor.from_pretrained(proc_src, local_files_only=True)
+            self._model = model
+            return self._model
+
+    def preload(self, *, warmup: bool = True) -> float:
+        """Pre-load Whisper weights and optionally run a tiny Metal kernel warmup."""
+        t0 = time.perf_counter()
+        if self._transcribe_fn is None:
+            model = self.load()
+            if warmup and _np is not None:
+                tiny_audio = _np.zeros(max(1600, self.sample_rate // 5), dtype=_np.float32)
+                try:
+                    model.generate(
+                        tiny_audio,
+                        language="en",
+                        temperature=0.0,
+                        condition_on_previous_text=False,
+                    )
+                except Exception:
+                    pass
+        return (time.perf_counter() - t0) * 1000.0
 
     def measure_voiced_ms(self, audio: Sequence[float] | Any) -> float:
         """Compute total voiced duration in ms using 32 ms frames through Silero VAD."""
@@ -799,18 +967,29 @@ class OfflineSTT:
         prompt = build_initial_prompt(apps=apps, screen_labels=screen_labels, contacts=contacts)
         prompt_tokens = len(prompt.split())
 
-        kwargs: dict[str, Any] = {
-            "model": self.model_id,
-            "initial_prompt": prompt,
-            "temperature": 0.0,
-            "condition_on_previous_text": False,
-            "language": language,
-        }
-
         if self._transcribe_fn is not None:
+            kwargs: dict[str, Any] = {
+                "model": self.model_id,
+                "initial_prompt": prompt,
+                "temperature": 0.0,
+                "condition_on_previous_text": False,
+                "language": language,
+            }
             raw = self._transcribe_fn(audio, **kwargs)
-        elif _mlx_audio is not None and hasattr(_mlx_audio, "stt"):
-            raw = _mlx_audio.stt.generate(audio, **kwargs)
+        elif _mlx_audio is not None:
+            model = self.load()
+            audio_input = (
+                _np.ascontiguousarray(_np.asarray(audio, dtype=_np.float32).reshape(-1))
+                if _np is not None
+                else audio
+            )
+            raw = model.generate(
+                audio_input,
+                language=language,
+                temperature=0.0,
+                condition_on_previous_text=False,
+                initial_prompt=prompt,
+            )
         else:
             raise RuntimeError("mlx-audio STT backend is not installed and no transcribe_fn provided")
 
@@ -820,6 +999,9 @@ class OfflineSTT:
             text = str(raw.get("text", "")).strip()
         else:
             text = str(getattr(raw, "text", "")).strip()
+
+        if text and _PROMPT_ECHO_RE.match(text):
+            text = ""
 
         return STTResult(
             text=text,
@@ -1522,6 +1704,9 @@ class VoiceOut:
         gradium_client: Any | None = None,
         audio_sink: Callable[[Any, int], None] | None = None,
         play_audio: bool = True,
+        offline: bool = True,
+        post_speak_cooldown_sec: float = 0.35,
+        clock: Callable[[], float] | None = None,
         voice_pack_dir: pathlib.Path | str | None = None,
         ws_url: str = GRADIUM_TTS_WS_URL,
     ) -> None:
@@ -1543,6 +1728,13 @@ class VoiceOut:
         self.sample_rate = sample_rate
         self.ws_url = ws_url
         self.play_audio = bool(play_audio)
+        self.default_offline = bool(offline)
+        self.post_speak_cooldown_sec = max(0.0, float(post_speak_cooldown_sec))
+        self._clock = clock or time.monotonic
+        self._is_speaking = False
+        self._last_speak_end_ts: float = -1e9
+        self._speak_lock: asyncio.Lock | None = None
+        self._speak_lock_loop: asyncio.AbstractEventLoop | None = None
         self.voice_pack_dir = _resolve_contained_path(
             voice_pack_dir if voice_pack_dir is not None else DEFAULT_VOICE_PACK_DIR,
             allowed_roots,
@@ -1557,6 +1749,30 @@ class VoiceOut:
         self._pack_base_dir: pathlib.Path | None = None
         self._manifest_index: dict[str, tuple[pathlib.Path, int]] = {}
         self._load_voice_pack_manifest()
+
+    @property
+    def is_speaking(self) -> bool:
+        return self._is_speaking
+
+    @property
+    def has_offline_embedding(self) -> bool:
+        try:
+            return self.resolve_ptts_voice_path() is not None
+        except ValueError:
+            return False
+
+    def is_echo_suppressed(self) -> bool:
+        """True while audio is playing or within post-TTS speaker-echo cooldown."""
+        if self._is_speaking:
+            return True
+        return (self._clock() - self._last_speak_end_ts) < self.post_speak_cooldown_sec
+
+    def _get_speak_lock(self) -> asyncio.Lock:
+        loop = asyncio.get_running_loop()
+        if self._speak_lock is None or self._speak_lock_loop is not loop:
+            self._speak_lock = asyncio.Lock()
+            self._speak_lock_loop = loop
+        return self._speak_lock
 
     def resolve_ptts_voice_path(self) -> pathlib.Path | None:
         """Resolve local custom `.safetensors` Phonon voice embedding for `self.voice_id`."""
@@ -1752,7 +1968,11 @@ class VoiceOut:
                     for chunk in iterable:
                         if count == 0:
                             ttfb_ms = (time.perf_counter() - start_ts) * 1000.0
-                        stream.write(chunk)
+                        if _np is not None:
+                            chunk_arr = _np.ascontiguousarray(_np.asarray(chunk, dtype=_np.float32))
+                            stream.write(chunk_arr)
+                        else:
+                            stream.write(chunk)
                         count += 1
                 return ttfb_ms, count
 
@@ -1804,12 +2024,17 @@ class VoiceOut:
                         break
                     yield _decode_pcm_bytes(raw, sampwidth=sampwidth, nchannels=nchannels)
 
-            ttfb_ms, chunks_played = self._play_stream(
-                _wav_chunks(),
-                sample_rate=framerate,
-                channels=nchannels,
-                t0=t0,
-            )
+            self._is_speaking = True
+            try:
+                ttfb_ms, chunks_played = self._play_stream(
+                    _wav_chunks(),
+                    sample_rate=framerate,
+                    channels=nchannels,
+                    t0=t0,
+                )
+            finally:
+                self._is_speaking = False
+                self._last_speak_end_ts = self._clock()
 
         return SpeakResult(
             mode="prerecorded_wav",
@@ -1838,7 +2063,12 @@ class VoiceOut:
                     stream_iter = engine.stream(text, voice=self.voice_id)
                 except TypeError:
                     stream_iter = engine.stream(text)
-        ttfb_ms, chunks_played = self._play_stream(stream_iter, sample_rate=self.sample_rate, t0=t0)
+        self._is_speaking = True
+        try:
+            ttfb_ms, chunks_played = self._play_stream(stream_iter, sample_rate=self.sample_rate, t0=t0)
+        finally:
+            self._is_speaking = False
+            self._last_speak_end_ts = self._clock()
         return SpeakResult(
             mode="ptts_offline",
             voice_id=self.voice_id,
@@ -1850,7 +2080,7 @@ class VoiceOut:
             voice_embedding_path=self._active_ptts_voice_path,
         )
 
-    async def speak(self, text: str, *, offline: bool = True) -> SpeakResult:
+    async def speak(self, text: str, *, offline: bool | None = None) -> SpeakResult:
         """Speak text via 3-tier pipeline: Tier-1 48 kHz WAV -> Tier-2 offline ptts / Tier-3 Gradium WS."""
         if not text.strip():
             return SpeakResult(
@@ -1862,93 +2092,528 @@ class VoiceOut:
                 sample_rate=self.sample_rate,
             )
 
-        # Tier 1 (<1 ms, offline studio quality): exact normalized text match in local WAV pack
-        wav_path = self.lookup_prerecorded_wav(text)
-        if wav_path is not None:
+        effective_offline = self.default_offline if offline is None else bool(offline)
+        use_thread = bool(self.play_audio and self._audio_sink is None and _sd is not None)
+
+        async with self._get_speak_lock():
+            # Tier 1 (<1 ms, offline studio quality): exact normalized text match in local WAV pack
+            wav_path = self.lookup_prerecorded_wav(text)
+            if wav_path is not None:
+                try:
+                    if use_thread:
+                        return await asyncio.to_thread(self.speak_prerecorded, wav_path)
+                    return self.speak_prerecorded(wav_path)
+                except Exception:
+                    # Corrupt/unreadable WAV gracefully falls through to dynamic Tier 2/3
+                    pass
+
+            # Tier 2 (~3-5 ms TTFA, offline dynamic fallback)
+            if effective_offline:
+                if use_thread:
+                    return await asyncio.to_thread(self.speak_offline, text)
+                return self.speak_offline(text)
+
+            # Tier 3 (online dynamic): live Gradium Realtime WS with automatic offline ptts fallback
             try:
-                return self.speak_prerecorded(wav_path)
+                client = self._gradium
+                if client is None:
+                    api_key = os.environ.get("GRADIUM_API_KEY", "").strip()
+                    if not api_key or _gradium is None:
+                        res = (
+                            await asyncio.to_thread(self.speak_offline, text)
+                            if use_thread
+                            else self.speak_offline(text)
+                        )
+                        res.fallback_used = True
+                        return res
+                    client = _gradium.GradiumClient(api_key=api_key)
+                    self._gradium = client
+
+                t0 = time.perf_counter()
+                ttfb_ms = 0.0
+                chunks_played = 0
+                stream_sr = 48_000
+
+                self._is_speaking = True
+                try:
+                    if _gradium is not None and isinstance(client, _gradium.GradiumClient):
+                        setup = _gradium.TTSSetup(voice_id=self.voice_id, output_format="pcm")
+                        stream = await asyncio.wait_for(client.tts_stream(setup, text), timeout=2.5)
+                        stream_sr = int(getattr(stream, "sample_rate", 48_000) or 48_000)
+                        sd_stream: Any | None = None
+                        if self._audio_sink is None and self.play_audio and _sd is not None:
+                            sd_stream = _sd.OutputStream(samplerate=stream_sr, channels=1, dtype="float32")
+                            sd_stream.start()
+                        try:
+                            async for raw_pcm in stream.iter_bytes():
+                                if not raw_pcm:
+                                    continue
+                                if chunks_played == 0:
+                                    ttfb_ms = (time.perf_counter() - t0) * 1000.0
+                                decoded = _decode_pcm_bytes(raw_pcm, sampwidth=2, nchannels=1)
+                                if self._audio_sink is not None:
+                                    self._audio_sink(decoded, stream_sr)
+                                elif sd_stream is not None:
+                                    if _np is not None:
+                                        arr = _np.ascontiguousarray(_np.asarray(decoded, dtype=_np.float32))
+                                        await asyncio.to_thread(sd_stream.write, arr)
+                                    else:
+                                        await asyncio.to_thread(sd_stream.write, decoded)
+                                chunks_played += 1
+                        finally:
+                            if sd_stream is not None:
+                                sd_stream.stop()
+                                sd_stream.close()
+                    else:
+                        stream = await asyncio.wait_for(
+                            client.tts_stream(text=text, voice_id=self.voice_id, ws_url=self.ws_url),
+                            timeout=1.5,
+                        )
+                        stream_sr = int(getattr(stream, "sample_rate", self.sample_rate) or self.sample_rate)
+                        if hasattr(stream, "iter_bytes"):
+                            async for raw_pcm in stream.iter_bytes():
+                                if chunks_played == 0:
+                                    ttfb_ms = (time.perf_counter() - t0) * 1000.0
+                                if self._audio_sink is not None:
+                                    self._audio_sink(raw_pcm, stream_sr)
+                                chunks_played += 1
+                        elif hasattr(stream, "__aiter__"):
+                            async for chunk in stream:
+                                if chunks_played == 0:
+                                    ttfb_ms = (time.perf_counter() - t0) * 1000.0
+                                if self._audio_sink is not None:
+                                    self._audio_sink(chunk, stream_sr)
+                                chunks_played += 1
+                        else:
+                            ttfb_ms, chunks_played = self._play_stream(stream, sample_rate=stream_sr, t0=t0)
+                finally:
+                    self._is_speaking = False
+                    self._last_speak_end_ts = self._clock()
+
+                return SpeakResult(
+                    mode="gradium_online",
+                    voice_id=self.voice_id,
+                    ttfb_ms=ttfb_ms,
+                    chunks_played=chunks_played,
+                    fallback_used=False,
+                    bytes_uploaded=len(text.encode("utf-8")),
+                    sample_rate=stream_sr,
+                )
             except Exception:
-                # Corrupt/unreadable WAV gracefully falls through to dynamic Tier 2/3
+                res = (
+                    await asyncio.to_thread(self.speak_offline, text)
+                    if use_thread
+                    else self.speak_offline(text)
+                )
+                res.fallback_used = True
+                return res
+
+
+# ---------------------------------------------------------------------------
+# LiveAudioController: Continuous Mic -> WakeWord -> VAD Capture -> Whisper STT
+# ---------------------------------------------------------------------------
+
+
+_LEADING_WAKE_RE = re.compile(
+    r"^\s*(?:(?:hey|hi|ok|okay)\s*,?\s*(?:bip|beep|bib|pip|bipp)|bip(?:\s*[,:.!?]|\s+))[\s,:.!?-]*",
+    re.I,
+)
+
+
+def strip_leading_wake_phrase(text: str) -> str:
+    """Strip accidental leading wake phrases ('Hey Bip', 'OK Bip', 'Hey Beep') from STT text."""
+    cleaned = " ".join(str(text or "").strip().split())
+    if not cleaned:
+        return ""
+    for _ in range(2):
+        updated = _LEADING_WAKE_RE.sub("", cleaned, count=1).strip(" ,:.!?-")
+        if updated == cleaned:
+            break
+        cleaned = updated
+    if cleaned.lower() in {"hey bip", "ok bip", "okay bip", "hey beep", "ok beep", "bip"}:
+        return ""
+    return cleaned
+
+
+class LiveAudioController:
+    """Live macOS microphone capture loop bridging sounddevice -> WakeWord -> VAD -> Whisper STT.
+
+    States:
+      - `IDLE_WAKE`: Feeds 32 ms (512-sample @ 16 kHz) frames to `WakeWordEngine` while keeping
+        a ~320 ms ring pre-roll buffer. Drops frames & resets KWS during TTS echo suppression.
+      - `CAPTURING`: Records speech (seeded with pre-roll) until >=300 ms speech followed by
+        ~700 ms continuous silence, 8.0 s hard cap, or 3.5 s initial silence timeout.
+      - `TRANSCRIBING`: Runs `OfflineSTT.transcribe()` in a worker thread (`asyncio.to_thread`),
+        strips accidental leading wake phrase, and dispatches transcript to `on_transcript`.
+    """
+
+    STATE_IDLE_WAKE = "IDLE_WAKE"
+    STATE_CAPTURING = "CAPTURING"
+    STATE_TRANSCRIBING = "TRANSCRIBING"
+
+    def __init__(
+        self,
+        *,
+        wake_engine: WakeWordEngine,
+        stt: OfflineSTT,
+        on_transcript: Callable[[str, float], Awaitable[Any]],
+        on_status: Callable[[str, float], Awaitable[Any]] | None = None,
+        on_log: Callable[[str], None] | None = None,
+        voice_out: VoiceOut | None = None,
+        get_prompt_hints: Callable[[], tuple[Iterable[str], Iterable[str], Iterable[str]]] | None = None,
+        vad_fn: Callable[[Sequence[float] | Any, int], float] | None = None,
+        vad_reset_fn: Callable[[], None] | None = None,
+        sample_rate: int = 16_000,
+        frame_samples: int = 512,
+        preroll_ms: float = 320.0,
+        capture_vad_threshold: float = 0.5,
+        min_speech_ms: float = 300.0,
+        silence_end_ms: float = 700.0,
+        initial_silence_timeout_sec: float = 3.5,
+        max_capture_sec: float = 8.0,
+        echo_cooldown_sec: float = 0.35,
+        clock: Callable[[], float] | None = None,
+        input_stream_factory: Callable[..., Any] | None = None,
+    ) -> None:
+        self.wake_engine = wake_engine
+        self.stt = stt
+        self._on_transcript = on_transcript
+        self._on_status = on_status
+        self._on_log = on_log
+        self.voice_out = voice_out
+        self._get_prompt_hints = get_prompt_hints
+        self._vad_fn = vad_fn
+        self._vad_reset_fn = vad_reset_fn
+
+        self.sample_rate = int(sample_rate)
+        self.frame_samples = int(frame_samples)
+        self.frame_ms = (self.frame_samples / float(self.sample_rate)) * 1000.0
+        self.capture_vad_threshold = float(capture_vad_threshold)
+        self.min_speech_ms = float(min_speech_ms)
+        self.silence_end_ms = float(silence_end_ms)
+        self.initial_silence_timeout_sec = float(initial_silence_timeout_sec)
+        self.max_capture_sec = float(max_capture_sec)
+        self.echo_cooldown_sec = max(0.0, float(echo_cooldown_sec))
+        self._clock = clock or time.monotonic
+        self._input_stream_factory = input_stream_factory
+
+        preroll_frames = max(1, int(round(preroll_ms / max(1.0, self.frame_ms))))
+        self._preroll: deque[Any] = deque(maxlen=preroll_frames)
+        self._state: str = self.STATE_IDLE_WAKE
+        self._capture_frames: list[Any] = []
+        self._capture_post_frames: int = 0
+        self._capture_speech_frames: int = 0
+        self._capture_silence_frames: int = 0
+        self._capture_source: str = "wake"
+        self._last_rms_emit_frame: int = 0
+        self._suppress_until_ts: float = -1e9
+
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._queue: asyncio.Queue[Any] = asyncio.Queue(maxsize=256)
+        self._stream: Any | None = None
+        self._consumer_task: asyncio.Task[Any] | None = None
+        self._running = False
+        self.mic_active = False
+        self.unavailable_reason = ""
+
+    @property
+    def state(self) -> str:
+        return self._state
+
+    def _log(self, msg: str) -> None:
+        if self._on_log is not None:
+            self._on_log(msg)
+
+    async def _emit_status(self, state: str, audio_rms: float = 0.0) -> None:
+        if self._on_status is not None:
+            await self._on_status(state, audio_rms)
+
+    def note_tts_finished(self) -> None:
+        """Extend echo suppression cooldown explicitly after speaker playback finishes."""
+        self._suppress_until_ts = max(self._suppress_until_ts, self._clock() + self.echo_cooldown_sec)
+
+    def is_echo_suppressed(self) -> bool:
+        """True while Bip's speakers are active or within post-TTS cooldown."""
+        if self.voice_out is not None and self.voice_out.is_echo_suppressed():
+            return True
+        return self._clock() < self._suppress_until_ts
+
+    def _eval_capture_vad(self, frame: Sequence[float] | Any) -> float:
+        if self._vad_fn is not None:
+            return float(self._vad_fn(frame, self.sample_rate))
+        rms = compute_rms(frame)
+        return min(1.0, max(0.0, rms * 12.0))
+
+    def _reset_vad(self) -> None:
+        if self._vad_reset_fn is not None:
+            try:
+                self._vad_reset_fn()
+            except Exception:
                 pass
 
-        # Tier 2 (~3-5 ms TTFA, offline dynamic fallback)
-        if offline:
-            return self.speak_offline(text)
+    def _drain_queue(self) -> None:
+        while not self._queue.empty():
+            try:
+                self._queue.get_nowait()
+            except asyncio.QueueEmpty:
+                break
 
-        # Tier 3 (online dynamic): live Gradium Realtime WS with automatic offline ptts fallback
+    def _enter_idle_wake(self) -> None:
+        self._state = self.STATE_IDLE_WAKE
+        self._capture_frames.clear()
+        self._capture_post_frames = 0
+        self._capture_speech_frames = 0
+        self._capture_silence_frames = 0
+        self._preroll.clear()
+        self.wake_engine.disarm()
+        self.wake_engine.reset_stream()
+        self._reset_vad()
+
+    def _enter_capturing(self, *, source: str, include_preroll: bool) -> None:
+        self._state = self.STATE_CAPTURING
+        self._capture_source = source
+        self._capture_frames = list(self._preroll) if include_preroll else []
+        self._capture_post_frames = 0
+        self._capture_speech_frames = 0
+        self._capture_silence_frames = 0
+        self._last_rms_emit_frame = 0
+        self._reset_vad()
+
+    def trigger_ptt(self, *, source: str = "ptt") -> bool:
+        """Manually arm utterance capture (Push-to-Talk via [Enter] or IPC `trigger_listen`)."""
+        if self._state != self.STATE_IDLE_WAKE:
+            return False
+        include_preroll = not self.is_echo_suppressed()
+        self._enter_capturing(source=source, include_preroll=include_preroll)
+        self._log("[ptt] Listening... (speak now)")
+        target_loop = self._loop
+        if target_loop is None:
+            try:
+                target_loop = asyncio.get_running_loop()
+            except RuntimeError:
+                target_loop = None
+        if target_loop is not None and target_loop.is_running():
+            target_loop.create_task(self._emit_status("listening", 0.25))
+        return True
+
+    def _enqueue_frame_nonblocking(self, frame: Any) -> None:
+        if self._queue.full():
+            try:
+                self._queue.get_nowait()
+            except asyncio.QueueEmpty:
+                pass
         try:
-            client = self._gradium
-            if client is None:
-                api_key = os.environ.get("GRADIUM_API_KEY", "").strip()
-                if not api_key or _gradium is None:
-                    res = self.speak_offline(text)
-                    res.fallback_used = True
-                    return res
-                client = _gradium.GradiumClient(api_key=api_key)
-                self._gradium = client
+            self._queue.put_nowait(frame)
+        except asyncio.QueueFull:
+            pass
 
-            t0 = time.perf_counter()
-            ttfb_ms = 0.0
-            chunks_played = 0
-            stream_sr = 48_000
+    def _concat_frames(self, frames: Sequence[Any]) -> Any:
+        if not frames:
+            return _np.zeros(0, dtype=_np.float32) if _np is not None else []
+        if _np is not None:
+            arrays = [_np.asarray(f, dtype=_np.float32).reshape(-1) for f in frames]
+            return _np.concatenate(arrays)
+        flat: list[float] = []
+        for f in frames:
+            flat.extend(float(x) for x in f)
+        return flat
 
-            if _gradium is not None and isinstance(client, _gradium.GradiumClient):
-                setup = _gradium.TTSSetup(voice_id=self.voice_id, output_format="pcm")
-                stream = await asyncio.wait_for(client.tts_stream(setup, text), timeout=2.5)
-                stream_sr = int(getattr(stream, "sample_rate", 48_000) or 48_000)
-                sd_stream: Any | None = None
-                if self._audio_sink is None and self.play_audio and _sd is not None:
-                    sd_stream = _sd.OutputStream(samplerate=stream_sr, channels=1, dtype="float32")
-                    sd_stream.start()
-                try:
-                    async for raw_pcm in stream.iter_bytes():
-                        if not raw_pcm:
-                            continue
-                        if chunks_played == 0:
-                            ttfb_ms = (time.perf_counter() - t0) * 1000.0
-                        decoded = _decode_pcm_bytes(raw_pcm, sampwidth=2, nchannels=1)
-                        if self._audio_sink is not None:
-                            self._audio_sink(decoded, stream_sr)
-                        elif sd_stream is not None:
-                            sd_stream.write(decoded)
-                        chunks_played += 1
-                finally:
-                    if sd_stream is not None:
-                        sd_stream.stop()
-                        sd_stream.close()
-            else:
-                stream = await asyncio.wait_for(
-                    client.tts_stream(text=text, voice_id=self.voice_id, ws_url=self.ws_url),
-                    timeout=1.5,
-                )
-                stream_sr = int(getattr(stream, "sample_rate", self.sample_rate) or self.sample_rate)
-                if hasattr(stream, "iter_bytes"):
-                    async for raw_pcm in stream.iter_bytes():
-                        if chunks_played == 0:
-                            ttfb_ms = (time.perf_counter() - t0) * 1000.0
-                        if self._audio_sink is not None:
-                            self._audio_sink(raw_pcm, stream_sr)
-                        chunks_played += 1
-                elif hasattr(stream, "__aiter__"):
-                    async for chunk in stream:
-                        if chunks_played == 0:
-                            ttfb_ms = (time.perf_counter() - t0) * 1000.0
-                        if self._audio_sink is not None:
-                            self._audio_sink(chunk, stream_sr)
-                        chunks_played += 1
-                else:
-                    ttfb_ms, chunks_played = self._play_stream(stream, sample_rate=stream_sr, t0=t0)
+    async def _finish_capture_and_transcribe(self) -> None:
+        captured = list(self._capture_frames)
+        self._capture_frames.clear()
+        self._state = self.STATE_TRANSCRIBING
+        await self._emit_status("thinking", 0.0)
 
-            return SpeakResult(
-                mode="gradium_online",
-                voice_id=self.voice_id,
-                ttfb_ms=ttfb_ms,
-                chunks_played=chunks_played,
-                fallback_used=False,
-                bytes_uploaded=len(text.encode("utf-8")),
-                sample_rate=stream_sr,
+        audio = self._concat_frames(captured)
+        apps: Iterable[str] = ()
+        screen_labels: Iterable[str] = ()
+        contacts: Iterable[str] = ()
+        if self._get_prompt_hints is not None:
+            try:
+                apps, screen_labels, contacts = self._get_prompt_hints()
+            except Exception:
+                apps, screen_labels, contacts = (), (), ()
+
+        try:
+            stt_res = await asyncio.to_thread(
+                self.stt.transcribe,
+                audio,
+                apps=apps,
+                screen_labels=screen_labels,
+                contacts=contacts,
             )
-        except Exception:
-            res = self.speak_offline(text)
-            res.fallback_used = True
-            return res
+        except Exception as exc:
+            self._log(f"[stt] Transcription error: {exc}")
+            self._enter_idle_wake()
+            self._drain_queue()
+            await self._emit_status("wake_armed" if self.wake_engine.enabled else "idle", 0.0)
+            return
+
+        cleaned = strip_leading_wake_phrase(stt_res.text)
+        if cleaned:
+            self._log(f'[heard] "{cleaned}" ({stt_res.stt_ms:.0f} ms)')
+            try:
+                await self._on_transcript(cleaned, stt_res.stt_ms)
+            finally:
+                self.note_tts_finished()
+        else:
+            if not stt_res.skipped_unvoiced:
+                self._log("[mic] (empty transcript — back to listening)")
+            await self._emit_status("wake_armed" if self.wake_engine.enabled else "idle", 0.0)
+
+        self._enter_idle_wake()
+        self._drain_queue()
+
+    async def process_frame(self, frame: Sequence[float] | Any) -> None:
+        """Process one 32 ms 16 kHz audio frame through the live voice state machine."""
+        if self._state == self.STATE_TRANSCRIBING:
+            return
+
+        if self._state == self.STATE_IDLE_WAKE:
+            if self.is_echo_suppressed():
+                self._preroll.clear()
+                self.wake_engine.disarm()
+                self.wake_engine.reset_stream()
+                return
+
+            self._preroll.append(frame)
+            if not self.wake_engine.enabled:
+                return
+
+            dec = self.wake_engine.process_frame(frame)
+            if dec.triggered:
+                kw_label = dec.keyword or "Hey Bip"
+                self._log(f'[wake] Heard "{kw_label}" — listening...')
+                self._enter_capturing(source="wake", include_preroll=True)
+                await self._emit_status("listening", min(1.0, compute_rms(frame) * 4.0))
+            return
+
+        # STATE_CAPTURING
+        self._capture_frames.append(frame)
+        self._capture_post_frames += 1
+
+        rms = compute_rms(frame)
+        vad_prob = self._eval_capture_vad(frame)
+        if vad_prob >= self.capture_vad_threshold:
+            self._capture_speech_frames += 1
+            self._capture_silence_frames = 0
+        else:
+            if self._capture_speech_frames > 0:
+                self._capture_silence_frames += 1
+
+        if (self._capture_post_frames - self._last_rms_emit_frame) >= 4:
+            self._last_rms_emit_frame = self._capture_post_frames
+            await self._emit_status("listening", min(1.0, rms * 4.0))
+
+        speech_ms = self._capture_speech_frames * self.frame_ms
+        silence_ms = self._capture_silence_frames * self.frame_ms
+        elapsed_sec = (self._capture_post_frames * self.frame_ms) / 1000.0
+
+        # 1. Normal end-of-utterance: enough speech followed by ~700 ms silence
+        if speech_ms >= self.min_speech_ms and silence_ms >= self.silence_end_ms:
+            await self._finish_capture_and_transcribe()
+            return
+
+        # 2. Hard duration cap (8.0 s)
+        if elapsed_sec >= self.max_capture_sec:
+            if speech_ms >= self.min_speech_ms or (self._capture_source == "ptt" and self._capture_speech_frames > 0):
+                await self._finish_capture_and_transcribe()
+            else:
+                self._log("[mic] Capture timed out with no speech — back to wake listening")
+                self._enter_idle_wake()
+                await self._emit_status("wake_armed" if self.wake_engine.enabled else "idle", 0.0)
+            return
+
+        # 3. Initial silence timeout (3.5 s with insufficient speech)
+        if speech_ms < self.min_speech_ms and elapsed_sec >= self.initial_silence_timeout_sec:
+            self._log("[mic] No speech detected — back to wake listening")
+            self._enter_idle_wake()
+            await self._emit_status("wake_armed" if self.wake_engine.enabled else "idle", 0.0)
+
+    async def _consumer_loop(self) -> None:
+        try:
+            while self._running:
+                frame = await self._queue.get()
+                await self.process_frame(frame)
+        except asyncio.CancelledError:
+            pass
+
+    async def start(self) -> bool:
+        """Open sounddevice InputStream and start async frame consumer. Returns False on graceful degrade."""
+        if self._running:
+            return self.mic_active
+        self._loop = asyncio.get_running_loop()
+
+        factory = self._input_stream_factory
+        if factory is None:
+            if _sd is None:
+                self.unavailable_reason = "sounddevice not installed"
+                self.mic_active = False
+                self._log(
+                    f"[mic] Unavailable ({self.unavailable_reason}); "
+                    "interactive Terminal text input remains active"
+                )
+                return False
+            factory = _sd.InputStream
+
+        loop = self._loop
+
+        def _audio_callback(indata: Any, _frames: int, _time_info: Any, _status: Any) -> None:
+            if not self._running:
+                return
+            try:
+                if _np is not None and isinstance(indata, _np.ndarray):
+                    sample_frame = indata[:, 0].copy() if indata.ndim > 1 else indata.copy()
+                else:
+                    sample_frame = [float(x[0]) if isinstance(x, Sequence) else float(x) for x in indata]
+                loop.call_soon_threadsafe(self._enqueue_frame_nonblocking, sample_frame)
+            except Exception:
+                pass
+
+        try:
+            stream = factory(
+                samplerate=self.sample_rate,
+                channels=1,
+                dtype="float32",
+                blocksize=self.frame_samples,
+                callback=_audio_callback,
+            )
+            stream.start()
+        except Exception as exc:
+            self.unavailable_reason = str(exc) or exc.__class__.__name__
+            self.mic_active = False
+            self._log(
+                f"[mic] Unavailable ({self.unavailable_reason}); "
+                "interactive Terminal text input remains active"
+            )
+            return False
+
+        self._stream = stream
+        self._running = True
+        self.mic_active = True
+        self._consumer_task = asyncio.create_task(self._consumer_loop())
+        return True
+
+    async def stop(self) -> None:
+        """Stop microphone stream and async audio consumer cleanly."""
+        self._running = False
+        self.mic_active = False
+        if self._stream is not None:
+            try:
+                self._stream.stop()
+            except Exception:
+                pass
+            try:
+                self._stream.close()
+            except Exception:
+                pass
+            self._stream = None
+        if self._consumer_task is not None:
+            self._consumer_task.cancel()
+            try:
+                await self._consumer_task
+            except asyncio.CancelledError:
+                pass
+            self._consumer_task = None
+        self._drain_queue()
+

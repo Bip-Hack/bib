@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import io
 import json
 import math
 import pathlib
@@ -31,9 +32,20 @@ from core.browser import (
     BrowserController,
     assert_loopback_cdp_url,
 )
-from core.daemon import BipDaemon, NativeUDSClient, format_tool_badge, infer_visual_mode
+from core.daemon import (
+    BipDaemon,
+    NativeUDSClient,
+    _run_daemon_forever,
+    _validate_daemon_path,
+    build_arg_parser,
+    dispatch_terminal_line,
+    format_tool_badge,
+    infer_visual_mode,
+    run_interactive_stdin,
+)
 from core.ipc import IPCClient, build_mock_replay_sequence
 from core.mlx_brain import (
+    GenerationResult,
     MLXBrain,
     ParsedToolCall,
     RefConstraintLogitsProcessor,
@@ -66,13 +78,16 @@ from core.telemetry import (
     TelemetryStore,
 )
 from core.voice import (
+    DEFAULT_GRADIUM_VOICE_ID,
     MAX_STT_INITIAL_PROMPT_TOKENS,
     EntityResolver,
+    LiveAudioController,
     OfflineSTT,
     VoiceOut,
     WakeWordEngine,
     build_initial_prompt,
     double_metaphone_simple,
+    strip_leading_wake_phrase,
 )
 from scripts.check_secrets import scan_repo
 
@@ -1951,6 +1966,599 @@ class TestIPCAndDaemonRoundTrip:
                     assert infer_visual_mode("open_app") == "badge"
                 finally:
                     await client.close()
+            finally:
+                await daemon.stop()
+                telemetry.close()
+
+
+# ============================================================================
+# 7B. Live Stage Boot, Context Refresh, Voice Confirm, Audio Loop & Stdin
+# ============================================================================
+
+
+class TestLiveDaemonVoiceAndTerminal:
+    def test_cli_arg_parsing_env_defaults_and_path_validation(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
+    ) -> None:
+        monkeypatch.setenv("BIP_NATIVE_SOCK", str(tmp_path / "env_native.sock"))
+        monkeypatch.setenv("BIP_MODEL_PATH", str(tmp_path / "env_model"))
+        monkeypatch.setenv("BIP_VOICE_ID", "customVoice99")
+
+        parser = build_arg_parser()
+        args_env = parser.parse_args([])
+        assert args_env.native_socket == str(tmp_path / "env_native.sock")
+        assert args_env.model == str(tmp_path / "env_model")
+        assert args_env.voice_id == "customVoice99"
+        assert args_env.online is False
+        assert args_env.no_mic is False
+        assert args_env.no_tts is False
+
+        args_cli = parser.parse_args(
+            [
+                "--socket",
+                str(tmp_path / "ui.sock"),
+                "--native-socket",
+                str(tmp_path / "native.sock"),
+                "--model",
+                str(tmp_path / "distil_q8"),
+                "--online",
+                "--no-mic",
+                "--no-tts",
+                "--voice-id",
+                DEFAULT_GRADIUM_VOICE_ID,
+            ]
+        )
+        assert args_cli.socket == str(tmp_path / "ui.sock")
+        assert args_cli.native_socket == str(tmp_path / "native.sock")
+        assert args_cli.model == str(tmp_path / "distil_q8")
+        assert args_cli.online is True
+        assert args_cli.no_mic is True
+        assert args_cli.no_tts is True
+        assert args_cli.voice_id == DEFAULT_GRADIUM_VOICE_ID
+
+        # Path traversal & outside-root paths are rejected
+        with pytest.raises(ValueError):
+            _validate_daemon_path("../../etc/passwd", label="--model")
+        with pytest.raises(ValueError):
+            _validate_daemon_path("/etc/passwd", label="--model")
+        with pytest.raises(ValueError):
+            _validate_daemon_path(str(tmp_path / "bad\x00path"), label="--socket")
+
+    @pytest.mark.asyncio
+    async def test_run_daemon_forever_boots_mlx_native_voice_and_handles_piped_stdin(
+        self, tmp_path: pathlib.Path
+    ) -> None:
+        with tempfile.TemporaryDirectory(dir="/tmp", prefix="bip_boot_") as short_dir:
+            ui_sock = pathlib.Path(short_dir) / "ui.sock"
+            native_sock = pathlib.Path(short_dir) / "native.sock"
+            model_dir = tmp_path / "distil_iter1_qwen3_1_7b" / "mlx" / "q8-g64"
+            model_dir.mkdir(parents=True)
+
+            loaded_paths: list[str] = []
+            generated_commands: list[str] = []
+            native_methods: list[str] = []
+            logs: list[str] = []
+
+            async def handle_native(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+                try:
+                    while True:
+                        line = await reader.readline()
+                        if not line:
+                            break
+                        req = json.loads(line.decode("utf-8"))
+                        method = req["method"]
+                        req_id = req.get("id")
+                        native_methods.append(method)
+                        if method == "health":
+                            resp = {
+                                "id": req_id,
+                                "ok": True,
+                                "result": {
+                                    "ok": True,
+                                    "pid": 4242,
+                                    "accessibility_trusted": True,
+                                    "screen_recording_trusted": True,
+                                },
+                            }
+                        elif method == "snapshot":
+                            resp = {
+                                "id": req_id,
+                                "ok": True,
+                                "result": {
+                                    "snapshot_id": "snap_live_1",
+                                    "front_app": "Finder",
+                                    "window_id": 700,
+                                    "window_title": "BipDemo",
+                                    "ax_ms": 9.2,
+                                    "window_rect": {"x": 100, "y": 100, "w": 900, "h": 600},
+                                    "elements": [
+                                        {"ref": "e1", "role": "button", "title": "Search", "rect": {"x": 200, "y": 140, "w": 80, "h": 28}}
+                                    ],
+                                },
+                            }
+                        elif method == "execute_tool":
+                            resp = {
+                                "id": req_id,
+                                "ok": True,
+                                "result": {"ok": True, "detail": f"native:{req['params']['tool']}"},
+                            }
+                        else:
+                            resp = {"id": req_id, "ok": True, "result": {"ok": True}}
+                        writer.write((json.dumps(resp) + "\n").encode("utf-8"))
+                        await writer.drain()
+                finally:
+                    writer.close()
+                    await writer.wait_closed()
+
+            class FakeLoadedBrain:
+                def __init__(self, path: str) -> None:
+                    self.path = path
+                    self.loaded = False
+
+                def load(self) -> None:
+                    self.loaded = True
+                    loaded_paths.append(self.path)
+
+                def generate_tool_calls(self, command_text: str, window_id: Any, **kwargs: Any) -> GenerationResult:
+                    generated_commands.append(command_text)
+                    return GenerationResult(
+                        tool_calls=[ParsedToolCall(name="find_files", arguments={"query": "Q3"})],
+                        llm_ms=48.0,
+                    )
+
+            native_server = await asyncio.start_unix_server(handle_native, path=str(native_sock))
+            boot_telemetry = TelemetryStore(db_path=tmp_path / "boot_tel.sqlite3")
+            try:
+                fake_stdin = io.StringIO("find files named Q3\nquit\n")
+                daemon = await _run_daemon_forever(
+                    socket_path=ui_sock,
+                    offline=True,
+                    native_socket_path=native_sock,
+                    model_path=str(model_dir),
+                    no_mic=True,
+                    no_tts=True,
+                    voice_id=DEFAULT_GRADIUM_VOICE_ID,
+                    telemetry=boot_telemetry,
+                    brain_factory=FakeLoadedBrain,
+                    stdin_stream=fake_stdin,
+                    log_fn=logs.append,
+                )
+                assert loaded_paths == [str(model_dir.resolve())]
+                assert generated_commands == ["find files named Q3"]
+                assert "health" in native_methods
+                assert "snapshot" in native_methods
+                assert "execute_tool" in native_methods
+                assert daemon.model_label == "distil_iter1_qwen3_1_7b/q8-g64"
+
+                joined = "\n".join(logs)
+                assert "[brain] Loaded Distil MLX model:" in joined
+                assert "[native] Connected to BipNative at" in joined
+                assert "[voice] Playful Best Friend" in joined
+                assert "[mic] Disabled (--no-mic)" in joined
+                assert "[bip] " in joined
+            finally:
+                native_server.close()
+                await native_server.wait_closed()
+
+    @pytest.mark.asyncio
+    async def test_live_ax_context_refresh_and_graceful_fallback(
+        self, tmp_path: pathlib.Path
+    ) -> None:
+        with tempfile.TemporaryDirectory(dir="/tmp", prefix="bip_ctx_") as short_dir:
+            ui_sock = pathlib.Path(short_dir) / "ui.sock"
+            native_sock = pathlib.Path(short_dir) / "native.sock"
+            missing_sock = pathlib.Path(short_dir) / "missing.sock"
+            telemetry = TelemetryStore(db_path=tmp_path / "ctx_tel.sqlite3")
+
+            async def handle_native(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+                try:
+                    while True:
+                        line = await reader.readline()
+                        if not line:
+                            break
+                        req = json.loads(line.decode("utf-8"))
+                        resp = {
+                            "id": req.get("id"),
+                            "ok": True,
+                            "result": {
+                                "snapshot_id": "snap_99",
+                                "front_app": "Notes",
+                                "window_id": 888,
+                                "window_title": "Hackathon Plan",
+                                "ax_ms": 11.4,
+                                "window_rect": {"x": 50, "y": 60, "w": 700, "h": 500},
+                                "elements": [
+                                    {"ref": "e1", "role": "button", "title": "Export PDF", "rect": {"x": 120, "y": 90, "w": 90, "h": 28}}
+                                ],
+                            },
+                        }
+                        writer.write((json.dumps(resp) + "\n").encode("utf-8"))
+                        await writer.drain()
+                finally:
+                    writer.close()
+                    await writer.wait_closed()
+
+            seen_contexts: list[tuple[str, list[str]]] = []
+
+            class InspectBrain:
+                def generate_tool_calls(self, command_text: str, window_id: Any, **kwargs: Any) -> GenerationResult:
+                    seen_contexts.append((str(kwargs.get("context", "")), list(kwargs.get("valid_refs") or [])))
+                    return GenerationResult(tool_calls=[], plain_text="Ready.", llm_ms=12.0)
+
+            native_server = await asyncio.start_unix_server(handle_native, path=str(native_sock))
+            daemon = BipDaemon(
+                socket_path=ui_sock,
+                telemetry=telemetry,
+                brain=InspectBrain(),  # type: ignore[arg-type]
+                native_client=NativeUDSClient(native_sock),
+                offline=True,
+            )
+            await daemon.start()
+            try:
+                await daemon.handle_utterance("check screen")
+                assert daemon._context.front_app == "Notes"
+                assert daemon._context.window_title == "Hackathon Plan"
+                assert daemon._context.window_rect == {"x": 50.0, "y": 60.0, "w": 700.0, "h": 500.0}
+                assert [el.ref for el in daemon._context.screen_elements] == ["e1"]
+                assert "front_app=Notes" in seen_contexts[0][0]
+                assert seen_contexts[0][1] == ["e1"]
+
+                # EntityResolver & STT prompt hints updated from live screen elements
+                apps, labels, _contacts = daemon.get_stt_prompt_hints()
+                assert "Notes" in apps
+                assert "Export PDF" in labels
+
+                # Disconnected native socket preserves existing context cleanly
+                daemon.native_client = NativeUDSClient(missing_sock, connect_timeout=0.2, read_timeout=0.2)
+                refreshed = await daemon.refresh_context(timeout=0.2)
+                assert refreshed is False
+                assert daemon._context.front_app == "Notes"
+                assert daemon._context.window_title == "Hackathon Plan"
+            finally:
+                await daemon.stop()
+                native_server.close()
+                await native_server.wait_closed()
+                telemetry.close()
+
+    @pytest.mark.asyncio
+    async def test_pending_crimson_lock_confirmation_via_voice_and_ipc_triggers(
+        self, tmp_path: pathlib.Path
+    ) -> None:
+        with tempfile.TemporaryDirectory(dir="/tmp", prefix="bip_cfm_") as short_dir:
+            sock_path = pathlib.Path(short_dir) / "ui.sock"
+            telemetry = TelemetryStore(db_path=tmp_path / "cfm_tel.sqlite3")
+            executed: list[tuple[str, dict[str, Any]]] = []
+            spoken: list[str] = []
+            triggered_listen = [0]
+
+            class DestructiveBrain:
+                def generate_tool_calls(self, command_text: str, window_id: Any, **kwargs: Any) -> GenerationResult:
+                    return GenerationResult(
+                        tool_calls=[ParsedToolCall(name="click", arguments={"ref": "e2"})],
+                        llm_ms=30.0,
+                    )
+
+            class FakeVoice:
+                async def speak(self, text: str, *, offline: bool = True) -> Any:
+                    spoken.append(text)
+                    from core.voice import SpeakResult
+
+                    return SpeakResult(mode="ptts_offline", voice_id=DEFAULT_GRADIUM_VOICE_ID, ttfb_ms=2.0, chunks_played=1)
+
+            async def fake_exec(tool: str, args: dict[str, Any]) -> dict[str, Any]:
+                executed.append((tool, args))
+                return {"ok": True, "detail": "clicked"}
+
+            daemon = BipDaemon(
+                socket_path=sock_path,
+                telemetry=telemetry,
+                brain=DestructiveBrain(),  # type: ignore[arg-type]
+                voice_out=FakeVoice(),  # type: ignore[arg-type]
+                tool_executor=fake_exec,
+                on_trigger_listen=lambda: triggered_listen.__setitem__(0, triggered_listen[0] + 1),
+                offline=True,
+            )
+            await daemon.start()
+            try:
+                daemon.update_context(
+                    front_app="Slack",
+                    window_id=91,
+                    window_title="#demo",
+                    screen_elements=[
+                        {"ref": "e2", "role": "button", "title": "Send", "rect": {"x": 500, "y": 300, "w": 80, "h": 30}}
+                    ],
+                )
+
+                # 1. Trigger destructive click -> pending Crimson Lock -> voice "yes" executes!
+                await daemon.handle_utterance("click send")
+                assert len(daemon._pending_turn_meta) == 1
+                assert executed == []
+
+                res_yes = await daemon.handle_utterance("Yes, please!")
+                assert res_yes["status"] == "confirmed"
+                assert res_yes["approved"] is True
+                assert executed == [("click", {"ref": "e2"})]
+                assert len(daemon._pending_turn_meta) == 0
+
+                # 2. Trigger again -> German "nein" cancels cleanly & speaks "Cancelled."
+                executed.clear()
+                spoken.clear()
+                await daemon.handle_utterance("click send")
+                assert len(daemon._pending_turn_meta) == 1
+
+                res_no = await daemon.handle_utterance("nein")
+                assert res_no["status"] == "cancelled"
+                assert res_no["approved"] is False
+                assert executed == []
+                assert "Cancelled." in spoken
+
+                # 3. Real IPC socket supports `trigger_listen` and `utterance` commands
+                client = IPCClient(sock_path)
+                await client.connect()
+                try:
+                    await client.send({"type": "trigger_listen"})
+                    await asyncio.sleep(0.05)
+                    assert triggered_listen[0] == 1
+
+                    await client.send({"type": "utterance", "text": "click send"})
+                    ev = await client.recv_until(lambda e: e.get("type") == "confirm_request")
+                    assert any(e.get("type") == "confirm_request" for e in ev)
+                finally:
+                    await client.close()
+            finally:
+                await daemon.stop()
+                telemetry.close()
+
+    @pytest.mark.asyncio
+    async def test_live_audio_controller_wake_ptt_echo_suppression_and_degrade(self) -> None:
+        assert strip_leading_wake_phrase("Hey Bip, turn on dark mode") == "turn on dark mode"
+        assert strip_leading_wake_phrase("OK Bip open Notes") == "open Notes"
+        assert strip_leading_wake_phrase("Hey Beep. Set volume to 25") == "Set volume to 25"
+        assert strip_leading_wake_phrase("Hey Bip") == ""
+        assert strip_leading_wake_phrase("turn on dark mode") == "turn on dark mode"
+
+        now = [100.0]
+        kws_resets = [0]
+        next_kw = [""]
+        vad_val = [0.0]
+        transcripts: list[tuple[str, float]] = []
+        statuses: list[str] = []
+        stt_return = ["Hey Bip, turn on dark mode"]
+
+        class FakeStream:
+            def accept_waveform(self, sr: int, samples: list[float]) -> None:
+                pass
+
+        class FakeSpotter:
+            def create_stream(self) -> FakeStream:
+                return FakeStream()
+
+            def is_ready(self, stream: FakeStream) -> bool:
+                return False
+
+            def decode_stream(self, stream: FakeStream) -> None:
+                pass
+
+            def get_result(self, stream: FakeStream) -> str:
+                return next_kw[0]
+
+            def reset_stream(self, stream: FakeStream) -> None:
+                kws_resets[0] += 1
+
+        # VoiceOut with controllable clock & fake ptts to verify is_speaking + echo cooldown
+        speaking_during_sink: list[bool] = []
+
+        class StubPTTS:
+            def stream(self, text: str, voice_id: str) -> Any:
+                yield [0.1] * 64
+
+        voice_out = VoiceOut(
+            voice_id="test_echo_voice",
+            ptts_engine=StubPTTS(),
+            post_speak_cooldown_sec=0.35,
+            clock=lambda: now[0],
+            audio_sink=lambda _ch, _sr: speaking_during_sink.append(voice_out.is_speaking),
+        )
+        assert voice_out.is_speaking is False
+        assert voice_out.is_echo_suppressed() is False
+
+        await voice_out.speak("Hello buddy", offline=True)
+        assert speaking_during_sink == [True]
+        assert voice_out.is_speaking is False
+        # Still inside 350 ms post-TTS cooldown!
+        assert voice_out.is_echo_suppressed() is True
+
+        wake_engine = WakeWordEngine(
+            enabled=True,
+            vad_fn=lambda _f, _sr: vad_val[0],
+            kws_spotter=FakeSpotter(),
+            clock=lambda: now[0],
+        )
+        stt = OfflineSTT(
+            vad_fn=lambda _f, _sr: 0.95,
+            transcribe_fn=lambda _audio, **_kw: {"text": stt_return[0]},
+        )
+
+        async def on_transcript(text: str, stt_ms: float) -> None:
+            transcripts.append((text, stt_ms))
+
+        async def on_status(state: str, _rms: float) -> None:
+            statuses.append(state)
+
+        ctrl = LiveAudioController(
+            wake_engine=wake_engine,
+            stt=stt,
+            on_transcript=on_transcript,
+            on_status=on_status,
+            voice_out=voice_out,
+            vad_fn=lambda _f, _sr: vad_val[0],
+            clock=lambda: now[0],
+            min_speech_ms=300.0,
+            silence_end_ms=700.0,
+            echo_cooldown_sec=0.35,
+        )
+
+        quiet = [0.005] * 512
+        loud = [0.25] * 512
+
+        # 1. Echo-suppression guard: while within 350 ms post-TTS cooldown, wake frames are DROPPED!
+        next_kw[0] = "HEY_BIP"
+        vad_val[0] = 0.95
+        resets_before = kws_resets[0]
+        await ctrl.process_frame(loud)
+        assert ctrl.state == LiveAudioController.STATE_IDLE_WAKE
+        assert kws_resets[0] > resets_before
+        assert transcripts == []
+
+        # 2. Advance past 350 ms cooldown -> prime noise floor -> wake triggers -> VAD capture -> silence -> STT!
+        now[0] += 0.50
+        assert voice_out.is_echo_suppressed() is False
+        next_kw[0] = ""
+        vad_val[0] = 0.05
+        for _ in range(15):
+            await ctrl.process_frame(quiet)
+
+        # Wake word fires
+        next_kw[0] = "HEY_BIP"
+        vad_val[0] = 0.95
+        await ctrl.process_frame(loud)
+        assert ctrl.state == LiveAudioController.STATE_CAPTURING
+        assert "listening" in statuses
+
+        # 12 frames (~384 ms) of speech followed by 24 frames (~768 ms) of silence
+        next_kw[0] = ""
+        vad_val[0] = 0.90
+        for _ in range(12):
+            await ctrl.process_frame(loud)
+        assert ctrl.state == LiveAudioController.STATE_CAPTURING
+
+        vad_val[0] = 0.05
+        for _ in range(24):
+            await ctrl.process_frame(quiet)
+
+        assert ctrl.state == LiveAudioController.STATE_IDLE_WAKE
+        assert len(transcripts) == 1
+        assert transcripts[0][0] == "turn on dark mode"  # leading "Hey Bip," stripped!
+        assert "thinking" in statuses
+
+        # 3. Manual Push-to-Talk [Enter] trigger overrides cooldown & captures speech cleanly
+        stt_return[0] = "open Notes"
+        assert ctrl.trigger_ptt(source="enter") is True
+        assert ctrl.state == LiveAudioController.STATE_CAPTURING
+        vad_val[0] = 0.90
+        for _ in range(12):
+            await ctrl.process_frame(loud)
+        vad_val[0] = 0.05
+        for _ in range(24):
+            await ctrl.process_frame(quiet)
+        assert len(transcripts) == 2
+        assert transcripts[1][0] == "open Notes"
+
+        # 4. Graceful mic degrade when PortAudio / mic permission fails
+        degrade_logs: list[str] = []
+
+        def broken_stream(**_kwargs: Any) -> Any:
+            raise OSError("macOS Microphone permission denied")
+
+        degraded_ctrl = LiveAudioController(
+            wake_engine=wake_engine,
+            stt=stt,
+            on_transcript=on_transcript,
+            on_log=degrade_logs.append,
+            input_stream_factory=broken_stream,
+        )
+        started = await degraded_ctrl.start()
+        assert started is False
+        assert degraded_ctrl.mic_active is False
+        assert any("Unavailable" in line for line in degrade_logs)
+
+    @pytest.mark.asyncio
+    async def test_interactive_terminal_dispatcher_and_stdin_loop(
+        self, tmp_path: pathlib.Path
+    ) -> None:
+        with tempfile.TemporaryDirectory(dir="/tmp", prefix="bip_tty_") as short_dir:
+            sock_path = pathlib.Path(short_dir) / "ui.sock"
+            telemetry = TelemetryStore(db_path=tmp_path / "tty_tel.sqlite3")
+            handled: list[str] = []
+            ptt_calls: list[str] = []
+
+            class RecordingBrain:
+                def generate_tool_calls(self, command_text: str, window_id: Any, **kwargs: Any) -> GenerationResult:
+                    handled.append(command_text)
+                    return GenerationResult(tool_calls=[], plain_text="OK", llm_ms=5.0)
+
+            class FakeAudioCtrl:
+                mic_active = True
+
+                def trigger_ptt(self, *, source: str = "ptt") -> bool:
+                    ptt_calls.append(source)
+                    return True
+
+            daemon = BipDaemon(
+                socket_path=sock_path,
+                telemetry=telemetry,
+                brain=RecordingBrain(),  # type: ignore[arg-type]
+                offline=True,
+            )
+            await daemon.start()
+            try:
+                logs: list[str] = []
+                # Direct line dispatch: empty -> PTT, text -> handle_utterance, quit -> stop
+                assert (
+                    await dispatch_terminal_line(
+                        "",
+                        daemon=daemon,
+                        audio_controller=FakeAudioCtrl(),  # type: ignore[arg-type]
+                        log_fn=logs.append,
+                    )
+                    == "ptt"
+                )
+                assert ptt_calls == ["enter"]
+
+                assert (
+                    await dispatch_terminal_line(
+                        "turn on dark mode",
+                        daemon=daemon,
+                        audio_controller=FakeAudioCtrl(),  # type: ignore[arg-type]
+                        log_fn=logs.append,
+                    )
+                    == "command"
+                )
+                assert handled == ["turn on dark mode"]
+
+                assert (
+                    await dispatch_terminal_line(
+                        "quit",
+                        daemon=daemon,
+                        audio_controller=FakeAudioCtrl(),  # type: ignore[arg-type]
+                        log_fn=logs.append,
+                    )
+                    == "quit"
+                )
+
+                # Stdin loop over piped StringIO processes commands and triggers shutdown_event cleanly
+                shutdown = asyncio.Event()
+                await run_interactive_stdin(
+                    io.StringIO("\nopen Notes\nquit\n"),
+                    daemon=daemon,
+                    audio_controller=FakeAudioCtrl(),  # type: ignore[arg-type]
+                    shutdown_event=shutdown,
+                    log_fn=logs.append,
+                )
+                assert shutdown.is_set() is True
+                assert "open Notes" in handled
+                assert len(ptt_calls) == 2
+
+                # Empty EOF stream (/dev/null detached) does NOT prematurely set shutdown_event
+                shutdown_detached = asyncio.Event()
+                await run_interactive_stdin(
+                    io.StringIO(""),
+                    daemon=daemon,
+                    audio_controller=FakeAudioCtrl(),  # type: ignore[arg-type]
+                    shutdown_event=shutdown_detached,
+                    log_fn=logs.append,
+                )
+                assert shutdown_detached.is_set() is False
             finally:
                 await daemon.stop()
                 telemetry.close()
