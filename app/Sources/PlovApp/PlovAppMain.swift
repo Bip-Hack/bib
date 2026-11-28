@@ -30,6 +30,7 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
     private var notchDockController: NotchDockController?
     private var menuBarController: MenuBarController?
     private var engineClient: PlovEngineClient?
+    private var globalClickThroughMonitor: Any?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let overlayManager = OverlayWindowManager(state: state)
@@ -48,6 +49,12 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
             onToggleDemo: { [weak self] in
                 self?.cycleDemoPreviewAndSync()
             },
+            onAdvanceTeachStep: { [weak self] in
+                self?.advanceTeachStepAndSync()
+            },
+            onClearAnnotations: { [weak self] in
+                self?.clearBeamAndSync()
+            },
             onOpenFullHUD: { [weak self] in
                 self?.openFullHUD()
             }
@@ -62,6 +69,12 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
             },
             onTogglePauseOrStop: { [weak self] in
                 self?.togglePauseOrStopAndSync()
+            },
+            onAdvanceTeachStep: { [weak self] in
+                self?.advanceTeachStepAndSync()
+            },
+            onClearAnnotations: { [weak self] in
+                self?.clearBeamAndSync()
             },
             onToggleDemo: { [weak self] in
                 self?.cycleDemoPreviewAndSync()
@@ -102,6 +115,12 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
             onCycleDemoBeam: { [weak self] in
                 self?.cycleDemoPreviewAndSync()
             },
+            onPreviewTeachGuide: { [weak self] in
+                self?.startDemoTeachPreviewAndSync()
+            },
+            onAdvanceTeachStep: { [weak self] in
+                self?.advanceTeachStepAndSync()
+            },
             onClearBeam: { [weak self] in
                 self?.clearBeamAndSync()
             },
@@ -117,6 +136,8 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
         )
         menuBarController.start()
         self.menuBarController = menuBarController
+
+        installClickThroughTeachMonitor()
 
         let engineClient = PlovEngineClient(
             url: state.engineWebSocketURL,
@@ -140,12 +161,45 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        if let globalClickThroughMonitor {
+            NSEvent.removeMonitor(globalClickThroughMonitor)
+            self.globalClickThroughMonitor = nil
+        }
         engineClient?.stop()
         menuBarController?.stop()
         commandHUDController?.stop()
         notchDockController?.stop()
         buddyPanelController?.stop()
         overlayManager?.stop()
+    }
+
+    /// Passive global click observer so users clicking directly through the transparent overlay
+    /// onto a highlighted macOS control automatically check off the active Teach step.
+    private func installClickThroughTeachMonitor() {
+        globalClickThroughMonitor = NSEvent.addGlobalMonitorForEvents(matching: .leftMouseDown) { [weak self] _ in
+            let appKitPoint = NSEvent.mouseLocation
+            Task { @MainActor [weak self] in
+                self?.handlePassiveGlobalClick(appKitPoint: appKitPoint)
+            }
+        }
+    }
+
+    private func handlePassiveGlobalClick(appKitPoint: CGPoint) {
+        guard let teach = state.teachSession, !teach.isCompleted else { return }
+        guard let primaryHeight = NSScreen.screens.first?.frame.height else { return }
+        let cgPoint = ScreenCoordinateMapper.appKitPointToCGGlobal(
+            appKitPoint,
+            primaryScreenHeight: primaryHeight
+        )
+        if let sessionId = state.handleTeachClick(atCGPoint: cgPoint) {
+            syncStateToWebView()
+            if !sessionId.hasPrefix("demo-") {
+                let baseURL = state.engineBaseURL
+                Task {
+                    await PlovEngineHTTPClient.advanceTeach(baseURL: baseURL, sessionId: sessionId)
+                }
+            }
+        }
     }
 
     private func openAskPlovikHUD() {
@@ -256,7 +310,26 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
         syncStateToWebView()
     }
 
+    private func startDemoTeachPreviewAndSync() {
+        state.startDemoTeachPreview()
+        syncStateToWebView()
+    }
+
+    private func advanceTeachStepAndSync() {
+        if let sessionId = state.advanceTeachStep() {
+            syncStateToWebView()
+            if !sessionId.hasPrefix("demo-") {
+                let baseURL = state.engineBaseURL
+                Task {
+                    await PlovEngineHTTPClient.advanceTeach(baseURL: baseURL, sessionId: sessionId)
+                }
+            }
+        }
+    }
+
     private func clearBeamAndSync() {
+        let activeSessionId = state.teachSession?.sessionId
+        let baseURL = state.engineBaseURL
         state.clearBeam()
         webViewBridge?.pushOverlayEvent(
             state: state.buddyState,
@@ -266,6 +339,11 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
             latencyMs: nil,
             model: nil
         )
+        if let activeSessionId, !activeSessionId.hasPrefix("demo-") {
+            Task {
+                await PlovEngineHTTPClient.clearTeach(baseURL: baseURL, sessionId: activeSessionId)
+            }
+        }
     }
 
     private func syncStateToWebView() {

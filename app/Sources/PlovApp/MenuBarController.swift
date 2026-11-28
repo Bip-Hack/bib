@@ -12,6 +12,8 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     private let onToggleSimulateNotch: @MainActor () -> Void
     private let onToggleNotchExpand: @MainActor () -> Void
     private let onCycleDemoBeam: @MainActor () -> Void
+    private let onPreviewTeachGuide: @MainActor () -> Void
+    private let onAdvanceTeachStep: @MainActor () -> Void
     private let onClearBeam: @MainActor () -> Void
     private let onOpenFullHUD: @MainActor () -> Void
     private let onReloadBuddy: @MainActor () -> Void
@@ -26,6 +28,8 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     private var floatingWindowItem: NSMenuItem?
     private var simulateNotchItem: NSMenuItem?
     private var demoBeamItem: NSMenuItem?
+    private var nextTeachStepItem: NSMenuItem?
+    private var clearBeamItem: NSMenuItem?
 
     private var globalKeyMonitor: Any?
     private var localKeyMonitor: Any?
@@ -38,6 +42,8 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         onToggleSimulateNotch: @escaping @MainActor () -> Void,
         onToggleNotchExpand: @escaping @MainActor () -> Void,
         onCycleDemoBeam: @escaping @MainActor () -> Void,
+        onPreviewTeachGuide: @escaping @MainActor () -> Void,
+        onAdvanceTeachStep: @escaping @MainActor () -> Void,
         onClearBeam: @escaping @MainActor () -> Void,
         onOpenFullHUD: @escaping @MainActor () -> Void,
         onReloadBuddy: @escaping @MainActor () -> Void,
@@ -50,6 +56,8 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         self.onToggleSimulateNotch = onToggleSimulateNotch
         self.onToggleNotchExpand = onToggleNotchExpand
         self.onCycleDemoBeam = onCycleDemoBeam
+        self.onPreviewTeachGuide = onPreviewTeachGuide
+        self.onAdvanceTeachStep = onAdvanceTeachStep
         self.onClearBeam = onClearBeam
         self.onOpenFullHUD = onOpenFullHUD
         self.onReloadBuddy = onReloadBuddy
@@ -173,13 +181,32 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         menu.addItem(demoBeam)
         demoBeamItem = demoBeam
 
+        let previewTeach = NSMenuItem(
+            title: "Preview Teach Mode Guide (⌥⌘T)",
+            action: #selector(handlePreviewTeachGuide),
+            keyEquivalent: "t"
+        )
+        previewTeach.keyEquivalentModifierMask = [.option, .command]
+        previewTeach.target = self
+        menu.addItem(previewTeach)
+
+        let nextTeachStep = NSMenuItem(
+            title: "Next Teach Step",
+            action: #selector(handleAdvanceTeachStep),
+            keyEquivalent: ""
+        )
+        nextTeachStep.target = self
+        menu.addItem(nextTeachStep)
+        nextTeachStepItem = nextTeachStep
+
         let clearBeam = NSMenuItem(
-            title: "Clear Beam Overlay",
+            title: "Clear Drawings & Beam (Esc)",
             action: #selector(handleClearBeam),
             keyEquivalent: ""
         )
         clearBeam.target = self
         menu.addItem(clearBeam)
+        clearBeamItem = clearBeam
 
         menu.addItem(.separator())
 
@@ -247,6 +274,17 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         demoBeamItem?.title = state.isDemoPreviewActive
             ? "Next Demo Beam State (\(state.beamMode.label))"
             : "Preview BorderBeam Overlay"
+
+        if let teach = state.teachSession, !teach.isCompleted, let current = teach.currentStep {
+            nextTeachStepItem?.isHidden = false
+            nextTeachStepItem?.title = "Complete Step \(current.step)/\(teach.totalCount): \(current.title)"
+        } else {
+            nextTeachStepItem?.isHidden = true
+        }
+
+        clearBeamItem?.title = state.hasActiveAnnotations
+            ? "Clear Overlay Drawings (Esc)"
+            : "Clear Beam Overlay"
     }
 
     /// Draws a clean Clicky-inspired tilted pointer silhouette as an 18pt template icon.
@@ -315,6 +353,12 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     private func dispatchShortcut(characters: String, keyCode: UInt16, modifierRawValue: UInt) -> Bool {
         let flags = NSEvent.ModifierFlags(rawValue: modifierRawValue)
 
+        // Escape key (keyCode 53) clears active screen drawings/teach annotations cleanly.
+        if keyCode == 53 && flags.isEmpty && state.hasActiveAnnotations && !state.isCommandHUDOpen {
+            onClearBeam()
+            return true
+        }
+
         // Primary summon hotkey: Option+Space (keyCode 49)
         if flags == [.option] && (keyCode == 49 || characters == " ") {
             onAskPlovik()
@@ -336,6 +380,9 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         case "d":
             onCycleDemoBeam()
             return true
+        case "t":
+            onPreviewTeachGuide()
+            return true
         case "h":
             onOpenFullHUD()
             return true
@@ -356,6 +403,8 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     @objc private func handleToggleSimulateNotch() { onToggleSimulateNotch() }
     @objc private func handleToggleNotchExpand() { onToggleNotchExpand() }
     @objc private func handleCycleDemoBeam() { onCycleDemoBeam() }
+    @objc private func handlePreviewTeachGuide() { onPreviewTeachGuide() }
+    @objc private func handleAdvanceTeachStep() { onAdvanceTeachStep() }
     @objc private func handleClearBeam() { onClearBeam() }
     @objc private func handleOpenFullHUD() { onOpenFullHUD() }
     @objc private func handleReloadBuddy() { onReloadBuddy() }

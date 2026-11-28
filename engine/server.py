@@ -27,11 +27,31 @@ from pydantic import BaseModel, Field
 
 try:
     from .agent_desktop import AgentDesktopAdapter
+    from .teach import (
+        MAX_TEACH_STEPS,
+        TEACH_PLAN_JSON_SCHEMA,
+        TEACH_SYSTEM_PROMPT,
+        TeachSessionManager,
+        is_teach_prompt,
+        plan_teach_steps_fallback,
+        resolve_teach_steps,
+        serialize_teach_prompt,
+    )
     from .telemetry import TelemetryStore
     from .voice import HybridVoiceDaemon, VoiceMode
     from .vonage_2fa import TwoFAChannel, Vonage2FAGate
 except ImportError:
     from agent_desktop import AgentDesktopAdapter
+    from teach import (
+        MAX_TEACH_STEPS,
+        TEACH_PLAN_JSON_SCHEMA,
+        TEACH_SYSTEM_PROMPT,
+        TeachSessionManager,
+        is_teach_prompt,
+        plan_teach_steps_fallback,
+        resolve_teach_steps,
+        serialize_teach_prompt,
+    )
     from telemetry import TelemetryStore
     from voice import HybridVoiceDaemon, VoiceMode
     from vonage_2fa import TwoFAChannel, Vonage2FAGate
@@ -308,6 +328,8 @@ class CommandRequest(BaseModel):
     dry_run: bool = False
     confirmed: bool = False
     require_approval: bool = False
+    teach_mode: bool | None = None
+    max_steps: int = Field(default=MAX_TEACH_STEPS, ge=1, le=MAX_TEACH_STEPS)
     skill: str | None = None
     mode: Literal["local", "base", "distil"] = "local"
     max_nodes: int = Field(default=150, ge=20, le=300)
@@ -315,6 +337,21 @@ class CommandRequest(BaseModel):
     app: str | None = None
     voice_enabled: bool | None = None
     twofa_request_id: str | None = None
+
+
+class TeachRequest(BaseModel):
+    prompt: str = Field(..., min_length=1, max_length=1000)
+    max_steps: int = Field(default=MAX_TEACH_STEPS, ge=1, le=MAX_TEACH_STEPS)
+    max_nodes: int = Field(default=150, ge=20, le=300)
+    pid: int | None = None
+    app: str | None = None
+    skill: str | None = None
+    mode: Literal["local", "base", "distil"] = "local"
+    voice_enabled: bool | None = None
+
+
+class TeachAdvanceRequest(BaseModel):
+    step: int | None = Field(default=None, ge=0, le=MAX_TEACH_STEPS)
 
 
 class ActionApproveRequest(BaseModel):
@@ -357,6 +394,11 @@ class StateUpdateRequest(BaseModel):
     speech: str = ""
     action: str = "noop"
     target_rect: TargetRect | None = None
+    teach_session_id: str | None = None
+    teach_goal: str | None = None
+    teach_active_step: int | None = None
+    teach_steps: list[dict[str, Any]] | None = None
+    annotations: list[dict[str, Any]] | None = None
 
 
 class SkillPlugin(BaseModel):
@@ -727,6 +769,58 @@ async def query_local_llm(
     return parsed, llm_ms, model_used
 
 
+async def query_local_llm_teach(
+    client: httpx.AsyncClient,
+    prompt: str,
+    ax_data: dict[str, Any],
+    max_steps: int = MAX_TEACH_STEPS,
+) -> tuple[dict[str, Any], float, str]:
+    """Query local offline llama-server for a 1-to-4 step visual guide using real AX IDs."""
+    pruned = prune_elements_contract_v2(ax_data.get("elements") or [], max_elements=MAX_CONTRACT_ELEMENTS)
+    user_content = serialize_teach_prompt(
+        ax_data,
+        pruned_elements=pruned,
+        user_goal=prompt,
+        max_steps=max_steps,
+    )
+    payload: dict[str, Any] = {
+        "model": "local",
+        "temperature": 0.0,
+        "max_tokens": 200,
+        "stream": False,
+        "cache_prompt": True,
+        "chat_template_kwargs": {"enable_thinking": False},
+        "response_format": {
+            "type": "json_schema",
+            "json_schema": {
+                "name": "plov_teach_plan",
+                "strict": True,
+                "schema": TEACH_PLAN_JSON_SCHEMA,
+            },
+        },
+        "messages": [
+            {"role": "system", "content": TEACH_SYSTEM_PROMPT},
+            {"role": "user", "content": user_content},
+        ],
+    }
+
+    t0 = time.perf_counter()
+    resp = await client.post(f"{LLAMA_BASE_URL}/v1/chat/completions", json=payload, timeout=30.0)
+    llm_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+
+    if resp.status_code != 200:
+        raise HTTPException(
+            status_code=503,
+            detail=f"Local llama-server returned {resp.status_code}: {resp.text[:240]}",
+        )
+
+    body = resp.json()
+    model_used = Path(str(body.get("model") or DEFAULT_MODEL_NAME)).stem
+    content = body["choices"][0]["message"]["content"]
+    parsed = json.loads(content)
+    return parsed, llm_ms, model_used
+
+
 # ---------------------------------------------------------------------------
 # FastAPI App
 # ---------------------------------------------------------------------------
@@ -743,6 +837,7 @@ twofa_gate = Vonage2FAGate()
 ax_adapter = AgentDesktopAdapter(plov_ax_bin=AX_BIN_PATH, fallback_runner=_plov_ax_fallback_runner)
 http_client: httpx.AsyncClient | None = None
 pending_actions: dict[str, dict[str, Any]] = {}
+teach_sessions = TeachSessionManager()
 
 
 def _prune_expired_pending_actions() -> None:
@@ -873,7 +968,7 @@ async def reload_skills() -> dict[str, Any]:
 
 @app.post("/api/state")
 async def update_state(req: StateUpdateRequest) -> dict[str, Any]:
-    event = {
+    event: dict[str, Any] = {
         "type": "status",
         "state": req.state,
         "beam": req.beam,
@@ -884,13 +979,191 @@ async def update_state(req: StateUpdateRequest) -> dict[str, Any]:
         "model": DEFAULT_MODEL_NAME,
         "timestamp": _utc_now(),
     }
+    if req.teach_session_id is not None:
+        event["teach_session_id"] = req.teach_session_id
+    if req.teach_goal is not None:
+        event["teach_goal"] = req.teach_goal
+    if req.teach_active_step is not None:
+        event["teach_active_step"] = req.teach_active_step
+    if req.teach_steps is not None:
+        event["teach_steps"] = req.teach_steps
+    if req.annotations is not None:
+        event["annotations"] = req.annotations
     await hub.broadcast(event)
     return {"ok": True, "event": event}
+
+
+async def _run_teach_pipeline(
+    *,
+    prompt: str,
+    max_steps: int,
+    max_nodes: int,
+    pid: int | None,
+    app_filter: str | None,
+    mode: str,
+    voice_enabled: bool | None,
+) -> dict[str, Any]:
+    assert http_client is not None
+    total_start = time.perf_counter()
+
+    await hub.broadcast(
+        {
+            "type": "status",
+            "state": "working",
+            "beam": "active",
+            "action": "teach_planning",
+            "target_rect": None,
+            "latency_ms": 0,
+            "speech": "Mapping on-screen steps...",
+            "model": DEFAULT_MODEL_NAME,
+            "risk": "safe",
+            "prompt": prompt,
+            "timestamp": _utc_now(),
+        }
+    )
+
+    ax_data = await ax_adapter.snapshot_async(
+        app=app_filter,
+        max_nodes=max_nodes,
+        pid=pid,
+    )
+    ax_backend = str(ax_data.get("backend") or ax_adapter.active_backend_name())
+    ax_ms = float(ax_data.get("capture_ms", ax_data.get("latency_ms", 0.0)))
+    app_name = (ax_data.get("app") or {}).get("name", "Unknown")
+    elements: list[dict[str, Any]] = ax_data.get("elements") or []
+    elements_by_id = {int(el["id"]): el for el in elements if "id" in el}
+
+    raw_window = ax_data.get("window")
+    window_rect: dict[str, int] | None = None
+    if isinstance(raw_window, dict) and int(raw_window.get("w", 0) or 0) > 0 and int(raw_window.get("h", 0) or 0) > 0:
+        window_rect = {
+            "x": int(raw_window.get("x", 0) or 0),
+            "y": int(raw_window.get("y", 0) or 0),
+            "w": int(raw_window.get("w", 0) or 0),
+            "h": int(raw_window.get("h", 0) or 0),
+        }
+
+    llm_ms = 0.0
+    model_used = DEFAULT_MODEL_NAME
+    goal_summary = prompt.strip()
+    planned_raw_steps: list[dict[str, Any]] = []
+    planner_source = "local_slm"
+
+    try:
+        plan, llm_ms, model_used = await query_local_llm_teach(
+            http_client, prompt, ax_data, max_steps=max_steps
+        )
+        goal_summary = str(plan.get("goal_summary") or prompt).strip() or prompt.strip()
+        raw_steps = plan.get("steps")
+        if isinstance(raw_steps, list):
+            planned_raw_steps = raw_steps
+    except Exception:
+        planner_source = "offline_ax_fallback"
+
+    steps = resolve_teach_steps(
+        planned_raw_steps,
+        elements_by_id,
+        active_step_index=0,
+        max_steps=max_steps,
+    )
+    if not steps:
+        planner_source = "offline_ax_fallback"
+        fallback_raw = plan_teach_steps_fallback(prompt, elements, max_steps=max_steps)
+        steps = resolve_teach_steps(
+            fallback_raw,
+            elements_by_id,
+            active_step_index=0,
+            max_steps=max_steps,
+        )
+
+    session = teach_sessions.create(
+        goal=prompt,
+        goal_summary=goal_summary,
+        app_name=app_name,
+        window_rect=window_rect,
+        steps=steps,
+        model=model_used,
+        ax_backend=ax_backend,
+    )
+
+    total_ms = round((time.perf_counter() - total_start) * 1000.0, 2)
+    model_meta = parse_model_metadata(model_used)
+    session_fields = session.to_event_fields()
+    active_step = session.active_step
+    center_x, center_y = active_step.rect.center() if active_step is not None else (None, None)
+
+    try:
+        telemetry_store.log_action(
+            app_name=app_name,
+            prompt=prompt,
+            action="teach",
+            target_id=active_step.target_id if active_step is not None else None,
+            ax_ms=ax_ms,
+            llm_ms=llm_ms,
+            total_ms=total_ms,
+            model_mode=mode,
+            ax_backend=ax_backend,
+            success=len(steps) > 0,
+            bytes_sent_cloud=0,
+        )
+    except Exception as exc:
+        print(f"[plov-telemetry] failed to log teach telemetry: {exc}")
+
+    event_payload: dict[str, Any] = {
+        "type": "result",
+        "state": "default",
+        **session_fields,
+        "x": center_x,
+        "y": center_y,
+        "text": None,
+        "hotkey": None,
+        "keys": None,
+        "query": None,
+        "latency_ms": total_ms,
+        "ax_ms": ax_ms,
+        "llm_ms": llm_ms,
+        "exec_ms": 0.0,
+        "delivery": None,
+        "dry_run": True,
+        "executed": False,
+        "twofa_required": False,
+        "safety_reason": None,
+        "planner_source": planner_source,
+        "elements_seen": len(elements),
+        "model_file": model_meta["model_file"],
+        "model_tier": model_meta["model_tier"],
+        "model_quant": model_meta["model_quant"],
+        "mode": mode,
+        "prompt": prompt,
+        "timestamp": _utc_now(),
+    }
+
+    await hub.broadcast(event_payload)
+
+    should_speak = voice_enabled if voice_enabled is not None else voice_daemon.enabled
+    if should_speak and event_payload.get("speech"):
+        voice_daemon.speak_nonblocking(str(event_payload["speech"]), play=True)
+
+    return {
+        "ok": True,
+        **event_payload,
+    }
 
 
 @app.post("/api/command")
 async def run_command_endpoint(req: CommandRequest) -> dict[str, Any]:
     assert http_client is not None
+    if req.teach_mode is True or (req.teach_mode is None and is_teach_prompt(req.prompt)):
+        return await _run_teach_pipeline(
+            prompt=req.prompt,
+            max_steps=req.max_steps,
+            max_nodes=req.max_nodes,
+            pid=req.pid,
+            app_filter=req.app,
+            mode=req.mode,
+            voice_enabled=req.voice_enabled,
+        )
+
     total_start = time.perf_counter()
 
     # 1. Immediately wake Buddy UI & macOS BorderBeam overlay
@@ -1398,6 +1671,114 @@ async def cancel_pending_action(action_id: str) -> dict[str, Any]:
     }
     await hub.broadcast(event_payload)
     return {"ok": True, "action_id": action_id, "cancelled": removed is not None}
+
+
+# ---------------------------------------------------------------------------
+# Offline Screen-Draw & Multi-Step Teach Mode Endpoints
+# ---------------------------------------------------------------------------
+
+
+@app.post("/api/teach")
+async def start_teach_guide(req: TeachRequest) -> dict[str, Any]:
+    return await _run_teach_pipeline(
+        prompt=req.prompt,
+        max_steps=req.max_steps,
+        max_nodes=req.max_nodes,
+        pid=req.pid,
+        app_filter=req.app,
+        mode=req.mode,
+        voice_enabled=req.voice_enabled,
+    )
+
+
+@app.get("/api/teach/active")
+async def get_active_teach_session() -> dict[str, Any]:
+    session = teach_sessions.get()
+    if session is None:
+        return {
+            "active": False,
+            "teach_session_id": None,
+            "teach_steps": [],
+            "annotations": [],
+        }
+    return {
+        "active": True,
+        **session.to_event_fields(),
+    }
+
+
+async def _advance_teach_impl(
+    session_id: str | None,
+    req: TeachAdvanceRequest | None = None,
+) -> dict[str, Any]:
+    step_override = req.step if req is not None else None
+    session = teach_sessions.advance(session_id, step_index=step_override)
+    if session is None:
+        raise HTTPException(status_code=404, detail="No active teach session found.")
+
+    fields = session.to_event_fields()
+    active_step = session.active_step
+    center_x, center_y = active_step.rect.center() if active_step is not None else (None, None)
+    event_payload: dict[str, Any] = {
+        "type": "result",
+        "state": "default",
+        **fields,
+        "x": center_x,
+        "y": center_y,
+        "latency_ms": 0,
+        "timestamp": _utc_now(),
+    }
+    await hub.broadcast(event_payload)
+    if voice_daemon.enabled and event_payload.get("speech"):
+        voice_daemon.speak_nonblocking(str(event_payload["speech"]), play=True)
+    return {"ok": True, **event_payload}
+
+
+@app.post("/api/teach/advance")
+async def advance_active_teach(req: TeachAdvanceRequest | None = None) -> dict[str, Any]:
+    return await _advance_teach_impl(None, req)
+
+
+@app.post("/api/teach/{session_id}/advance")
+async def advance_teach_session(
+    session_id: str,
+    req: TeachAdvanceRequest | None = None,
+) -> dict[str, Any]:
+    return await _advance_teach_impl(session_id, req)
+
+
+async def _clear_teach_impl(session_id: str | None) -> dict[str, Any]:
+    cleared = teach_sessions.clear(session_id)
+    event_payload: dict[str, Any] = {
+        "type": "status",
+        "state": "default",
+        "beam": "idle",
+        "action": "teach_cleared",
+        "action_id": session_id,
+        "target_rect": None,
+        "window_rect": None,
+        "teach_session_id": None,
+        "teach_goal": None,
+        "teach_active_step": 0,
+        "teach_steps": [],
+        "annotations": [],
+        "latency_ms": 0,
+        "speech": "Annotations cleared.",
+        "model": DEFAULT_MODEL_NAME,
+        "timestamp": _utc_now(),
+    }
+    await hub.broadcast(event_payload)
+    return {"ok": True, "cleared": cleared, **event_payload}
+
+
+@app.post("/api/teach/clear")
+async def clear_active_teach() -> dict[str, Any]:
+    return await _clear_teach_impl(None)
+
+
+@app.post("/api/teach/{session_id}/clear")
+async def clear_teach_session(session_id: str) -> dict[str, Any]:
+    return await _clear_teach_impl(session_id)
 
 
 # ---------------------------------------------------------------------------
