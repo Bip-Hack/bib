@@ -1,14 +1,15 @@
 import PlovCore
 import SwiftUI
 
-/// Activation light: a luminous ring surges along the screen edges, then contracts onto the
-/// glass panel and fades as the panel's own waveform takes over. Runs once per activation
-/// (about 0.9 s) and renders nothing otherwise, so it costs no GPU while idle.
+/// Activation light: a quiet breath of BIP's eye color gathers from the screen edges onto the
+/// panel and fades as the panel's own waveform takes over. One hue only (no rainbow), runs once
+/// per activation (about 0.9 s) and renders nothing otherwise, so it costs no GPU while idle.
 struct BibActivationGlowView: View {
     let activationCount: Int
     /// Panel rect in this overlay's local (top-left) coordinates.
     let panelRect: CGRect?
     let screenSize: CGSize
+    var theme: BipEyeTheme = .porcelain
 
     @State private var startUptime: TimeInterval?
     @State private var playedCount: Int = 0
@@ -68,37 +69,19 @@ struct BibActivationGlowView: View {
         let radius = 14 + (targetRadius - 14) * k
         let ring = Path(roundedRect: rect, cornerRadius: radius, style: .continuous)
 
-        let spin = Angle.degrees(elapsed * 140)
-        let gradient = Gradient(colors: [
-            Color(red: 0.78, green: 0.88, blue: 1.0),
-            Color(red: 0.62, green: 0.70, blue: 1.0),
-            Color(red: 0.86, green: 0.72, blue: 1.0),
-            Color.white,
-            Color(red: 0.56, green: 0.86, blue: 1.0),
-            Color(red: 0.78, green: 0.88, blue: 1.0)
-        ])
-        let shading = GraphicsContext.Shading.conicGradient(
-            gradient,
-            center: CGPoint(x: rect.midX, y: rect.midY),
-            angle: spin
-        )
-
         context.blendMode = .plusLighter
 
-        // Broad bloom at the screen edge that tightens as it lands on the panel.
-        let glowWidth = 64 - 46 * k
+        // Soft eye-colored bloom that tightens as it lands on the panel.
+        let glowWidth = 34 - 22 * k
         var wide = context
-        wide.opacity = 0.80 * intensity
-        wide.addFilter(.blur(radius: glowWidth * 0.55))
-        wide.stroke(ring, with: shading, lineWidth: glowWidth)
+        wide.opacity = 0.34 * intensity
+        wide.addFilter(.blur(radius: glowWidth * 0.6))
+        wide.stroke(ring, with: .color(theme.glow), lineWidth: glowWidth)
 
-        var mid = context
-        mid.opacity = 0.95 * intensity
-        mid.addFilter(.blur(radius: 6 - 3 * k))
-        mid.stroke(ring, with: shading, lineWidth: 10 - 6 * k)
-
-        var core = context
-        core.opacity = intensity
-        core.stroke(ring, with: .color(.white), lineWidth: 2.2 - 0.8 * k)
+        // A thin line of core light, only once the ring is close to the panel.
+        var line = context
+        line.opacity = 0.45 * intensity * Double(k)
+        line.addFilter(.blur(radius: 1.2))
+        line.stroke(ring, with: .color(theme.core), lineWidth: 1)
     }
 }

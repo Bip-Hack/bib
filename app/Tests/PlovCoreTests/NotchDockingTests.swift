@@ -320,10 +320,10 @@ struct PlanPreviewTests {
     @Test("Engine safety codes read as sentences")
     func readableSafetyReasons() {
         #expect(PlanPreview.readableSafetyReason("destructive_target:löschen")
-                == "“löschen” may not be undoable, so Bib waits for you")
+                == "“löschen” may not be undoable, so BIP waits for you")
         #expect(PlanPreview.readableSafetyReason("destructive_hotkey:cmd+q")
-                == "cmd+q can change things, so Bib waits for you")
-        #expect(PlanPreview.readableSafetyReason("unknown_code") == "Bib will not act until you confirm")
+                == "cmd+q can change things, so BIP waits for you")
+        #expect(PlanPreview.readableSafetyReason("unknown_code") == "BIP will not act until you confirm")
         #expect(PlanPreview.readableSafetyReason(nil) == nil)
     }
 

@@ -32,6 +32,8 @@ final class BibNotchController {
         var onType: @MainActor () -> Void
         var onToggleVoice: @MainActor () -> Void
         var onOpenSettings: @MainActor () -> Void = {}
+        var onToggleSpicyMode: @MainActor () -> Void = {}
+        var onToggleCompareMode: @MainActor () -> Void = {}
     }
 
     private enum DefaultsKey {
@@ -200,7 +202,9 @@ final class BibNotchController {
             onToggleVoice: callbacks.onToggleVoice,
             onOpenSettings: callbacks.onOpenSettings,
             onOpenChat: { [weak self] in self?.openChat() },
-            onCollapse: { [weak self] in self?.collapse() }
+            onCollapse: { [weak self] in self?.collapse() },
+            onToggleSpicyMode: callbacks.onToggleSpicyMode,
+            onToggleCompareMode: callbacks.onToggleCompareMode
         )
         let frame = CGRect(origin: .zero, size: model.panelSize)
         let panel = BibNotchPanel(contentRect: frame)
@@ -300,6 +304,7 @@ final class BibNotchController {
         if let pill = regions.clearPill { rects.append(pill.insetBy(dx: -4, dy: -4)) }
         if let caption = regions.caption { rects.append(caption) }
         if let permission = regions.permission { rects.append(permission) }
+        if let settings = regions.settings { rects.append(settings) }
         return rects
     }
 
@@ -538,7 +543,7 @@ final class BibNotchController {
         persistPlacement()
         relayout(animated: true)
         handlePointerMoved(to: NSEvent.mouseLocation)
-        logger.info("Bib notch placed on \(self.model.edge.rawValue, privacy: .public) edge, offset \(Double(self.alongOffset), privacy: .public)")
+        logger.info("BIP notch placed on \(self.model.edge.rawValue, privacy: .public) edge, offset \(Double(self.alongOffset), privacy: .public)")
     }
 
     // MARK: - Following the hand

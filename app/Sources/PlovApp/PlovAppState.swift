@@ -113,8 +113,32 @@ final class PlovAppState {
     var lastCloudFallback: Bool = false
     var cloudHandoffStatus: BibCloudHandoffStatus = .disabled
     var networkIsOnline: Bool = true
+    /// Color of BIP's eye light ("pick BIP's eye color"), persisted across launches.
+    var eyeTheme: BipEyeTheme = BipEyeTheme.load() {
+        didSet {
+            if persistsPreferences { eyeTheme.save() }
+        }
+    }
+    /// Offscreen snapshot rendering flips this off so it never touches the user's saved choices.
+    var persistsPreferences: Bool = true
     var onVoiceSpeakingDidChange: (@MainActor (Bool) -> Void)?
     var onCloudHandoffEvent: (@MainActor (String) -> Void)?
+
+    /// The single eye state the notch, panel and buddies render right now.
+    var bipMood: BipMood {
+        BipMood.resolve(
+            buddyState: buddyState,
+            beamMode: beamMode,
+            isVoiceListening: isVoiceListening,
+            isVoiceSpeaking: isVoiceSpeaking,
+            isPaused: isPaused,
+            isSubmitting: isCommandSubmitting || isApprovalExecuting,
+            action: actionLabel,
+            hasTarget: targetRect != nil,
+            hasPendingApproval: pendingApproval != nil,
+            approvalRequiresConfirmation: pendingApproval?.requiresConfirmation ?? false
+        )
+    }
 
     var spicyStatusPillText: String {
         isSpicyMode ? "Spicy" : "Clean"
@@ -349,7 +373,7 @@ final class PlovAppState {
             ),
             bib: CompareSideResult(
                 side: "bib",
-                label: "Bib (Distil)",
+                label: "BIP (Distil)",
                 model: "Bib-Qwen3.5-2B-Distil",
                 action: "point",
                 targetId: 12,
@@ -382,8 +406,8 @@ final class PlovAppState {
         beamMode = .active
         buddyState = .default
         targetRect = bibRect
-        actionLabel = "Base vs Bib"
-        speech = "Base missed 'Cancel' (342 ms) · Bib hit 'Export PNG' (184 ms)."
+        actionLabel = "Base vs BIP"
+        speech = "Base missed 'Cancel' (342 ms) · BIP hit 'Export PNG' (184 ms)."
         latencyMs = 184
         modelName = "Bib-Qwen3.5-2B-Distil"
         syncNotchActivity()

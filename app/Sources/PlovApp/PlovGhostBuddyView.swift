@@ -115,7 +115,46 @@ struct PlovGhostBuddyView: View {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    @Environment(\.bipEyeTheme) private var theme
+
+    /// BIP stand-in for the full buddy: a black loaf (soft cat ears, the founder's "Loaf" pick)
+    /// carrying BIP's lidded warm eyes. A proper fur renderer can replace `BipLoafBody` later;
+    /// every caller keeps this API.
     var body: some View {
+        let mood = Self.mood(for: posture)
+        let offset = explicitEyeOffset ?? .zero
+        ZStack {
+            BipLoafBody(theme: theme, isDanger: mood == .danger)
+                .frame(width: size, height: size)
+
+            BipEyes(
+                mood: mood,
+                eyeHeight: size * 0.26,
+                cursorAnchor: tracksGlobalCursor ? NSEvent.mouseLocation : nil,
+                isLive: animateContinuously && !reduceMotion
+            )
+            .offset(x: CGFloat(offset.dx) * size * 0.07, y: size * 0.06 + CGFloat(offset.dy) * size * 0.05)
+        }
+        .frame(width: size, height: size)
+        .accessibilityElement()
+        .accessibilityLabel("BIP, \(posture.rawValue)")
+    }
+
+    static func mood(for posture: PlovGhostPosture) -> BipMood {
+        switch posture {
+        case .idle: .idle
+        case .listening: .listening
+        case .thinking: .thinking
+        case .speaking: .speaking
+        case .point: .pointing
+        case .happy: .happy
+        case .alert: .danger
+        case .sleeping: .sleeping
+        }
+    }
+
+    @ViewBuilder
+    private var legacyGhost: some View {
         if shouldRunTimeline {
             TimelineView(.animation(minimumInterval: timelineInterval)) { timeline in
                 let elapsed = timeline.date.timeIntervalSinceReferenceDate
@@ -301,7 +340,7 @@ struct PlovGhostBuddyView: View {
         }
         .frame(width: size, height: size)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Bib Ghost buddy, \(posture.rawValue)")
+        .accessibilityLabel("BIP ghost buddy, \(posture.rawValue)")
     }
 
     @ViewBuilder
@@ -387,5 +426,73 @@ struct PlovGhostBuddyView: View {
         case .alert: 0.56
         case .sleeping: 0.08
         }
+    }
+}
+
+/// Black loaf silhouette: a soft rounded body with two small rounded cat ears.
+struct BipLoafShape: Shape {
+    func path(in rect: CGRect) -> Path {
+        let width = rect.width
+        let height = rect.height
+        let bodyTop = rect.minY + height * 0.2
+        var path = Path()
+        // Body: wide bottom, rounded shoulders.
+        path.addRoundedRect(
+            in: CGRect(x: rect.minX + width * 0.06, y: bodyTop, width: width * 0.88, height: height * 0.76),
+            cornerSize: CGSize(width: width * 0.34, height: height * 0.32),
+            style: .continuous
+        )
+        // Ears: rounded triangles sitting on the shoulders.
+        for side in [-1.0, 1.0] {
+            let centerX = rect.midX + CGFloat(side) * width * 0.25
+            var ear = Path()
+            ear.move(to: CGPoint(x: centerX - width * 0.16, y: bodyTop + height * 0.12))
+            ear.addQuadCurve(
+                to: CGPoint(x: centerX + CGFloat(side) * width * 0.05, y: rect.minY + height * 0.08),
+                control: CGPoint(x: centerX - width * 0.12 + CGFloat(side) * width * 0.04, y: bodyTop - height * 0.02)
+            )
+            ear.addQuadCurve(
+                to: CGPoint(x: centerX + width * 0.16, y: bodyTop + height * 0.12),
+                control: CGPoint(x: centerX + width * 0.12 + CGFloat(side) * width * 0.04, y: bodyTop - height * 0.02)
+            )
+            ear.closeSubpath()
+            // Union so the rim light traces one outer contour, not the ear seams.
+            path = path.union(ear)
+        }
+        return path
+    }
+}
+
+/// The loaf's black body with a warm backlit rim (the fur catching BIP's own light).
+struct BipLoafBody: View {
+    let theme: BipEyeTheme
+    var isDanger: Bool = false
+
+    var body: some View {
+        let shape = BipLoafShape()
+        ZStack {
+            shape
+                .fill(
+                    LinearGradient(
+                        colors: [Color(bipHex: 0x17130F), Color(bipHex: 0x070605)],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                )
+            shape
+                .stroke(
+                    LinearGradient(
+                        colors: [
+                            (isDanger ? BipInk.danger : theme.glow).opacity(0.55),
+                            (isDanger ? BipInk.danger : theme.glow).opacity(0.08)
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    ),
+                    lineWidth: 1
+                )
+                .blur(radius: 0.6)
+        }
+        .shadow(color: .black.opacity(0.45), radius: 5, y: 3)
     }
 }

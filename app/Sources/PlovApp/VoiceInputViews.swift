@@ -4,7 +4,7 @@ import PlovCore
 @preconcurrency import Speech
 import SwiftUI
 
-/// Live microphone meter: a few rounded bars that follow the user's voice while Bib listens.
+/// Live microphone meter: a few rounded bars that follow the user's voice while BIP listens.
 ///
 /// Reads `VoiceInputLevel` from a `TimelineView` that only ticks while mounted, so the
 /// realtime audio tap never has to push 40 state updates per second through `@MainActor`.
@@ -36,7 +36,7 @@ struct ListeningLevelBars: View {
             .animation(reduceMotion ? nil : .easeOut(duration: 0.09), value: loudness)
         }
         .accessibilityElement()
-        .accessibilityLabel("Bib is listening")
+        .accessibilityLabel("BIP is listening")
     }
 
     private func barHeight(index: Int, loudness: Double, elapsed: TimeInterval) -> CGFloat {
@@ -89,25 +89,23 @@ struct VoicePermissionBanner: View {
     /// False when a host (Bib's notch card) already draws the surface.
     var showsBackground: Bool = true
 
-    private static let accent = Color(red: 1.0, green: 0.66, blue: 0.18)
-
     var body: some View {
-        HStack(alignment: .top, spacing: 11) {
+        HStack(alignment: .top, spacing: 12) {
             Image(systemName: issue.symbolName)
-                .font(.system(size: 13.5, weight: .semibold))
-                .foregroundStyle(Self.accent)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(BipInk.think)
                 .frame(width: 30, height: 30)
-                .background(Circle().fill(Self.accent.opacity(0.20)))
-                .overlay(Circle().strokeBorder(Self.accent.opacity(0.38), lineWidth: 0.8))
+                .background(Circle().fill(BipInk.ink3))
+                .overlay(Circle().strokeBorder(BipInk.line, lineWidth: 0.5))
 
             VStack(alignment: .leading, spacing: 4) {
                 Text(issue.title)
-                    .font(.system(size: 12.5, weight: .semibold, design: .rounded))
-                    .foregroundStyle(.white)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(BipInk.bone)
 
                 Text(issue.detail(isRunningFromAppBundle: isRunningFromAppBundle))
-                    .font(.system(size: 11, weight: .regular, design: .rounded))
-                    .foregroundStyle(.white.opacity(0.72))
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(BipInk.mute)
                     .fixedSize(horizontal: false, vertical: true)
 
                 Button(action: openSettings) {
@@ -117,8 +115,8 @@ struct VoicePermissionBanner: View {
                             .font(.system(size: 9.5, weight: .bold))
                     }
                 }
-                .buttonStyle(CompactGlassButtonStyle(tint: Self.accent))
-                .padding(.top, 4)
+                .buttonStyle(BipCapsuleButtonStyle(kind: .primary))
+                .padding(.top, 6)
                 .help("Open System Settings > Privacy & Security")
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -126,26 +124,23 @@ struct VoicePermissionBanner: View {
             Button(action: dismiss) {
                 Image(systemName: "xmark")
                     .font(.system(size: 9, weight: .bold))
-                    .foregroundStyle(.white.opacity(0.7))
-                    .frame(width: 20, height: 20)
-                    .background(Circle().fill(.white.opacity(0.10)))
+                    .foregroundStyle(BipInk.mute)
+                    .frame(width: 22, height: 22)
+                    .background(Circle().fill(BipInk.ink3))
+                    .contentShape(Circle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(BipPressStyle())
             .help("Dismiss")
         }
         .padding(showsBackground ? 12 : 14)
         .background {
             if showsBackground {
-                ZStack {
-                    VisualEffectBlurView(material: .hudWindow)
-                    PlovGlass.obsidianTint.opacity(0.62)
-                }
-                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .strokeBorder(PlovGlass.specularStroke(accent: Self.accent), lineWidth: 1)
-                )
-                .shadow(color: .black.opacity(0.38), radius: 16, y: 6)
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .fill(BipInk.ink2)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 18, style: .continuous)
+                            .strokeBorder(BipInk.line, lineWidth: 0.5)
+                    )
             }
         }
         .task(id: issue) {
