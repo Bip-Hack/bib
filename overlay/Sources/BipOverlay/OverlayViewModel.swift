@@ -16,6 +16,8 @@ struct CompanionPresentation: Equatable {
 @Observable
 final class OverlayViewModel {
     private(set) var engine: ChoreographyEngine
+    /// Alias for `engine` so views can read `viewModel.state.activeConfirm` directly.
+    var state: ChoreographyEngine { engine }
     private(set) var mascot: MascotStateMachine
     private(set) var menu: MenuBarViewModel
     private(set) var presentation = CompanionPresentation()
@@ -30,7 +32,10 @@ final class OverlayViewModel {
 
     /// AppKit side of the menu: called whenever `menuPresentation` changes.
     @ObservationIgnored var onMenuPresentationChange: (@MainActor (MenuBarPresentation) -> Void)?
+    /// AppKit side of the interactive confirmation card: called whenever `state.activeConfirm != nil` changes.
+    @ObservationIgnored var onActiveConfirmChange: (@MainActor (Bool) -> Void)?
 
+    @ObservationIgnored private var lastConfirmVisible = false
     @ObservationIgnored private let config: LaunchConfig
     @ObservationIgnored private var socketClient: UISocketClient?
     @ObservationIgnored private var streamTask: Task<Void, Never>?
@@ -134,6 +139,45 @@ final class OverlayViewModel {
         return true
     }
 
+    /// `⌥⌘B` / "Ask Bip…": submits a typed text command over `ui.sock` (`text_command`).
+    /// Returns false when `text` is empty or no core is connected (outside `--mock` mode).
+    @discardableResult
+    func submitTextCommand(_ text: String) -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+
+        let delivered = config.mockMode || (socketClient?.sendTextCommand(trimmed) ?? false)
+        guard delivered else { return false }
+
+        if config.mockMode {
+            let timestamp = Date()
+            ingest(
+                .transcript(TranscriptEvent(turnId: "t_cmd_bar", text: trimmed, isFinal: true, sttMs: 0)),
+                at: timestamp
+            )
+            ingest(.status(StatusEvent(state: .thinking)), at: timestamp)
+        }
+        return true
+    }
+
+    /// One-click confirmation card reply: sends `confirm_reply` over `ui.sock` and clears the active confirm.
+    @discardableResult
+    func replyToConfirm(approved: Bool) -> Bool {
+        guard let confirm = engine.activeConfirm else { return false }
+        let delivered = config.mockMode || (socketClient?.sendConfirmReply(actionId: confirm.actionId, approved: approved) ?? false)
+
+        let timestamp = Date()
+        now = timestamp
+        engine.clearActiveConfirm(now: timestamp)
+        var nextMascot = mascot
+        nextMascot.tick(engine: engine, now: timestamp)
+        if nextMascot != mascot {
+            mascot = nextMascot
+        }
+        refreshPresentation()
+        return delivered
+    }
+
     /// "Quit Bip": asks the connected core to shut down too. Returns false when no core is connected.
     @discardableResult
     func requestCoreShutdown() -> Bool {
@@ -205,6 +249,12 @@ final class OverlayViewModel {
             menuPresentation = nextMenu
             onMenuPresentationChange?(nextMenu)
         }
+
+        let confirmVisible = engine.activeConfirm != nil
+        if confirmVisible != lastConfirmVisible {
+            lastConfirmVisible = confirmVisible
+            onActiveConfirmChange?(confirmVisible)
+        }
     }
 
     // MARK: - Private Loops
@@ -222,7 +272,8 @@ final class OverlayViewModel {
                 case .geminiDrag, .crimsonLock:
                     needsHighRate = true
                 default:
-                    needsHighRate = self.hudPillEnabled && self.engine.activeTimer?.state == "running"
+                    needsHighRate = self.engine.activeConfirm != nil
+                        || (self.hudPillEnabled && self.engine.activeTimer?.state == "running")
                 }
                 let intervalNs: UInt64
                 if needsHighRate {

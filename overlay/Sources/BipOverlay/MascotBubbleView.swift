@@ -55,9 +55,11 @@ struct MascotBubbleView: View {
     let bubble: MascotBubble
     /// Distance from the bubble's trailing edge to the mascot's center line.
     let tailInset: CGFloat
+    /// Hard upper bound on the bubble's width so it wraps cleanly inside the dock panel and never clips.
+    var maxWidth: CGFloat = 264.0
 
     var body: some View {
-        HStack(alignment: .top, spacing: 9) {
+        HStack(alignment: .top, spacing: 8) {
             Image(systemName: symbol)
                 .font(.system(size: 13, weight: .bold))
                 .foregroundStyle(accent)
@@ -65,12 +67,14 @@ struct MascotBubbleView: View {
 
             VStack(alignment: .leading, spacing: 4) {
                 Text(bubble.text)
-                    .font(.system(size: 14.5, weight: .semibold, design: .rounded))
+                    .font(.system(size: 14, weight: .semibold, design: .rounded))
                     .foregroundStyle(BipTheme.textPrimary)
                     .lineSpacing(1.5)
-                    .lineLimit(5)
+                    .lineLimit(4)
+                    .truncationMode(.tail)
                     .multilineTextAlignment(.leading)
                     .fixedSize(horizontal: false, vertical: true)
+                    .layoutPriority(1)
 
                 if let caption = bubble.caption, !caption.isEmpty {
                     Text(caption)
@@ -78,12 +82,13 @@ struct MascotBubbleView: View {
                         .monospacedDigit()
                         .foregroundStyle(accent)
                         .lineLimit(1)
+                        .truncationMode(.tail)
                 }
             }
         }
-        .padding(.horizontal, 13)
+        .padding(.horizontal, 12)
         .padding(.top, 10)
-        .padding(.bottom, 19)
+        .padding(.bottom, 18)
         .background(
             MascotBubbleShape(tailInset: tailInset)
                 .fill(BipTheme.glassFill)
@@ -92,9 +97,9 @@ struct MascotBubbleView: View {
             MascotBubbleShape(tailInset: tailInset)
                 .stroke(accent.opacity(bubble.tone == .blocked ? 0.95 : 0.55), lineWidth: bubble.tone == .blocked ? 1.8 : 1.2)
         )
-        .shadow(color: (bubble.tone == .blocked ? BipTheme.crimson : Color.black).opacity(0.5), radius: 14, y: 4)
-        // The bubble hugs short lines and wraps long ones at this width, always flush with the mascot's edge.
-        .frame(maxWidth: 308, alignment: .trailing)
+        .shadow(color: (bubble.tone == .blocked ? BipTheme.crimson : Color.black).opacity(0.45), radius: 10, y: 3)
+        // Hugs short lines and wraps long ones strictly within `maxWidth`, trailing-aligned with the mascot.
+        .frame(maxWidth: maxWidth, alignment: .trailing)
         .accessibilityElement(children: .combine)
         .accessibilityLabel("Bip: \(bubble.text)")
     }
@@ -133,6 +138,7 @@ struct MascotTimerChipView: View {
                     .monospacedDigit()
                     .foregroundStyle(BipTheme.textPrimary)
                     .lineLimit(1)
+                    .truncationMode(.tail)
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 6)

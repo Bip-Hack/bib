@@ -126,6 +126,50 @@ public struct CrimsonLockState: Sendable, Equatable {
     }
 }
 
+public struct ActiveConfirmState: Sendable, Equatable {
+    public let actionId: String
+    public let turnId: String
+    public let risk: String
+    public let tool: String
+    public let summary: String
+    public let isSecurityBlock: Bool
+    public let startedAt: Date
+    public let expiresAt: Date
+    public let totalDuration: TimeInterval
+
+    public init(
+        actionId: String,
+        turnId: String = "",
+        risk: String = "DESTRUCTIVE",
+        tool: String = "click",
+        summary: String,
+        isSecurityBlock: Bool = false,
+        startedAt: Date,
+        expiresAt: Date,
+        totalDuration: TimeInterval
+    ) {
+        self.actionId = actionId
+        self.turnId = turnId
+        self.risk = risk
+        self.tool = tool
+        self.summary = summary
+        self.isSecurityBlock = isSecurityBlock
+        self.startedAt = startedAt
+        self.expiresAt = expiresAt
+        self.totalDuration = max(0.1, totalDuration)
+    }
+
+    /// Fraction remaining in `[0.0, 1.0]`.
+    public func remainingFraction(at now: Date) -> Double {
+        let remaining = expiresAt.timeIntervalSince(now)
+        return min(max(remaining / totalDuration, 0.0), 1.0)
+    }
+
+    public func remainingSeconds(at now: Date) -> Int {
+        max(0, Int(ceil(expiresAt.timeIntervalSince(now))))
+    }
+}
+
 public enum CursorEffect: Sendable, Equatable {
     case none
     case clickRipple(id: UUID, rect: RectPayload?, center: PointPayload, label: String)
@@ -183,6 +227,7 @@ public struct ChoreographyEngine: Sendable, Equatable {
     public var totalPIIRedacted: Int
     public var activeTimer: ActiveTimerState?
     public var answerCard: AnswerCardState?
+    public var activeConfirm: ActiveConfirmState?
     public var lightsOutEnabled: Bool
     public var connectionState: ConnectionState
 
@@ -215,6 +260,7 @@ public struct ChoreographyEngine: Sendable, Equatable {
         self.totalPIIRedacted = 0
         self.activeTimer = nil
         self.answerCard = nil
+        self.activeConfirm = nil
         self.lightsOutEnabled = lightsOutEnabled
         self.connectionState = connectionState
     }
@@ -230,6 +276,20 @@ public struct ChoreographyEngine: Sendable, Equatable {
 
     public mutating func setLightsOut(_ enabled: Bool) {
         lightsOutEnabled = enabled
+    }
+
+    /// Clears the active confirmation card and lifts the Crimson Lock after the user clicks Allow/Cancel.
+    public mutating func clearActiveConfirm(now: Date = Date()) {
+        activeConfirm = nil
+        if activeEffect.isCrimsonLock {
+            activeEffect = .none
+            cursorFrozen = false
+            cursorStyle = .cyanLocal
+            effectUpdatedAt = now
+        }
+        if agentState == .confirm {
+            agentState = .idle
+        }
     }
 
     public mutating func apply(_ event: IPCEvent, now: Date = Date()) {
@@ -285,6 +345,9 @@ public struct ChoreographyEngine: Sendable, Equatable {
                 agentState = .idle
             }
         }
+        if let confirm = activeConfirm, now >= confirm.expiresAt {
+            activeConfirm = nil
+        }
 
         // 3. Expire answer card after display TTL
         if let card = answerCard, now >= card.expiresAt {
@@ -329,6 +392,7 @@ public struct ChoreographyEngine: Sendable, Equatable {
                 if activeEffect.isCrimsonLock {
                     activeEffect = .none
                 }
+                activeConfirm = nil
             }
             effectUpdatedAt = now
         }
@@ -349,6 +413,7 @@ public struct ChoreographyEngine: Sendable, Equatable {
 
         cursorFrozen = false
         cursorVisible = true
+        activeConfirm = nil
         effectUpdatedAt = now
         if agentState == .idle || agentState == .confirm || agentState == .thinking {
             agentState = .acting
@@ -525,6 +590,18 @@ public struct ChoreographyEngine: Sendable, Equatable {
         cursorFrozen = true
         agentState = .confirm
         effectUpdatedAt = now
+
+        activeConfirm = ActiveConfirmState(
+            actionId: confirm.actionId,
+            turnId: confirm.turnId,
+            risk: confirm.risk,
+            tool: confirm.tool,
+            summary: confirm.summary,
+            isSecurityBlock: recentSecurityBlock,
+            startedAt: now,
+            expiresAt: now.addingTimeInterval(duration),
+            totalDuration: duration
+        )
 
         activeEffect = .crimsonLock(
             CrimsonLockState(

@@ -64,6 +64,209 @@ public enum AppAliasMap {
     }
 }
 
+// MARK: - App Resolution & Matching (Pure, Unit-Tested)
+
+public enum AppActivationPolicy: Int, Equatable, Sendable {
+    case regular = 0
+    case accessory = 1
+    case prohibited = 2
+
+    public init(_ policy: NSApplication.ActivationPolicy) {
+        switch policy {
+        case .regular:
+            self = .regular
+        case .accessory:
+            self = .accessory
+        case .prohibited:
+            self = .prohibited
+        @unknown default:
+            self = .prohibited
+        }
+    }
+}
+
+public struct RunningAppCandidate: Equatable, Sendable {
+    public let pid: pid_t
+    public let localizedName: String?
+    public let bundleIdentifier: String?
+    public let bundleName: String?
+    public let activationPolicy: AppActivationPolicy
+    public let isTerminated: Bool
+
+    public init(
+        pid: pid_t,
+        localizedName: String?,
+        bundleIdentifier: String? = nil,
+        bundleName: String? = nil,
+        activationPolicy: AppActivationPolicy,
+        isTerminated: Bool = false
+    ) {
+        self.pid = pid
+        self.localizedName = localizedName
+        self.bundleIdentifier = bundleIdentifier
+        self.bundleName = bundleName
+        self.activationPolicy = activationPolicy
+        self.isTerminated = isTerminated
+    }
+
+    public init(app: NSRunningApplication) {
+        self.pid = app.processIdentifier
+        self.localizedName = app.localizedName
+        self.bundleIdentifier = app.bundleIdentifier
+        self.bundleName = app.bundleURL?.deletingPathExtension().lastPathComponent
+        self.activationPolicy = AppActivationPolicy(app.activationPolicy)
+        self.isTerminated = app.isTerminated
+    }
+}
+
+public enum AppMatcher {
+    /// Selects the best matching running application candidate for `query`.
+    ///
+    /// Ranking (strictly prefers `.regular` GUI apps and exact matches over fuzzy matches):
+    /// 1. `.regular` exact match on `localizedName` or `bundleName` (case-insensitive)
+    /// 2. `.regular` exact match on `bundleIdentifier` (case-insensitive)
+    /// 3. `.regular` prefix match on `localizedName` or `bundleName` (when `allowFuzzy == true`, shortest name wins)
+    /// 4. `.regular` substring match on `localizedName` or `bundleName` (when `allowFuzzy == true`, shortest name wins)
+    /// 5. `.accessory` exact match on `localizedName`, `bundleName`, or `bundleIdentifier`
+    /// 6. `.prohibited` exact match on `localizedName`, `bundleName`, or `bundleIdentifier`
+    ///
+    /// Background/accessory helpers (e.g. `LinkedNotesUIService`) NEVER match via prefix or substring.
+    public static func selectBestRunningApp(
+        named query: String,
+        from candidates: [RunningAppCandidate],
+        allowFuzzy: Bool = true
+    ) -> RunningAppCandidate? {
+        guard let idx = selectBestRunningAppIndex(named: query, from: candidates, allowFuzzy: allowFuzzy) else {
+            return nil
+        }
+        return candidates[idx]
+    }
+
+    public static func selectBestRunningAppIndex(
+        named query: String,
+        from candidates: [RunningAppCandidate],
+        allowFuzzy: Bool = true
+    ) -> Int? {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+
+        let needle = trimmed.lowercased()
+        let cleanNeedle = stripAppSuffix(needle)
+        guard !cleanNeedle.isEmpty else { return nil }
+
+        var bestIndex: Int?
+        var bestRank: (tier: Int, nameLength: Int)?
+
+        for (idx, cand) in candidates.enumerated() {
+            if cand.isTerminated { continue }
+
+            let loc = normalizeAppName(cand.localizedName)
+            let bname = normalizeAppName(cand.bundleName)
+            let bid = (cand.bundleIdentifier ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .lowercased()
+
+            let isExactName = (!loc.isEmpty && (loc == cleanNeedle || loc == needle))
+                || (!bname.isEmpty && (bname == cleanNeedle || bname == needle))
+            let isExactBundleId = !bid.isEmpty && bid == needle
+
+            let matchedTier: Int?
+            let matchedLength: Int
+
+            switch cand.activationPolicy {
+            case .regular:
+                if isExactName {
+                    matchedTier = 0
+                    matchedLength = minNonZero(loc.count, bname.count)
+                } else if isExactBundleId {
+                    matchedTier = 1
+                    matchedLength = bid.count
+                } else if allowFuzzy && ((!loc.isEmpty && loc.hasPrefix(cleanNeedle)) || (!bname.isEmpty && bname.hasPrefix(cleanNeedle))) {
+                    matchedTier = 2
+                    let lenLoc = (!loc.isEmpty && loc.hasPrefix(cleanNeedle)) ? loc.count : Int.max
+                    let lenBname = (!bname.isEmpty && bname.hasPrefix(cleanNeedle)) ? bname.count : Int.max
+                    matchedLength = min(lenLoc, lenBname)
+                } else if allowFuzzy && ((!loc.isEmpty && loc.contains(cleanNeedle)) || (!bname.isEmpty && bname.contains(cleanNeedle))) {
+                    matchedTier = 3
+                    let lenLoc = (!loc.isEmpty && loc.contains(cleanNeedle)) ? loc.count : Int.max
+                    let lenBname = (!bname.isEmpty && bname.contains(cleanNeedle)) ? bname.count : Int.max
+                    matchedLength = min(lenLoc, lenBname)
+                } else {
+                    matchedTier = nil
+                    matchedLength = Int.max
+                }
+
+            case .accessory:
+                if isExactName {
+                    matchedTier = 4
+                    matchedLength = minNonZero(loc.count, bname.count)
+                } else if isExactBundleId {
+                    matchedTier = 5
+                    matchedLength = bid.count
+                } else {
+                    matchedTier = nil
+                    matchedLength = Int.max
+                }
+
+            case .prohibited:
+                if isExactName {
+                    matchedTier = 6
+                    matchedLength = minNonZero(loc.count, bname.count)
+                } else if isExactBundleId {
+                    matchedTier = 7
+                    matchedLength = bid.count
+                } else {
+                    matchedTier = nil
+                    matchedLength = Int.max
+                }
+            }
+
+            guard let tier = matchedTier else { continue }
+            if let current = bestRank {
+                if tier < current.tier || (tier == current.tier && matchedLength < current.nameLength) {
+                    bestRank = (tier: tier, nameLength: matchedLength)
+                    bestIndex = idx
+                }
+            } else {
+                bestRank = (tier: tier, nameLength: matchedLength)
+                bestIndex = idx
+            }
+        }
+
+        return bestIndex
+    }
+
+    public static func selectBestRunningApp(
+        named query: String,
+        from apps: [NSRunningApplication],
+        allowFuzzy: Bool = true
+    ) -> NSRunningApplication? {
+        let candidates = apps.map { RunningAppCandidate(app: $0) }
+        guard let idx = selectBestRunningAppIndex(named: query, from: candidates, allowFuzzy: allowFuzzy) else {
+            return nil
+        }
+        return apps[idx]
+    }
+
+    private static func normalizeAppName(_ raw: String?) -> String {
+        guard let raw else { return "" }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return stripAppSuffix(trimmed)
+    }
+
+    private static func stripAppSuffix(_ lower: String) -> String {
+        if lower.hasSuffix(".app") {
+            return String(lower.dropLast(4))
+        }
+        return lower
+    }
+
+    private static func minNonZero(_ a: Int, _ b: Int) -> Int {
+        if a > 0 && b > 0 { return min(a, b) }
+        return max(a, b)
+    }
+}
+
 // MARK: - Security Validators & Pure Helpers (Unit-Tested)
 
 public enum URLValidator {
@@ -813,41 +1016,122 @@ public final class MacActions: @unchecked Sendable {
 
     private func openApp(app: String, start: CFAbsoluteTime) -> ToolExecutionResult {
         let resolvedName = AppAliasMap.resolve(app)
-        let ws = NSWorkspace.shared
 
-        // First check if already running and activate
-        if let running = findRunningApp(named: resolvedName) {
-            running.activate(options: [.activateAllWindows])
+        // 1. Prefer an exact running app match (strictly prefers .regular over background helpers)
+        if let running = findRunningApp(named: resolvedName, allowFuzzy: false) {
+            return activateAndReopenRunningApp(running, fallbackName: resolvedName, start: start)
+        }
+
+        // 2. If not running by exact name, prefer launching an exact installed .app bundle
+        //    so e.g. "Notes" launches /System/Applications/Notes.app instead of fuzzy-matching another app.
+        if let appURL = findApplicationURL(named: resolvedName) {
+            let openRes = openApplicationViaWorkspace(at: appURL, timeoutSec: 5.0)
+            if let err = openRes.error {
+                return fail("open_app", start, "Failed to open \(resolvedName): \(err.localizedDescription)")
+            }
+
+            let launchedApp = openRes.app ?? findRunningApp(named: resolvedName, allowFuzzy: false)
+            let actualName = launchedApp?.localizedName ?? appURL.deletingPathExtension().lastPathComponent
+            var windowBroughtForward = false
+            if let launchedApp {
+                let appEl = AXUIElementCreateApplication(launchedApp.processIdentifier)
+                AXUIElementSetMessagingTimeout(appEl, AXReader.perElementTimeout)
+                if let win = waitForVisibleWindow(for: appEl, maxWaitMs: 250, pollIntervalMs: 25) {
+                    raiseWindow(win)
+                    windowBroughtForward = true
+                }
+            }
+
+            var data: [String: JSONValue] = [
+                "app": .string(actualName),
+                "path": .string(appURL.path),
+                "window_brought_forward": .bool(windowBroughtForward),
+            ]
+            if let pid = launchedApp?.processIdentifier {
+                data["pid"] = .int(Int(pid))
+            }
+            let detail = windowBroughtForward
+                ? "Opened \(actualName) (window brought forward)"
+                : "Opened \(actualName) (no visible window yet)"
             return ToolExecutionResult(
                 ok: true,
                 tool: "open_app",
                 ms: elapsedMs(since: start),
-                detail: "Activated \(running.localizedName ?? resolvedName)"
+                detail: detail,
+                data: data
             )
         }
 
-        guard let appURL = findApplicationURL(named: resolvedName) else {
-            return fail("open_app", start, "Application not found: \(resolvedName)")
+        // 3. Fallback: fuzzy match against running .regular GUI apps (never background XPC services)
+        if let running = findRunningApp(named: resolvedName, allowFuzzy: true) {
+            return activateAndReopenRunningApp(running, fallbackName: resolvedName, start: start)
         }
 
-        let config = NSWorkspace.OpenConfiguration()
-        config.activates = true
-        let sem = DispatchSemaphore(value: 0)
-        let errBox = LockedError()
-        ws.openApplication(at: appURL, configuration: config) { _, error in
-            if let error { errBox.set(error) }
-            sem.signal()
+        return fail("open_app", start, "Application not found: \(resolvedName)")
+    }
+
+    private func activateAndReopenRunningApp(
+        _ running: NSRunningApplication,
+        fallbackName: String,
+        start: CFAbsoluteTime
+    ) -> ToolExecutionResult {
+        let actualName = running.localizedName ?? fallbackName
+        let appEl = AXUIElementCreateApplication(running.processIdentifier)
+        AXUIElementSetMessagingTimeout(appEl, AXReader.perElementTimeout)
+
+        if running.isHidden {
+            running.unhide()
         }
-        _ = sem.wait(timeout: .now() + 5.0)
-        if let err = errBox.get() {
-            return fail("open_app", start, "Failed to open \(resolvedName): \(err.localizedDescription)")
+
+        let hadVisibleBefore = firstVisibleWindow(for: appEl) != nil
+        let unminimizedCount = unminimizeWindows(for: appEl)
+
+        let bundleURL = resolveBundleURL(for: running, fallbackName: fallbackName)
+        var reopened = false
+        if let bundleURL {
+            // Sends kAEReopenApplication (Dock click / `open -a` semantics), reopening closed/minimized windows.
+            let openRes = openApplicationViaWorkspace(at: bundleURL, timeoutSec: 5.0)
+            reopened = (openRes.error == nil)
         }
+        running.activate(options: [.activateAllWindows])
+
+        let visibleWin = waitForVisibleWindow(for: appEl, maxWaitMs: 250, pollIntervalMs: 25)
+        if let visibleWin {
+            raiseWindow(visibleWin)
+        }
+        let windowBroughtForward = (visibleWin != nil)
+
+        let verb: String
+        if !hadVisibleBefore && reopened && windowBroughtForward {
+            verb = "Reopened"
+        } else {
+            verb = "Activated"
+        }
+
+        let statusSuffix: String
+        if windowBroughtForward {
+            statusSuffix = unminimizedCount > 0 ? "(unminimized, window brought forward)" : "(window brought forward)"
+        } else {
+            statusSuffix = "(no visible window)"
+        }
+
+        var data: [String: JSONValue] = [
+            "app": .string(actualName),
+            "pid": .int(Int(running.processIdentifier)),
+            "window_brought_forward": .bool(windowBroughtForward),
+            "reopened": .bool(reopened),
+            "unminimized": .bool(unminimizedCount > 0),
+        ]
+        if let path = bundleURL?.path {
+            data["path"] = .string(path)
+        }
+
         return ToolExecutionResult(
             ok: true,
             tool: "open_app",
             ms: elapsedMs(since: start),
-            detail: "Opened \(resolvedName)",
-            data: ["path": .string(appURL.path)]
+            detail: "\(verb) \(actualName) \(statusSuffix)",
+            data: data
         )
     }
 
@@ -866,16 +1150,26 @@ public final class MacActions: @unchecked Sendable {
         )
     }
 
-    private func findRunningApp(named name: String) -> NSRunningApplication? {
-        let needle = name.lowercased()
-        let apps = NSWorkspace.shared.runningApplications
-        if let exact = apps.first(where: { ($0.localizedName ?? "").lowercased() == needle }) {
-            return exact
+    private func findRunningApp(named name: String, allowFuzzy: Bool = true) -> NSRunningApplication? {
+        AppMatcher.selectBestRunningApp(
+            named: name,
+            from: NSWorkspace.shared.runningApplications,
+            allowFuzzy: allowFuzzy
+        )
+    }
+
+    private func resolveBundleURL(for running: NSRunningApplication, fallbackName: String?) -> URL? {
+        if let url = running.bundleURL {
+            return url
         }
-        if let byBundle = apps.first(where: { ($0.bundleIdentifier ?? "").lowercased() == needle }) {
-            return byBundle
+        if let bid = running.bundleIdentifier,
+           let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bid) {
+            return url
         }
-        return apps.first(where: { ($0.localizedName ?? "").lowercased().contains(needle) })
+        if let name = fallbackName ?? running.localizedName {
+            return findApplicationURL(named: name)
+        }
+        return nil
     }
 
     private func findApplicationURL(named name: String) -> URL? {
@@ -884,6 +1178,7 @@ public final class MacActions: @unchecked Sendable {
             "/Applications",
             "/System/Applications",
             "/System/Applications/Utilities",
+            "/System/Library/CoreServices",
             (NSHomeDirectory() as NSString).appendingPathComponent("Applications"),
         ]
         let exactName = name.hasSuffix(".app") ? name : "\(name).app"
@@ -905,40 +1200,155 @@ public final class MacActions: @unchecked Sendable {
         return NSWorkspace.shared.urlForApplication(withBundleIdentifier: name)
     }
 
+    private func openApplicationViaWorkspace(
+        at appURL: URL,
+        timeoutSec: TimeInterval = 5.0
+    ) -> (app: NSRunningApplication?, error: Error?) {
+        let config = NSWorkspace.OpenConfiguration()
+        config.activates = true
+        config.hides = false
+        config.createsNewApplicationInstance = false
+
+        let sem = DispatchSemaphore(value: 0)
+        let box = LockedOpenResult()
+        NSWorkspace.shared.openApplication(at: appURL, configuration: config) { app, error in
+            box.set(app: app, error: error)
+            sem.signal()
+        }
+        let waitResult = sem.wait(timeout: .now() + timeoutSec)
+        if waitResult == .timedOut {
+            return (nil, NSError(
+                domain: "BipNative.MacActions",
+                code: 124,
+                userInfo: [NSLocalizedDescriptionKey: "Timed out opening \(appURL.lastPathComponent)"]
+            ))
+        }
+        return box.get()
+    }
+
+    private func copyAppWindows(for appEl: AXUIElement) -> (focused: AXUIElement?, all: [AXUIElement]) {
+        var focusedRef: CFTypeRef?
+        var focused: AXUIElement?
+        if AXUIElementCopyAttributeValue(appEl, kAXFocusedWindowAttribute as CFString, &focusedRef) == .success,
+           let obj = focusedRef,
+           CFGetTypeID(obj) == AXUIElementGetTypeID() {
+            focused = (obj as! AXUIElement)
+        }
+
+        var windowsRef: CFTypeRef?
+        var all: [AXUIElement] = []
+        if AXUIElementCopyAttributeValue(appEl, kAXWindowsAttribute as CFString, &windowsRef) == .success,
+           let arr = windowsRef as? [AXUIElement] {
+            all = arr
+        }
+        return (focused, all)
+    }
+
+    private func isWindowMinimized(_ window: AXUIElement) -> Bool {
+        var minimizedRef: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(window, kAXMinimizedAttribute as CFString, &minimizedRef) == .success,
+              let obj = minimizedRef else {
+            return false
+        }
+        if let b = obj as? Bool { return b }
+        if let num = obj as? NSNumber, CFGetTypeID(num) == CFBooleanGetTypeID() {
+            return num.boolValue
+        }
+        return false
+    }
+
+    private func windowSize(_ window: AXUIElement) -> CGSize? {
+        var sizeRef: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(window, kAXSizeAttribute as CFString, &sizeRef) == .success,
+              let obj = sizeRef,
+              CFGetTypeID(obj) == AXValueGetTypeID() else {
+            return nil
+        }
+        let axVal = obj as! AXValue
+        guard AXValueGetType(axVal) == .cgSize else { return nil }
+        var sz = CGSize.zero
+        return AXValueGetValue(axVal, .cgSize, &sz) ? sz : nil
+    }
+
+    private func isVisibleUsableWindow(_ window: AXUIElement) -> Bool {
+        AXUIElementSetMessagingTimeout(window, AXReader.perElementTimeout)
+        if isWindowMinimized(window) {
+            return false
+        }
+        if let sz = windowSize(window), (sz.width < 20 || sz.height < 20) {
+            return false
+        }
+        return true
+    }
+
+    private func firstVisibleWindow(for appEl: AXUIElement) -> AXUIElement? {
+        let (focused, all) = copyAppWindows(for: appEl)
+        if let focused, isVisibleUsableWindow(focused) {
+            return focused
+        }
+        for win in all where isVisibleUsableWindow(win) {
+            return win
+        }
+        return nil
+    }
+
+    @discardableResult
+    private func unminimizeWindows(for appEl: AXUIElement) -> Int {
+        let (focused, all) = copyAppWindows(for: appEl)
+        var candidates: [AXUIElement] = []
+        if let focused {
+            candidates.append(focused)
+        }
+        for win in all where !candidates.contains(where: { CFEqual($0, win) }) {
+            candidates.append(win)
+        }
+
+        var restoredCount = 0
+        for win in candidates {
+            AXUIElementSetMessagingTimeout(win, AXReader.perElementTimeout)
+            if isWindowMinimized(win) {
+                let err = AXUIElementSetAttributeValue(win, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
+                if err == .success {
+                    restoredCount += 1
+                    _ = AXUIElementPerformAction(win, kAXRaiseAction as CFString)
+                }
+            }
+        }
+        return restoredCount
+    }
+
+    private func waitForVisibleWindow(
+        for appEl: AXUIElement,
+        maxWaitMs: Int = 250,
+        pollIntervalMs: Int = 25
+    ) -> AXUIElement? {
+        if let win = firstVisibleWindow(for: appEl) {
+            return win
+        }
+        let deadline = CFAbsoluteTimeGetCurrent() + (Double(maxWaitMs) / 1000.0)
+        let sleepUs = UInt32(max(5, pollIntervalMs) * 1000)
+        while CFAbsoluteTimeGetCurrent() < deadline {
+            usleep(sleepUs)
+            _ = unminimizeWindows(for: appEl)
+            if let win = firstVisibleWindow(for: appEl) {
+                return win
+            }
+        }
+        return firstVisibleWindow(for: appEl)
+    }
+
+    private func raiseWindow(_ window: AXUIElement) {
+        AXUIElementSetMessagingTimeout(window, AXReader.perElementTimeout)
+        if isWindowMinimized(window) {
+            _ = AXUIElementSetAttributeValue(window, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
+        }
+        _ = AXUIElementSetAttributeValue(window, kAXMainAttribute as CFString, kCFBooleanTrue)
+        _ = AXUIElementPerformAction(window, kAXRaiseAction as CFString)
+    }
+
     // MARK: - 3. arrange_window (3-step AXPosition -> AXSize -> AXPosition)
 
     private func arrangeWindow(layout: String, app: String?, start: CFAbsoluteTime) -> ToolExecutionResult {
-        let targetApp: NSRunningApplication?
-        if let app, !app.isEmpty {
-            targetApp = findRunningApp(named: AppAliasMap.resolve(app))
-        } else {
-            targetApp = NSWorkspace.shared.frontmostApplication
-        }
-
-        guard let running = targetApp else {
-            return fail("arrange_window", start, "No target application available")
-        }
-
-        let appEl = AXUIElementCreateApplication(running.processIdentifier)
-        AXUIElementSetMessagingTimeout(appEl, AXReader.perElementTimeout)
-
-        var focusedWinRef: CFTypeRef?
-        var winEl: AXUIElement?
-        if AXUIElementCopyAttributeValue(appEl, kAXFocusedWindowAttribute as CFString, &focusedWinRef) == .success,
-           let obj = focusedWinRef,
-           CFGetTypeID(obj) == AXUIElementGetTypeID() {
-            winEl = (obj as! AXUIElement)
-        } else if AXUIElementCopyAttributeValue(appEl, kAXWindowsAttribute as CFString, &focusedWinRef) == .success,
-                  let arr = focusedWinRef as? [AXUIElement],
-                  let first = arr.first {
-            winEl = first
-        }
-
-        guard let window = winEl else {
-            return fail("arrange_window", start, "No accessible window for \(running.localizedName ?? "app")")
-        }
-        AXUIElementSetMessagingTimeout(window, AXReader.perElementTimeout)
-
         let screens = NSScreen.screens
         guard let primary = screens.first else {
             return fail("arrange_window", start, "No displays available")
@@ -955,6 +1365,47 @@ public final class MacActions: @unchecked Sendable {
         ) else {
             return fail("arrange_window", start, "Unknown layout: \(layout)")
         }
+
+        let resolvedAppName = app.flatMap { name -> String? in
+            let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? nil : AppAliasMap.resolve(trimmed)
+        }
+        let targetApp: NSRunningApplication?
+        if let resolvedAppName {
+            targetApp = findRunningApp(named: resolvedAppName)
+        } else {
+            targetApp = NSWorkspace.shared.frontmostApplication
+        }
+
+        guard let running = targetApp else {
+            return fail("arrange_window", start, "No target application available")
+        }
+
+        let appEl = AXUIElementCreateApplication(running.processIdentifier)
+        AXUIElementSetMessagingTimeout(appEl, AXReader.perElementTimeout)
+
+        var winEl = firstVisibleWindow(for: appEl)
+        if winEl == nil {
+            // Unminimize minimized windows and/or reopen the app (bounded ~250ms wait) before giving up.
+            if running.isHidden {
+                running.unhide()
+            }
+            _ = unminimizeWindows(for: appEl)
+            winEl = firstVisibleWindow(for: appEl)
+
+            if winEl == nil {
+                if let bundleURL = resolveBundleURL(for: running, fallbackName: resolvedAppName) {
+                    _ = openApplicationViaWorkspace(at: bundleURL, timeoutSec: 1.5)
+                }
+                running.activate(options: [.activateAllWindows])
+                winEl = waitForVisibleWindow(for: appEl, maxWaitMs: 250, pollIntervalMs: 25)
+            }
+        }
+
+        guard let window = winEl else {
+            return fail("arrange_window", start, "No accessible window for \(running.localizedName ?? "app")")
+        }
+        raiseWindow(window)
 
         var origin = targetFrame.origin
         var size = targetFrame.size
@@ -2019,17 +2470,21 @@ public final class MacActions: @unchecked Sendable {
     }
 }
 
-private final class LockedError: @unchecked Sendable {
+private final class LockedOpenResult: @unchecked Sendable {
     private let lock = NSLock()
+    private var app: NSRunningApplication?
     private var error: Error?
-    func set(_ err: Error) {
+
+    func set(app: NSRunningApplication?, error: Error?) {
         lock.lock()
-        error = err
+        self.app = app
+        self.error = error
         lock.unlock()
     }
-    func get() -> Error? {
+
+    func get() -> (app: NSRunningApplication?, error: Error?) {
         lock.lock()
         defer { lock.unlock() }
-        return error
+        return (app, error)
     }
 }

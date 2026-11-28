@@ -20,6 +20,7 @@ import json
 import math
 import os
 import pathlib
+import queue
 import re
 import struct
 import tempfile
@@ -284,8 +285,9 @@ _ENTITY_SLOT_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
         "app",
         re.compile(
             r"\b(?P<verb>open|launch|switch\s+to|focus|quit|close|arrange|tile|maximize|minimize|in)\s+"
+            r"(?P<article>the\s+)?"
             r"(?P<entity>[A-Za-z0-9][A-Za-z0-9 ._-]{1,36}?)"
-            r"(?=\s+(?:and|left|right|on|to|with|for|at|then)\b|[,.!?]|$)",
+            r"(?=\s+(?:and|left|right|on|to|with|for|at|then|please)\b|[,.!?]|$)",
             re.I,
         ),
     ),
@@ -308,6 +310,32 @@ _ENTITY_SLOT_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
         ),
     ),
 )
+
+_EXPLICIT_APP_VERBS: frozenset[str] = frozenset(
+    {"open", "launch", "close", "quit", "switch to", "focus"}
+)
+
+# Targeted phonetic/homophone app-command aliases (applied ONLY in explicit app-launch/quit/switch
+# contexts when the spoken word is NOT itself an installed app and the target app IS installed).
+_APP_PHONETIC_ALIASES: dict[str, str] = {
+    "nodes": "Notes",
+    "node": "Notes",
+    "noads": "Notes",
+    "note": "Notes",
+    "chrome": "Google Chrome",
+    "krome": "Google Chrome",
+    "spot if i": "Spotify",
+    "spot if eye": "Spotify",
+    "spotty": "Spotify",
+    "spotty fi": "Spotify",
+    "slacks": "Slack",
+    "slak": "Slack",
+    "mail": "Mail",
+    "male": "Mail",
+    "mails": "Mail",
+    "vs code": "Visual Studio Code",
+    "vscode": "Visual Studio Code",
+}
 
 _STOP_SLOTS: frozenset[str] = frozenset(
     {
@@ -429,6 +457,32 @@ class EntityResolver:
                     best = EntityMatch(original=raw, resolved=canonical, category=cat, score=score)
         return best
 
+    def _find_exact_installed_app(self, candidate: str) -> str | None:
+        low = candidate.strip().lower()
+        if not low:
+            return None
+        for canonical, _ in self._entries.get("app", ()):
+            if canonical.lower() == low:
+                return canonical
+        return None
+
+    def _resolve_app_alias(self, candidate: str) -> EntityMatch | None:
+        raw = " ".join(candidate.strip().split())
+        low = raw.lower()
+        if not low or low in _STOP_SLOTS:
+            return None
+        # Never overwrite an actual installed app with a phonetic alias.
+        exact = self._find_exact_installed_app(raw)
+        if exact is not None:
+            return EntityMatch(original=raw, resolved=exact, category="app", score=100.0)
+        target = _APP_PHONETIC_ALIASES.get(low)
+        if target is None:
+            return None
+        installed_target = self._find_exact_installed_app(target)
+        if installed_target is None:
+            return None
+        return EntityMatch(original=raw, resolved=installed_target, category="app", score=95.0)
+
     def resolve_command(self, text: str) -> ResolutionResult:
         t0 = time.perf_counter()
         if not text.strip():
@@ -445,18 +499,40 @@ class EntityResolver:
         for slot_cat, pattern in _ENTITY_SLOT_PATTERNS:
             cats = cat_order_map[slot_cat]
 
-            def _replace(m: re.Match[str], _cats: tuple[str, ...] = cats) -> str:
-                verb = m.group("verb")
+            def _replace(
+                m: re.Match[str],
+                _slot_cat: str = slot_cat,
+                _cats: tuple[str, ...] = cats,
+            ) -> str:
+                verb_norm = " ".join(m.group("verb").lower().split())
                 ent = m.group("entity")
-                hit = self.match_entity(ent, categories=_cats)
-                if hit is None or hit.resolved == ent:
+                is_explicit_app_cmd = _slot_cat == "app" and verb_norm in _EXPLICIT_APP_VERBS
+                has_article = (
+                    _slot_cat == "app"
+                    and "article" in m.groupdict()
+                    and bool(m.group("article"))
+                )
+
+                hit: EntityMatch | None = None
+                if is_explicit_app_cmd:
+                    hit = self._resolve_app_alias(ent)
+                if hit is None:
+                    hit = self.match_entity(ent, categories=_cats)
+
+                drop_article = bool(
+                    has_article and is_explicit_app_cmd and hit is not None and hit.category == "app"
+                )
+                if hit is None or (hit.resolved == ent and not drop_article):
                     return m.group(0)
                 matches.append(hit)
-                start_ent = m.start("entity") - m.start(0)
+                start_replace = (
+                    m.start("article") - m.start(0)
+                    if drop_article
+                    else m.start("entity") - m.start(0)
+                )
                 end_ent = m.end("entity") - m.start(0)
                 full = m.group(0)
-                _ = verb  # keep group readable
-                return full[:start_ent] + hit.resolved + full[end_ent:]
+                return full[:start_replace] + hit.resolved + full[end_ent:]
 
             resolved = pattern.sub(_replace, resolved)
 
@@ -2024,6 +2100,14 @@ class VoiceOut:
         self._clock = clock or time.monotonic
         self._is_speaking = False
         self._last_speak_end_ts: float = -1e9
+        self._playback_lock = threading.RLock()
+        self._playback_gen: int = 0
+        self._active_cancel_event: threading.Event | None = None
+        self._active_sd_stream: Any | None = None
+        self._active_proc: Any | None = None
+        self._active_async_task: asyncio.Task[Any] | None = None
+        self._active_async_loop: asyncio.AbstractEventLoop | None = None
+        self._playback_thread: threading.Thread | None = None
         self._speak_lock: asyncio.Lock | None = None
         self._speak_lock_loop: asyncio.AbstractEventLoop | None = None
         self.voice_pack_dir = _resolve_contained_path(
@@ -2065,6 +2149,112 @@ class VoiceOut:
         if self._is_speaking:
             return True
         return (self._clock() - self._last_speak_end_ts) < self.post_speak_cooldown_sec
+
+    def _begin_playback(self) -> tuple[int, threading.Event]:
+        with self._playback_lock:
+            self._playback_gen += 1
+            gen = self._playback_gen
+            cancel_ev = threading.Event()
+            self._active_cancel_event = cancel_ev
+            self._is_speaking = True
+            return gen, cancel_ev
+
+    def _finish_playback(self, gen: int, *, interrupted: bool = False) -> None:
+        with self._playback_lock:
+            if gen != self._playback_gen:
+                return
+            self._is_speaking = False
+            self._active_cancel_event = None
+            if not interrupted:
+                self._last_speak_end_ts = self._clock()
+
+    def _register_sd_stream(self, stream: Any, gen: int) -> bool:
+        with self._playback_lock:
+            if gen != self._playback_gen:
+                return False
+            self._active_sd_stream = stream
+            return True
+
+    def _clear_sd_stream(self, stream: Any) -> None:
+        with self._playback_lock:
+            if self._active_sd_stream is stream:
+                self._active_sd_stream = None
+
+    def _has_active_playback(self) -> bool:
+        with self._playback_lock:
+            return bool(
+                self._is_speaking
+                or self._active_sd_stream is not None
+                or self._active_proc is not None
+                or self._active_async_task is not None
+                or (self._active_cancel_event is not None and not self._active_cancel_event.is_set())
+            )
+
+    def stop_playback(self) -> bool:
+        """Immediately terminate any active TTS playback (sounddevice stream/stop & afplay subprocess).
+
+        Thread-safe and idempotent. Clears `self._is_speaking` immediately and returns True if
+        active playback was interrupted, False otherwise.
+        """
+        with self._playback_lock:
+            was_active = self._has_active_playback()
+            self._playback_gen += 1
+            cancel_ev = self._active_cancel_event
+            self._active_cancel_event = None
+            if cancel_ev is not None:
+                cancel_ev.set()
+            sd_stream = self._active_sd_stream
+            self._active_sd_stream = None
+            proc = self._active_proc
+            self._active_proc = None
+            async_task = self._active_async_task
+            async_loop = self._active_async_loop
+            self._active_async_task = None
+            self._active_async_loop = None
+            self._is_speaking = False
+            self._last_speak_end_ts = -1e9
+
+        if async_task is not None and not async_task.done():
+            try:
+                if async_loop is not None and async_loop.is_running():
+                    async_loop.call_soon_threadsafe(async_task.cancel)
+                else:
+                    async_task.cancel()
+            except Exception:
+                pass
+
+        if sd_stream is not None:
+            try:
+                if hasattr(sd_stream, "abort"):
+                    sd_stream.abort()
+                elif hasattr(sd_stream, "stop"):
+                    sd_stream.stop()
+            except Exception:
+                pass
+            try:
+                if hasattr(sd_stream, "close"):
+                    sd_stream.close()
+            except Exception:
+                pass
+
+        if _sd is not None and hasattr(_sd, "stop"):
+            try:
+                _sd.stop()
+            except Exception:
+                pass
+
+        if proc is not None:
+            try:
+                if proc.poll() is None:
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=0.15)
+                    except Exception:
+                        proc.kill()
+            except Exception:
+                pass
+
+        return was_active
 
     def _get_speak_lock(self) -> asyncio.Lock:
         loop = asyncio.get_running_loop()
@@ -2247,44 +2437,97 @@ class VoiceOut:
         sample_rate: int | None = None,
         channels: int = 1,
         t0: float | None = None,
+        gen: int | None = None,
+        cancel_event: threading.Event | None = None,
+        on_first_chunk: Callable[[float], None] | None = None,
     ) -> tuple[float, int]:
         start_ts = t0 if t0 is not None else time.perf_counter()
         sr = int(sample_rate or self.sample_rate)
+
+        def _is_cancelled() -> bool:
+            return cancel_event is not None and cancel_event.is_set()
 
         def _drain(iterable: Iterator[Any] | Iterable[Any]) -> tuple[float, int]:
             ttfb_ms = 0.0
             count = 0
             if self._audio_sink is not None:
                 for chunk in iterable:
+                    if _is_cancelled():
+                        break
                     if count == 0:
                         ttfb_ms = (time.perf_counter() - start_ts) * 1000.0
+                        if on_first_chunk is not None:
+                            on_first_chunk(ttfb_ms)
+                    if _is_cancelled():
+                        break
                     self._audio_sink(chunk, sr)
                     count += 1
                 return ttfb_ms, count
 
             if self.play_audio and _sd is not None:
-                with _sd.OutputStream(samplerate=sr, channels=channels, dtype="float32") as stream:
+                if _is_cancelled():
+                    return ttfb_ms, count
+                stream = _sd.OutputStream(samplerate=sr, channels=channels, dtype="float32")
+                if gen is not None and not self._register_sd_stream(stream, gen):
+                    try:
+                        stream.close()
+                    except Exception:
+                        pass
+                    return ttfb_ms, count
+                try:
+                    stream.start()
                     for chunk in iterable:
+                        if _is_cancelled():
+                            break
                         if _np is not None:
                             chunk_arr = _np.ascontiguousarray(_np.asarray(chunk, dtype=_np.float32))
                             if chunk_arr.size == 0:
                                 continue
                             if count == 0:
                                 ttfb_ms = (time.perf_counter() - start_ts) * 1000.0
+                                if on_first_chunk is not None:
+                                    on_first_chunk(ttfb_ms)
+                            if _is_cancelled():
+                                break
                             stream.write(chunk_arr)
                         else:
                             if not chunk:
                                 continue
                             if count == 0:
                                 ttfb_ms = (time.perf_counter() - start_ts) * 1000.0
+                                if on_first_chunk is not None:
+                                    on_first_chunk(ttfb_ms)
+                            if _is_cancelled():
+                                break
                             stream.write(chunk)
                         count += 1
+                except Exception:
+                    if _is_cancelled():
+                        return ttfb_ms, count
+                    raise
+                finally:
+                    self._clear_sd_stream(stream)
+                    try:
+                        if _is_cancelled() and hasattr(stream, "abort"):
+                            stream.abort()
+                        else:
+                            stream.stop()
+                    except Exception:
+                        pass
+                    try:
+                        stream.close()
+                    except Exception:
+                        pass
                 return ttfb_ms, count
 
             # Headless / play_audio=False mode: decode & drain every chunk cleanly to measure real TTFA
             for _chunk in iterable:
+                if _is_cancelled():
+                    break
                 if count == 0:
                     ttfb_ms = (time.perf_counter() - start_ts) * 1000.0
+                    if on_first_chunk is not None:
+                        on_first_chunk(ttfb_ms)
                 count += 1
             return ttfb_ms, count
 
@@ -2293,9 +2536,7 @@ class VoiceOut:
                 return _drain(active_stream)
         return _drain(chunks)
 
-    def speak_prerecorded(self, wav_path: pathlib.Path) -> SpeakResult:
-        """Tier 1: Read and play a pre-recorded 48 kHz studio WAV cleanly via stdlib wave + numpy."""
-        t0 = time.perf_counter()
+    def _validate_prerecorded_wav_path(self, wav_path: pathlib.Path) -> str:
         pack_root = (self._pack_base_dir or self.voice_pack_dir).resolve()
         safe_wav = _resolve_contained_path(wav_path, (pack_root,))
         fname = safe_wav.name
@@ -2316,11 +2557,29 @@ class VoiceOut:
             or os.path.commonpath([pack_root_str, safe_wav_str]) != pack_root_str
         ):
             raise ValueError(f"WAV path outside voice pack root: {safe_wav}")
+        return safe_wav_str
+
+    def _speak_prerecorded_impl(
+        self,
+        wav_path: pathlib.Path,
+        *,
+        gen: int | None = None,
+        cancel_event: threading.Event | None = None,
+        on_first_chunk: Callable[[float], None] | None = None,
+        meta_out: dict[str, Any] | None = None,
+        t0: float | None = None,
+    ) -> SpeakResult:
+        start_ts = t0 if t0 is not None else time.perf_counter()
+        safe_wav_str = self._validate_prerecorded_wav_path(wav_path)
+        owns_playback = gen is None or cancel_event is None
         with wave.open(safe_wav_str, "rb") as wf:
             nchannels = wf.getnchannels()
             sampwidth = wf.getsampwidth()
             framerate = wf.getframerate()
             chunk_frames = max(512, framerate // 10)  # ~100 ms per streaming chunk
+            if meta_out is not None:
+                meta_out["sample_rate"] = framerate
+                meta_out["wav_path"] = safe_wav_str
 
             def _wav_chunks() -> Iterator[Any]:
                 while True:
@@ -2329,17 +2588,21 @@ class VoiceOut:
                         break
                     yield _decode_pcm_bytes(raw, sampwidth=sampwidth, nchannels=nchannels)
 
-            self._is_speaking = True
+            if owns_playback:
+                gen, cancel_event = self._begin_playback()
             try:
                 ttfb_ms, chunks_played = self._play_stream(
                     _wav_chunks(),
                     sample_rate=framerate,
                     channels=nchannels,
-                    t0=t0,
+                    t0=start_ts,
+                    gen=gen,
+                    cancel_event=cancel_event,
+                    on_first_chunk=on_first_chunk,
                 )
             finally:
-                self._is_speaking = False
-                self._last_speak_end_ts = self._clock()
+                if owns_playback and gen is not None and cancel_event is not None:
+                    self._finish_playback(gen, interrupted=cancel_event.is_set())
 
         return SpeakResult(
             mode="prerecorded_wav",
@@ -2352,10 +2615,25 @@ class VoiceOut:
             wav_path=safe_wav_str,
         )
 
-    def speak_offline(self, text: str) -> SpeakResult:
-        """Tier 2: Offline Gradium Phonon 31m (`ptts`) dynamic streaming synthesis."""
+    def speak_prerecorded(self, wav_path: pathlib.Path) -> SpeakResult:
+        """Tier 1: Read and play a pre-recorded 48 kHz studio WAV cleanly via stdlib wave + numpy."""
+        return self._speak_prerecorded_impl(wav_path)
+
+    def _speak_offline_impl(
+        self,
+        text: str,
+        *,
+        gen: int | None = None,
+        cancel_event: threading.Event | None = None,
+        on_first_chunk: Callable[[float], None] | None = None,
+        meta_out: dict[str, Any] | None = None,
+        t0: float | None = None,
+    ) -> SpeakResult:
         engine = self._ensure_ptts()
-        t0 = time.perf_counter()
+        start_ts = t0 if t0 is not None else time.perf_counter()
+        if meta_out is not None:
+            meta_out["sample_rate"] = self.sample_rate
+            meta_out["voice_embedding_path"] = self._active_ptts_voice_path
         if self._ptts_stream_voice is not None:
             stream_iter = engine.stream(text, voice=self._ptts_stream_voice)
         elif _ptts is not None and isinstance(engine, _ptts.TTS):
@@ -2368,12 +2646,21 @@ class VoiceOut:
                     stream_iter = engine.stream(text, voice=self.voice_id)
                 except TypeError:
                     stream_iter = engine.stream(text)
-        self._is_speaking = True
+        owns_playback = gen is None or cancel_event is None
+        if owns_playback:
+            gen, cancel_event = self._begin_playback()
         try:
-            ttfb_ms, chunks_played = self._play_stream(stream_iter, sample_rate=self.sample_rate, t0=t0)
+            ttfb_ms, chunks_played = self._play_stream(
+                stream_iter,
+                sample_rate=self.sample_rate,
+                t0=start_ts,
+                gen=gen,
+                cancel_event=cancel_event,
+                on_first_chunk=on_first_chunk,
+            )
         finally:
-            self._is_speaking = False
-            self._last_speak_end_ts = self._clock()
+            if owns_playback and gen is not None and cancel_event is not None:
+                self._finish_playback(gen, interrupted=cancel_event.is_set())
         return SpeakResult(
             mode="ptts_offline",
             voice_id=self.voice_id,
@@ -2385,8 +2672,168 @@ class VoiceOut:
             voice_embedding_path=self._active_ptts_voice_path,
         )
 
-    async def speak(self, text: str, *, offline: bool | None = None) -> SpeakResult:
-        """Speak text via 3-tier pipeline: Tier-1 48 kHz WAV -> Tier-2 offline ptts / Tier-3 Gradium WS."""
+    def speak_offline(self, text: str) -> SpeakResult:
+        """Tier 2: Offline Gradium Phonon 31m (`ptts`) dynamic streaming synthesis."""
+        return self._speak_offline_impl(text)
+
+    async def _run_sync_in_background(
+        self,
+        worker_fn: Callable[[int, threading.Event, Callable[[float], None]], SpeakResult],
+        *,
+        build_early_result: Callable[[float], SpeakResult],
+    ) -> SpeakResult:
+        """Start synchronous playback on a daemon thread and return as soon as the first chunk is ready."""
+        loop = asyncio.get_running_loop()
+        ready_async = asyncio.Event()
+        state: dict[str, Any] = {"ttfb_ms": 0.0, "has_chunk": False, "error": None, "result": None}
+        gen, cancel_ev = self._begin_playback()
+
+        def _signal_ready() -> None:
+            if not loop.is_closed():
+                try:
+                    loop.call_soon_threadsafe(ready_async.set)
+                except RuntimeError:
+                    pass
+
+        def _on_first_chunk(ttfb_ms: float) -> None:
+            state["ttfb_ms"] = ttfb_ms
+            state["has_chunk"] = True
+            _signal_ready()
+
+        def _thread_target() -> None:
+            try:
+                res = worker_fn(gen, cancel_ev, _on_first_chunk)
+                state["result"] = res
+            except Exception as exc:
+                if not state["has_chunk"]:
+                    state["error"] = exc
+            finally:
+                self._finish_playback(gen, interrupted=cancel_ev.is_set())
+                _signal_ready()
+
+        thread = threading.Thread(target=_thread_target, name="bip-tts-playback", daemon=True)
+        with self._playback_lock:
+            self._playback_thread = thread
+        thread.start()
+
+        await ready_async.wait()
+        if state["error"] is not None:
+            raise state["error"]
+        if state["result"] is not None:
+            return state["result"]
+        return build_early_result(float(state["ttfb_ms"]))
+
+    async def _speak_offline_mode(self, text: str, *, wait: bool, use_thread: bool) -> SpeakResult:
+        if not wait:
+            meta: dict[str, Any] = {
+                "sample_rate": self.sample_rate,
+                "voice_embedding_path": self._active_ptts_voice_path,
+            }
+            return await self._run_sync_in_background(
+                lambda gen, cancel_ev, on_first: self._speak_offline_impl(
+                    text,
+                    gen=gen,
+                    cancel_event=cancel_ev,
+                    on_first_chunk=on_first,
+                    meta_out=meta,
+                ),
+                build_early_result=lambda ttfb: SpeakResult(
+                    mode="ptts_offline",
+                    voice_id=self.voice_id,
+                    ttfb_ms=ttfb,
+                    chunks_played=1,
+                    fallback_used=False,
+                    bytes_uploaded=0,
+                    sample_rate=int(meta["sample_rate"]),
+                    voice_embedding_path=str(meta["voice_embedding_path"]),
+                ),
+            )
+        if use_thread:
+            return await asyncio.to_thread(self.speak_offline, text)
+        return self.speak_offline(text)
+
+    async def _start_bg_async_playback(
+        self,
+        *,
+        first_chunk: Any,
+        ait: Any,
+        sample_rate: int,
+        decode_pcm: bool,
+        gen: int,
+        cancel_ev: threading.Event,
+    ) -> None:
+        """Drain an async audio stream into a background daemon playback thread cleanly."""
+        loop = asyncio.get_running_loop()
+        chunk_q: queue.Queue[Any] = queue.Queue()
+        sentinel = object()
+        chunk_q.put(first_chunk)
+
+        def _iter_queued() -> Iterator[Any]:
+            while True:
+                if cancel_ev.is_set():
+                    break
+                try:
+                    item = chunk_q.get(timeout=0.05)
+                except queue.Empty:
+                    continue
+                if item is sentinel:
+                    break
+                if decode_pcm:
+                    if not item:
+                        continue
+                    yield _decode_pcm_bytes(item, sampwidth=2, nchannels=1)
+                else:
+                    yield item
+
+        def _play_thread_target() -> None:
+            try:
+                self._play_stream(
+                    _iter_queued(),
+                    sample_rate=sample_rate,
+                    channels=1,
+                    gen=gen,
+                    cancel_event=cancel_ev,
+                )
+            finally:
+                self._finish_playback(gen, interrupted=cancel_ev.is_set())
+
+        thread = threading.Thread(target=_play_thread_target, name="bip-tts-online-playback", daemon=True)
+        with self._playback_lock:
+            self._playback_thread = thread
+        thread.start()
+
+        async def _feeder() -> None:
+            try:
+                async for item in ait:
+                    if cancel_ev.is_set():
+                        break
+                    chunk_q.put(item)
+            except asyncio.CancelledError:
+                pass
+            except Exception:
+                pass
+            finally:
+                chunk_q.put(sentinel)
+                with self._playback_lock:
+                    if self._active_async_task is asyncio.current_task():
+                        self._active_async_task = None
+                        self._active_async_loop = None
+
+        feeder_task = asyncio.create_task(_feeder())
+        with self._playback_lock:
+            if gen == self._playback_gen:
+                self._active_async_task = feeder_task
+                self._active_async_loop = loop
+            else:
+                feeder_task.cancel()
+
+    async def speak(self, text: str, *, offline: bool | None = None, wait: bool = True) -> SpeakResult:
+        """Speak text via 3-tier pipeline: Tier-1 48 kHz WAV -> Tier-2 offline ptts / Tier-3 Gradium WS.
+
+        When `wait=False`, starts playback in a background daemon thread (accurately tracking
+        `self.is_speaking` until playback completes or `stop_playback()` is called) and returns
+        immediately with the measured `ttfb_ms`.
+        """
         if not text.strip():
             return SpeakResult(
                 mode="ptts_offline",
@@ -2401,10 +2848,34 @@ class VoiceOut:
         use_thread = bool(self.play_audio and self._audio_sink is None and _sd is not None)
 
         async with self._get_speak_lock():
+            if self._has_active_playback():
+                self.stop_playback()
+
             # Tier 1 (<1 ms, offline studio quality): exact normalized text match in local WAV pack
             wav_path = self.lookup_prerecorded_wav(text)
             if wav_path is not None:
                 try:
+                    if not wait:
+                        meta_wav: dict[str, Any] = {"sample_rate": 48_000, "wav_path": str(wav_path)}
+                        return await self._run_sync_in_background(
+                            lambda gen, cancel_ev, on_first: self._speak_prerecorded_impl(
+                                wav_path,
+                                gen=gen,
+                                cancel_event=cancel_ev,
+                                on_first_chunk=on_first,
+                                meta_out=meta_wav,
+                            ),
+                            build_early_result=lambda ttfb: SpeakResult(
+                                mode="prerecorded_wav",
+                                voice_id=self.voice_id,
+                                ttfb_ms=ttfb,
+                                chunks_played=1,
+                                fallback_used=False,
+                                bytes_uploaded=0,
+                                sample_rate=int(meta_wav["sample_rate"]),
+                                wav_path=str(meta_wav["wav_path"]),
+                            ),
+                        )
                     if use_thread:
                         return await asyncio.to_thread(self.speak_prerecorded, wav_path)
                     return self.speak_prerecorded(wav_path)
@@ -2414,9 +2885,7 @@ class VoiceOut:
 
             # Tier 2 (~3-5 ms TTFA, offline dynamic fallback)
             if effective_offline:
-                if use_thread:
-                    return await asyncio.to_thread(self.speak_offline, text)
-                return self.speak_offline(text)
+                return await self._speak_offline_mode(text, wait=wait, use_thread=use_thread)
 
             # Tier 3 (online dynamic): live Gradium Realtime WS with automatic offline ptts fallback
             try:
@@ -2426,11 +2895,7 @@ class VoiceOut:
 
                     api_key = resolve_api_key(("GRADIUM_API_KEY",), GRADIUM_KEYCHAIN_ITEM) or ""
                     if not api_key or _gradium is None:
-                        res = (
-                            await asyncio.to_thread(self.speak_offline, text)
-                            if use_thread
-                            else self.speak_offline(text)
-                        )
+                        res = await self._speak_offline_mode(text, wait=wait, use_thread=use_thread)
                         res.fallback_used = True
                         return res
                     client = _gradium.GradiumClient(api_key=api_key)
@@ -2440,19 +2905,98 @@ class VoiceOut:
                 ttfb_ms = 0.0
                 chunks_played = 0
                 stream_sr = 48_000
+                is_real_gradium = _gradium is not None and isinstance(client, _gradium.GradiumClient)
 
-                self._is_speaking = True
+                if is_real_gradium:
+                    setup = _gradium.TTSSetup(voice_id=self.voice_id, output_format="pcm")
+                    stream = await asyncio.wait_for(client.tts_stream(setup, text), timeout=2.5)
+                    stream_sr = int(getattr(stream, "sample_rate", 48_000) or 48_000)
+                else:
+                    stream = await asyncio.wait_for(
+                        client.tts_stream(text=text, voice_id=self.voice_id, ws_url=self.ws_url),
+                        timeout=1.5,
+                    )
+                    stream_sr = int(getattr(stream, "sample_rate", self.sample_rate) or self.sample_rate)
+
+                if not wait:
+                    if is_real_gradium or hasattr(stream, "iter_bytes") or hasattr(stream, "__aiter__"):
+                        raw_ait = stream.iter_bytes().__aiter__() if (is_real_gradium or hasattr(stream, "iter_bytes")) else stream.__aiter__()
+                        first_chunk: Any = None
+                        has_first = False
+                        while True:
+                            try:
+                                item = await raw_ait.__anext__()
+                            except StopAsyncIteration:
+                                break
+                            if is_real_gradium and not item:
+                                continue
+                            first_chunk = item
+                            has_first = True
+                            ttfb_ms = (time.perf_counter() - t0) * 1000.0
+                            break
+                        if has_first:
+                            gen, cancel_ev = self._begin_playback()
+                            await self._start_bg_async_playback(
+                                first_chunk=first_chunk,
+                                ait=raw_ait,
+                                sample_rate=stream_sr,
+                                decode_pcm=is_real_gradium,
+                                gen=gen,
+                                cancel_ev=cancel_ev,
+                            )
+                            chunks_played = 1
+                        return SpeakResult(
+                            mode="gradium_online",
+                            voice_id=self.voice_id,
+                            ttfb_ms=ttfb_ms,
+                            chunks_played=chunks_played,
+                            fallback_used=False,
+                            bytes_uploaded=len(text.encode("utf-8")),
+                            sample_rate=stream_sr,
+                        )
+                    return await self._run_sync_in_background(
+                        lambda gen, cancel_ev, on_first: SpeakResult(
+                            mode="gradium_online",
+                            voice_id=self.voice_id,
+                            ttfb_ms=self._play_stream(
+                                stream,
+                                sample_rate=stream_sr,
+                                t0=t0,
+                                gen=gen,
+                                cancel_event=cancel_ev,
+                                on_first_chunk=on_first,
+                            )[0],
+                            chunks_played=1,
+                            fallback_used=False,
+                            bytes_uploaded=len(text.encode("utf-8")),
+                            sample_rate=stream_sr,
+                        ),
+                        build_early_result=lambda ttfb: SpeakResult(
+                            mode="gradium_online",
+                            voice_id=self.voice_id,
+                            ttfb_ms=ttfb,
+                            chunks_played=1,
+                            fallback_used=False,
+                            bytes_uploaded=len(text.encode("utf-8")),
+                            sample_rate=stream_sr,
+                        ),
+                    )
+
+                gen, cancel_ev = self._begin_playback()
                 try:
-                    if _gradium is not None and isinstance(client, _gradium.GradiumClient):
-                        setup = _gradium.TTSSetup(voice_id=self.voice_id, output_format="pcm")
-                        stream = await asyncio.wait_for(client.tts_stream(setup, text), timeout=2.5)
-                        stream_sr = int(getattr(stream, "sample_rate", 48_000) or 48_000)
+                    if is_real_gradium:
                         sd_stream: Any | None = None
                         if self._audio_sink is None and self.play_audio and _sd is not None:
                             sd_stream = _sd.OutputStream(samplerate=stream_sr, channels=1, dtype="float32")
-                            sd_stream.start()
+                            if self._register_sd_stream(sd_stream, gen):
+                                sd_stream.start()
+                            else:
+                                sd_stream.close()
+                                sd_stream = None
                         try:
                             async for raw_pcm in stream.iter_bytes():
+                                if cancel_ev.is_set():
+                                    break
                                 if not raw_pcm:
                                     continue
                                 if chunks_played == 0:
@@ -2467,18 +3011,28 @@ class VoiceOut:
                                     else:
                                         await asyncio.to_thread(sd_stream.write, decoded)
                                 chunks_played += 1
+                        except Exception:
+                            if not cancel_ev.is_set():
+                                raise
                         finally:
                             if sd_stream is not None:
-                                sd_stream.stop()
-                                sd_stream.close()
+                                self._clear_sd_stream(sd_stream)
+                                try:
+                                    if cancel_ev.is_set() and hasattr(sd_stream, "abort"):
+                                        sd_stream.abort()
+                                    else:
+                                        sd_stream.stop()
+                                except Exception:
+                                    pass
+                                try:
+                                    sd_stream.close()
+                                except Exception:
+                                    pass
                     else:
-                        stream = await asyncio.wait_for(
-                            client.tts_stream(text=text, voice_id=self.voice_id, ws_url=self.ws_url),
-                            timeout=1.5,
-                        )
-                        stream_sr = int(getattr(stream, "sample_rate", self.sample_rate) or self.sample_rate)
                         if hasattr(stream, "iter_bytes"):
                             async for raw_pcm in stream.iter_bytes():
+                                if cancel_ev.is_set():
+                                    break
                                 if chunks_played == 0:
                                     ttfb_ms = (time.perf_counter() - t0) * 1000.0
                                 if self._audio_sink is not None:
@@ -2486,16 +3040,23 @@ class VoiceOut:
                                 chunks_played += 1
                         elif hasattr(stream, "__aiter__"):
                             async for chunk in stream:
+                                if cancel_ev.is_set():
+                                    break
                                 if chunks_played == 0:
                                     ttfb_ms = (time.perf_counter() - t0) * 1000.0
                                 if self._audio_sink is not None:
                                     self._audio_sink(chunk, stream_sr)
                                 chunks_played += 1
                         else:
-                            ttfb_ms, chunks_played = self._play_stream(stream, sample_rate=stream_sr, t0=t0)
+                            ttfb_ms, chunks_played = self._play_stream(
+                                stream,
+                                sample_rate=stream_sr,
+                                t0=t0,
+                                gen=gen,
+                                cancel_event=cancel_ev,
+                            )
                 finally:
-                    self._is_speaking = False
-                    self._last_speak_end_ts = self._clock()
+                    self._finish_playback(gen, interrupted=cancel_ev.is_set())
 
                 return SpeakResult(
                     mode="gradium_online",
@@ -2507,11 +3068,7 @@ class VoiceOut:
                     sample_rate=stream_sr,
                 )
             except Exception:
-                res = (
-                    await asyncio.to_thread(self.speak_offline, text)
-                    if use_thread
-                    else self.speak_offline(text)
-                )
+                res = await self._speak_offline_mode(text, wait=wait, use_thread=use_thread)
                 res.fallback_used = True
                 return res
 
@@ -2563,7 +3120,7 @@ class LiveAudioController:
       - `IDLE_WAKE`: Feeds 32 ms (512-sample @ 16 kHz) frames to `WakeWordEngine` while keeping
         a ~320 ms ring pre-roll buffer. Drops frames & resets KWS during TTS echo suppression.
       - `CAPTURING`: Records speech (seeded with pre-roll) until >=300 ms speech followed by
-        ~700 ms continuous silence, 8.0 s hard cap, or 3.5 s initial silence timeout.
+        ~1050 ms continuous silence, 10.0 s hard cap, or 3.5 s initial silence timeout.
       - `TRANSCRIBING`: Runs `OfflineSTT.transcribe()` in a worker thread (`asyncio.to_thread`),
         strips accidental leading wake phrase, and dispatches transcript to `on_transcript`.
     """
@@ -2587,11 +3144,11 @@ class LiveAudioController:
         sample_rate: int = 16_000,
         frame_samples: int = 512,
         preroll_ms: float = 320.0,
-        capture_vad_threshold: float = 0.40,
+        capture_vad_threshold: float = 0.35,
         min_speech_ms: float = 300.0,
-        silence_end_ms: float = 700.0,
+        silence_end_ms: float = 1050.0,
         initial_silence_timeout_sec: float = 3.5,
-        max_capture_sec: float = 8.0,
+        max_capture_sec: float = 10.0,
         echo_cooldown_sec: float = 0.35,
         silent_mic_warn_sec: float = 2.0,
         clock: Callable[[], float] | None = None,
@@ -2633,6 +3190,7 @@ class LiveAudioController:
         self._capture_source: str = "wake"
         self._last_rms_emit_frame: int = 0
         self._suppress_until_ts: float = -1e9
+        self._barge_in_triggered: bool = False
         self._consecutive_zero_frames: int = 0
         self._saw_nonzero_audio: bool = False
         self._silent_mic_warned: bool = False
@@ -2708,11 +3266,36 @@ class LiveAudioController:
         self._last_rms_emit_frame = 0
         self._reset_vad()
 
+    def _stop_tts_for_barge_in(self) -> bool:
+        """Immediately stop active TTS playback and clear echo suppression for user barge-in."""
+        stopped = False
+        if self.voice_out is not None and hasattr(self.voice_out, "stop_playback"):
+            stopped = bool(self.voice_out.stop_playback())
+        self._suppress_until_ts = -1e9
+        return stopped
+
     def trigger_ptt(self, *, source: str = "ptt", emit_status: bool = True) -> bool:
-        """Manually arm utterance capture (Push-to-Talk via [Enter] or IPC `trigger_listen`)."""
-        if self._state != self.STATE_IDLE_WAKE:
+        """Manually arm utterance capture (Push-to-Talk via Opt+B / [Enter] / IPC `trigger_listen`).
+
+        Immediately cuts off any active TTS playback (barge-in) and starts listening right away.
+        """
+        was_speaking = bool(self.voice_out is not None and getattr(self.voice_out, "is_speaking", False))
+        was_echo_suppressed = self.is_echo_suppressed()
+        stopped_tts = self._stop_tts_for_barge_in()
+
+        if self._state == self.STATE_CAPTURING:
             return False
-        include_preroll = not self.is_echo_suppressed()
+
+        if self._state == self.STATE_TRANSCRIBING:
+            if not (was_speaking or stopped_tts):
+                return False
+            self._barge_in_triggered = True
+            self._drain_queue()
+            include_preroll = False
+            self._log("[ptt] Barge-in: interrupted TTS playback")
+        else:
+            include_preroll = not (was_speaking or was_echo_suppressed or stopped_tts)
+
         self._enter_capturing(source=source, include_preroll=include_preroll)
         if source == "ipc" and emit_status:
             self._log("[ptt] Triggered via IPC (Opt+Space)")
@@ -2753,6 +3336,7 @@ class LiveAudioController:
     async def _finish_capture_and_transcribe(self) -> None:
         captured = list(self._capture_frames)
         self._capture_frames.clear()
+        self._barge_in_triggered = False
         self._state = self.STATE_TRANSCRIBING
         await self._emit_status("thinking", 0.0)
 
@@ -2790,16 +3374,23 @@ class LiveAudioController:
                     await self._on_transcript(cleaned, stt_res.stt_ms)
                 except Exception as exc:
                     self._log(f"[mic] Turn dispatch error: {exc}")
-                    await self._emit_status("wake_armed" if self.wake_engine.enabled else "idle", 0.0)
+                    if not self._barge_in_triggered:
+                        await self._emit_status("wake_armed" if self.wake_engine.enabled else "idle", 0.0)
                 finally:
-                    self.note_tts_finished()
+                    if not self._barge_in_triggered:
+                        self.note_tts_finished()
             else:
                 if not stt_res.skipped_unvoiced:
                     self._log("[mic] (empty transcript — back to listening)")
-                await self._emit_status("wake_armed" if self.wake_engine.enabled else "idle", 0.0)
+                if not self._barge_in_triggered:
+                    await self._emit_status("wake_armed" if self.wake_engine.enabled else "idle", 0.0)
         finally:
-            self._enter_idle_wake()
-            self._drain_queue()
+            if self._barge_in_triggered:
+                self._barge_in_triggered = False
+                await self._emit_status("listening", 0.25)
+            else:
+                self._enter_idle_wake()
+                self._drain_queue()
 
     def _check_silent_mic_tcc(self, frame: Sequence[float] | Any) -> None:
         """Detect macOS Microphone TCC 0.0-silence stream and warn once after >= 2.0 s."""
@@ -2838,6 +3429,7 @@ class LiveAudioController:
 
             dec = self.wake_engine.process_frame(frame)
             if dec.triggered:
+                self._stop_tts_for_barge_in()
                 kw_label = dec.keyword or "Hey Bip"
                 self._log(f'[wake] Heard "{kw_label}" — listening...')
                 self._enter_capturing(source="wake", include_preroll=True)
@@ -2875,12 +3467,12 @@ class LiveAudioController:
         silence_ms = self._capture_silence_frames * self.frame_ms
         elapsed_sec = (self._capture_post_frames * self.frame_ms) / 1000.0
 
-        # 1. Normal end-of-utterance: enough speech followed by ~700 ms silence
+        # 1. Normal end-of-utterance: enough speech followed by ~1050 ms silence
         if speech_ms >= self.min_speech_ms and silence_ms >= self.silence_end_ms:
             await self._finish_capture_and_transcribe()
             return
 
-        # 2. Hard duration cap (8.0 s) — guarantees exit even under continuous music
+        # 2. Hard duration cap (10.0 s) — guarantees exit even under continuous music
         if elapsed_sec >= self.max_capture_sec:
             if speech_ms >= self.min_speech_ms or (
                 self._capture_source in {"ptt", "enter", "ipc"} and self._capture_speech_frames > 0
@@ -2893,8 +3485,12 @@ class LiveAudioController:
                 await self._emit_status("wake_armed" if self.wake_engine.enabled else "idle", 0.0)
             return
 
-        # 3. Initial silence timeout (3.5 s with insufficient speech)
-        if speech_ms < self.min_speech_ms and elapsed_sec >= self.initial_silence_timeout_sec:
+        # 3. Initial silence timeout (3.5 s with insufficient speech and not actively mid-first-word)
+        if (
+            speech_ms < self.min_speech_ms
+            and elapsed_sec >= self.initial_silence_timeout_sec
+            and (self._capture_speech_frames == 0 or silence_ms >= self.silence_end_ms)
+        ):
             self._log("[mic] No speech detected — back to wake listening")
             self._enter_idle_wake()
             self._drain_queue()

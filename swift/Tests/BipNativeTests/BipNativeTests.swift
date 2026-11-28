@@ -183,6 +183,187 @@ final class BipNativeTests: XCTestCase {
         XCTAssertEqual(AppAliasMap.resolve("CustomApp"), "CustomApp")
     }
 
+    func testAppMatcherNeverSelectsLinkedNotesUIServiceForNotes() {
+        let linkedNotesProhibited = RunningAppCandidate(
+            pid: 501,
+            localizedName: "LinkedNotesUIService",
+            bundleIdentifier: "com.apple.LinkedNotesUIService",
+            bundleName: "LinkedNotesUIService",
+            activationPolicy: .prohibited
+        )
+        let linkedNotesAccessory = RunningAppCandidate(
+            pid: 502,
+            localizedName: "LinkedNotesUIService",
+            bundleIdentifier: "com.apple.LinkedNotesUIService",
+            bundleName: "LinkedNotesUIService",
+            activationPolicy: .accessory
+        )
+        let appleNotes = RunningAppCandidate(
+            pid: 503,
+            localizedName: "Notes",
+            bundleIdentifier: "com.apple.Notes",
+            bundleName: "Notes",
+            activationPolicy: .regular
+        )
+
+        // When only LinkedNotesUIService is running (.prohibited or .accessory), "Notes" MUST NOT select it
+        XCTAssertNil(AppMatcher.selectBestRunningApp(named: "Notes", from: [linkedNotesProhibited]))
+        XCTAssertNil(AppMatcher.selectBestRunningApp(named: "Notes", from: [linkedNotesAccessory]))
+        XCTAssertNil(AppMatcher.selectBestRunningApp(named: "notes", from: [linkedNotesProhibited, linkedNotesAccessory]))
+
+        // When both LinkedNotesUIService and Notes are running, "Notes" selects Apple Notes (.regular)
+        let selected = AppMatcher.selectBestRunningApp(
+            named: "Notes",
+            from: [linkedNotesProhibited, linkedNotesAccessory, appleNotes]
+        )
+        XCTAssertEqual(selected, appleNotes)
+
+        // Explicit exact name for a background helper still matches if specifically requested
+        let explicit = AppMatcher.selectBestRunningApp(
+            named: "LinkedNotesUIService",
+            from: [linkedNotesProhibited]
+        )
+        XCTAssertEqual(explicit, linkedNotesProhibited)
+    }
+
+    func testAppMatcherPrefersExactOverSubstringAndRegularOverNonRegular() {
+        let goodNotes = RunningAppCandidate(
+            pid: 101,
+            localizedName: "GoodNotes",
+            bundleIdentifier: "com.goodnotesapp.x",
+            bundleName: "GoodNotes",
+            activationPolicy: .regular
+        )
+        let notesnook = RunningAppCandidate(
+            pid: 102,
+            localizedName: "Notesnook",
+            bundleIdentifier: "org.streetwriters.notesnook",
+            bundleName: "Notesnook",
+            activationPolicy: .regular
+        )
+        let appleNotes = RunningAppCandidate(
+            pid: 103,
+            localizedName: "Notes",
+            bundleIdentifier: "com.apple.Notes",
+            bundleName: "Notes",
+            activationPolicy: .regular
+        )
+        let notesAccessory = RunningAppCandidate(
+            pid: 104,
+            localizedName: "Notes",
+            bundleIdentifier: "com.apple.Notes.Widget",
+            bundleName: "Notes",
+            activationPolicy: .accessory
+        )
+        let notesProhibited = RunningAppCandidate(
+            pid: 105,
+            localizedName: "Notes",
+            bundleIdentifier: "com.apple.Notes.XPC",
+            bundleName: "Notes",
+            activationPolicy: .prohibited
+        )
+
+        // Exact match beats prefix & substring regardless of order
+        XCTAssertEqual(
+            AppMatcher.selectBestRunningApp(named: "Notes", from: [goodNotes, notesnook, appleNotes]),
+            appleNotes
+        )
+
+        // .regular strictly beats .accessory and .prohibited even on identical exact name
+        XCTAssertEqual(
+            AppMatcher.selectBestRunningApp(named: "Notes", from: [notesProhibited, notesAccessory, appleNotes]),
+            appleNotes
+        )
+
+        // Prefix beats substring among .regular apps, and shorter name wins ties
+        XCTAssertEqual(
+            AppMatcher.selectBestRunningApp(named: "Note", from: [goodNotes, notesnook, appleNotes]),
+            appleNotes
+        )
+        XCTAssertEqual(
+            AppMatcher.selectBestRunningApp(named: "Note", from: [goodNotes, notesnook]),
+            notesnook
+        )
+
+        // allowFuzzy: false rejects .regular prefix/substring matches
+        XCTAssertNil(
+            AppMatcher.selectBestRunningApp(named: "Notes", from: [goodNotes, notesnook], allowFuzzy: false)
+        )
+        XCTAssertEqual(
+            AppMatcher.selectBestRunningApp(named: "Notes.app", from: [goodNotes, appleNotes], allowFuzzy: false),
+            appleNotes
+        )
+
+        // Bundle name exact match works even when localizedName is localized (e.g. German "Notizen")
+        let localizedNotes = RunningAppCandidate(
+            pid: 106,
+            localizedName: "Notizen",
+            bundleIdentifier: "com.apple.Notes",
+            bundleName: "Notes",
+            activationPolicy: .regular
+        )
+        XCTAssertEqual(
+            AppMatcher.selectBestRunningApp(named: "Notes", from: [goodNotes, localizedNotes]),
+            localizedNotes
+        )
+
+        // Bundle identifier exact match works
+        XCTAssertEqual(
+            AppMatcher.selectBestRunningApp(named: "com.apple.Notes", from: [goodNotes, localizedNotes]),
+            localizedNotes
+        )
+
+        // Terminated exact match is skipped
+        let terminatedNotes = RunningAppCandidate(
+            pid: 107,
+            localizedName: "Notes",
+            bundleIdentifier: "com.apple.Notes",
+            bundleName: "Notes",
+            activationPolicy: .regular,
+            isTerminated: true
+        )
+        XCTAssertNil(
+            AppMatcher.selectBestRunningApp(named: "Notes", from: [terminatedNotes])
+        )
+
+        // Accessory menu-bar app matches on exact name, NEVER on partial substring
+        let raycast = RunningAppCandidate(
+            pid: 108,
+            localizedName: "Raycast",
+            bundleIdentifier: "com.raycast.macos",
+            bundleName: "Raycast",
+            activationPolicy: .accessory
+        )
+        XCTAssertEqual(AppMatcher.selectBestRunningApp(named: "Raycast", from: [raycast]), raycast)
+        XCTAssertNil(AppMatcher.selectBestRunningApp(named: "Ray", from: [raycast]))
+    }
+
+    func testArrangeWindowAndQuitAppValidation() async {
+        let axReader = AXReader()
+        let timerMgr = TimerManager(playSoundOnComplete: false) { _ in }
+        defer { timerMgr.cancelAll() }
+        let actions = MacActions(axReader: axReader, timerManager: timerMgr)
+
+        let badLayout = await actions.execute(
+            tool: "arrange_window",
+            args: ["layout": .string("nonexistent_layout")]
+        )
+        XCTAssertFalse(badLayout.ok)
+        XCTAssertTrue(badLayout.detail.contains("Unknown layout"))
+
+        let missingArrangeApp = await actions.execute(
+            tool: "arrange_window",
+            args: ["layout": .string("center"), "app": .string("DefinitelyNonExistentBipAppXYZ")]
+        )
+        XCTAssertFalse(missingArrangeApp.ok)
+
+        let missingQuitApp = await actions.execute(
+            tool: "quit_app",
+            args: ["app": .string("DefinitelyNonExistentBipAppXYZ")]
+        )
+        XCTAssertFalse(missingQuitApp.ok)
+    }
+
     func testWindowLayoutCalculatorYFlip() {
         // Primary screen: 1440x900, menu bar 25px at top, Dock 60px at bottom -> visibleFrame y=60, h=815
         let primary = ScreenMetrics(

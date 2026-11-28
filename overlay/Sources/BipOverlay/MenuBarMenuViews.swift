@@ -432,6 +432,7 @@ final class MenuElement {
 final class BipMenuContent {
     let header = MenuHeaderRow(height: MenuMetrics.headerHeight)
     let listen = MenuActionRow(symbol: "mic.fill", title: "Listen Now", shortcut: GlobalHotkey.pushToTalk.display)
+    let askBip = MenuActionRow(symbol: "sparkles", title: "Ask Bip…", shortcut: GlobalHotkey.commandBar.display)
     let status = MenuStatusRow(height: MenuMetrics.statusRowHeight)
     let modelRow = MenuValueRow(title: "Model")
     let voiceRow = MenuValueRow(title: "Voice")
@@ -457,6 +458,7 @@ final class BipMenuContent {
             MenuElement(header),
             MenuElement(nil),
             MenuElement(listen),
+            MenuElement(askBip),
             MenuElement(nil),
             MenuElement(status),
             MenuElement(modelRow),

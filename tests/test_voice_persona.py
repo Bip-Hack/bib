@@ -2,16 +2,20 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 import pathlib
 import struct
 import tempfile
+import threading
+import time
 import wave
 from typing import Any
 
 import pytest
 
+import core.voice as voice_mod
 from core.daemon import BipDaemon
 from core.mlx_brain import GenerationResult, ParsedToolCall
 from core.online import GeminiEscalator, OnlineCircuitBreaker
@@ -27,6 +31,8 @@ from core.voice import (
     FAST_TEMPLATES,
     SARCASTIC_POOLS,
     WARM_POOLS,
+    EntityResolver,
+    LiveAudioController,
     OfflineSTT,
     SpeakResult,
     VoiceOut,
@@ -902,4 +908,525 @@ class TestVoicePathContainment:
         # All 157 static quotes & locked voice_id remain intact
         assert len(get_static_voice_pack_quotes()) == 157
         assert DEFAULT_GRADIUM_VOICE_ID == "CUBXfiuKCI89YAL4"
+
+
+# ============================================================================
+# 6. Mid-Sentence VAD Endpointing & PTT Initial Silence Timeout
+# ============================================================================
+
+
+class TestLiveAudioEndpointing:
+    @pytest.mark.asyncio
+    async def test_mid_sentence_pause_does_not_cutoff_and_ends_after_1050ms_silence(self) -> None:
+        vad_val = [0.05]
+        transcripts: list[tuple[str, float]] = []
+
+        wake_engine = WakeWordEngine(enabled=True, vad_fn=lambda _f, _sr: vad_val[0])
+        stt = OfflineSTT(
+            vad_fn=lambda _f, _sr: 0.95,
+            transcribe_fn=lambda _audio, **_kw: {"text": "Can you please open Notes"},
+        )
+
+        async def on_transcript(text: str, stt_ms: float) -> None:
+            transcripts.append((text, stt_ms))
+
+        ctrl = LiveAudioController(
+            wake_engine=wake_engine,
+            stt=stt,
+            on_transcript=on_transcript,
+            vad_fn=lambda _f, _sr: vad_val[0],
+        )
+        assert ctrl.silence_end_ms == pytest.approx(1050.0)
+        assert ctrl.initial_silence_timeout_sec >= 3.0
+        assert ctrl.capture_vad_threshold == pytest.approx(0.35)
+
+        speech_frame = [0.2] * 512
+        silence_frame = [0.002] * 512
+
+        assert ctrl.trigger_ptt(source="ipc") is True
+        assert ctrl.state == LiveAudioController.STATE_CAPTURING
+
+        # User says "Can you please" (~512 ms speech)
+        vad_val[0] = 0.85
+        for _ in range(16):
+            await ctrl.process_frame(speech_frame)
+
+        # User pauses ~640 ms mid-sentence to think of the app name -> MUST NOT cut off!
+        vad_val[0] = 0.05
+        for _ in range(20):
+            await ctrl.process_frame(silence_frame)
+        assert ctrl.state == LiveAudioController.STATE_CAPTURING
+        assert transcripts == []
+
+        # User finishes "...open Notes" (~512 ms speech)
+        vad_val[0] = 0.85
+        for _ in range(16):
+            await ctrl.process_frame(speech_frame)
+        assert ctrl.state == LiveAudioController.STATE_CAPTURING
+
+        # Even 30 frames (960 ms) of trailing silence is still under 1050 ms
+        vad_val[0] = 0.05
+        for _ in range(30):
+            await ctrl.process_frame(silence_frame)
+        assert ctrl.state == LiveAudioController.STATE_CAPTURING
+
+        # 3 more frames -> 33 frames (1056 ms >= 1050 ms) triggers end-of-utterance cleanly
+        for _ in range(3):
+            await ctrl.process_frame(silence_frame)
+        assert ctrl.state == LiveAudioController.STATE_IDLE_WAKE
+        assert len(transcripts) == 1
+        assert transcripts[0][0] == "Can you please open Notes"
+
+    @pytest.mark.asyncio
+    async def test_ptt_initial_silence_wait_allows_2_8s_pause_and_times_out_after_3_5s(self) -> None:
+        vad_val = [0.05]
+        transcripts: list[str] = []
+
+        wake_engine = WakeWordEngine(enabled=True, vad_fn=lambda _f, _sr: vad_val[0])
+        stt = OfflineSTT(
+            vad_fn=lambda _f, _sr: 0.95,
+            transcribe_fn=lambda _audio, **_kw: {"text": "open Spotify"},
+        )
+
+        async def on_transcript(text: str, _stt_ms: float) -> None:
+            transcripts.append(text)
+
+        ctrl = LiveAudioController(
+            wake_engine=wake_engine,
+            stt=stt,
+            on_transcript=on_transcript,
+            vad_fn=lambda _f, _sr: vad_val[0],
+        )
+
+        speech_frame = [0.2] * 512
+        silence_frame = [0.002] * 512
+
+        # 1. PTT gives >=2.8 s before user begins speaking
+        assert ctrl.trigger_ptt(source="ipc") is True
+        vad_val[0] = 0.05
+        for _ in range(88):  # 88 * 32 ms = 2.816 s
+            await ctrl.process_frame(silence_frame)
+        assert ctrl.state == LiveAudioController.STATE_CAPTURING
+
+        # User speaks and finishes -> captured cleanly!
+        vad_val[0] = 0.85
+        for _ in range(12):  # 384 ms speech
+            await ctrl.process_frame(speech_frame)
+        vad_val[0] = 0.05
+        for _ in range(34):  # 1088 ms trailing silence
+            await ctrl.process_frame(silence_frame)
+        assert ctrl.state == LiveAudioController.STATE_IDLE_WAKE
+        assert transcripts == ["open Spotify"]
+
+        # 2. Pure silence past 3.5 s times out cleanly without transcribing
+        assert ctrl.trigger_ptt(source="ipc") is True
+        vad_val[0] = 0.05
+        for _ in range(112):  # 112 * 32 ms = 3.584 s
+            await ctrl.process_frame(silence_frame)
+        assert ctrl.state == LiveAudioController.STATE_IDLE_WAKE
+        assert transcripts == ["open Spotify"]
+
+
+# ============================================================================
+# 7. TTS Barge-In, VoiceOut.stop_playback() & Non-Blocking speak(wait=False)
+# ============================================================================
+
+
+class TestVoiceOutBargeInAndNonBlocking:
+    @pytest.mark.asyncio
+    async def test_voice_out_speak_wait_false_background_thread_and_stop_playback(
+        self, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        sd_stop_calls: list[bool] = []
+
+        class FakeSDModule:
+            @staticmethod
+            def stop() -> None:
+                sd_stop_calls.append(True)
+
+        monkeypatch.setattr(voice_mod, "_sd", FakeSDModule)
+
+        # Tier 1 WAV (~0.5 s = 5 chunks of 100 ms) with blocking audio_sink
+        voice_id = DEFAULT_GRADIUM_VOICE_ID
+        pack_dir = tmp_path / "voice_pack" / voice_id
+        quote = "Aaaah, dark mode is on! Way easier on your eyes."
+        sha = voice_text_sha256(quote)
+        wav_name = f"{sha[:16]}.wav"
+        _write_test_wav(pack_dir / wav_name, sample_rate=48_000, nframes=24_000)
+        manifest = {
+            "schema_version": 1,
+            "voice_id": voice_id,
+            "voice_name": DEFAULT_GRADIUM_VOICE_NAME,
+            "sample_rate": 48_000,
+            "entries": {
+                sha: {
+                    "quote_id": "system_toggle.dark_mode.on.0",
+                    "text": quote,
+                    "file": wav_name,
+                    "sample_rate": 48_000,
+                }
+            },
+        }
+        (pack_dir / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+
+        chunk_gate = threading.Event()
+        played_wav_chunks: list[int] = []
+
+        def slow_sink(chunk: Any, _sr: int) -> None:
+            played_wav_chunks.append(len(chunk))
+            chunk_gate.wait(timeout=2.0)
+
+        voice = VoiceOut(
+            voice_id=voice_id,
+            voice_pack_dir=tmp_path / "voice_pack",
+            audio_sink=slow_sink,
+            play_audio=False,
+        )
+
+        t0 = time.perf_counter()
+        res = await voice.speak(quote, offline=True, wait=False)
+        elapsed_ms = (time.perf_counter() - t0) * 1000.0
+        assert res.mode == "prerecorded_wav"
+        assert res.ttfb_ms >= 0.0
+        assert elapsed_ms < 500.0  # Returned immediately without waiting for slow_sink
+        assert voice.is_speaking is True
+
+        # Interrupt immediately via stop_playback()
+        interrupted = voice.stop_playback()
+        assert interrupted is True
+        assert voice.is_speaking is False
+        assert sd_stop_calls  # sounddevice.stop() was invoked
+
+        # Release the gate; background thread must exit without playing remaining chunks
+        chunk_gate.set()
+        if voice._playback_thread is not None:
+            voice._playback_thread.join(timeout=1.0)
+        assert len(played_wav_chunks) <= 2
+
+        # Tier 2 (ptts_offline) wait=False naturally clears is_speaking when finished
+        ptts_chunks_seen: list[int] = []
+        ptts_gate = threading.Event()
+
+        class SlowPTTS:
+            def stream(self, text: str, voice_id: str) -> Any:
+                for idx in range(3):
+                    yield [0.1 * (idx + 1)] * 64
+
+        def ptts_sink(chunk: Any, _sr: int) -> None:
+            ptts_chunks_seen.append(len(chunk))
+            ptts_gate.wait(timeout=1.0)
+
+        voice_t2 = VoiceOut(
+            voice_id=voice_id,
+            voice_pack_dir=tmp_path / "empty_pack",
+            ptts_voices_dir=tmp_path / "empty_voices",
+            ptts_engine=SlowPTTS(),
+            audio_sink=ptts_sink,
+            play_audio=False,
+        )
+        res_t2 = await voice_t2.speak("Dynamic offline background reply.", offline=True, wait=False)
+        assert res_t2.mode == "ptts_offline"
+        assert res_t2.ttfb_ms >= 0.0
+        assert voice_t2.is_speaking is True
+        ptts_gate.set()
+        if voice_t2._playback_thread is not None:
+            voice_t2._playback_thread.join(timeout=1.0)
+        assert voice_t2.is_speaking is False
+        assert len(ptts_chunks_seen) == 3
+
+        # Tier 3 (gradium_online) wait=False runs in background and is interruptible
+        t3_chunks_seen: list[Any] = []
+        t3_gate = threading.Event()
+
+        class SlowOnlineStream:
+            sample_rate = 48_000
+
+            async def iter_bytes(self) -> Any:
+                for i in range(5):
+                    yield bytes([i, i + 1, i + 2, i + 3])
+                    await asyncio.sleep(0.01)
+
+        class FakeOnlineGradium:
+            async def tts_stream(self, *, text: str, voice_id: str, ws_url: str) -> SlowOnlineStream:
+                return SlowOnlineStream()
+
+        def t3_sink(chunk: Any, _sr: int) -> None:
+            t3_chunks_seen.append(chunk)
+            t3_gate.wait(timeout=2.0)
+
+        voice_t3 = VoiceOut(
+            voice_id=voice_id,
+            voice_pack_dir=tmp_path / "empty_pack",
+            ptts_voices_dir=tmp_path / "empty_voices",
+            ptts_engine=SlowPTTS(),
+            gradium_client=FakeOnlineGradium(),
+            audio_sink=t3_sink,
+            play_audio=False,
+        )
+        res_t3 = await voice_t3.speak("Streaming online response.", offline=False, wait=False)
+        assert res_t3.mode == "gradium_online"
+        assert res_t3.ttfb_ms >= 0.0
+        assert voice_t3.is_speaking is True
+        assert voice_t3.stop_playback() is True
+        assert voice_t3.is_speaking is False
+        t3_gate.set()
+        if voice_t3._playback_thread is not None:
+            voice_t3._playback_thread.join(timeout=1.0)
+
+    def test_voice_out_stop_playback_terminates_sd_stream_and_afplay_proc_thread_safely(
+        self, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        events: list[str] = []
+
+        class FakeSDModule:
+            @staticmethod
+            def stop() -> None:
+                events.append("sd.stop")
+
+        class FakeSDStream:
+            def abort(self) -> None:
+                events.append("stream.abort")
+
+            def close(self) -> None:
+                events.append("stream.close")
+
+        class FakeAfplayProc:
+            def __init__(self) -> None:
+                self._terminated = False
+
+            def poll(self) -> int | None:
+                return 0 if self._terminated else None
+
+            def terminate(self) -> None:
+                events.append("proc.terminate")
+                self._terminated = True
+
+            def wait(self, timeout: float | None = None) -> int:
+                return 0
+
+            def kill(self) -> None:
+                events.append("proc.kill")
+                self._terminated = True
+
+        monkeypatch.setattr(voice_mod, "_sd", FakeSDModule)
+        voice = VoiceOut(voice_pack_dir=tmp_path / "empty_pack", play_audio=False)
+        voice._is_speaking = True
+        voice._active_sd_stream = FakeSDStream()
+        voice._active_proc = FakeAfplayProc()
+
+        # Concurrent stop_playback() from multiple threads is completely thread-safe
+        results: list[bool] = []
+        threads = [threading.Thread(target=lambda: results.append(voice.stop_playback())) for _ in range(4)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(timeout=1.0)
+
+        assert voice.is_speaking is False
+        assert results.count(True) == 1
+        assert "stream.abort" in events
+        assert "stream.close" in events
+        assert "proc.terminate" in events
+        assert "sd.stop" in events
+        # Idempotent when idle
+        assert voice.stop_playback() is False
+
+    @pytest.mark.asyncio
+    async def test_live_audio_controller_ptt_and_wake_barge_in_stop_tts_immediately(
+        self, tmp_path: pathlib.Path
+    ) -> None:
+        # 1. PTT barge-in during STATE_IDLE_WAKE with wait=False background TTS
+        gate1 = threading.Event()
+
+        class MultiChunkPTTS:
+            def stream(self, text: str, voice_id: str) -> Any:
+                for _ in range(6):
+                    yield [0.1] * 64
+
+        voice = VoiceOut(
+            voice_id=DEFAULT_GRADIUM_VOICE_ID,
+            voice_pack_dir=tmp_path / "empty_pack",
+            ptts_voices_dir=tmp_path / "empty_voices",
+            ptts_engine=MultiChunkPTTS(),
+            audio_sink=lambda _ch, _sr: gate1.wait(timeout=2.0),
+            play_audio=False,
+        )
+        wake_engine = WakeWordEngine(enabled=True, vad_fn=lambda _f, _sr: 0.05)
+        stt = OfflineSTT(vad_fn=lambda _f, _sr: 0.95, transcribe_fn=lambda _a, **_kw: {"text": "open Notes"})
+
+        async def _noop_transcript(_t: str, _ms: float) -> None:
+            pass
+
+        ctrl = LiveAudioController(
+            wake_engine=wake_engine,
+            stt=stt,
+            on_transcript=_noop_transcript,
+            voice_out=voice,
+            vad_fn=lambda _f, _sr: 0.05,
+        )
+
+        await voice.speak("Still talking in the background...", offline=True, wait=False)
+        assert voice.is_speaking is True
+
+        # Pressing Opt+B (trigger_ptt) IMMEDIATELY stops TTS and starts listening!
+        assert ctrl.trigger_ptt(source="ipc") is True
+        assert voice.is_speaking is False
+        assert ctrl.state == LiveAudioController.STATE_CAPTURING
+        gate1.set()
+        if voice._playback_thread is not None:
+            voice._playback_thread.join(timeout=1.0)
+
+        # 2. PTT barge-in during STATE_TRANSCRIBING while blocking wait=True TTS runs inside on_transcript
+        speaking_started = asyncio.Event()
+        gate2 = threading.Event()
+        loop = asyncio.get_running_loop()
+
+        def blocking_sink(_ch: Any, _sr: int) -> None:
+            loop.call_soon_threadsafe(speaking_started.set)
+            gate2.wait(timeout=2.0)
+
+        voice_blocking = VoiceOut(
+            voice_id=DEFAULT_GRADIUM_VOICE_ID,
+            voice_pack_dir=tmp_path / "empty_pack",
+            ptts_voices_dir=tmp_path / "empty_voices",
+            ptts_engine=MultiChunkPTTS(),
+            audio_sink=blocking_sink,
+            play_audio=False,
+        )
+
+        async def on_transcript_speaking(_text: str, _ms: float) -> None:
+            # Simulate daemon.py calling speak(..., wait=True) in worker thread while audio plays
+            await asyncio.to_thread(voice_blocking.speak_offline, "Long reply that should be interrupted")
+
+        ctrl2 = LiveAudioController(
+            wake_engine=WakeWordEngine(enabled=True, vad_fn=lambda _f, _sr: 0.05),
+            stt=stt,
+            on_transcript=on_transcript_speaking,
+            voice_out=voice_blocking,
+            vad_fn=lambda _f, _sr: 0.05,
+        )
+        ctrl2._capture_frames = [[0.2] * 512 for _ in range(15)]
+        turn_task = asyncio.create_task(ctrl2._finish_capture_and_transcribe())
+
+        await asyncio.wait_for(speaking_started.wait(), timeout=2.0)
+        assert ctrl2.state == LiveAudioController.STATE_TRANSCRIBING
+        assert voice_blocking.is_speaking is True
+
+        # User presses Opt+B mid-TTS -> cuts off TTS and enters CAPTURING!
+        assert ctrl2.trigger_ptt(source="ipc") is True
+        assert voice_blocking.is_speaking is False
+        assert ctrl2.state == LiveAudioController.STATE_CAPTURING
+
+        gate2.set()
+        await asyncio.wait_for(turn_task, timeout=2.0)
+        # After previous turn finishes unwinding, controller MUST REMAIN in STATE_CAPTURING!
+        assert ctrl2.state == LiveAudioController.STATE_CAPTURING
+
+        # 3. Wake-word trigger invokes voice_out.stop_playback() immediately
+        stop_calls: list[bool] = []
+
+        class SpyBargeVoiceOut:
+            is_speaking = False
+
+            def is_echo_suppressed(self) -> bool:
+                return False
+
+            def stop_playback(self) -> bool:
+                stop_calls.append(True)
+                return True
+
+        class InstantWakeSpotter:
+            def create_stream(self) -> Any:
+                class _St:
+                    def accept_waveform(self, sr: int, samples: list[float]) -> None:
+                        pass
+
+                return _St()
+
+            def is_ready(self, stream: Any) -> bool:
+                return False
+
+            def decode_stream(self, stream: Any) -> None:
+                pass
+
+            def get_result(self, stream: Any) -> str:
+                return "HEY_BIP"
+
+            def reset_stream(self, stream: Any) -> None:
+                pass
+
+        vad_w = [0.05]
+        wake_eng3 = WakeWordEngine(
+            enabled=True,
+            vad_fn=lambda _f, _sr: vad_w[0],
+            kws_spotter=InstantWakeSpotter(),
+        )
+        ctrl3 = LiveAudioController(
+            wake_engine=wake_eng3,
+            stt=stt,
+            on_transcript=_noop_transcript,
+            voice_out=SpyBargeVoiceOut(),  # type: ignore[arg-type]
+            vad_fn=lambda _f, _sr: vad_w[0],
+        )
+        # Prime floor with quiet frames, then fire wake word
+        for _ in range(10):
+            await ctrl3.process_frame([0.005] * 512)
+        vad_w[0] = 0.95
+        await ctrl3.process_frame([0.25] * 512)
+        assert ctrl3.state == LiveAudioController.STATE_CAPTURING
+        assert stop_calls == [True]
+
+
+# ============================================================================
+# 8. EntityResolver Phonetic Homophone & Article Cleanup
+# ============================================================================
+
+
+class TestEntityResolverPhoneticCleanup:
+    def test_live_trace_homophones_and_article_cleanup(self) -> None:
+        resolver = EntityResolver()
+
+        assert (
+            resolver.resolve_command("Okay, okay, can you please open the nodes").resolved_text
+            == "Okay, okay, can you please open Notes"
+        )
+        assert (
+            resolver.resolve_command("Okay, okay, can you please open the nodes.").resolved_text
+            == "Okay, okay, can you please open Notes."
+        )
+        assert resolver.resolve_command("open node").resolved_text == "open Notes"
+        assert resolver.resolve_command("open the node").resolved_text == "open Notes"
+        assert resolver.resolve_command("open the Notes").resolved_text == "open Notes"
+        assert resolver.resolve_command("open chrome").resolved_text == "open Google Chrome"
+        assert resolver.resolve_command("launch the chrome").resolved_text == "launch Google Chrome"
+        assert resolver.resolve_command("open spot if i").resolved_text == "open Spotify"
+        assert resolver.resolve_command("switch to spotty").resolved_text == "switch to Spotify"
+        assert resolver.resolve_command("close slacks").resolved_text == "close Slack"
+        assert resolver.resolve_command("quit slacks").resolved_text == "quit Slack"
+        assert resolver.resolve_command("open mail").resolved_text == "open Mail"
+        assert resolver.resolve_command("open the mail").resolved_text == "open Mail"
+        assert resolver.resolve_command("open male").resolved_text == "open Mail"
+
+    def test_respects_installed_apps_stop_slots_and_non_app_contexts(self) -> None:
+        # When "Node" IS an installed app, never overwrite it with "Notes"
+        resolver_with_node = EntityResolver(apps=["Node", "Notes", "Slack"])
+        assert resolver_with_node.resolve_command("open Node").resolved_text == "open Node"
+        assert resolver_with_node.resolve_command("open node").resolved_text == "open Node"
+
+        # When "Notes" is NOT installed, do not invent it
+        resolver_no_notes = EntityResolver(apps=["Slack", "Figma"])
+        assert resolver_no_notes.resolve_command("open the nodes").resolved_text == "open the nodes"
+
+        # Stop words & non-app contexts remain untouched
+        default_resolver = EntityResolver()
+        assert default_resolver.resolve_command("open the file").resolved_text == "open the file"
+        assert default_resolver.resolve_command("close the window").resolved_text == "close the window"
+        assert default_resolver.resolve_command("close the tab").resolved_text == "close the tab"
+        assert default_resolver.resolve_command("align the nodes in Figma").resolved_text == "align the nodes in Figma"
+        assert default_resolver.resolve_command("click the node").resolved_text == "click the node"
+        assert (
+            default_resolver.resolve_command("turn on dark mode and set volume to 25").resolved_text
+            == "turn on dark mode and set volume to 25"
+        )
+
 

@@ -36,8 +36,31 @@ from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import urlparse
 
+from core.agent_loop import (
+    StepRecord,
+    canonical_action_fingerprint,
+    format_honest_outcome,
+    format_loop_context,
+    format_step_progress,
+    infer_remaining_goal,
+    needs_multi_step,
+    summarize_screen_for_question,
+)
 from core.browser import BrowserController
 from core.ipc import DEFAULT_SOCKET_PATH, VALID_INCOMING_TYPES, IPCServer
+from core.media_and_apps import (
+    SpotifyController,
+    detect_dual_window_split,
+    is_automation_blocked_error,
+    is_suspicious_helper_activation,
+    reopen_app_window,
+    resolve_window_target_app,
+)
+from core.memory import (
+    AgentMemory,
+    is_incomplete_utterance,
+    suggest_recovery,
+)
 from core.mlx_brain import MLXBrain, ParsedToolCall
 from core.online import ConnectivityMonitor, GeminiEscalator, OnlineCircuitBreaker, TavilyService
 from core.security import (
@@ -887,6 +910,10 @@ class BipDaemon:
         offline: bool = True,
         trace_recorder: TraceRecorder | None = None,
         trace_log_path: pathlib.Path | str | None = None,
+        memory: AgentMemory | None = None,
+        non_blocking_tts: bool = False,
+        spotify_controller: SpotifyController | None = None,
+        max_agent_iterations: int = 3,
     ) -> None:
         self.telemetry = telemetry or TelemetryStore()
         self.firewall = firewall or SecurityFirewall()
@@ -919,6 +946,14 @@ class BipDaemon:
         self._recent_app_ts: dict[str, float] = {}
         self._last_utterance: str = ""
         self.model_label = model_label
+        self.memory = memory
+        self._non_blocking_tts = bool(non_blocking_tts)
+        self._max_agent_iterations = max(1, int(max_agent_iterations))
+        self._spotify_controller = spotify_controller or SpotifyController(
+            osascript_runner=spotify_command_runner,
+            press_keys_fn=self._press_keys_for_spotify,
+            log_fn=self._log,
+        )
         if trace_recorder is not None:
             self.trace = trace_recorder
         elif trace_log_path is not None:
@@ -980,18 +1015,46 @@ class BipDaemon:
         contacts = [name for name, _ in self.entity_resolver._entries.get("contact", ())[:10]]
         return (apps, labels, contacts)
 
+    def _stop_tts_playback(self) -> None:
+        stopper = getattr(self.voice_out, "stop_playback", None)
+        if callable(stopper):
+            try:
+                stopper()
+            except Exception:
+                pass
+
+    async def _press_keys_for_spotify(self, keys: str) -> dict[str, Any]:
+        if self._tool_executor is not None:
+            return await self._tool_executor("press_keys", {"keys": keys})
+        if self.native_client is not None:
+            return await self.native_client.execute_tool(
+                "press_keys",
+                {"keys": keys},
+                snapshot_id=self._context.snapshot_id,
+            )
+        return {"ok": False, "detail": "no_native_client"}
+
     async def _speak_line(self, text: str, *, emit_speaking: bool = True) -> float:
         clean = text.strip()
         if not clean:
             return 0.0
         self._log(f"[bip] {clean}")
-        if self.voice_out is None:
-            return 0.0
         if emit_speaking:
             await self._emit_status("speaking", say=clean)
+        if self.voice_out is None:
+            return 0.0
         try:
-            speak_res = await self.voice_out.speak(clean, offline=self.breaker.offline)
-            return speak_res.ttfb_ms
+            speak_fn = self.voice_out.speak
+            kwargs: dict[str, Any] = {"offline": self.breaker.offline}
+            if self._non_blocking_tts:
+                try:
+                    sig = inspect.signature(speak_fn)
+                    if "wait" in sig.parameters:
+                        kwargs["wait"] = False
+                except (TypeError, ValueError):
+                    pass
+            speak_res = await speak_fn(clean, **kwargs)
+            return float(getattr(speak_res, "ttfb_ms", 0.0) or 0.0)
         except Exception as exc:
             self._log(f"[voice] Playback warning: {exc}")
             return 0.0
@@ -1349,7 +1412,7 @@ class BipDaemon:
             event["redacted_pii_boxes"] = pii_count
         return event
 
-    def _build_context_line(self) -> str:
+    def _build_context_line(self, utterance: str = "") -> str:
         active_turns = self._prune_recent_turns()
         now_iso = dt.datetime.now().strftime("%Y-%m-%dT%H:%M")
         online_flag = "no" if self.breaker.offline else "yes"
@@ -1369,6 +1432,14 @@ class BipDaemon:
         turns_summary = self._format_recent_turns_context(active_turns)
         if turns_summary:
             parts.append(f'recent_turns="{turns_summary}"')
+        if self.memory is not None:
+            mem_ctx = self.memory.build_memory_context(
+                utterance or self._last_utterance,
+                front_app=self._context.front_app,
+                max_chars=220,
+            )
+            if mem_ctx:
+                parts.append(mem_ctx)
         return " ".join(parts)
 
     # ------------------------------------------------------------------
@@ -1444,6 +1515,7 @@ class BipDaemon:
             await self._emit_status("thinking")
 
         elif ctype == "trigger_listen":
+            self._stop_tts_playback()
             self._log("[ptt] Triggered via IPC (Opt+B / Ctrl+Opt+Space / Menu Bar)")
             self.trace.record("trigger", {"kind": "ptt_ipc", "front_app": self._context.front_app})
             if self._on_trigger_listen is not None:
@@ -1478,6 +1550,7 @@ class BipDaemon:
             await self._emit_status(self._state)
 
         elif ctype == "cancel_turn":
+            self._stop_tts_playback()
             if self._active_turn_task is not None and not self._active_turn_task.done():
                 self._active_turn_task.cancel()
             await self._emit_status("idle")
@@ -1594,11 +1667,168 @@ class BipDaemon:
                 "stt_ms": round(stt_ms, 2),
             }
         )
+
+        # Fast guard 1: Incomplete / mid-sentence filler fragments (e.g. "Can you please")
+        if is_incomplete_utterance(clean_command):
+            spoken_ack = "Go ahead, I'm listening."
+            tts_ttfb_ms = await self._speak_line(spoken_ack)
+            total_ms = (time.perf_counter() - t_start) * 1000.0 + stt_ms
+            latency_event = {
+                "type": "latency",
+                "turn_id": turn_id,
+                "model": self.model_label,
+                "offline": self.breaker.offline,
+                "ax_ms": round(self._context.ax_ms, 2),
+                "prefill_hidden_ms": 0.0,
+                "stt_ms": round(stt_ms, 2),
+                "llm_ms": 0.0,
+                "exec_ms": 0.0,
+                "tts_ttfb_ms": round(tts_ttfb_ms, 2),
+                "total_post_release_ms": round(total_ms, 2),
+                "redacted_pii_boxes": 0,
+            }
+            await self.ipc.broadcast(latency_event)
+            self.trace.record(
+                "turn",
+                {
+                    "turn_id": turn_id,
+                    "utterance_raw": command_text,
+                    "utterance_resolved": clean_command,
+                    "stt_ms": round(stt_ms, 2),
+                    "spoken_ack": spoken_ack,
+                    "total_post_release_ms": round(total_ms, 2),
+                    "status": "incomplete",
+                },
+            )
+            await self._emit_status("wake_armed" if self.wake_engine.enabled else "idle")
+            return {
+                "turn_id": turn_id,
+                "status": "incomplete",
+                "tools": [],
+                "bytes_uploaded": 0,
+                "redacted_pii_boxes": 0,
+                "latency": latency_event,
+            }
+
+        # Fast guard 2: Explicit local memory commands ("remember that...", "what do you remember...", "forget...")
+        if self.memory is not None:
+            mem_res = self.memory.try_handle_memory_command(clean_command)
+            if mem_res is not None and mem_res.handled:
+                spoken_ack = mem_res.reply
+                await self.ipc.broadcast(
+                    {
+                        "type": "answer_card",
+                        "turn_id": turn_id,
+                        "source": "local",
+                        "text": spoken_ack,
+                        "cached_age_sec": 0,
+                        "citations": [],
+                    }
+                )
+                tts_ttfb_ms = await self._speak_line(spoken_ack)
+                total_ms = (time.perf_counter() - t_start) * 1000.0 + stt_ms
+                latency_event = {
+                    "type": "latency",
+                    "turn_id": turn_id,
+                    "model": self.model_label,
+                    "offline": self.breaker.offline,
+                    "ax_ms": round(self._context.ax_ms, 2),
+                    "prefill_hidden_ms": 0.0,
+                    "stt_ms": round(stt_ms, 2),
+                    "llm_ms": 0.0,
+                    "exec_ms": 0.0,
+                    "tts_ttfb_ms": round(tts_ttfb_ms, 2),
+                    "total_post_release_ms": round(total_ms, 2),
+                    "redacted_pii_boxes": 0,
+                }
+                await self.ipc.broadcast(latency_event)
+                self.trace.record(
+                    "turn",
+                    {
+                        "turn_id": turn_id,
+                        "utterance_raw": command_text,
+                        "utterance_resolved": clean_command,
+                        "stt_ms": round(stt_ms, 2),
+                        "spoken_ack": spoken_ack,
+                        "total_post_release_ms": round(total_ms, 2),
+                        "status": "ok",
+                        "memory_action": str(mem_res.action.kind.value if mem_res.action else "memory"),
+                    },
+                )
+                await self._emit_status("wake_armed" if self.wake_engine.enabled else "idle")
+                return {
+                    "turn_id": turn_id,
+                    "status": "ok",
+                    "tools": [],
+                    "bytes_uploaded": 0,
+                    "redacted_pii_boxes": 0,
+                    "latency": latency_event,
+                }
+
+        # Fast guard 3: Direct local screen reading ("what's on my screen", "what app is open", "read my screen")
+        local_screen_answer = summarize_screen_for_question(
+            clean_command,
+            self._context.front_app,
+            self._context.window_title,
+            self._context.screen_elements,
+        )
+        if local_screen_answer:
+            spoken_ack = local_screen_answer
+            await self.ipc.broadcast(
+                {
+                    "type": "answer_card",
+                    "turn_id": turn_id,
+                    "source": "local",
+                    "text": spoken_ack,
+                    "cached_age_sec": 0,
+                    "citations": [],
+                }
+            )
+            tts_ttfb_ms = await self._speak_line(spoken_ack)
+            total_ms = (time.perf_counter() - t_start) * 1000.0 + stt_ms
+            latency_event = {
+                "type": "latency",
+                "turn_id": turn_id,
+                "model": self.model_label,
+                "offline": self.breaker.offline,
+                "ax_ms": round(self._context.ax_ms, 2),
+                "prefill_hidden_ms": 0.0,
+                "stt_ms": round(stt_ms, 2),
+                "llm_ms": 0.0,
+                "exec_ms": 0.0,
+                "tts_ttfb_ms": round(tts_ttfb_ms, 2),
+                "total_post_release_ms": round(total_ms, 2),
+                "redacted_pii_boxes": 0,
+            }
+            await self.ipc.broadcast(latency_event)
+            self.trace.record(
+                "turn",
+                {
+                    "turn_id": turn_id,
+                    "utterance_raw": command_text,
+                    "utterance_resolved": clean_command,
+                    "stt_ms": round(stt_ms, 2),
+                    "spoken_ack": spoken_ack,
+                    "total_post_release_ms": round(total_ms, 2),
+                    "status": "ok",
+                    "local_screen_read": True,
+                },
+            )
+            await self._emit_status("wake_armed" if self.wake_engine.enabled else "idle")
+            return {
+                "turn_id": turn_id,
+                "status": "ok",
+                "tools": [],
+                "bytes_uploaded": 0,
+                "redacted_pii_boxes": 0,
+                "latency": latency_event,
+            }
+
         await self._emit_status("thinking")
 
         screen_text = format_screen_block(self._context.screen_elements)
         valid_refs = [el.ref for el in self._context.screen_elements]
-        context_line = self._build_context_line()
+        context_line = self._build_context_line(clean_command)
 
         tool_calls: list[ParsedToolCall] = []
         plain_text = ""
@@ -1607,7 +1837,25 @@ class BipDaemon:
         cache_hit = False
         prefill_hidden_ms = self._context.prefill_hidden_ms
 
-        if self.brain is not None:
+        # Fast deterministic dual-window split ("put Chrome on the left and Notes on the right")
+        dual_split = detect_dual_window_split(
+            clean_command,
+            preferred_apps=self.memory.preferences if self.memory is not None else None,
+        )
+        if dual_split and len(dual_split) == 2:
+            tool_calls = [
+                ParsedToolCall(name="open_app", arguments={"app": dual_split[0]["app"]}),
+                ParsedToolCall(
+                    name="arrange_window",
+                    arguments={"app": dual_split[0]["app"], "layout": dual_split[0]["layout"]},
+                ),
+                ParsedToolCall(name="open_app", arguments={"app": dual_split[1]["app"]}),
+                ParsedToolCall(
+                    name="arrange_window",
+                    arguments={"app": dual_split[1]["app"], "layout": dual_split[1]["layout"]},
+                ),
+            ]
+        elif self.brain is not None:
             gen_result = await asyncio.to_thread(
                 self.brain.generate_tool_calls,
                 clean_command,
@@ -1616,7 +1864,7 @@ class BipDaemon:
                 context=context_line,
                 screen_text=screen_text,
             )
-            tool_calls = gen_result.tool_calls
+            tool_calls = list(gen_result.tool_calls)
             plain_text = gen_result.plain_text
             raw_output = gen_result.raw_output
             llm_ms = gen_result.llm_ms
@@ -1631,185 +1879,384 @@ class BipDaemon:
         turn_redacted_pii_boxes = 0
         executed_tools: list[str] = []
         ok_calls: list[tuple[str, dict[str, Any], dict[str, Any], float]] = []
+        step_records: list[StepRecord] = []
         trace_steps: list[dict[str, Any]] = []
+        attempted_fingerprints: set[tuple[str, str]] = set()
         turn_status = "ok"
         security_ack = ""
         awaiting_confirm = False
         spoken_ack = ""
         just_opened_spotify = False
+        installed_apps = [name for name, _ in self.entity_resolver._entries.get("app", ())]
 
-        if tool_calls:
-            await self._emit_status("acting")
+        async def _run_batch(batch_calls: list[ParsedToolCall], *, iteration: int) -> None:
+            nonlocal bytes_uploaded, turn_redacted_pii_boxes, turn_status, security_ack, awaiting_confirm, just_opened_spotify
+            if batch_calls:
+                await self._emit_status("acting")
 
-        for step, call in enumerate(tool_calls, start=1):
-            executed_tools.append(call.name)
-            validation, decision = self.firewall.check_tool_call(
-                call.name,
-                call.arguments,
-                active_app=self._context.front_app,
-                window_title=self._context.window_title,
-                screen_elements=self._context.screen_elements,
-                turn_id=turn_id,
-                enforce_snapshot_refs=bool(self._context.screen_elements),
-            )
-            effective_rect = decision.target_rect or self._resolve_ref_rect(call.arguments)
+            idx_in_batch = 0
+            while idx_in_batch < len(batch_calls):
+                call = batch_calls[idx_in_batch]
+                idx_in_batch += 1
+                step = len(executed_tools) + 1
+                call_args = dict(call.arguments)
 
-            # Log and broadcast security alerts (attaching target_rect whenever a ref is involved)
-            for alert in decision.alerts:
-                self.telemetry.record_security_event(
-                    SecurityEventRecord(
-                        turn_id=turn_id,
-                        rule=alert.rule,
-                        summary=alert.summary,
-                        tool=call.name,
-                        blocked=alert.blocked,
+                # Pronoun / helper-aware target app resolution for arrange_window ("put it on the screen")
+                if call.name == "arrange_window":
+                    resolved_target = resolve_window_target_app(
+                        clean_command,
+                        call_args,
                         front_app=self._context.front_app,
+                        recent_apps=self._context.recent_apps,
+                        preferred_apps=self.memory.preferences if self.memory is not None else None,
                     )
+                    if resolved_target and not str(call_args.get("app", "")).strip():
+                        call_args["app"] = resolved_target
+
+                attempted_fingerprints.add(canonical_action_fingerprint(call.name, call_args))
+                executed_tools.append(call.name)
+
+                validation, decision = self.firewall.check_tool_call(
+                    call.name,
+                    call_args,
+                    active_app=self._context.front_app,
+                    window_title=self._context.window_title,
+                    screen_elements=self._context.screen_elements,
+                    turn_id=turn_id,
+                    enforce_snapshot_refs=bool(self._context.screen_elements),
                 )
-                if alert.blocked:
-                    alert_ev = alert.to_ipc_event(turn_id)
-                    if "target_rect" not in alert_ev and effective_rect is not None:
-                        alert_ev["target_rect"] = dict(effective_rect)
-                    await self.ipc.broadcast(alert_ev)
+                effective_rect = decision.target_rect or self._resolve_ref_rect(call_args)
 
-            step_trace: dict[str, Any] = {
-                "step": step,
-                "tool": call.name,
-                "args": dict(call.arguments),
-                "validation_ok": bool(validation.ok),
-                "validation_error": str(getattr(validation, "error", "") or ""),
-                "safety_tier": str(decision.tier.value if hasattr(decision.tier, "value") else decision.tier),
-                "decision_reason": str(decision.reason or ""),
-                "alerts": [
-                    {"rule": a.rule, "blocked": bool(a.blocked), "summary": a.summary}
-                    for a in decision.alerts
-                ],
-            }
+                for alert in decision.alerts:
+                    self.telemetry.record_security_event(
+                        SecurityEventRecord(
+                            turn_id=turn_id,
+                            rule=alert.rule,
+                            summary=alert.summary,
+                            tool=call.name,
+                            blocked=alert.blocked,
+                            front_app=self._context.front_app,
+                        )
+                    )
+                    if alert.blocked:
+                        alert_ev = alert.to_ipc_event(turn_id)
+                        if "target_rect" not in alert_ev and effective_rect is not None:
+                            alert_ev["target_rect"] = dict(effective_rect)
+                        await self.ipc.broadcast(alert_ev)
 
-            if not validation.ok or decision.tier == SafetyTier.BLOCKED:
-                turn_status = "denied"
-                step_trace["outcome"] = "denied"
+                step_trace: dict[str, Any] = {
+                    "step": step,
+                    "iteration": iteration,
+                    "tool": call.name,
+                    "args": dict(call_args),
+                    "validation_ok": bool(validation.ok),
+                    "validation_error": str(getattr(validation, "error", "") or ""),
+                    "safety_tier": str(decision.tier.value if hasattr(decision.tier, "value") else decision.tier),
+                    "decision_reason": str(decision.reason or ""),
+                    "alerts": [
+                        {"rule": a.rule, "blocked": bool(a.blocked), "summary": a.summary}
+                        for a in decision.alerts
+                    ],
+                }
+
+                if not validation.ok or decision.tier == SafetyTier.BLOCKED:
+                    turn_status = "denied"
+                    step_trace["outcome"] = "denied"
+                    trace_steps.append(step_trace)
+                    step_records.append(
+                        StepRecord(
+                            step=step,
+                            iteration=iteration,
+                            tool=call.name,
+                            args=dict(call_args),
+                            ok=False,
+                            status="denied",
+                            detail=str(decision.reason or "blocked"),
+                            recoverable=False,
+                        )
+                    )
+                    await self.ipc.broadcast(
+                        self._build_tool_event(
+                            turn_id=turn_id,
+                            step=step,
+                            tool=call.name,
+                            args=call_args,
+                            target_rect=effective_rect,
+                            status="denied",
+                            ms=0,
+                            detail=decision.reason,
+                        )
+                    )
+                    blocked_alert = next((a for a in decision.alerts if a.blocked), None)
+                    sec_rule = blocked_alert.rule if blocked_alert is not None else (decision.risk or "blocked")
+                    sec_summary = blocked_alert.summary if blocked_alert is not None else decision.reason
+                    security_ack = format_security_ack(sec_rule, sec_summary, persona=self.voice_persona)
+                    continue
+
+                if decision.tier == SafetyTier.CONFIRM_REQUIRED and decision.action_id is not None:
+                    awaiting_confirm = True
+                    step_trace["outcome"] = "confirm_required"
+                    step_trace["action_id"] = decision.action_id
+                    trace_steps.append(step_trace)
+                    step_records.append(
+                        StepRecord(
+                            step=step,
+                            iteration=iteration,
+                            tool=call.name,
+                            args=dict(call_args),
+                            ok=False,
+                            status="confirm_required",
+                            detail=str(decision.summary or "Confirmation required"),
+                            recoverable=False,
+                        )
+                    )
+                    self._pending_turn_meta[decision.action_id] = {
+                        "turn_id": turn_id,
+                        "step": step,
+                        "tool": call.name,
+                        "args": dict(call_args),
+                        "target_rect": effective_rect,
+                        "utterance": clean_command,
+                    }
+                    await self._emit_status("confirm")
+                    await self.ipc.broadcast(
+                        {
+                            "type": "confirm_request",
+                            "action_id": decision.action_id,
+                            "turn_id": turn_id,
+                            "risk": decision.risk or "DESTRUCTIVE",
+                            "tool": call.name,
+                            "target_rect": effective_rect,
+                            "summary": decision.summary,
+                            "expires_ms": decision.expires_ms,
+                        }
+                    )
+                    security_ack = format_security_ack(
+                        decision.risk or "confirm_required",
+                        decision.summary,
+                        persona=self.voice_persona,
+                    )
+                    continue
+
+                step_t0 = time.perf_counter()
+                step_res = await self._execute_tool(turn_id, call.name, call_args, step=step)
+
+                # Guard 1: XPC-helper activation guard on open_app (e.g. LinkedNotesUIService -> reopen real Notes)
+                if call.name == "open_app" and bool(step_res.get("ok", True)):
+                    req_app = str(call_args.get("app", "")).strip()
+                    det = str(step_res.get("detail", ""))
+                    if req_app and is_suspicious_helper_activation(req_app, det):
+                        self._log(f"[harness] Detected background helper activation ({det}); reopening {req_app} via open -a")
+                        reopen_res = await reopen_app_window(
+                            req_app,
+                            preferred_apps=self.memory.preferences if self.memory is not None else None,
+                        )
+                        if reopen_res.get("ok"):
+                            step_res = {**step_res, "detail": f"Reopened {req_app} (bypassed helper)"}
+
+                # Guard 2: arrange_window with no accessible window -> reopen app window & retry once
+                if (
+                    call.name == "arrange_window"
+                    and not bool(step_res.get("ok", True))
+                    and "no accessible window" in str(step_res.get("detail", "")).lower()
+                ):
+                    win_app = str(call_args.get("app", "") or self._context.front_app or "").strip()
+                    if win_app:
+                        self._log(f"[harness] arrange_window had no visible window for {win_app}; reopening & retrying")
+                        reopen_res = await reopen_app_window(
+                            win_app,
+                            preferred_apps=self.memory.preferences if self.memory is not None else None,
+                        )
+                        if reopen_res.get("ok"):
+                            await asyncio.sleep(0.35)
+                            step_res = await self._execute_tool(turn_id, call.name, call_args, step=step)
+
+                # Guard 3: Cold Spotify launch retry for intra-turn media_control
+                if (
+                    call.name == "media_control"
+                    and just_opened_spotify
+                    and not bool(step_res.get("ok", True))
+                ):
+                    await asyncio.sleep(0.6)
+                    step_res = await self._execute_tool(turn_id, call.name, call_args, step=step)
+
+                step_ms = round((time.perf_counter() - step_t0) * 1000.0, 2)
+                bytes_uploaded += int(step_res.get("bytes_uploaded", 0) or 0)
+                step_pii = int(step_res.get("redacted_pii_boxes", 0) or 0)
+                turn_redacted_pii_boxes += step_pii
+                ok = bool(step_res.get("ok", True))
+                detail_str = str(step_res.get("detail", ""))
+                step_trace.update(
+                    {
+                        "outcome": "ok" if ok else "error",
+                        "exec_ms": step_ms,
+                        "detail": detail_str,
+                        "bytes_uploaded": int(step_res.get("bytes_uploaded", 0) or 0),
+                        "redacted_pii_boxes": step_pii,
+                    }
+                )
                 trace_steps.append(step_trace)
+                rec = StepRecord(
+                    step=step,
+                    iteration=iteration,
+                    tool=call.name,
+                    args=dict(call_args),
+                    ok=ok,
+                    status="ok" if ok else "error",
+                    detail=detail_str,
+                    ms=step_ms,
+                )
+                step_records.append(rec)
+
+                if ok:
+                    ok_calls.append((call.name, dict(call_args), step_res, step_ms))
+                    if call.name == "open_app":
+                        opened_app = str(call_args.get("app", "")).strip()
+                        if opened_app:
+                            self._record_recent_app(opened_app)
+                            if self.memory is not None:
+                                self.memory.record_app_use(opened_app)
+                            if opened_app.lower() == "spotify":
+                                just_opened_spotify = True
+                    if idx_in_batch < len(batch_calls) and call.name in {"open_app", "open_url"}:
+                        next_tool = batch_calls[idx_in_batch].name
+                        if next_tool == "media_control" and just_opened_spotify and self.native_client is not None:
+                            await asyncio.sleep(0.75)
+                        elif next_tool in _INTRA_TURN_UI_TOOLS and self.native_client is not None:
+                            await asyncio.sleep(0.45)
+                            await self.refresh_context(timeout=0.8)
+                else:
+                    # Guard 4: Deterministic <1ms recovery (e.g. "open the nodes" -> invoke_menu failed -> open_app("Notes"))
+                    rec_hint = suggest_recovery(
+                        clean_command,
+                        call.name,
+                        dict(call_args),
+                        detail_str,
+                        installed_apps=installed_apps,
+                        front_app=self._context.front_app,
+                        aliases=self.memory.aliases if self.memory is not None else None,
+                        preferences=self.memory.preferences if self.memory is not None else None,
+                    )
+                    recovered_queued = False
+                    if rec_hint is not None and rec_hint.steps:
+                        if rec_hint.learned_alias and self.memory is not None:
+                            self.memory.add_alias(rec_hint.learned_alias[0], rec_hint.learned_alias[1])
+                        new_calls: list[ParsedToolCall] = []
+                        for sc in rec_hint.steps:
+                            fp = canonical_action_fingerprint(sc.tool, sc.args)
+                            if fp not in attempted_fingerprints:
+                                new_calls.append(ParsedToolCall(name=sc.tool, arguments=dict(sc.args)))
+                        if new_calls:
+                            rec.recovered = True
+                            self._log(f"[harness] Auto-recovering from {call.name} failure: {rec_hint.reason}")
+                            batch_calls[idx_in_batch:idx_in_batch] = new_calls
+                            recovered_queued = True
+                    if not recovered_queued:
+                        turn_status = "error"
+
+                self._log(
+                    f"[exec] {call.name}({json.dumps(call_args, separators=(',', ':'))}) "
+                    f"-> {'ok' if ok else 'error'} ({step_ms:.0f} ms)"
+                )
+
                 await self.ipc.broadcast(
                     self._build_tool_event(
                         turn_id=turn_id,
                         step=step,
                         tool=call.name,
-                        args=call.arguments,
-                        target_rect=effective_rect,
-                        status="denied",
-                        ms=0,
-                        detail=decision.reason,
+                        args=call_args,
+                        target_rect=step_res.get("target_rect", effective_rect),
+                        status="ok" if ok else "error",
+                        ms=step_ms,
+                        detail=detail_str,
+                        visual_mode=step_res.get("visual_mode"),
+                        badge_text=step_res.get("badge_text"),
+                        drag_from=step_res.get("drag_from"),
+                        drag_to=step_res.get("drag_to"),
+                        redacted_pii_boxes=step_pii if call.name == "escalate" or step_pii > 0 else None,
+                        executed_actions=step_res.get("executed_actions"),
                     )
                 )
-                blocked_alert = next((a for a in decision.alerts if a.blocked), None)
-                sec_rule = blocked_alert.rule if blocked_alert is not None else (decision.risk or "blocked")
-                sec_summary = blocked_alert.summary if blocked_alert is not None else decision.reason
-                security_ack = format_security_ack(sec_rule, sec_summary, persona=self.voice_persona)
-                continue
 
-            if decision.tier == SafetyTier.CONFIRM_REQUIRED and decision.action_id is not None:
-                awaiting_confirm = True
-                step_trace["outcome"] = "confirm_required"
-                step_trace["action_id"] = decision.action_id
-                trace_steps.append(step_trace)
-                self._pending_turn_meta[decision.action_id] = {
-                    "turn_id": turn_id,
-                    "step": step,
-                    "tool": call.name,
-                    "args": dict(call.arguments),
-                    "target_rect": effective_rect,
-                    "utterance": clean_command,
-                }
-                await self._emit_status("confirm")
-                await self.ipc.broadcast(
-                    {
-                        "type": "confirm_request",
-                        "action_id": decision.action_id,
-                        "turn_id": turn_id,
-                        "risk": decision.risk or "DESTRUCTIVE",
-                        "tool": call.name,
-                        "target_rect": effective_rect,
-                        "summary": decision.summary,
-                        "expires_ms": decision.expires_ms,
-                    }
-                )
-                security_ack = format_security_ack(
-                    decision.risk or "confirm_required",
-                    decision.summary,
-                    persona=self.voice_persona,
-                )
-                continue
+        # Iteration 1
+        await _run_batch(tool_calls, iteration=1)
 
-            step_t0 = time.perf_counter()
-            step_res = await self._execute_tool(turn_id, call.name, call.arguments, step=step)
-            if (
-                call.name == "media_control"
-                and just_opened_spotify
-                and not bool(step_res.get("ok", True))
-            ):
-                await asyncio.sleep(0.6)
-                step_res = await self._execute_tool(turn_id, call.name, call.arguments, step=step)
-            step_ms = round((time.perf_counter() - step_t0) * 1000.0, 2)
-            bytes_uploaded += int(step_res.get("bytes_uploaded", 0) or 0)
-            step_pii = int(step_res.get("redacted_pii_boxes", 0) or 0)
-            turn_redacted_pii_boxes += step_pii
-            ok = bool(step_res.get("ok", True))
-            step_trace.update(
-                {
-                    "outcome": "ok" if ok else "error",
-                    "exec_ms": step_ms,
-                    "detail": str(step_res.get("detail", "")),
-                    "bytes_uploaded": int(step_res.get("bytes_uploaded", 0) or 0),
-                    "redacted_pii_boxes": step_pii,
-                }
-            )
-            trace_steps.append(step_trace)
-            if ok:
-                ok_calls.append((call.name, dict(call.arguments), step_res, step_ms))
-                if call.name == "open_app":
-                    opened_app = str(call.arguments.get("app", "")).strip()
-                    if opened_app:
-                        self._record_recent_app(opened_app)
-                        if opened_app.lower() == "spotify":
-                            just_opened_spotify = True
-                if step < len(tool_calls) and call.name in {"open_app", "open_url"}:
-                    next_tool = tool_calls[step].name
-                    if next_tool == "media_control" and just_opened_spotify and self.native_client is not None:
-                        await asyncio.sleep(0.75)
-                    elif next_tool in _INTRA_TURN_UI_TOOLS and self.native_client is not None:
-                        await asyncio.sleep(0.45)
-                        await self.refresh_context(timeout=0.8)
-            else:
-                turn_status = "error"
-            self._log(
-                f"[exec] {call.name}({json.dumps(call.arguments, separators=(',', ':'))}) "
-                f"-> {'ok' if ok else 'error'} ({step_ms:.0f} ms)"
-            )
+        # Multi-step Observe -> Plan -> Act -> Verify loop (ONLY triggers on unfulfilled compound goals or unrecovered errors)
+        if (
+            self.brain is not None
+            and self.native_client is not None
+            and not awaiting_confirm
+            and turn_status != "denied"
+            and self._max_agent_iterations > 1
+            and tool_calls
+        ):
+            for it in range(2, self._max_agent_iterations + 1):
+                if not needs_multi_step(clean_command, tool_calls, step_records):
+                    break
+                await asyncio.sleep(0.45)
+                await self.refresh_context(timeout=1.0)
 
-            await self.ipc.broadcast(
-                self._build_tool_event(
-                    turn_id=turn_id,
-                    step=step,
-                    tool=call.name,
-                    args=call.arguments,
-                    target_rect=step_res.get("target_rect", effective_rect),
-                    status="ok" if ok else "error",
-                    ms=step_ms,
-                    detail=str(step_res.get("detail", "")),
-                    visual_mode=step_res.get("visual_mode"),
-                    badge_text=step_res.get("badge_text"),
-                    drag_from=step_res.get("drag_from"),
-                    drag_to=step_res.get("drag_to"),
-                    redacted_pii_boxes=step_pii if call.name == "escalate" or step_pii > 0 else None,
-                    executed_actions=step_res.get("executed_actions"),
+                # If remaining goal is a local screen read after opening an app/URL (e.g. "open Gmail and read my last mail")
+                rem_goal = infer_remaining_goal(clean_command, step_records)
+                if rem_goal:
+                    post_nav_read = summarize_screen_for_question(
+                        rem_goal,
+                        self._context.front_app,
+                        self._context.window_title,
+                        self._context.screen_elements,
+                    )
+                    if post_nav_read:
+                        plain_text = post_nav_read
+                        break
+
+                last_err = next((r.detail for r in reversed(step_records) if not r.ok and not r.recovered), None)
+                loop_ctx = format_loop_context(
+                    self._build_context_line(clean_command),
+                    step_records,
+                    last_error=last_err,
+                    remaining_hint=rem_goal,
                 )
-            )
+                self._log(f"[agent] Multi-step iteration {it}: {format_step_progress(len(step_records) + 1, tool_calls[-1].name, tool_calls[-1].arguments)}")
+                next_gen = await asyncio.to_thread(
+                    self.brain.generate_tool_calls,
+                    clean_command,
+                    self._context.window_id,
+                    valid_refs=[el.ref for el in self._context.screen_elements],
+                    context=loop_ctx,
+                    screen_text=format_screen_block(self._context.screen_elements),
+                )
+                llm_ms += next_gen.llm_ms
+                fresh_calls = [
+                    c
+                    for c in next_gen.tool_calls
+                    if canonical_action_fingerprint(c.name, c.arguments) not in attempted_fingerprints
+                ]
+                if not fresh_calls:
+                    if next_gen.plain_text and not plain_text:
+                        plain_text = next_gen.plain_text
+                    break
+                tool_calls.extend(fresh_calls)
+                turn_status = "ok"
+                await _run_batch(fresh_calls, iteration=it)
+
+        if ok_calls and turn_status == "error" and all(r.ok or r.recovered for r in step_records):
+            turn_status = "ok"
 
         if ok_calls or (turn_status == "ok" and not awaiting_confirm):
             self._record_completed_turn(
                 clean_command,
                 [(name, args) for name, args, _, _ in ok_calls],
+            )
+
+        if self.memory is not None:
+            failed_rec = next((r for r in reversed(step_records) if not r.ok and not r.recovered), None)
+            self.memory.record_turn(
+                clean_command,
+                tools=[(r.tool, r.args) for r in step_records],
+                ok=(turn_status == "ok"),
+                error_detail=failed_rec.detail if failed_rec else "",
+                apps=[self._context.front_app] if self._context.front_app else (),
+                failed_tool=failed_rec.tool if failed_rec else "",
             )
 
         if security_ack:
@@ -1837,9 +2284,13 @@ class BipDaemon:
             if len(tool_calls) == 1 and tool_calls[0].name == "escalate" and self.breaker.offline:
                 spoken_ack = "I'm offline right now, so I can't escalate to Gemini."
             else:
-                spoken_ack = FAST_TEMPLATES["error"]
+                spoken_ack = format_honest_outcome(
+                    clean_command,
+                    step_records,
+                    fallback_ack=FAST_TEMPLATES["error"],
+                )
 
-        if not tool_calls and plain_text:
+        if plain_text and (not tool_calls or (ok_calls and plain_text)):
             spoken_ack = plain_text
             await self.ipc.broadcast(
                 {
@@ -2072,6 +2523,9 @@ class BipDaemon:
             return None
 
         verb = _resolve_spotify_media_verb(str(args.get("action", "play_pause")), utterance)
+        if self._spotify_command_runner is None:
+            return await self._spotify_controller.control(verb, utterance=utterance)
+
         cmd = _SPOTIFY_OSASCRIPT_COMMANDS.get(verb, _SPOTIFY_OSASCRIPT_COMMANDS["play_pause"])
         rc, _out, err = await self._run_spotify_command(cmd)
         if rc == 0:
@@ -2082,6 +2536,11 @@ class BipDaemon:
                 "badge_text": _SPOTIFY_BADGE_LABELS.get(verb, "Spotify Media"),
                 "bytes_uploaded": 0,
             }
+        if is_automation_blocked_error(rc, err):
+            self._log(
+                f"[media] Spotify Automation blocked/timed out (rc={rc}); using Apple-Music-proof Spotify keyboard fallback"
+            )
+            return await self._spotify_controller.control(verb, utterance=utterance)
         self._log(f"[media] Spotify osascript failed (rc={rc}, err={err or 'unknown'}); falling back to BipNative")
         return None
 
@@ -2711,6 +3170,7 @@ async def _run_daemon_forever(
     # 2. Start ui.sock immediately so BipOverlay attaches with zero timeout while models warm up
     stop_event = shutdown_event if shutdown_event is not None else asyncio.Event()
     trace_log = os.environ.get("BIP_TRACE_LOG", "").strip() or str(DEFAULT_TRACE_LOG_PATH)
+    agent_memory = AgentMemory()
     daemon = BipDaemon(
         socket_path=safe_socket,
         telemetry=telemetry,
@@ -2724,6 +3184,8 @@ async def _run_daemon_forever(
         model_label=model_label,
         offline=force_offline,
         trace_log_path=trace_log,
+        memory=agent_memory,
+        non_blocking_tts=True,
     )
     await daemon.start()
     conn_mode = "offline-forced" if force_offline else "auto"

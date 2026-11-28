@@ -3768,6 +3768,93 @@ class TestLiveTraceAndMultiStepPolish:
                 await daemon.stop()
                 telemetry.close()
 
+    async def test_agentic_harness_memory_filler_screen_read_dual_split_and_recovery(self) -> None:
+        from core.memory import AgentMemory
+
+        with tempfile.TemporaryDirectory() as td:
+            sock = pathlib.Path(td) / "ui.sock"
+            mem_path = pathlib.Path(td) / "memory.json"
+            telemetry = TelemetryStore(db_path=pathlib.Path(td) / "telemetry.db")
+            memory = AgentMemory(path=mem_path)
+
+            class _BrainSpy:
+                def __init__(self) -> None:
+                    self.calls: list[str] = []
+                    self.next_calls: list[ParsedToolCall] = []
+
+                def generate_tool_calls(self, cmd: str, wid: Any, **kwargs: Any) -> GenerationResult:
+                    self.calls.append(cmd)
+                    return GenerationResult(tool_calls=list(self.next_calls), llm_ms=15.0)
+
+            brain = _BrainSpy()
+            executed: list[tuple[str, dict[str, Any]]] = []
+
+            async def _fake_exec(tool: str, args: dict[str, Any]) -> dict[str, Any]:
+                executed.append((tool, dict(args)))
+                if tool == "invoke_menu":
+                    return {"ok": False, "detail": "Top-level menu not found: Nodes", "bytes_uploaded": 0}
+                return {"ok": True, "detail": f"ok:{tool}", "bytes_uploaded": 0}
+
+            daemon = BipDaemon(
+                socket_path=sock,
+                telemetry=telemetry,
+                brain=brain,  # type: ignore[arg-type]
+                entity_resolver=EntityResolver(apps=["Notes", "Google Chrome", "Spotify"]),
+                tool_executor=_fake_exec,
+                memory=memory,
+                offline=True,
+            )
+            await daemon.start()
+            try:
+                # 1. Incomplete filler fragment -> skipped LLM cleanly
+                r_inc = await daemon.run_text_turn("Can you please")
+                assert r_inc["status"] == "incomplete"
+                assert brain.calls == []
+
+                # 2. Explicit local memory store & recall -> 0 LLM calls
+                r_mem1 = await daemon.run_text_turn("Remember that my favorite music app is Spotify")
+                assert r_mem1["status"] == "ok"
+                assert memory.get_preference("music_app") == "Spotify"
+                assert brain.calls == []
+
+                # 3. Local screen reader -> 0 LLM calls
+                daemon.update_context(
+                    front_app="Google Chrome",
+                    window_id=901,
+                    window_title="Inbox - Gmail",
+                    screen_elements=[
+                        ScreenElement(ref="e1", role="text", title="From Alex: Demo agenda at 2pm"),
+                        ScreenElement(ref="e2", role="button", title="Reply"),
+                    ],
+                )
+                r_scr = await daemon.run_text_turn("What's on my screen?")
+                assert r_scr["status"] == "ok"
+                assert brain.calls == []
+
+                # 4. Dual-window split -> opens & arranges both Chrome (left) and Notes (right)
+                r_split = await daemon.run_text_turn("Put Chrome on the left and Notes on the right")
+                assert r_split["status"] == "ok"
+                assert [t for t, _ in executed] == [
+                    "open_app",
+                    "arrange_window",
+                    "open_app",
+                    "arrange_window",
+                ]
+                assert executed[1][1]["layout"] == "left_half"
+                assert executed[3][1]["layout"] == "right_half"
+                executed.clear()
+
+                # 5. Deterministic recovery: misrouted invoke_menu("Nodes") -> open_app("Notes")
+                brain.next_calls = [
+                    ParsedToolCall(name="invoke_menu", arguments={"path": ["Nodes", "Open Nodes"]})
+                ]
+                r_rec = await daemon.run_text_turn("open the nodes")
+                assert r_rec["status"] == "ok"
+                assert executed[-1] == ("open_app", {"app": "Notes"})
+            finally:
+                await daemon.stop()
+                telemetry.close()
+
 
 # ============================================================================
 # 8. Aikido / Secret Hygiene Self-Check

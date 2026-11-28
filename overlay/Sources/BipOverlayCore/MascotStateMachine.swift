@@ -141,26 +141,54 @@ public struct MascotDockLayout: Sendable, Equatable {
     public let panelSize: CGSize
     public let mascotSize: Double
     public let margin: Double
+    /// Inner padding around the mascot and speech bubble inside the panel so shadows and rings never clip.
+    public let contentInset: Double
+    /// Maximum width of the speech bubble inside the panel.
+    public let bubbleMaxWidth: Double
 
     public init(
-        panelSize: CGSize = CGSize(width: 332.0, height: 292.0),
+        panelSize: CGSize = CGSize(width: 340.0, height: 320.0),
         mascotSize: Double = 136.0,
-        margin: Double = 14.0
+        margin: Double = 16.0,
+        contentInset: Double = 12.0,
+        bubbleMaxWidth: Double = 264.0
     ) {
         self.panelSize = panelSize
         self.mascotSize = mascotSize
-        self.margin = margin
+        self.margin = max(0.0, margin)
+        self.contentInset = max(0.0, contentInset)
+        self.bubbleMaxWidth = max(120.0, bubbleMaxWidth)
+    }
+
+    /// Bubble width capped to both `bubbleMaxWidth` and the panel's inner content width.
+    public var effectiveBubbleMaxWidth: Double {
+        let innerWidth = max(120.0, Double(panelSize.width) - contentInset * 2.0)
+        return min(bubbleMaxWidth, innerWidth)
     }
 
     /// Panel rectangle in overlay-local top-left coordinates, pinned bottom-right inside the safe area.
+    /// Guaranteed to stay strictly inside `[safeInsets.left, screen.width - safeInsets.right]` horizontally
+    /// and `[safeInsets.top, screen.height - safeInsets.bottom]` vertically, never overflowing right or bottom.
     public func panelRect(in screen: ScreenGeometry, safeInsets: MascotSafeInsets = .zero) -> RectPayload {
-        let panelW = Double(panelSize.width)
-        let panelH = Double(panelSize.height)
-        let pinnedX = screen.width - safeInsets.right - margin - panelW
-        let pinnedY = screen.height - safeInsets.bottom - margin - panelH
+        let screenW = max(0.0, screen.width)
+        let screenH = max(0.0, screen.height)
+        let visibleLeft = min(safeInsets.left, screenW)
+        let visibleTop = min(safeInsets.top, screenH)
+        let visibleRight = max(visibleLeft, screenW - safeInsets.right)
+        let visibleBottom = max(visibleTop, screenH - safeInsets.bottom)
+        let visibleWidth = visibleRight - visibleLeft
+        let visibleHeight = visibleBottom - visibleTop
+
+        let panelW = min(max(0.0, Double(panelSize.width)), visibleWidth)
+        let panelH = min(max(0.0, Double(panelSize.height)), visibleHeight)
+        let marginX = min(margin, max(0.0, visibleWidth - panelW))
+        let marginY = min(margin, max(0.0, visibleHeight - panelH))
+
+        let pinnedX = visibleRight - marginX - panelW
+        let pinnedY = visibleBottom - marginY - panelH
         return RectPayload(
-            x: max(safeInsets.left, pinnedX),
-            y: max(safeInsets.top, pinnedY),
+            x: min(max(visibleLeft, pinnedX), visibleRight - panelW),
+            y: min(max(visibleTop, pinnedY), visibleBottom - panelH),
             w: panelW,
             h: panelH
         )
@@ -169,9 +197,11 @@ public struct MascotDockLayout: Sendable, Equatable {
     /// Center of the mascot's face in overlay-local top-left coordinates (origin of the eye-tracking vector).
     public func mascotCenter(in screen: ScreenGeometry, safeInsets: MascotSafeInsets = .zero) -> PointPayload {
         let rect = panelRect(in: screen, safeInsets: safeInsets)
+        let insetX = min(contentInset, max(0.0, (rect.w - mascotSize) / 2.0))
+        let insetY = min(contentInset, max(0.0, (rect.h - mascotSize) / 2.0))
         return PointPayload(
-            x: rect.x + rect.w - mascotSize / 2.0,
-            y: rect.y + rect.h - mascotSize / 2.0
+            x: rect.x + rect.w - insetX - mascotSize / 2.0,
+            y: rect.y + rect.h - insetY - mascotSize / 2.0
         )
     }
 
@@ -182,6 +212,104 @@ public struct MascotDockLayout: Sendable, Equatable {
             y: Double(screenFrame.maxY) - rect.y - rect.h,
             width: rect.w,
             height: rect.h
+        )
+    }
+
+    /// Computes the AppKit window frame directly from `screenFrame` and `visibleFrame`, clamped strictly
+    /// inside `visibleFrame` so neither the bubble nor the mascot can ever overflow `maxX` or `minY`.
+    public func appKitFrame(screenFrame: CGRect, visibleFrame: CGRect) -> CGRect {
+        let intersected = visibleFrame.intersection(screenFrame)
+        let effectiveVisible = (intersected.isNull || intersected.isEmpty) ? screenFrame : intersected
+        let screen = ScreenGeometry(size: screenFrame.size)
+        let insets = MascotSafeInsets.fromAppKit(screenFrame: screenFrame, visibleFrame: effectiveVisible)
+        let local = panelRect(in: screen, safeInsets: insets)
+        return Self.appKitFrame(forLocal: local, screenFrame: screenFrame)
+    }
+}
+
+/// Pure layout for the non-activating one-click Confirmation Card panel anchored cleanly right above
+/// the bottom-right `MascotDockPanel`, strictly clamped inside `visibleFrame`.
+public struct ConfirmActionLayout: Sendable, Equatable {
+    public let panelSize: CGSize
+    /// Vertical gap in points between the top of `MascotDockPanel` and the bottom of the confirmation card.
+    public let spacingAboveDock: Double
+    /// Trailing inset margin when clamping to `visibleFrame`.
+    public let margin: Double
+
+    public init(
+        panelSize: CGSize = CGSize(width: 336.0, height: 172.0),
+        spacingAboveDock: Double = 10.0,
+        margin: Double = 16.0
+    ) {
+        self.panelSize = panelSize
+        self.spacingAboveDock = max(0.0, spacingAboveDock)
+        self.margin = max(0.0, margin)
+    }
+
+    /// Computes the AppKit window frame anchored cleanly right above `dockLayout` on the right edge,
+    /// strictly clamped inside `visibleFrame` across all display sizes and Dock placements.
+    public func appKitFrame(
+        screenFrame: CGRect,
+        visibleFrame: CGRect,
+        dockLayout: MascotDockLayout = MascotDockLayout()
+    ) -> CGRect {
+        let intersected = visibleFrame.intersection(screenFrame)
+        let effectiveVisible = (intersected.isNull || intersected.isEmpty) ? screenFrame : intersected
+        let dockFrame = dockLayout.appKitFrame(screenFrame: screenFrame, visibleFrame: effectiveVisible)
+
+        let width = min(max(0.0, Double(panelSize.width)), Double(effectiveVisible.width))
+        let height = min(max(0.0, Double(panelSize.height)), Double(effectiveVisible.height))
+
+        let preferredX = Double(dockFrame.maxX) - width
+        let preferredY = Double(dockFrame.maxY) + spacingAboveDock
+
+        let minX = Double(effectiveVisible.minX)
+        let maxX = max(minX, Double(effectiveVisible.maxX) - width)
+        let minY = Double(effectiveVisible.minY)
+        let maxY = max(minY, Double(effectiveVisible.maxY) - height)
+
+        let clampedX = min(max(preferredX, minX), maxX)
+        let clampedY = min(max(preferredY, minY), maxY)
+        return CGRect(x: clampedX, y: clampedY, width: width, height: height)
+    }
+}
+
+/// Pure layout for the floating Spotlight/Raycast-style Command Bar panel centered near the upper third
+/// of the active screen, strictly clamped inside `visibleFrame`.
+public struct CommandBarLayout: Sendable, Equatable {
+    public let panelSize: CGSize
+    /// Fraction down from the top of `visibleFrame` where the bar's center sits (upper third ~0.28).
+    public let topOffsetFraction: Double
+
+    public init(
+        panelSize: CGSize = CGSize(width: 560.0, height: 132.0),
+        topOffsetFraction: Double = 0.27
+    ) {
+        self.panelSize = panelSize
+        self.topOffsetFraction = min(max(topOffsetFraction, 0.05), 0.75)
+    }
+
+    public func appKitFrame(screenFrame: CGRect, visibleFrame: CGRect) -> CGRect {
+        let intersected = visibleFrame.intersection(screenFrame)
+        let effectiveVisible = (intersected.isNull || intersected.isEmpty) ? screenFrame : intersected
+
+        let width = min(max(0.0, Double(panelSize.width)), Double(effectiveVisible.width))
+        let height = min(max(0.0, Double(panelSize.height)), Double(effectiveVisible.height))
+
+        let preferredX = Double(effectiveVisible.midX) - width / 2.0
+        let preferredCenterY = Double(effectiveVisible.maxY) - Double(effectiveVisible.height) * topOffsetFraction
+        let preferredY = preferredCenterY - height / 2.0
+
+        let minX = Double(effectiveVisible.minX)
+        let maxX = max(minX, Double(effectiveVisible.maxX) - width)
+        let minY = Double(effectiveVisible.minY)
+        let maxY = max(minY, Double(effectiveVisible.maxY) - height)
+
+        return CGRect(
+            x: min(max(preferredX, minX), maxX),
+            y: min(max(preferredY, minY), maxY),
+            width: width,
+            height: height
         )
     }
 }

@@ -4,6 +4,7 @@ import BipOverlayCore
 /// What the menu's command rows do; wired up by the app delegate.
 struct MenuBarActions {
     let listenNow: @MainActor () -> Void
+    let askBip: @MainActor () -> Void
     let openDashboard: @MainActor () -> Void
     let runDemoPreview: @MainActor () -> Void
     let quit: @MainActor () -> Void
@@ -50,6 +51,7 @@ final class MenuBarController: NSObject {
             viewModel.setSpeechBubblesEnabled(!viewModel.menu.speechBubblesEnabled)
         }
         content.listen.onClick = actions.listenNow
+        content.askBip.onClick = actions.askBip
         content.dashboard.onClick = actions.openDashboard
         content.demo.onClick = actions.runDemoPreview
         content.quit.onClick = actions.quit

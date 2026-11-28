@@ -87,11 +87,68 @@ public final class UISocketClient: Sendable {
 
     // MARK: - UI -> Core Commands
 
+    private struct TextCommandPayload: Encodable, Sendable {
+        let type = "text_command"
+        let text: String
+    }
+
+    private struct ConfirmReplyPayload: Encodable, Sendable {
+        let type = "confirm_reply"
+        let actionId: String
+        let approved: Bool
+
+        private enum CodingKeys: String, CodingKey {
+            case type
+            case actionId = "action_id"
+            case approved
+        }
+    }
+
+    /// Encodes `{"type":"text_command","text":"..."}` as one compact NDJSON line (without trailing newline).
+    public static func encodeTextCommandLine(_ text: String) -> String? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        return encodeJSONLine(TextCommandPayload(text: trimmed))
+    }
+
+    /// Encodes `{"type":"confirm_reply","action_id":"...","approved":true|false}` as one compact NDJSON line.
+    public static func encodeConfirmReplyLine(actionId: String, approved: Bool) -> String? {
+        encodeJSONLine(ConfirmReplyPayload(actionId: actionId, approved: approved))
+    }
+
+    private static func encodeJSONLine<T: Encodable>(_ payload: T) -> String? {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        guard let data = try? encoder.encode(payload),
+              let line = String(data: data, encoding: .utf8),
+              !line.contains("\n")
+        else {
+            return nil
+        }
+        return line
+    }
+
     /// Asks the core to start listening now: writes `{"type":"trigger_listen"}` plus a newline over the
     /// already-open `ui.sock` connection. Returns false when there is no open connection to write to.
     @discardableResult
     public func sendTriggerListen() -> Bool {
         send(line: Self.triggerListenLine)
+    }
+
+    /// Sends a typed command from the floating Command Bar (`{"type":"text_command","text":"..."}\n`).
+    /// Returns false when `text` is empty or there is no open connection to write to.
+    @discardableResult
+    public func sendTextCommand(_ text: String) -> Bool {
+        guard let line = Self.encodeTextCommandLine(text) else { return false }
+        return send(line: line)
+    }
+
+    /// Sends the user's one-click confirmation decision (`{"type":"confirm_reply","action_id":"...","approved":...}\n`).
+    /// Returns false when there is no open connection to write to.
+    @discardableResult
+    public func sendConfirmReply(actionId: String, approved: Bool) -> Bool {
+        guard let line = Self.encodeConfirmReplyLine(actionId: actionId, approved: approved) else { return false }
+        return send(line: line)
     }
 
     /// Process id of the core that accepted the open `ui.sock` connection, or `nil` while disconnected.

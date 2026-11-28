@@ -385,7 +385,12 @@ final class MascotStateMachineTests: XCTestCase {
     // MARK: Dock geometry
 
     func testDockPinsBottomRightInsideSafeInsetsAndConvertsToAppKit() {
-        let layout = MascotDockLayout(panelSize: CGSize(width: 300, height: 260), mascotSize: 120, margin: 16)
+        let layout = MascotDockLayout(
+            panelSize: CGSize(width: 300, height: 260),
+            mascotSize: 120,
+            margin: 16,
+            contentInset: 10
+        )
         let screenFrame = CGRect(x: 0, y: 0, width: 1440, height: 900)
         let visibleFrame = CGRect(x: 0, y: 70, width: 1440, height: 805) // 70 pt Dock, 25 pt menu bar
         let insets = MascotSafeInsets.fromAppKit(screenFrame: screenFrame, visibleFrame: visibleFrame)
@@ -394,13 +399,17 @@ final class MascotStateMachineTests: XCTestCase {
         let rect = layout.panelRect(in: screen, safeInsets: insets)
         XCTAssertEqual(rect, RectPayload(x: 1440 - 16 - 300, y: 900 - 70 - 16 - 260, w: 300, h: 260))
 
-        // The mascot sits in the panel's bottom-trailing corner: that point is the eye origin.
-        XCTAssertEqual(layout.mascotCenter(in: screen, safeInsets: insets), PointPayload(x: 1424 - 60, y: 814 - 60))
+        // The mascot sits in the panel's bottom-trailing corner inset by `contentInset`: that point is the eye origin.
+        XCTAssertEqual(
+            layout.mascotCenter(in: screen, safeInsets: insets),
+            PointPayload(x: 1424 - 10 - 60, y: 814 - 10 - 60)
+        )
 
         // Top-left overlay coordinates -> AppKit bottom-left window frame, clear of the Dock.
         let frame = MascotDockLayout.appKitFrame(forLocal: rect, screenFrame: screenFrame)
         XCTAssertEqual(frame, CGRect(x: 1124, y: 86, width: 300, height: 260))
         XCTAssertGreaterThanOrEqual(frame.minY, visibleFrame.minY)
+        XCTAssertLessThanOrEqual(frame.maxX, visibleFrame.maxX)
 
         // Second display to the left with a Dock on the right edge.
         let side = CGRect(x: -1920, y: 0, width: 1920, height: 1080)
@@ -410,10 +419,66 @@ final class MascotStateMachineTests: XCTestCase {
         XCTAssertEqual(sideRect.x + sideRect.w, 1920 - 70 - 16)
         XCTAssertEqual(MascotDockLayout.appKitFrame(forLocal: sideRect, screenFrame: side).maxX, -70 - 16)
 
-        // A screen smaller than the panel never pushes it off the top-left corner.
+        // A screen smaller than the panel clamps size and position so it never overflows maxX or minY.
         let tiny = ScreenGeometry(size: CGSize(width: 200, height: 150))
-        XCTAssertEqual(layout.panelRect(in: tiny).x, 0)
-        XCTAssertEqual(layout.panelRect(in: tiny).y, 0)
+        let tinyRect = layout.panelRect(in: tiny)
+        XCTAssertEqual(tinyRect.x, 0)
+        XCTAssertEqual(tinyRect.y, 0)
+        XCTAssertEqual(tinyRect.w, 200)
+        XCTAssertEqual(tinyRect.h, 150)
+    }
+
+    func testDefaultDockPanelAndMascotStayStrictlyInsideVisibleFrameAcrossDisplayConfigurations() {
+        let layout = MascotDockLayout()
+
+        // Speech bubble max width stays bounded inside the panel's inner content area, with comfortable vertical room
+        // for both the mascot and a multi-line speech bubble.
+        XCTAssertGreaterThanOrEqual(layout.effectiveBubbleMaxWidth, 240.0)
+        XCTAssertLessThanOrEqual(layout.effectiveBubbleMaxWidth, 270.0)
+        XCTAssertLessThanOrEqual(layout.effectiveBubbleMaxWidth + layout.contentInset * 2.0, Double(layout.panelSize.width))
+        XCTAssertGreaterThanOrEqual(Double(layout.panelSize.height) - layout.mascotSize - layout.contentInset * 2.0, 140.0)
+
+        let cases: [(name: String, screen: CGRect, visible: CGRect)] = [
+            ("MBP 14 bottom Dock + notch", CGRect(x: 0, y: 0, width: 1512, height: 982), CGRect(x: 0, y: 74, width: 1512, height: 870)),
+            ("MBP 16 bottom Dock + notch", CGRect(x: 0, y: 0, width: 1728, height: 1117), CGRect(x: 0, y: 80, width: 1728, height: 1000)),
+            ("MBP auto-hidden Dock", CGRect(x: 0, y: 0, width: 1512, height: 982), CGRect(x: 0, y: 4, width: 1512, height: 940)),
+            ("Right-side Dock", CGRect(x: 0, y: 0, width: 1512, height: 982), CGRect(x: 0, y: 0, width: 1430, height: 944)),
+            ("Left-side Dock", CGRect(x: 0, y: 0, width: 1512, height: 982), CGRect(x: 82, y: 0, width: 1430, height: 944)),
+            ("External display right of primary", CGRect(x: 1512, y: 0, width: 2560, height: 1440), CGRect(x: 1512, y: 0, width: 2560, height: 1415)),
+            ("External display left of primary", CGRect(x: -1920, y: 120, width: 1920, height: 1080), CGRect(x: -1920, y: 120, width: 1848, height: 1055)),
+            ("Compact screen smaller than panel", CGRect(x: 0, y: 0, width: 300, height: 240), CGRect(x: 0, y: 40, width: 300, height: 175)),
+            ("Tight margin screen", CGRect(x: 0, y: 0, width: 350, height: 330), CGRect(x: 0, y: 4, width: 350, height: 326)),
+        ]
+
+        for entry in cases {
+            let frame = layout.appKitFrame(screenFrame: entry.screen, visibleFrame: entry.visible)
+            XCTAssertGreaterThanOrEqual(frame.minX, entry.visible.minX, "\(entry.name): minX overflow")
+            XCTAssertLessThanOrEqual(frame.maxX, entry.visible.maxX, "\(entry.name): maxX clipped off right edge")
+            XCTAssertGreaterThanOrEqual(frame.minY, entry.visible.minY, "\(entry.name): minY clipped below visibleFrame")
+            XCTAssertLessThanOrEqual(frame.maxY, entry.visible.maxY, "\(entry.name): maxY clipped above visibleFrame")
+
+            // On every standard desktop display, the panel has crisp inset margins from right and bottom edges
+            // and the mascot bounding box sits strictly inside visibleFrame.
+            if entry.visible.width >= layout.panelSize.width + layout.margin,
+               entry.visible.height >= layout.panelSize.height + layout.margin
+            {
+                XCTAssertEqual(frame.maxX, entry.visible.maxX - layout.margin, accuracy: 1e-6, "\(entry.name): right margin")
+                XCTAssertEqual(frame.minY, entry.visible.minY + layout.margin, accuracy: 1e-6, "\(entry.name): bottom margin")
+
+                let insets = MascotSafeInsets.fromAppKit(screenFrame: entry.screen, visibleFrame: entry.visible)
+                let screenGeom = ScreenGeometry(size: entry.screen.size)
+                let center = layout.mascotCenter(in: screenGeom, safeInsets: insets)
+                let mascotRight = entry.screen.minX + center.x + layout.mascotSize / 2.0
+                let mascotLeft = entry.screen.minX + center.x - layout.mascotSize / 2.0
+                let mascotBottomAppKit = entry.screen.maxY - (center.y + layout.mascotSize / 2.0)
+                let mascotTopAppKit = entry.screen.maxY - (center.y - layout.mascotSize / 2.0)
+
+                XCTAssertLessThanOrEqual(mascotRight, entry.visible.maxX - layout.margin - layout.contentInset + 1e-6, "\(entry.name): mascot right edge")
+                XCTAssertGreaterThanOrEqual(mascotLeft, entry.visible.minX, "\(entry.name): mascot left edge")
+                XCTAssertGreaterThanOrEqual(mascotBottomAppKit, entry.visible.minY + layout.margin + layout.contentInset - 1e-6, "\(entry.name): mascot bottom edge")
+                XCTAssertLessThanOrEqual(mascotTopAppKit, entry.visible.maxY, "\(entry.name): mascot top edge")
+            }
+        }
     }
 
     // MARK: Mock preview + wire format

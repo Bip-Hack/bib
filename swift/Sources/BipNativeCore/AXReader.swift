@@ -1510,13 +1510,12 @@ public final class AXReader: @unchecked Sendable {
 
     private func resolveTargetApp(named appName: String?) -> NSRunningApplication? {
         if let name = appName?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty {
-            let resolved = AppAliasMap.resolve(name).lowercased()
-            let running = NSWorkspace.shared.runningApplications
-            if let exact = running.first(where: { ($0.localizedName ?? "").lowercased() == resolved }) {
-                return exact
-            }
-            if let partial = running.first(where: { ($0.localizedName ?? "").lowercased().contains(resolved) }) {
-                return partial
+            let resolved = AppAliasMap.resolve(name)
+            if let match = AppMatcher.selectBestRunningApp(
+                named: resolved,
+                from: NSWorkspace.shared.runningApplications
+            ) {
+                return match
             }
         }
         return NSWorkspace.shared.frontmostApplication

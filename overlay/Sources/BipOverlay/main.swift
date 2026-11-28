@@ -9,11 +9,16 @@ final class OverlayAppDelegate: NSObject, NSApplicationDelegate {
     private var panel: NonActivatingOverlayPanel?
     private var viewModel: OverlayViewModel?
     private var mascotPanel: MascotDockPanel?
+    private var confirmPanel: ConfirmActionPanel?
+    private var commandBarPanel: CommandBarPanel?
     private var pointerTracker: MascotPointerTracker?
     private var menuBar: MenuBarController?
     private let mascotLayout = MascotDockLayout()
+    private let confirmLayout = ConfirmActionLayout()
+    private let commandBarLayout = CommandBarLayout()
     private let hotkeyManager = GlobalHotkeyManager()
     private var screenObserver: NSObjectProtocol?
+    private var spaceObserver: NSObjectProtocol?
     private var sigIntSource: DispatchSourceSignal?
     private var sigTermSource: DispatchSourceSignal?
 
@@ -31,6 +36,7 @@ final class OverlayAppDelegate: NSObject, NSApplicationDelegate {
 
         let overlayPanel = NonActivatingOverlayPanel(screenFrame: frame)
         let hostingView = NSHostingView(rootView: OverlayCanvasView(viewModel: vm))
+        hostingView.sizingOptions = []
         hostingView.frame = NSRect(origin: .zero, size: frame.size)
         hostingView.autoresizingMask = [.width, .height]
         overlayPanel.contentView = hostingView
@@ -42,8 +48,11 @@ final class OverlayAppDelegate: NSObject, NSApplicationDelegate {
 
         // Corner mascot: its own click-through panel pinned bottom-right, below the cursor overlay.
         let tracker = MascotPointerTracker(screenFrame: frame)
-        let dockPanel = MascotDockPanel(frame: NSRect(origin: frame.origin, size: mascotLayout.panelSize))
-        dockPanel.contentView = NSHostingView(
+        let initialDockFrame = screen.map {
+            mascotLayout.appKitFrame(screenFrame: $0.frame, visibleFrame: $0.visibleFrame)
+        } ?? NSRect(origin: frame.origin, size: mascotLayout.panelSize)
+        let dockPanel = MascotDockPanel(frame: initialDockFrame)
+        let dockHostingView = NSHostingView(
             rootView: MascotDockView(
                 viewModel: vm,
                 layout: mascotLayout,
@@ -51,10 +60,53 @@ final class OverlayAppDelegate: NSObject, NSApplicationDelegate {
                 pointerTracker: tracker
             )
         )
+        // Lock hosting view sizing so SwiftUI speech-bubble updates can never resize the NSPanel
+        // past `visibleFrame.maxX` and push the trailing-aligned mascot off-screen.
+        dockHostingView.sizingOptions = []
+        dockHostingView.frame = NSRect(origin: .zero, size: initialDockFrame.size)
+        dockHostingView.autoresizingMask = [.width, .height]
+        dockPanel.contentView = dockHostingView
         self.pointerTracker = tracker
         self.mascotPanel = dockPanel
         pinMascot(to: screen, geometry: geometry)
         dockPanel.orderFrontRegardless()
+
+        // Non-activating one-click Confirmation Card anchored above the corner mascot; visible ONLY
+        // while `viewModel.state.activeConfirm != nil` so it never intercepts mouse events otherwise.
+        let initialConfirmFrame = screen.map {
+            confirmLayout.appKitFrame(
+                screenFrame: $0.frame,
+                visibleFrame: $0.visibleFrame,
+                dockLayout: mascotLayout
+            )
+        } ?? NSRect(origin: frame.origin, size: confirmLayout.panelSize)
+        let confirmActionPanel = ConfirmActionPanel(frame: initialConfirmFrame)
+        confirmActionPanel.installContent(
+            viewModel: vm,
+            layout: confirmLayout,
+            onApprove: { [weak vm] in
+                _ = vm?.replyToConfirm(approved: true)
+            },
+            onCancel: { [weak vm] in
+                _ = vm?.replyToConfirm(approved: false)
+            }
+        )
+        self.confirmPanel = confirmActionPanel
+        pinConfirm(to: screen)
+        vm.onActiveConfirmChange = { [weak self] visible in
+            self?.updateConfirmPanelVisibility(visible)
+        }
+
+        // Spotlight/Raycast-style floating glass Command Bar (`⌥⌘B` / Menu Bar "Ask Bip…").
+        self.commandBarPanel = CommandBarPanel(
+            layout: commandBarLayout,
+            onSubmitCommand: { [weak self] text in
+                self?.submitTextCommand(text)
+            },
+            onTriggerListen: { [weak self] in
+                self?.listenNow()
+            }
+        )
 
         // Menu bar item + native menu: the home of all persistent status (privacy, model, latency, feed).
         if config.menuBarEnabled {
@@ -62,6 +114,11 @@ final class OverlayAppDelegate: NSObject, NSApplicationDelegate {
                 viewModel: vm,
                 actions: MenuBarActions(
                     listenNow: { [weak self] in self?.listenNow() },
+                    askBip: { [weak self] in
+                        DispatchQueue.main.async {
+                            self?.showCommandBar()
+                        }
+                    },
                     openDashboard: { [weak self] in self?.openDashboard() },
                     runDemoPreview: { [weak vm] in vm?.runDemoPreview() },
                     quit: { [weak self] in self?.quitBip() }
@@ -84,11 +141,26 @@ final class OverlayAppDelegate: NSObject, NSApplicationDelegate {
             }
             hotkeyReport.append("\(hotkey.display) listen \(registered ? "ok" : "FAILED")")
         }
+
+        // Global floating Command Bar: ⌥⌘B ("Ask Bip…").
+        let commandBarRegistered = hotkeyManager.register(.commandBar) { [weak self] in
+            self?.toggleCommandBar()
+        }
+        hotkeyReport.append("\(GlobalHotkey.commandBar.display) command bar \(commandBarRegistered ? "ok" : "FAILED")")
         FileHandle.standardError.write(Data("BipOverlay: global hotkeys: \(hotkeyReport.joined(separator: ", "))\n".utf8))
 
-        // Keep full-screen panel synced if display resolution or arrangement changes.
+        // Keep full-screen and mascot panels synced if display resolution, arrangement or Space changes.
         screenObserver = NotificationCenter.default.addObserver(
             forName: NSApplication.didChangeScreenParametersNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                self?.refreshScreenGeometry()
+            }
+        }
+        spaceObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.activeSpaceDidChangeNotification,
             object: nil,
             queue: .main
         ) { [weak self] _ in
@@ -105,10 +177,17 @@ final class OverlayAppDelegate: NSObject, NSApplicationDelegate {
         hotkeyManager.unregister()
         menuBar?.tearDown()
         menuBar = nil
+        viewModel?.onActiveConfirmChange = nil
+        commandBarPanel?.orderOut(nil)
+        confirmPanel?.orderOut(nil)
         viewModel?.stop()
         if let screenObserver {
             NotificationCenter.default.removeObserver(screenObserver)
             self.screenObserver = nil
+        }
+        if let spaceObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(spaceObserver)
+            self.spaceObserver = nil
         }
     }
 
@@ -121,6 +200,27 @@ final class OverlayAppDelegate: NSObject, NSApplicationDelegate {
         viewModel?.updateScreen(geometry)
         pinMascot(to: screen, geometry: geometry)
         mascotPanel?.orderFrontRegardless()
+        pinConfirm(to: screen)
+        if viewModel?.state.activeConfirm != nil {
+            confirmPanel?.orderFrontRegardless()
+        }
+    }
+
+    private func pinConfirm(to screen: NSScreen?) {
+        guard let screen, let confirmPanel else { return }
+        confirmPanel.pin(to: screen, layout: confirmLayout, dockLayout: mascotLayout)
+    }
+
+    private func updateConfirmPanelVisibility(_ visible: Bool) {
+        guard let confirmPanel else { return }
+        if visible {
+            let (screen, _) = ScreenGeometryProvider.currentScreenAndGeometry()
+            pinConfirm(to: screen)
+            // Non-activating: orderFrontRegardless() ONLY — never call NSApp.activate()!
+            confirmPanel.orderFrontRegardless()
+        } else {
+            confirmPanel.orderOut(nil)
+        }
     }
 
     private func pinMascot(to screen: NSScreen?, geometry: ScreenGeometry) {
@@ -133,9 +233,34 @@ final class OverlayAppDelegate: NSObject, NSApplicationDelegate {
         )
     }
 
-    /// `⌥B` and the menu's Listen Now row: one path, with a beep when no core is there to listen.
+    /// `⌥B`, `⌃⌥Space`, Menu Bar "Listen Now", and Command Bar mic button: one path, with an instant
+    /// tactile "Tink" cue on success and a beep when no core is there to listen.
     private func listenNow() {
-        if viewModel?.triggerListen() != true {
+        if viewModel?.triggerListen() == true {
+            playListenCue()
+        } else {
+            NSSound.beep()
+        }
+    }
+
+    private func playListenCue() {
+        guard let sound = (NSSound(named: NSSound.Name("Tink"))?.copy() as? NSSound)
+            ?? NSSound(named: NSSound.Name("Tink"))
+        else { return }
+        sound.volume = 0.35
+        sound.play()
+    }
+
+    private func showCommandBar() {
+        commandBarPanel?.present()
+    }
+
+    private func toggleCommandBar() {
+        commandBarPanel?.toggle()
+    }
+
+    private func submitTextCommand(_ text: String) {
+        if viewModel?.submitTextCommand(text) != true {
             NSSound.beep()
         }
     }

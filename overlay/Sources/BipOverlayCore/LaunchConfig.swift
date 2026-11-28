@@ -160,6 +160,7 @@ public struct LaunchConfig: Sendable, Equatable {
 
         Hotkeys (system-wide, from any app):
           ⌥B                Listen now (push-to-talk); ⌃⌥Space does the same
+          ⌥⌘B               Ask Bip… floating command bar
           ⌥⌘L               Lights Out curtain
 
         Environment:
