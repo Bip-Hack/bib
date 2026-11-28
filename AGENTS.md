@@ -60,8 +60,21 @@ Phase 2 / stretch only: iPhone `MultipeerConnectivity` remote. Keep Desktop rock
 
 ---
 
+## Build Plan and Rules for Coding Agents
+
+- Read [`docs/BUILD_PLAN.md`](docs/BUILD_PLAN.md) before starting any task. It sets scope, owners, the frozen model contract and checkpoints.
+- The model contract is frozen: one pruner (60 elements max) and one serializer, shared by `distil/` data and `engine/` runtime, with input order system, then Screen, then Question. Changing either requires regenerating the data.
+- Model output is one JSON object (`action`, `target_id`, `text`, `query`, `risk`). Speech and mood come from templates in code, not from the model.
+- Serve with a JSON schema grammar in `llama-server`; do not use `--jinja` tool calling.
+- Gemini: use `gemini-4-neon` (fallbacks `gemini-3.5-flash`, then `gemini-3.1-flash-lite` on 503). Read the model name only from `GEMINI_MODEL`. Gemini runs only on the answer server, never in the sub-second loop (about 4-5 s per call).
+- `GEMINI_API_KEY` lives only in a local `.env`. Never hardcode it, log it, or put it in a URL; send it as the `x-goog-api-key` header or let the SDK read the environment. The key uses the `AQ.` format; do not validate for `AIza`.
+- On a Gemini 429 the project spend cap was hit: stop and report it to a human. No bulk loops or repeated test calls against paid models.
+- Never start Distil training, synthetic generation or teacher evaluation without a human go.
+- Scan for secrets (`git diff --cached`) before every commit.
+
 ## Key Documentation
 
+- [`docs/BUILD_PLAN.md`](docs/BUILD_PLAN.md) — Source of truth: scope, model contract, owners, checkpoints, Gemini rules
 - [`README.md`](README.md) — Overview, architecture, partner matrix, quickstart
 - [`docs/TEAM_WORKFLOW.md`](docs/TEAM_WORKFLOW.md) — Open 5-person + agent workflow, `skills/*.json` plugins, and local preview run steps
 - [`docs/VERIFIER_AUDIT.md`](docs/VERIFIER_AUDIT.md) — Audited build choice (Option B-Gated) and 4 critical build-trap fixes

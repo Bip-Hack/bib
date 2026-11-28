@@ -8,7 +8,7 @@ Modeled cleanly after [HeyClicky](https://github.com/farzaa/clicky)'s floating m
 
 > **Scope focus:** macOS Desktop first. Offline iPhone P2P remote (`MultipeerConnectivity`) is deferred to Phase 2 / stretch once the desktop loop and demo are rock-solid.
 >
-> **Audited Build Strategy ([`docs/VERIFIER_AUDIT.md`](docs/VERIFIER_AUDIT.md)):** **Option B-Gated — "Chess-First Modular Plov Buddy."** Commit 100% of Hours 0–10 to shipping **Cartridge #1: Plov Chess** (offline Stockfish 19 + Distil Labs tactical coach + Liquid Glass & `libraries.dev/beam` Border Beam overlay, tied to Big Berlin Hack's 16:00 Chess Tournament) at 10/10 polish. Enforce a hard **Sun 02:00 gate**: only if Chess MVP + Distil Eval #1 are green, activate **Cartridge #2: Live Mac Companion** (`AXUIElement` desktop actions + Crimson Border Beam Vonage 2FA freeze).
+> **Build plan ([`docs/BUILD_PLAN.md`](docs/BUILD_PLAN.md)) is the source of truth.** The product is the offline screen helper: Plovik reads the screen through Accessibility, points or acts after approval, and fetches web answers through a nearby device with signal using a sealed ~0.9 KB query. Chess is a showcase skill only, not the Distil training target. Older strategy notes live in [`docs/VERIFIER_AUDIT.md`](docs/VERIFIER_AUDIT.md).
 >
 > **Open Team Workflow ([`docs/TEAM_WORKFLOW.md`](docs/TEAM_WORKFLOW.md)):** All 5 team members and their coding agents are free to build any creative skill plugin (`skills/*.json`), UI upgrade (`buddy-ui/`), macOS shell feature (`app/`), or backend capability (`engine/`). No Distil training is started yet while we validate the live offline Desktop preview.
 
@@ -18,7 +18,7 @@ Modeled cleanly after [HeyClicky](https://github.com/farzaa/clicky)'s floating m
 
 - **100% Offline, ~10x Faster than Cloud Computer Use:** Cloud GUI agents stream screenshots over the internet and take 2–5 seconds per click. Plov captures batched macOS `AXUIElement` trees in `33–108 ms` (or exact board state in `<1 ms` + Stockfish 19 in `~25 ms`) and runs a Distil Labs fine-tuned `Qwen3.5-0.8B` / `Qwen3-1.7B` model locally on Metal at `150–400 ms` warm (`~116 tok/s`).
 - **Ultra-Clean Apple-Grade UI (`libraries.dev/beam` + Liquid Glass):** A borderless, non-activating `NSPanel` menu bar companion (`LSUIElement=true`) paired with sleek animated [`BorderBeamKit`](https://libraries.dev/beam) (MIT) state edges around the controlled window / target `AXFrame` (Cobalt-Indigo for Distil, Amber for Base A/B, Crimson for 2FA safety freeze, Emerald for complete), a floating Liquid Glass buddy orb, live **Base vs. Distilled (`⌥⌘M`)** toggle pill, millisecond latency badge, and `NWPathMonitor` offline shield.
-- **Built for Un-Gameable Measurable Distillation Gains:** Every step is a compact strict JSON decision (`visual_task: false`, `output_is_json: true`), scored with deterministic programmatic verifiers (`python-chess` legality/motif/hallucination checks) where our distilled `0.8B`/`1.7B` model crushes the base model by +50–65 percentage points.
+- **Built for Un-Gameable Measurable Distillation Gains:** Every step is a compact strict JSON decision (`visual_task: false`, `output_is_json: true`), scored with a deterministic local harness (`distil/score_local.py`) on a held-out test set written by different people than the training seeds. Base vs tuned numbers are published only once measured.
 
 ---
 
@@ -116,9 +116,20 @@ Never commit secrets. Copy `.env.example` to `.env` (gitignored) when running on
 - `GRADIUM_API_KEY` — Gradium Realtime Voice API (online mode; offline falls back automatically to local 55 MB Phonon `ptts`)
 - `VONAGE_API_KEY` / `VONAGE_API_SECRET` — Vonage Verify v2 2FA step-up gate
 - `CLICKHOUSE_URL` / `CLICKHOUSE_KEY` *(optional)* — ClickHouse Cloud sync alongside offline `chDB`
-- `TAVILY_API_KEY` *(optional)* — Online pre-flight web context enrichment
+- `TAVILY_API_KEY` — Web search on the answer server
+- `GEMINI_API_KEY` / `GEMINI_MODEL` — Gemini API on the answer server (`GEMINI_MODEL=gemini-4-neon`; key only in local `.env`)
 
 ---
+
+## Models
+
+| Model | Where | Notes |
+|---|---|---|
+| Distil Labs fine-tuned `Qwen3.5-2B` and `Qwen3-1.7B` (teacher `zai.glm-5.3-low-thinking`) | On-device decision model in `engine/` via `llama-server` | Text-only AX input, strict JSON output; primary chosen by held-out eval |
+| Base `Qwen3.5-2B` / `Qwen3-1.7B` GGUF | On-device local answers and the base row of the eval | Same base as the tuned model |
+| `gemini-4-neon` via the Gemini API (fallbacks `gemini-3.5-flash`, `gemini-3.1-flash-lite`) | Answer server core path: compresses Tavily results into a signed answer of 480 bytes or less; cloud ceiling row in the eval | Model name set only by `GEMINI_MODEL` |
+| Gradium Phonon 31M EN / Gradium Realtime API | Speech output offline / online | Phonon 31M is Apache-2.0 |
+| Apple on-device speech recognition | Offline speech input on macOS | No Gradium offline speech-to-text exists |
 
 ## Partner Technology Matrix (Big Berlin Hack)
 
