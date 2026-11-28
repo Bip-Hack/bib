@@ -52,6 +52,8 @@ struct ActionOutput: Codable {
     let detail: String?
     let duration_ms: Double
     let delivery: String?
+    /// Label read back from the element that actually received the press/focus (for mis-hit checks).
+    let pressed_label: String?
 
     init(
         ok: Bool,
@@ -63,7 +65,8 @@ struct ActionOutput: Codable {
         y: Double?,
         detail: String?,
         duration_ms: Double,
-        delivery: String? = nil
+        delivery: String? = nil,
+        pressed_label: String? = nil
     ) {
         self.ok = ok
         self.action = action
@@ -75,6 +78,7 @@ struct ActionOutput: Codable {
         self.detail = detail
         self.duration_ms = duration_ms
         self.delivery = delivery
+        self.pressed_label = pressed_label
     }
 }
 
@@ -249,6 +253,40 @@ private func cleanLabel(_ raw: String, maxLen: Int = 120) -> String {
     return String(singleLine.prefix(maxLen - 1)) + "…"
 }
 
+/// Rows and cells (Finder sidebar, file lists, Settings panes, Notes lists) usually carry no
+/// title of their own: their visible name lives in a descendant AXStaticText/AXTextField value.
+/// Without this, the model only sees dozens of identical "AXOutlineRow" entries and cannot
+/// pick "Downloads". Bounded DFS (depth <= 4, <= 24 nodes) keeps capture cost to a few ms.
+private func deriveDescendantLabel(
+    _ element: AXUIElement,
+    consumed: inout Set<AXElementKey>,
+    maxTexts: Int
+) -> String? {
+    var texts: [String] = []
+    var stack: [(AXUIElement, Int)] = extractElements(copySingleAttribute(element, kAXChildrenAttribute as CFString)).map { ($0, 1) }
+    var budget = 24
+    while !stack.isEmpty && budget > 0 && texts.count < maxTexts {
+        let (node, depth) = stack.removeFirst()
+        budget -= 1
+        guard let values = copyBatch(node) else { continue }
+        let role = extractString(values[0]) ?? ""
+        consumed.insert(AXElementKey(element: node))
+        if role == "AXSecureTextField" { continue }
+        if role == "AXStaticText" || role == "AXTextField" || role == "AXCell" || role == "AXButton" || role == "AXImage" {
+            let candidate = extractString(values[4]) ?? extractString(values[2]) ?? (role == "AXImage" ? nil : extractString(values[3]))
+            if let text = candidate, !text.hasPrefix("AX"), !texts.contains(text) {
+                texts.append(text)
+            }
+        }
+        if depth < 4 {
+            let children = extractElements(values[8])
+            stack.insert(contentsOf: children.map { ($0, depth + 1) }, at: 0)
+        }
+    }
+    guard !texts.isEmpty else { return nil }
+    return texts.joined(separator: " · ")
+}
+
 private func resolveFrontmostApp(explicitPID: Int32?) -> NSRunningApplication? {
     if let pid = explicitPID {
         return NSRunningApplication(processIdentifier: pid)
@@ -362,6 +400,8 @@ private func dumpAccessibilityTree(maxNodes: Int, maxElements: Int, explicitPID:
     var visited = 0
     var collected: [UIElementNode] = []
     var seenKeys: Set<String> = []
+    // Descendants already folded into a row/cell label are not emitted again as separate elements.
+    var consumedKeys: Set<AXElementKey> = []
 
     while head < queue.count && visited < maxNodes && collected.count < maxElements {
         let current = queue[head]
@@ -380,7 +420,7 @@ private func dumpAccessibilityTree(maxNodes: Int, maxElements: Int, explicitPID:
         let size = extractSize(values[6])
         let enabled = extractBool(values[7], defaultValue: true)
         let children = extractElements(values[8])
-        let identifier = extractString(values[9])
+        let identifier = humanIdentifier(extractString(values[9]))
         let helpText = extractString(values[10])
 
         // Enqueue unseen children within a safe cap so queue does not balloon or cycle
@@ -403,10 +443,17 @@ private func dumpAccessibilityTree(maxNodes: Int, maxElements: Int, explicitPID:
         let isInteractive = interactiveRoles.contains(role)
         let isContextual = contextualRoles.contains(role)
         guard isInteractive || isContextual else { continue }
+        if consumedKeys.contains(AXElementKey(element: current)) { continue }
 
-        let rawLabel = (role == "AXSecureTextField")
+        var rawLabel = (role == "AXSecureTextField")
             ? (title ?? desc ?? "Password")
             : (title ?? desc ?? helpText ?? valueStr ?? identifier ?? subrole)
+        if (role == "AXRow" || role == "AXCell") && (title == nil && desc == nil && valueStr == nil) {
+            let maxTexts = subrole == "AXOutlineRow" ? 1 : 2
+            if let derived = deriveDescendantLabel(current, consumed: &consumedKeys, maxTexts: maxTexts) {
+                rawLabel = derived
+            }
+        }
         let label = cleanLabel(rawLabel, maxLen: 120)
 
         // Drop unnamed disabled nodes and empty contextual nodes
@@ -506,8 +553,62 @@ private func elementBestLabel(_ element: AXUIElement) -> String? {
     if role == "AXSecureTextField" {
         return extractString(batch[2]) ?? extractString(batch[3]) ?? "Password"
     }
-    return extractString(batch[2]) ?? extractString(batch[3]) ?? extractString(batch[10]) ?? extractString(batch[9])
+    if let direct = extractString(batch[2]) ?? extractString(batch[3]) ?? extractString(batch[4]) {
+        return direct
+    }
+    var scratch: Set<AXElementKey> = []
+    return deriveDescendantLabel(element, consumed: &scratch, maxTexts: 1)
+        ?? extractString(batch[10]) ?? humanIdentifier(extractString(batch[9]))
 }
+
+/// AppKit auto-generates identifiers like "_NS:122"; they are not names a user (or TTS) should hear.
+private func humanIdentifier(_ raw: String?) -> String? {
+    guard let raw, !raw.hasPrefix("_NS:"), !raw.hasPrefix("NS:") else { return nil }
+    return raw
+}
+
+/// Label of whatever element sits under `point` inside the target app (falls back to system-wide).
+private func labelAtPoint(_ point: CGPoint, explicitPID: Int32?) -> String? {
+    var roots: [AXUIElement] = []
+    if let pid = explicitPID { roots.append(AXUIElementCreateApplication(pid)) }
+    roots.append(AXUIElementCreateSystemWide())
+    for root in roots {
+        var hit: AXUIElement?
+        guard AXUIElementCopyElementAtPosition(root, Float(point.x), Float(point.y), &hit) == .success, let elem = hit else { continue }
+        var candidate: AXUIElement? = elem
+        for _ in 0..<3 {
+            guard let current = candidate else { break }
+            if let label = elementBestLabel(current) { return cleanLabel(label, maxLen: 80) }
+            if let parentObj = copySingleAttribute(current, kAXParentAttribute as CFString),
+               CFGetTypeID(parentObj) == AXUIElementGetTypeID() {
+                candidate = (parentObj as! AXUIElement)
+            } else {
+                candidate = nil
+            }
+        }
+    }
+    return nil
+}
+
+/// Put keyboard focus on the text input at `point` before typing, so keystrokes land in the
+/// field Bib announced instead of wherever focus happened to be.
+private func focusElement(at point: CGPoint, explicitPID: Int32?) -> (Bool, String?) {
+    var roots: [AXUIElement] = []
+    if let pid = explicitPID { roots.append(AXUIElementCreateApplication(pid)) }
+    roots.append(AXUIElementCreateSystemWide())
+    for root in roots {
+        var hit: AXUIElement?
+        guard AXUIElementCopyElementAtPosition(root, Float(point.x), Float(point.y), &hit) == .success, let elem = hit else { continue }
+        let label = elementBestLabel(elem)
+        if AXUIElementSetAttributeValue(elem, kAXFocusedAttribute as CFString, kCFBooleanTrue) == .success {
+            return (true, label)
+        }
+    }
+    return (false, nil)
+}
+
+/// Which native path `tryAXPress` used (reported in the click result's `detail`).
+private var lastPressPath = "ax_press"
 
 /// Attempts native macOS `AXPress` on the element at `point` (or its immediate pressable ancestor)
 /// after verifying `kAXPressAction` is declared in `AXActionNames`.
@@ -542,8 +643,43 @@ private func tryAXPress(at point: CGPoint, explicitPID: Int32?) -> (Bool, String
                 break
             }
         }
+
+        // Sidebar/list rows (System Settings, Notes) rarely expose AXPress themselves: press the
+        // button inside the row. Selecting the row via AXSelected is NOT used: Finder accepts it
+        // without navigating, so a real click (CGEvent fallback below) is the honest next step.
+        candidate = startElem
+        for _ in 0..<4 {
+            guard let elem = candidate else { break }
+            let role = (copyBatch(elem).flatMap { extractString($0[0]) }) ?? ""
+            if role == "AXRow" || role == "AXCell" {
+                if let inner = findPressableDescendant(elem, depth: 0),
+                   AXUIElementPerformAction(inner, kAXPressAction as CFString) == .success {
+                    lastPressPath = "row_inner_press"
+                    return (true, elementBestLabel(inner) ?? elementBestLabel(elem))
+                }
+            }
+            if let parentObj = copySingleAttribute(elem, kAXParentAttribute as CFString),
+               CFGetTypeID(parentObj) == AXUIElementGetTypeID() {
+                candidate = (parentObj as! AXUIElement)
+            } else {
+                break
+            }
+        }
     }
     return (false, nil)
+}
+
+private func findPressableDescendant(_ element: AXUIElement, depth: Int) -> AXUIElement? {
+    guard depth < 3 else { return nil }
+    for child in extractElements(copySingleAttribute(element, kAXChildrenAttribute as CFString)) {
+        if copyActionNames(child).contains(kAXPressAction as String) {
+            return child
+        }
+        if let nested = findPressableDescendant(child, depth: depth + 1) {
+            return nested
+        }
+    }
+    return nil
 }
 
 private func performClick(
@@ -603,9 +739,10 @@ private func performClick(
                 matched_label: pressedLabel ?? labelHint,
                 x: x,
                 y: y,
-                detail: "Performed native AXPress at (\(Int(x)), \(Int(y)))",
+                detail: "Performed native \(lastPressPath) at (\(Int(x)), \(Int(y)))",
                 duration_ms: ms,
-                delivery: "ax_press"
+                delivery: "ax_press",
+                pressed_label: pressedLabel ?? labelAtPoint(point, explicitPID: explicitPID)
             )
         }
     }
@@ -618,6 +755,9 @@ private func performClick(
             x: x, y: y, detail: nil, duration_ms: ms
         )
     }
+
+    // Read the label under the cursor before the click changes the UI (mis-hit verification).
+    let labelUnderPoint = labelAtPoint(point, explicitPID: explicitPID)
 
     let move = CGEvent(mouseEventSource: source, mouseType: .mouseMoved, mouseCursorPosition: point, mouseButton: .left)
     move?.post(tap: .cghidEventTap)
@@ -651,12 +791,14 @@ private func performClick(
         y: y,
         detail: "Posted CGEvent click at (\(Int(x)), \(Int(y)))",
         duration_ms: ms,
-        delivery: delivery
+        delivery: delivery,
+        pressed_label: labelUnderPoint
     )
 }
 
-private func performType(text: String, confirmed: Bool) -> ActionOutput {
+private func performType(text: String, confirmed: Bool, focusPoint: CGPoint? = nil, explicitPID: Int32? = nil, replace: Bool = false) -> ActionOutput {
     let startTime = CFAbsoluteTimeGetCurrent()
+    var focusedLabel: String? = nil
 
     if !confirmed {
         let lower = text.lowercased()
@@ -682,11 +824,43 @@ private func performType(text: String, confirmed: Bool) -> ActionOutput {
         )
     }
 
+    if let focusPoint {
+        let (focused, label) = focusElement(at: focusPoint, explicitPID: explicitPID)
+        focusedLabel = label
+        if !focused {
+            // Some fields refuse AXFocused; a real click puts the caret there instead.
+            let move = CGEvent(mouseEventSource: source, mouseType: .mouseMoved, mouseCursorPosition: focusPoint, mouseButton: .left)
+            move?.post(tap: .cghidEventTap)
+            usleep(10_000)
+            let down = CGEvent(mouseEventSource: source, mouseType: .leftMouseDown, mouseCursorPosition: focusPoint, mouseButton: .left)
+            let up = CGEvent(mouseEventSource: source, mouseType: .leftMouseUp, mouseCursorPosition: focusPoint, mouseButton: .left)
+            down?.post(tap: .cghidEventTap)
+            usleep(12_000)
+            up?.post(tap: .cghidEventTap)
+        }
+        usleep(60_000)
+        if replace {
+            // Single-line fields (address bar, search) keep their old text when focused via AX;
+            // select it so the new text replaces it, exactly like clicking into the field would.
+            let selectDown = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: true)
+            let selectUp = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: false)
+            selectDown?.flags = .maskCommand
+            selectUp?.flags = .maskCommand
+            selectDown?.post(tap: .cghidEventTap)
+            usleep(12_000)
+            selectUp?.post(tap: .cghidEventTap)
+            usleep(40_000)
+        }
+    }
+
     for scalar in text.unicodeScalars {
         if scalar == "\n" {
             let down = CGEvent(keyboardEventSource: source, virtualKey: 36, keyDown: true)
             let up = CGEvent(keyboardEventSource: source, virtualKey: 36, keyDown: false)
+            down?.flags = []
+            up?.flags = []
             down?.post(tap: .cghidEventTap)
+            usleep(12_000)
             up?.post(tap: .cghidEventTap)
             usleep(8_000)
             continue
@@ -696,15 +870,23 @@ private func performType(text: String, confirmed: Bool) -> ActionOutput {
         let up = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: false)
         down?.keyboardSetUnicodeString(stringLength: utf16.count, unicodeString: &utf16)
         up?.keyboardSetUnicodeString(stringLength: utf16.count, unicodeString: &utf16)
+        // Explicitly clear modifiers and give each key a real press duration: without both, the
+        // window server drops back-to-back unicode events (Safari/Notes/Finder receive nothing).
+        down?.flags = []
+        up?.flags = []
         down?.post(tap: .cghidEventTap)
+        usleep(6_000)
         up?.post(tap: .cghidEventTap)
-        usleep(4_000)
+        usleep(6_000)
     }
 
     let ms = ((CFAbsoluteTimeGetCurrent() - startTime) * 1000.0 * 100).rounded() / 100
     return ActionOutput(
         ok: true, action: "type", blocked: false, reason: nil, matched_label: nil,
-        x: nil, y: nil, detail: "Typed \(text.count) characters", duration_ms: ms
+        x: focusPoint.map { Double($0.x) }, y: focusPoint.map { Double($0.y) },
+        detail: "Typed \(text.count) characters", duration_ms: ms,
+        delivery: focusPoint == nil ? "keystrokes" : "focus_then_keystrokes",
+        pressed_label: focusedLabel
     )
 }
 
@@ -880,13 +1062,31 @@ case "click", "press":
 
 case "type":
     guard args.count >= 2 else {
-        fputs("Usage: plov-ax type <text> [--confirmed]\n", stderr)
+        fputs("Usage: plov-ax type <text> [--focus <x> <y>] [--pid <pid>] [--replace] [--confirmed]\n", stderr)
         exit(1)
     }
     let confirmed = args.contains("--confirmed")
-    let textParts = args.dropFirst().filter { $0 != "--confirmed" }
+    var focusPoint: CGPoint? = nil
+    var typePID: Int32? = nil
+    var textParts: [String] = []
+    var argIdx = 1
+    while argIdx < args.count {
+        let arg = args[argIdx]
+        if arg == "--confirmed" || arg == "--replace" {
+            argIdx += 1
+        } else if arg == "--focus", argIdx + 2 < args.count, let fx = Double(args[argIdx + 1]), let fy = Double(args[argIdx + 2]) {
+            focusPoint = CGPoint(x: fx, y: fy)
+            argIdx += 3
+        } else if arg == "--pid", argIdx + 1 < args.count, let parsed = Int32(args[argIdx + 1]) {
+            typePID = parsed
+            argIdx += 2
+        } else {
+            textParts.append(arg)
+            argIdx += 1
+        }
+    }
     let text = textParts.joined(separator: " ")
-    let result = performType(text: text, confirmed: confirmed)
+    let result = performType(text: text, confirmed: confirmed, focusPoint: focusPoint, explicitPID: typePID, replace: args.contains("--replace"))
     printJSON(result)
     exit(result.ok ? 0 : (result.blocked ? 2 : 1))
 
