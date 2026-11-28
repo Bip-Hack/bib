@@ -1198,20 +1198,7 @@ struct BibSettingsView: View {
                     symbolName: "phone.badge.checkmark",
                     symbolTint: Color(red: 0.64, green: 0.72, blue: 1.0)
                 ) {
-                    TextField("+49...", text: $store.settings.vonagePhone)
-                        .textFieldStyle(.plain)
-                        .font(.system(size: 12.5, design: .monospaced))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 10)
-                        .frame(width: 176, height: 28)
-                        .background(
-                            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                .fill(.black.opacity(0.28))
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                        .strokeBorder(.white.opacity(0.14), lineWidth: 0.8)
-                                )
-                        )
+                    settingsTextField("+49...", text: $store.settings.vonagePhone, monospaced: true)
                 }
 
                 BibSettingsDivider()
@@ -1224,7 +1211,64 @@ struct BibSettingsView: View {
                     isOn: $store.settings.dryRun
                 )
             }
+
+            BibSettingsSectionCard(
+                title: "Browser Mode",
+                subtitle: "Safari and Chrome. Clicks, fills and submits always show an approval card"
+            ) {
+                BibSettingsToggleRow(
+                    title: "Control Safari & Chrome",
+                    subtitle: store.settings.offlineOnly
+                        ? "Offline-Only Mode is on: Bib reads, scrolls and summarizes open pages but opens nothing new"
+                        : "Open sites, search, scroll, find, switch tabs, read and fill pages",
+                    symbolName: "safari.fill",
+                    symbolTint: Color(red: 0.38, green: 0.76, blue: 1.0),
+                    isOn: $store.settings.browserModeEnabled
+                )
+
+                BibSettingsDivider()
+
+                BibSettingsRow(
+                    title: "Form Name",
+                    subtitle: "Used for \"fill this form with my name\". Empty uses your macOS account name",
+                    symbolName: "person.text.rectangle",
+                    symbolTint: Color(red: 0.64, green: 0.72, blue: 1.0)
+                ) {
+                    settingsTextField("Your name", text: $store.settings.browserProfileName, monospaced: false)
+                        .disabled(!store.settings.browserModeEnabled)
+                }
+
+                BibSettingsDivider()
+
+                BibSettingsRow(
+                    title: "Form Email",
+                    subtitle: "Only filled into email fields you approve. Passwords and card numbers are never typed",
+                    symbolName: "envelope",
+                    symbolTint: Color(red: 0.64, green: 0.72, blue: 1.0)
+                ) {
+                    settingsTextField("name@example.com", text: $store.settings.browserProfileEmail, monospaced: true)
+                        .disabled(!store.settings.browserModeEnabled)
+                }
+            }
         }
+    }
+
+    private func settingsTextField(_ placeholder: String, text: Binding<String>, monospaced: Bool) -> some View {
+        TextField(placeholder, text: text)
+            .textFieldStyle(.plain)
+            .font(.system(size: 12.5, design: monospaced ? .monospaced : .default))
+            .foregroundStyle(.white)
+            .autocorrectionDisabled()
+            .padding(.horizontal, 10)
+            .frame(width: 176, height: 28)
+            .background(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(.black.opacity(0.28))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .strokeBorder(.white.opacity(0.14), lineWidth: 0.8)
+                    )
+            )
     }
 
     // MARK: - 6. Privacy & Partners Tab

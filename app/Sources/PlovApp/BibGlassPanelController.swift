@@ -593,6 +593,9 @@ final class BibGlassPanelController {
             plan = "I'll scroll \(approval.text ?? "down") on \(target)."
         case "point", "highlight":
             plan = "That's \(target) in \(approval.appName)."
+        case "fill", "submit":
+            // Browser mode already words these fully ("Ready to fill Customer name. ... I won't submit.").
+            return speech.isEmpty ? "I'll \(approval.action) \(target) in \(approval.appName)." : speech
         default:
             plan = "I'll click \(target) in \(approval.appName)."
         }
