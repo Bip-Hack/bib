@@ -155,6 +155,11 @@ public struct PlovEvent: Sendable, Equatable, Decodable {
     public var voiceMode: String?
     public var voiceProvider: String?
     public var voiceSpeaking: Bool?
+    public var spicyMode: Bool?
+    public var personaMode: String?
+    public var activeTier: String?
+    public var routedTier: String?
+    public var fillerSpeech: String?
 
     public init(
         eventType: String? = nil,
@@ -188,7 +193,12 @@ public struct PlovEvent: Sendable, Equatable, Decodable {
         voiceEnabled: Bool? = nil,
         voiceMode: String? = nil,
         voiceProvider: String? = nil,
-        voiceSpeaking: Bool? = nil
+        voiceSpeaking: Bool? = nil,
+        spicyMode: Bool? = nil,
+        personaMode: String? = nil,
+        activeTier: String? = nil,
+        routedTier: String? = nil,
+        fillerSpeech: String? = nil
     ) {
         self.eventType = eventType
         self.state = state
@@ -222,6 +232,11 @@ public struct PlovEvent: Sendable, Equatable, Decodable {
         self.voiceMode = voiceMode
         self.voiceProvider = voiceProvider
         self.voiceSpeaking = voiceSpeaking
+        self.spicyMode = spicyMode
+        self.personaMode = personaMode
+        self.activeTier = activeTier
+        self.routedTier = routedTier
+        self.fillerSpeech = fillerSpeech
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -258,6 +273,12 @@ public struct PlovEvent: Sendable, Equatable, Decodable {
         case voiceMode = "voice_mode"
         case voiceProvider = "voice_provider"
         case voiceSpeaking = "voice_speaking"
+        case spicyMode = "spicy_mode"
+        case spicy
+        case personaMode = "persona_mode"
+        case activeTier = "active_tier"
+        case routedTier = "routed_tier"
+        case fillerSpeech = "filler_speech"
         case x
         case y
     }
@@ -335,6 +356,13 @@ public struct PlovEvent: Sendable, Equatable, Decodable {
         self.voiceMode = try container.decodeIfPresent(String.self, forKey: .voiceMode)
         self.voiceProvider = try container.decodeIfPresent(String.self, forKey: .voiceProvider)
         self.voiceSpeaking = try container.decodeIfPresent(Bool.self, forKey: .voiceSpeaking)
+        let decodedSpicyMode = try container.decodeIfPresent(Bool.self, forKey: .spicyMode)
+        let decodedSpicyAlt = try container.decodeIfPresent(Bool.self, forKey: .spicy)
+        self.spicyMode = decodedSpicyMode ?? decodedSpicyAlt
+        self.personaMode = try container.decodeIfPresent(String.self, forKey: .personaMode)
+        self.activeTier = try container.decodeIfPresent(String.self, forKey: .activeTier)
+        self.routedTier = try container.decodeIfPresent(String.self, forKey: .routedTier)
+        self.fillerSpeech = try container.decodeIfPresent(String.self, forKey: .fillerSpeech)
 
         self.latencyMs = Self.decodeOptionalRoundedInt(from: container, forKey: .latencyMs)
         self.axMs = Self.decodeOptionalRoundedInt(from: container, forKey: .axMs)

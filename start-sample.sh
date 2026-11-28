@@ -6,17 +6,25 @@ APP_DIR="$ROOT_DIR/app"
 ENGINE_DIR="$ROOT_DIR/engine"
 BUDDY_UI_DIR="$ROOT_DIR/buddy-ui"
 MODEL_CACHE_DIR="${PLOV_MODEL_DIR:-$HOME/.cache/plov-models}"
+MODEL_8B_CACHE_DIR="${PLOV_8B_MODEL_DIR:-$HOME/.cache/plov/models}"
 DEFAULT_MODEL_2B="$MODEL_CACHE_DIR/Qwen3.5-2B-Q4_K_M.gguf"
 DEFAULT_MODEL_4B="$MODEL_CACHE_DIR/Qwen3.5-4B-Q4_K_M.gguf"
+DEFAULT_MODEL_8B="$MODEL_8B_CACHE_DIR/Qwen3-8B-Q4_K_M.gguf"
 FALLBACK_MODEL_08B="$MODEL_CACHE_DIR/Qwen3.5-0.8B-Q4_K_M.gguf"
 MODEL_2B_URL="https://huggingface.co/unsloth/Qwen3.5-2B-GGUF/resolve/main/Qwen3.5-2B-Q4_K_M.gguf"
+MODEL_8B_URL="${PLOV_8B_MODEL_URL:-https://huggingface.co/unsloth/Qwen3-8B-GGUF/resolve/main/Qwen3-8B-Q4_K_M.gguf}"
 MODEL_PATH="${PLOV_MODEL_PATH:-}"
+MODEL_8B_PATH="${PLOV_8B_MODEL_PATH:-}"
+MODEL_8B_PORT="${PLOV_8B_PORT:-8081}"
+MODEL_8B_IDLE_UNLOAD_SEC="${PLOV_8B_IDLE_UNLOAD_SEC:-300}"
+SPICY_MODE="${PLOV_SPICY_MODE:-1}"
 AX_BACKEND="${PLOV_AX_BACKEND:-plov-ax}"
 VOICE_ENABLED="${PLOV_VOICE_ENABLED:-1}"
 VOICE_MODE="${PLOV_VOICE_MODE:-offline_phonon}"
 LAUNCH_APP="${PLOV_LAUNCH_APP:-1}"
 LAUNCH_UI="${PLOV_LAUNCH_UI:-1}"
 AUTO_DOWNLOAD_2B=0
+AUTO_DOWNLOAD_8B=0
 
 for arg in "$@"; do
     case "$arg" in
@@ -29,25 +37,36 @@ for arg in "$@"; do
         --download-2b)
             AUTO_DOWNLOAD_2B=1
             ;;
+        --download-8b)
+            AUTO_DOWNLOAD_8B=1
+            ;;
+        --clean)
+            SPICY_MODE=0
+            ;;
         -h|--help)
             cat <<'EOF'
-Usage: ./start-sample.sh [--no-app] [--no-ui] [--download-2b]
+Usage: ./start-sample.sh [--no-app] [--no-ui] [--download-2b] [--download-8b] [--clean]
 
 Starts the 100% local Bib Mac prototype stack on 127.0.0.1:
-  1. llama-server (:8080) with base Qwen3.5-2B GGUF + JSON-schema grammar
-  2. plov-ax native macOS AX capture + AXPress helper
-  3. Bib FastAPI + WebSocket engine (:8765)
-  4. buddy-ui (:5173, unless --no-ui)
-  5. PlovApp native macOS overlay + hotkey (Option+Space / Option+Cmd+P) + Approval Card (unless --no-app)
+  1. llama-server (:8080) with always-warm fast Qwen3.5-2B GGUF + JSON-schema grammar
+  2. Lazy-loaded deep ~8B tier (:8081, started on demand by engine/router.py when needed)
+  3. plov-ax native macOS AX capture + AXPress helper
+  4. Bib FastAPI + WebSocket engine (:8765) with Bib persona (Spicy ON by default)
+  5. buddy-ui (:5173, unless --no-ui)
+  6. PlovApp native macOS overlay + hotkey (Option+Space / Option+Cmd+P) + Approval Card (unless --no-app)
 
 Environment overrides:
-  PLOV_MODEL_PATH      Explicit GGUF file path
-  PLOV_MODEL_DIR       Model cache directory (default: ~/.cache/plov-models)
-  PLOV_AX_BACKEND      plov-ax (default) | auto | agent-desktop
-  PLOV_VOICE_ENABLED   1 (default, ON) | 0 (muted)
-  PLOV_VOICE_MODE      offline_phonon (default) | auto | online_gradium
-  PLOV_LAUNCH_APP      1 (default) | 0
-  PLOV_LAUNCH_UI       1 (default) | 0
+  PLOV_MODEL_PATH          Explicit 2B GGUF file path
+  PLOV_MODEL_DIR           Fast model cache directory (default: ~/.cache/plov-models)
+  PLOV_8B_MODEL_PATH       Explicit ~8B GGUF file path (loaded lazily on :8081)
+  PLOV_8B_PORT             Lazy 8B llama-server port (default: 8081)
+  PLOV_8B_IDLE_UNLOAD_SEC  Seconds before idle 8B tier unloads to free RAM (default: 300)
+  PLOV_SPICY_MODE          1 (default, Spicy ON) | 0 (Jury-Safe Clean mode)
+  PLOV_AX_BACKEND          plov-ax (default) | auto | agent-desktop
+  PLOV_VOICE_ENABLED       1 (default, ON) | 0 (muted)
+  PLOV_VOICE_MODE          offline_phonon (default) | auto | online_gradium
+  PLOV_LAUNCH_APP          1 (default) | 0
+  PLOV_LAUNCH_UI           1 (default) | 0
 EOF
             exit 0
             ;;
@@ -84,6 +103,28 @@ if [[ "$AUTO_DOWNLOAD_2B" == "1" && ! -f "$DEFAULT_MODEL_2B" ]]; then
     echo "[plov] Downloading base Qwen3.5-2B-Q4_K_M.gguf (~1.28 GB)..."
     curl -fL -C - --progress-bar -o "${DEFAULT_MODEL_2B}.part" "$MODEL_2B_URL" \
         && mv "${DEFAULT_MODEL_2B}.part" "$DEFAULT_MODEL_2B"
+fi
+
+# Optional one-flag download of ~8B Qwen GGUF (~5 GB Q4_K_M) with >= 7 GB free-disk guard
+if [[ "$AUTO_DOWNLOAD_8B" == "1" && ! -f "$DEFAULT_MODEL_8B" ]]; then
+    mkdir -p "$MODEL_8B_CACHE_DIR"
+    FREE_KB="$(df -k "$MODEL_8B_CACHE_DIR" | awk 'NR==2 {print $4}')"
+    MIN_FREE_KB=$((7 * 1024 * 1024))
+    if [[ -n "$FREE_KB" && "$FREE_KB" -ge "$MIN_FREE_KB" ]]; then
+        echo "[plov] Downloading Qwen3-8B-Q4_K_M.gguf (~5.0 GB) into $MODEL_8B_CACHE_DIR..."
+        curl -fL -C - --progress-bar -o "${DEFAULT_MODEL_8B}.part" "$MODEL_8B_URL" \
+            && mv "${DEFAULT_MODEL_8B}.part" "$DEFAULT_MODEL_8B"
+    else
+        echo "[plov] Skipping 8B download: less than 7 GB free disk space; falling back to always-warm 2B."
+    fi
+fi
+
+# Auto-discover optional lazy 8B GGUF (never starts at boot; engine/router.py spawns on demand)
+if [[ -z "$MODEL_8B_PATH" || ! -f "$MODEL_8B_PATH" ]]; then
+    FOUND_8B="$(find "$MODEL_8B_CACHE_DIR" "$MODEL_CACHE_DIR" -maxdepth 2 -type f \( -iname '*qwen3.5*8b*.gguf' -o -iname '*qwen3*8b*.gguf' -o -iname '*8b*.gguf' \) ! -iname '*0.8b*' ! -name '*.part' 2>/dev/null | sort | head -n 1 || true)"
+    if [[ -n "$FOUND_8B" ]]; then
+        MODEL_8B_PATH="$FOUND_8B"
+    fi
 fi
 
 # 1. Verify / auto-discover local GGUF model (prefers cached 2B -> 4B -> 0.8B)
@@ -184,8 +225,13 @@ wait_for_http "http://127.0.0.1:$LLAMA_PORT/health" "llama-server" 120
 # 5. Launch Plov FastAPI + WebSocket engine on 127.0.0.1:8765
 echo "[plov] Starting Plov engine on 127.0.0.1:$ENGINE_PORT..."
 PLOV_LLAMA_URL="http://127.0.0.1:$LLAMA_PORT" \
+PLOV_LLAMA_BIN="$LLAMA_BIN" \
 PLOV_MODEL_PATH="$MODEL_PATH" \
 PLOV_MODEL_NAME="$(basename "$MODEL_PATH" .gguf)" \
+PLOV_8B_MODEL_PATH="$MODEL_8B_PATH" \
+PLOV_8B_PORT="$MODEL_8B_PORT" \
+PLOV_8B_IDLE_UNLOAD_SEC="$MODEL_8B_IDLE_UNLOAD_SEC" \
+PLOV_SPICY_MODE="$SPICY_MODE" \
 PLOV_AX_BACKEND="$AX_BACKEND" \
 PLOV_VOICE_ENABLED="$VOICE_ENABLED" \
 PLOV_VOICE_MODE="$VOICE_MODE" \
@@ -238,7 +284,13 @@ echo ""
 echo "=================================================================="
 echo "  BIB LOCAL MAC PROTOTYPE — 100% OFFLINE ON 127.0.0.1"
 echo "=================================================================="
-echo "  Local LLM (Metal):   http://127.0.0.1:$LLAMA_PORT  ($MODEL_BASENAME · $MODEL_TIER)"
+echo "  Fast Tier (2B warm): http://127.0.0.1:$LLAMA_PORT  ($MODEL_BASENAME · $MODEL_TIER)"
+if [[ -n "$MODEL_8B_PATH" && -f "$MODEL_8B_PATH" ]]; then
+echo "  Deep Tier (8B lazy): http://127.0.0.1:$MODEL_8B_PORT  ($(basename "$MODEL_8B_PATH") · on-demand, idle unload ${MODEL_8B_IDLE_UNLOAD_SEC}s)"
+else
+echo "  Deep Tier (8B lazy): not cached (graceful 2B fallback; download via ./start-sample.sh --download-8b)"
+fi
+echo "  Bib Persona:         spicy_mode=$SPICY_MODE (1-click Clean toggle in UI / menu bar)"
 echo "  AX Backend:          $ACTIVE_AX_BACKEND"
 echo "  Voice TTS:           enabled=$VOICE_ENABLED (mode=$VOICE_MODE · Phonon offline / Gradium online)"
 echo "  Bib Engine API:      http://127.0.0.1:$ENGINE_PORT/api/health"

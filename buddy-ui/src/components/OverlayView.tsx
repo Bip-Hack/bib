@@ -3,9 +3,11 @@ import { BorderBeam } from 'border-beam';
 import {
   ArrowUp,
   Database,
+  Flame,
   Mic,
   Plane,
   Radio,
+  Shield,
   Square,
   Terminal,
   Volume2,
@@ -140,6 +142,14 @@ export function OverlayView({
                   <span className={`micro-latency micro-latency--${latencyTone} tabular-nums`}>
                     {displayMs} ms
                   </span>
+                  <span
+                    className={`tier-badge tier-badge--compact ${
+                      engine.activeTier === '8B' ? 'is-deep' : 'is-fast'
+                    }`}
+                    title={`Active local tier: ${engine.activeTier}`}
+                  >
+                    {engine.activeTier}
+                  </span>
                 </div>
 
                 <div className="overlay-actions">
@@ -252,6 +262,22 @@ export function OverlayView({
                       </span>
                     </button>
                   </div>
+                  <button
+                    type="button"
+                    className={`overlay-chip spicy-compact-toggle ${
+                      engine.spicyMode ? 'is-spicy' : 'is-clean'
+                    }`}
+                    onClick={() => void engine.toggleSpicyMode()}
+                    aria-pressed={engine.spicyMode}
+                    title={
+                      engine.spicyMode
+                        ? 'Bib Spicy mode ON — click for Jury-Safe Clean mode'
+                        : 'Bib Clean mode (Jury-Safe) — click for Spicy mode'
+                    }
+                  >
+                    {engine.spicyMode ? <Flame size={10.5} /> : <Shield size={10.5} />}
+                    <span>{engine.spicyMode ? 'Spicy' : 'Clean'}</span>
+                  </button>
                   <button
                     type="button"
                     className={`overlay-chip ${engine.dryRun ? '' : 'is-live'}`}

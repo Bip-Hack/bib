@@ -89,8 +89,14 @@ final class PlovAppState {
     var voiceMode: String = "auto"
     var voiceProvider: String = "offline_phonon"
     var isVoiceSpeaking: Bool = false
+    var isSpicyMode: Bool = true
+    var activeModelTier: String = "2B"
     var isPaused: Bool = false
     var onVoiceSpeakingDidChange: (@MainActor (Bool) -> Void)?
+
+    var spicyStatusPillText: String {
+        isSpicyMode ? "Spicy" : "Clean"
+    }
 
     var voiceProviderShortLabel: String {
         switch voiceProvider {
@@ -236,6 +242,18 @@ final class PlovAppState {
         }
     }
 
+    func applyPersonaAndTierStatus(
+        spicyMode: Bool? = nil,
+        activeTier: String? = nil
+    ) {
+        if let spicyMode {
+            isSpicyMode = spicyMode
+        }
+        if let activeTier, !activeTier.isEmpty {
+            activeModelTier = activeTier
+        }
+    }
+
     func apply(event: PlovEvent) {
         applyVoiceStatus(
             enabled: event.voiceEnabled,
@@ -243,7 +261,11 @@ final class PlovAppState {
             provider: event.voiceProvider,
             speaking: event.voiceSpeaking
         )
-        if event.eventType == "voice" {
+        applyPersonaAndTierStatus(
+            spicyMode: event.spicyMode,
+            activeTier: event.activeTier ?? event.routedTier
+        )
+        if event.eventType == "voice" || event.eventType == "persona" {
             syncNotchActivity()
             return
         }

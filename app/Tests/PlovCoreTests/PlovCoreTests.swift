@@ -168,4 +168,26 @@ struct PlovCoreTests {
         #expect(event.voiceProvider == "offline_phonon")
         #expect(event.voiceSpeaking == true)
     }
+
+    @Test("Decodes Bib persona Spicy toggle and 2B/8B tier routing metadata")
+    func decodesPersonaAndTierRoutingEvent() throws {
+        let payload = """
+        {
+          "type": "persona",
+          "spicy_mode": false,
+          "persona_mode": "clean",
+          "active_tier": "8B",
+          "routed_tier": "8B",
+          "filler_speech": "One sec, thinking this through."
+        }
+        """
+
+        let event = try JSONDecoder().decode(PlovEvent.self, from: Data(payload.utf8))
+        #expect(event.eventType == "persona")
+        #expect(event.spicyMode == false)
+        #expect(event.personaMode == "clean")
+        #expect(event.activeTier == "8B")
+        #expect(event.routedTier == "8B")
+        #expect(event.fillerSpeech == "One sec, thinking this through.")
+    }
 }

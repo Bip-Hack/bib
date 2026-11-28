@@ -5,10 +5,12 @@ import {
   Check,
   Cpu,
   Database,
+  Flame,
   Mic,
   Moon,
   Plane,
   Radio,
+  Shield,
   ShieldCheck,
   Shirt,
   Sparkles,
@@ -272,6 +274,24 @@ export function StageView({
 
           <span className="hud-divider" aria-hidden="true" />
 
+          {/* Bib Spicy / Jury-Safe Clean 1-Click Toggle Pill */}
+          <button
+            type="button"
+            className={`spicy-toggle-btn ${engine.spicyMode ? 'is-spicy' : 'is-clean'}`}
+            onClick={() => void engine.toggleSpicyMode()}
+            aria-pressed={engine.spicyMode}
+            title={
+              engine.spicyMode
+                ? 'Bib Spicy mode ON — 1-click switch to Jury-Safe Clean mode (POST /api/persona/spicy)'
+                : 'Bib Jury-Safe Clean mode active — click to re-enable Spicy mode (POST /api/persona/spicy)'
+            }
+          >
+            {engine.spicyMode ? <Flame size={13} /> : <Shield size={13} />}
+            <span>{engine.spicyMode ? 'Spicy' : 'Clean'}</span>
+          </button>
+
+          <span className="hud-divider" aria-hidden="true" />
+
           {/* Dry-Run / Execute Toggle */}
           <button
             type="button"
@@ -321,6 +341,16 @@ export function StageView({
                     <span className="buddy-identity__model" title={engine.modelName}>
                       <Cpu size={11} />
                       <span className="buddy-identity__model-text">{compactModelLabel}</span>
+                      <span
+                        className={`tier-badge ${engine.activeTier === '8B' ? 'is-deep' : 'is-fast'}`}
+                        title={
+                          engine.activeTier === '8B'
+                            ? 'Deep 8B local tier active (lazy-loaded)'
+                            : 'Fast 2B local tier active (always warm)'
+                        }
+                      >
+                        {engine.activeTier}
+                      </span>
                     </span>
                   </div>
 

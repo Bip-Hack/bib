@@ -19,6 +19,7 @@ const ENGINE_HTTP_BASE = 'http://127.0.0.1:8765';
 const ENGINE_WS_URL = 'ws://127.0.0.1:8765/ws';
 const VOICE_MODE_STORAGE_KEY = 'plov.voice.mode';
 const VOICE_MUTED_STORAGE_KEY = 'plov.voice.muted';
+const SPICY_MODE_STORAGE_KEY = 'bib.persona.spicy';
 const CLOUD_BASELINE_MS = 3000;
 const OFFLINE_DEMO_2FA_PIN = '281126';
 const GENERIC_ANSWER_PLACEHOLDER = 'Answering locally from screen context.';
@@ -67,11 +68,14 @@ export interface PlovEngineSnapshot {
   voiceTranscript: string;
   voiceProvider: string;
   voiceOnlineConfigured: boolean;
+  spicyMode: boolean;
+  activeTier: '2B' | '8B';
   setCompareMode: (mode: ModelCompareMode) => void;
   setDryRun: (next: boolean) => void;
   toggleSleep: () => void;
   toggleVoiceMode: () => Promise<void>;
   toggleVoiceMute: () => Promise<void>;
+  toggleSpicyMode: () => Promise<void>;
   toggleVoiceTalk: () => Promise<void>;
   stopVoicePlayback: () => Promise<void>;
   sendVoiceStreamTurn: (prompt: string, speechEndEpochMs?: number) => Promise<void>;
@@ -157,6 +161,16 @@ function loadInitialVoiceMuted(): boolean {
     return window.localStorage.getItem(VOICE_MUTED_STORAGE_KEY) === 'true';
   } catch {
     return false;
+  }
+}
+
+function loadInitialSpicyMode(): boolean {
+  try {
+    const raw = window.localStorage.getItem(SPICY_MODE_STORAGE_KEY);
+    if (raw === 'false') return false;
+    return true;
+  } catch {
+    return true;
   }
 }
 
@@ -401,6 +415,8 @@ export function usePlovEngine(): PlovEngineSnapshot {
   const [voiceTranscript, setVoiceTranscript] = useState<string>('');
   const [voiceProvider, setVoiceProvider] = useState<string>('offline_phonon');
   const [voiceOnlineConfigured, setVoiceOnlineConfigured] = useState<boolean>(false);
+  const [spicyMode, setSpicyMode] = useState<boolean>(() => loadInitialSpicyMode());
+  const [activeTier, setActiveTier] = useState<'2B' | '8B'>('2B');
 
   const micStreamRef = useRef<MediaStream | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
@@ -557,10 +573,40 @@ export function usePlovEngine(): PlovEngineSnapshot {
     [],
   );
 
+  const applyPersonaAndTierFields = useCallback(
+    (fields: {
+      spicy_mode?: boolean;
+      spicy?: boolean;
+      active_tier?: string;
+      routed_tier?: string;
+    }) => {
+      const spicyVal =
+        typeof fields.spicy_mode === 'boolean'
+          ? fields.spicy_mode
+          : typeof fields.spicy === 'boolean'
+            ? fields.spicy
+            : undefined;
+      if (spicyVal !== undefined) {
+        setSpicyMode(spicyVal);
+        try {
+          window.localStorage.setItem(SPICY_MODE_STORAGE_KEY, String(spicyVal));
+        } catch {
+          // Ignore storage errors.
+        }
+      }
+      const rawTier = fields.active_tier ?? fields.routed_tier;
+      if (rawTier === '8B' || rawTier === '2B') {
+        setActiveTier(rawTier);
+      }
+    },
+    [],
+  );
+
   const applyEvent = useCallback(
     (event: PlovWsEvent) => {
       applyVoiceFields(event);
-      if (event.type === 'voice') {
+      applyPersonaAndTierFields(event);
+      if (event.type === 'voice' || event.type === 'persona') {
         return;
       }
       if (event.type === 'voice_listening') {
@@ -677,7 +723,7 @@ export function usePlovEngine(): PlovEngineSnapshot {
         }
       }
     },
-    [applyVoiceFields, recordLocalSample, scheduleIdleSettle],
+    [applyPersonaAndTierFields, applyVoiceFields, recordLocalSample, scheduleIdleSettle],
   );
 
   // Poll ClickHouse chDB stats (`GET /api/stats`) with graceful local fallback
@@ -739,10 +785,13 @@ export function usePlovEngine(): PlovEngineSnapshot {
             voice_provider?: string;
             voice_online_configured?: boolean;
             voice_speaking?: boolean;
+            spicy_mode?: boolean;
+            active_tier?: string;
           };
           const resolvedModel = data.model ?? data.llama_model;
           if (resolvedModel) setModelName(resolvedModel);
           applyVoiceFields(data);
+          applyPersonaAndTierFields(data);
         }
       } catch {
         // Local engine offline — interactive preview fallback remains active.
@@ -802,7 +851,7 @@ export function usePlovEngine(): PlovEngineSnapshot {
       if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
       socket?.close();
     };
-  }, [applyEvent, applyVoiceFields, clearTimers]);
+  }, [applyEvent, applyPersonaAndTierFields, applyVoiceFields, clearTimers]);
 
   const syncVoiceEndpoint = useCallback(async (nextMode: VoiceMode, nextMuted: boolean) => {
     try {
@@ -874,6 +923,33 @@ export function usePlovEngine(): PlovEngineSnapshot {
     }
     await syncVoiceEndpoint(voiceMode, nextMuted);
   }, [applyVoiceFields, syncVoiceEndpoint, voiceMode, voiceMuted]);
+
+  const toggleSpicyMode = useCallback(async () => {
+    const nextSpicy = !spicyMode;
+    setSpicyMode(nextSpicy);
+    try {
+      window.localStorage.setItem(SPICY_MODE_STORAGE_KEY, String(nextSpicy));
+    } catch {
+      // Ignore storage errors.
+    }
+    try {
+      const controller = new AbortController();
+      const timeout = window.setTimeout(() => controller.abort(), 1600);
+      const res = await fetch(`${ENGINE_HTTP_BASE}/api/persona/spicy`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ spicy_mode: nextSpicy }),
+        signal: controller.signal,
+      });
+      window.clearTimeout(timeout);
+      if (res.ok) {
+        const data = (await res.json()) as Record<string, unknown>;
+        applyPersonaAndTierFields(data);
+      }
+    } catch {
+      // Keep local toggle responsive when offline.
+    }
+  }, [applyPersonaAndTierFields, spicyMode]);
 
   const stopVoicePlayback = useCallback(async () => {
     streamAbortRef.current?.abort();
@@ -1286,6 +1362,7 @@ export function usePlovEngine(): PlovEngineSnapshot {
 
         setLatencyMs(measuredMs);
         if (data.model) setModelName(data.model);
+        applyPersonaAndTierFields(data);
 
         const resolvedRect: TargetRect | null =
           data.target_rect ??
@@ -1547,11 +1624,14 @@ export function usePlovEngine(): PlovEngineSnapshot {
     voiceTranscript,
     voiceProvider,
     voiceOnlineConfigured,
+    spicyMode,
+    activeTier,
     setCompareMode,
     setDryRun,
     toggleSleep,
     toggleVoiceMode,
     toggleVoiceMute,
+    toggleSpicyMode,
     toggleVoiceTalk,
     stopVoicePlayback,
     sendVoiceStreamTurn,

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import atexit
+import inspect
 import json
 import os
 import re
@@ -28,6 +29,21 @@ from pydantic import BaseModel, Field
 
 try:
     from .agent_desktop import AgentDesktopAdapter
+    from .persona import (
+        BIB_NAME,
+        BIB_SPICY_SYSTEM_PROMPT,
+        PersonaState,
+        is_safety_context,
+        render_safety_confirmation_speech,
+    )
+    from .router import (
+        DEEP_TIER,
+        FAST_TIER,
+        ModelRouter,
+        TierName,
+        decide_initial_route,
+        is_low_confidence_2b_output,
+    )
     from .teach import (
         MAX_TEACH_STEPS,
         TEACH_PLAN_JSON_SCHEMA,
@@ -43,6 +59,21 @@ try:
     from .vonage_2fa import TwoFAChannel, Vonage2FAGate
 except ImportError:
     from agent_desktop import AgentDesktopAdapter
+    from persona import (
+        BIB_NAME,
+        BIB_SPICY_SYSTEM_PROMPT,
+        PersonaState,
+        is_safety_context,
+        render_safety_confirmation_speech,
+    )
+    from router import (
+        DEEP_TIER,
+        FAST_TIER,
+        ModelRouter,
+        TierName,
+        decide_initial_route,
+        is_low_confidence_2b_output,
+    )
     from teach import (
         MAX_TEACH_STEPS,
         TEACH_PLAN_JSON_SCHEMA,
@@ -312,12 +343,7 @@ def _load_contract_system_prompt() -> str:
 
 BASE_SYSTEM_PROMPT = _load_contract_system_prompt()
 
-CONVERSATIONAL_SYSTEM_PROMPT = (
-    "You are Bib, a helpful, concise macOS desktop buddy running 100% locally on Apple Silicon "
-    "(0 bytes sent to the cloud). Always refer to yourself as Bib (for example, \"I'm Bib\"). "
-    "Reply in 1-3 short, friendly sentences matching the user's language "
-    "(English or German). Use the active screen summary only when relevant to the question."
-)
+CONVERSATIONAL_SYSTEM_PROMPT = BIB_SPICY_SYSTEM_PROMPT
 
 # Static system prompt for streaming voice turns (maximize llama-server KV cache hit).
 VOICE_CONVERSATION_SYSTEM_PROMPT = (
@@ -352,8 +378,15 @@ class CommandRequest(BaseModel):
     pid: int | None = None
     app: str | None = None
     voice_enabled: bool | None = None
+    spicy_mode: bool | None = None
     twofa_request_id: str | None = None
     stream: bool = False
+
+
+class SpicyToggleRequest(BaseModel):
+    spicy_mode: bool | None = None
+    spicy: bool | None = None
+    enabled: bool | None = None
 
 
 class TeachRequest(BaseModel):
@@ -774,20 +807,41 @@ def _is_plain_greeting(prompt: str) -> bool:
     return bool(_PLAIN_GREETING_RE.match(prompt or ""))
 
 
+def _filter_supported_kwargs(fn: Any, kwargs: dict[str, Any]) -> dict[str, Any]:
+    """Pass only keyword arguments accepted by `fn` so monkeypatched test stubs stay compatible."""
+    try:
+        sig = inspect.signature(fn)
+    except (TypeError, ValueError):
+        return kwargs
+    params = sig.parameters
+    if any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()):
+        return kwargs
+    return {k: v for k, v in kwargs.items() if k in params}
+
+
 async def generate_local_answer(
     client: httpx.AsyncClient,
     prompt: str,
     ax_data: dict[str, Any] | None,
     skill: SkillPlugin | None = None,
+    *,
+    base_url: str | None = None,
+    spicy_mode: bool | None = None,
+    safety_override: bool = False,
 ) -> tuple[str, float]:
-    """Generate a concise conversational reply 100% locally via llama-server when Contract v2 returns text=null."""
+    """Generate a concise conversational reply 100% locally via Bib's prompt-only persona."""
     context_summary = _build_answer_context_summary(ax_data)
-    skill_hint = f" Active skill: {skill.name}." if skill else ""
-    system_prompt = CONVERSATIONAL_SYSTEM_PROMPT + skill_hint
+    effective_safety = bool(safety_override or is_safety_context(prompt))
+    system_prompt = persona_state.system_prompt(
+        spicy_override=spicy_mode,
+        safety_override=effective_safety,
+        skill_name=skill.name if skill else None,
+    )
+    target_url = (base_url or LLAMA_BASE_URL).rstrip("/")
     payload: dict[str, Any] = {
         "model": "local",
-        "temperature": 0.2,
-        "max_tokens": 160,
+        "temperature": 0.0 if effective_safety else 0.45,
+        "max_tokens": 64,
         "stream": False,
         "cache_prompt": True,
         "chat_template_kwargs": {"enable_thinking": False},
@@ -798,7 +852,7 @@ async def generate_local_answer(
     }
 
     t0 = time.perf_counter()
-    resp = await client.post(f"{LLAMA_BASE_URL}/v1/chat/completions", json=payload, timeout=30.0)
+    resp = await client.post(f"{target_url}/v1/chat/completions", json=payload, timeout=30.0)
     elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
     if resp.status_code != 200:
         return "", elapsed_ms
@@ -898,6 +952,7 @@ async def query_local_llm(
     skill: SkillPlugin | None,
     *,
     ax_data: dict[str, Any] | None = None,
+    base_url: str | None = None,
 ) -> tuple[dict[str, Any], float, str]:
     # Keep system prompt byte-identical across calls for maximum llama-server KV-cache reuse.
     skill_id = skill.id if skill else "general-buddy"
@@ -906,6 +961,7 @@ async def query_local_llm(
     else:
         user_content = ax_summary
 
+    target_url = (base_url or LLAMA_BASE_URL).rstrip("/")
     payload: dict[str, Any] = {
         "model": "local",
         "temperature": 0.0,
@@ -928,7 +984,7 @@ async def query_local_llm(
     }
 
     t0 = time.perf_counter()
-    resp = await client.post(f"{LLAMA_BASE_URL}/v1/chat/completions", json=payload, timeout=30.0)
+    resp = await client.post(f"{target_url}/v1/chat/completions", json=payload, timeout=30.0)
     llm_ms = round((time.perf_counter() - t0) * 1000.0, 2)
 
     if resp.status_code != 200:
@@ -954,6 +1010,7 @@ async def query_local_llm(
             "query": None,
             "risk": "safe",
             "_truncated": True,
+            "_invalid_json": True,
         }
     return parsed, llm_ms, model_used
 
@@ -963,6 +1020,8 @@ async def query_local_llm_teach(
     prompt: str,
     ax_data: dict[str, Any],
     max_steps: int = MAX_TEACH_STEPS,
+    *,
+    base_url: str | None = None,
 ) -> tuple[dict[str, Any], float, str]:
     """Query local offline llama-server for a 1-to-4 step visual guide using real AX IDs."""
     pruned = prune_elements_contract_v2(ax_data.get("elements") or [], max_elements=MAX_CONTRACT_ELEMENTS)
@@ -972,6 +1031,7 @@ async def query_local_llm_teach(
         user_goal=prompt,
         max_steps=max_steps,
     )
+    target_url = (base_url or LLAMA_BASE_URL).rstrip("/")
     payload: dict[str, Any] = {
         "model": "local",
         "temperature": 0.0,
@@ -994,7 +1054,7 @@ async def query_local_llm_teach(
     }
 
     t0 = time.perf_counter()
-    resp = await client.post(f"{LLAMA_BASE_URL}/v1/chat/completions", json=payload, timeout=30.0)
+    resp = await client.post(f"{target_url}/v1/chat/completions", json=payload, timeout=30.0)
     llm_ms = round((time.perf_counter() - t0) * 1000.0, 2)
 
     if resp.status_code != 200:
@@ -1044,12 +1104,32 @@ def _schedule_voice_state_broadcast(_is_speaking: bool) -> None:
     loop.create_task(_broadcast_voice_state())
 
 
+def _build_persona_ws_event(status: dict[str, Any] | None = None) -> dict[str, Any]:
+    p = status if status is not None else persona_state.get_status()
+    return {
+        "type": "persona",
+        "persona_name": str(p["persona_name"]),
+        "spicy_mode": bool(p["spicy_mode"]),
+        "spicy": bool(p["spicy_mode"]),
+        "persona_mode": str(p["persona_mode"]),
+        "mode_label": str(p["mode_label"]),
+        "jury_safe": bool(p["jury_safe"]),
+        "timestamp": _utc_now(),
+    }
+
+
+async def _broadcast_persona_state(status: dict[str, Any] | None = None) -> None:
+    await hub.broadcast(_build_persona_ws_event(status), update_last_event=False)
+
+
 hub = EventHub()
 skills_registry = SkillRegistry(SKILL_DIRS)
 telemetry_store = TelemetryStore()
 voice_daemon = HybridVoiceDaemon(on_speaking_change=_schedule_voice_state_broadcast)
 twofa_gate = Vonage2FAGate()
 ax_adapter = AgentDesktopAdapter(plov_ax_bin=AX_BIN_PATH, fallback_runner=_plov_ax_fallback_runner)
+persona_state = PersonaState()
+model_router = ModelRouter(fast_url=LLAMA_BASE_URL)
 http_client: httpx.AsyncClient | None = None
 pending_actions: dict[str, dict[str, Any]] = {}
 teach_sessions = TeachSessionManager()
@@ -1067,6 +1147,7 @@ def _prune_expired_pending_actions() -> None:
 
 
 def _shutdown_telemetry() -> None:
+    model_router.stop_deep_tier_sync()
     telemetry_store.close()
 
 
@@ -1081,6 +1162,7 @@ async def lifespan(_app: FastAPI):
     try:
         yield
     finally:
+        await model_router.stop_deep_tier()
         await http_client.aclose()
         http_client = None
 
@@ -1117,6 +1199,12 @@ async def get_health() -> dict[str, Any]:
     skills = skills_registry.list_skills()
     voice_status = voice_daemon.get_status()
     twofa_status = twofa_gate.get_status()
+    router_status = await model_router.get_status(
+        http_client,
+        fast_ready=llama_ready,
+        fast_model_name=model_info["model_name"],
+    )
+    p_status = persona_state.get_status()
     return {
         "status": "ok",
         "offline": True,
@@ -1127,6 +1215,13 @@ async def get_health() -> dict[str, Any]:
         "model_tier": model_info["model_tier"],
         "model_quant": model_info["model_quant"],
         "model_path": model_info.get("model_path", ""),
+        "active_tier": router_status["active_tier"],
+        "fast_tier": router_status["fast_tier"],
+        "deep_tier": router_status["deep_tier"],
+        "router": router_status,
+        "persona_name": p_status["persona_name"],
+        "spicy_mode": p_status["spicy_mode"],
+        "persona_mode": p_status["persona_mode"],
         "ax_backend": ax_backend_status["active_backend"],
         "ax_backend_configured": ax_backend_status["configured_backend"],
         "agent_desktop_available": ax_backend_status["agent_desktop_available"],
@@ -1219,9 +1314,19 @@ async def _run_teach_pipeline(
     app_filter: str | None,
     mode: str,
     voice_enabled: bool | None,
+    spicy_mode: bool | None = None,
 ) -> dict[str, Any]:
     assert http_client is not None
     total_start = time.perf_counter()
+
+    routing = decide_initial_route(prompt, teach_mode=True, is_teach_intent=True)
+    effective_spicy = persona_state.spicy_mode if spicy_mode is None else bool(spicy_mode)
+    safety_ctx = is_safety_context(prompt)
+    filler_speech = persona_state.escalation_filler(
+        spicy_override=effective_spicy,
+        safety_override=safety_ctx,
+        reason=routing.reason,
+    )
 
     await hub.broadcast(
         {
@@ -1231,13 +1336,24 @@ async def _run_teach_pipeline(
             "action": "teach_planning",
             "target_rect": None,
             "latency_ms": 0,
-            "speech": "Mapping on-screen steps...",
+            "speech": filler_speech,
+            "filler_speech": filler_speech,
+            "routed_tier": DEEP_TIER,
+            "active_tier": DEEP_TIER,
+            "routing_reason": routing.reason,
             "model": DEFAULT_MODEL_NAME,
             "risk": "safe",
             "prompt": prompt,
+            "spicy_mode": effective_spicy,
+            "persona_name": BIB_NAME,
+            "persona_mode": "safety" if safety_ctx else ("spicy" if effective_spicy else "clean"),
             "timestamp": _utc_now(),
         }
     )
+
+    should_speak = voice_enabled if voice_enabled is not None else voice_daemon.enabled
+    if should_speak and filler_speech:
+        voice_daemon.speak_nonblocking(filler_speech, play=True)
 
     ax_data = await ax_adapter.snapshot_async(
         app=app_filter,
@@ -1260,6 +1376,10 @@ async def _run_teach_pipeline(
             "h": int(raw_window.get("h", 0) or 0),
         }
 
+    target_url, effective_tier, fallback_used, fallback_reason = await model_router.resolve_endpoint(
+        http_client, DEEP_TIER
+    )
+
     llm_ms = 0.0
     model_used = DEFAULT_MODEL_NAME
     goal_summary = prompt.strip()
@@ -1267,15 +1387,41 @@ async def _run_teach_pipeline(
     planner_source = "local_slm"
 
     try:
+        teach_kwargs = _filter_supported_kwargs(
+            query_local_llm_teach,
+            {"max_steps": max_steps, "base_url": target_url},
+        )
         plan, llm_ms, model_used = await query_local_llm_teach(
-            http_client, prompt, ax_data, max_steps=max_steps
+            http_client, prompt, ax_data, **teach_kwargs
         )
         goal_summary = str(plan.get("goal_summary") or prompt).strip() or prompt.strip()
         raw_steps = plan.get("steps")
         if isinstance(raw_steps, list):
             planned_raw_steps = raw_steps
     except Exception:
-        planner_source = "offline_ax_fallback"
+        if effective_tier == DEEP_TIER:
+            # Seamless fallback to always-warm 2B if 8B inference failed mid-call.
+            effective_tier = FAST_TIER
+            fallback_used = True
+            fallback_reason = fallback_reason or "8b_inference_failed"
+            try:
+                fb_kwargs = _filter_supported_kwargs(
+                    query_local_llm_teach,
+                    {"max_steps": max_steps, "base_url": model_router.fast_url},
+                )
+                plan, llm_ms, model_used = await query_local_llm_teach(
+                    http_client, prompt, ax_data, **fb_kwargs
+                )
+                goal_summary = str(plan.get("goal_summary") or prompt).strip() or prompt.strip()
+                raw_steps = plan.get("steps")
+                if isinstance(raw_steps, list):
+                    planned_raw_steps = raw_steps
+            except Exception:
+                planner_source = "offline_ax_fallback"
+        else:
+            planner_source = "offline_ax_fallback"
+
+    model_router.record_tier_usage(effective_tier, routing.reason, fallback_reason)
 
     steps = resolve_teach_steps(
         planned_raw_steps,
@@ -1350,6 +1496,16 @@ async def _run_teach_pipeline(
         "model_file": model_meta["model_file"],
         "model_tier": model_meta["model_tier"],
         "model_quant": model_meta["model_quant"],
+        "active_tier": effective_tier,
+        "routed_tier": DEEP_TIER,
+        "routing_reason": routing.reason,
+        "escalated_from_2b": False,
+        "fallback_to_2b": fallback_used,
+        "fallback_reason": fallback_reason,
+        "filler_speech": filler_speech,
+        "spicy_mode": effective_spicy,
+        "persona_name": BIB_NAME,
+        "persona_mode": "safety" if safety_ctx else ("spicy" if effective_spicy else "clean"),
         "mode": mode,
         "prompt": prompt,
         "timestamp": _utc_now(),
@@ -1357,7 +1513,6 @@ async def _run_teach_pipeline(
 
     await hub.broadcast(event_payload)
 
-    should_speak = voice_enabled if voice_enabled is not None else voice_daemon.enabled
     if should_speak and event_payload.get("speech"):
         voice_daemon.speak_nonblocking(str(event_payload["speech"]), play=True)
 
@@ -1391,11 +1546,29 @@ async def run_command_endpoint(req: CommandRequest) -> Any:
             app_filter=req.app,
             mode=req.mode,
             voice_enabled=req.voice_enabled,
+            spicy_mode=req.spicy_mode,
         )
 
     total_start = time.perf_counter()
+    effective_spicy = persona_state.spicy_mode if req.spicy_mode is None else bool(req.spicy_mode)
+    pre_safety = is_safety_context(req.prompt)
+    routing = decide_initial_route(req.prompt, teach_mode=req.teach_mode, is_teach_intent=False)
+    routed_tier: TierName = routing.tier
+    routing_reason = routing.reason
+    filler_speech: str | None = None
+    escalated_from_2b = False
+    fallback_to_2b = False
+    fallback_reason: str | None = None
+    should_speak = req.voice_enabled if req.voice_enabled is not None else voice_daemon.enabled
 
-    # 1. Immediately wake Buddy UI & macOS BorderBeam overlay
+    if routed_tier == DEEP_TIER:
+        filler_speech = persona_state.escalation_filler(
+            spicy_override=effective_spicy,
+            safety_override=pre_safety,
+            reason=routing_reason,
+        )
+
+    # 1. Immediately wake Buddy UI & macOS BorderBeam overlay (and emit filler when escalating to 8B)
     await hub.broadcast(
         {
             "type": "status",
@@ -1404,14 +1577,22 @@ async def run_command_endpoint(req: CommandRequest) -> Any:
             "action": "thinking",
             "target_rect": None,
             "latency_ms": 0,
-            "speech": "Reading screen...",
+            "speech": filler_speech or "Reading screen...",
+            "filler_speech": filler_speech,
+            "routed_tier": routed_tier,
+            "active_tier": routed_tier,
+            "routing_reason": routing_reason,
             "model": DEFAULT_MODEL_NAME,
             "risk": "low",
             "dry_run": req.dry_run,
             "prompt": req.prompt,
+            "spicy_mode": effective_spicy,
+            "persona_name": BIB_NAME,
             "timestamp": _utc_now(),
         }
     )
+    if filler_speech and should_speak:
+        voice_daemon.speak_nonblocking(filler_speech, play=True)
 
     # 2. Capture live batched AX tree (prefers agent-desktop, falls back cleanly to plov-ax)
     ax_data = await ax_adapter.snapshot_async(
@@ -1428,50 +1609,131 @@ async def run_command_endpoint(req: CommandRequest) -> Any:
     # 3. Match open plugin skill
     matched_skill = skills_registry.match(req.prompt, app_name, explicit_skill=req.skill)
 
-    # 4. Query local offline llama-server using frozen Contract v2 pruner + JSON-schema grammar
+    # 4. Resolve model tier (2B always warm, 8B lazily loaded with seamless 2B fallback)
+    active_url, effective_tier, fallback_to_2b, fallback_reason = await model_router.resolve_endpoint(
+        http_client, routed_tier
+    )
+
     ax_summary = serialize_screen_contract_v2(
         ax_data,
         user_goal=req.prompt,
         skill_id=matched_skill.id if matched_skill else "general-buddy",
     )
+
+    async def _invoke_decision_llm(target_base_url: str) -> tuple[dict[str, Any], float, str]:
+        call_kwargs: dict[str, Any] = {"ax_data": ax_data}
+        if target_base_url != model_router.fast_url:
+            call_kwargs["base_url"] = target_base_url
+        filtered = _filter_supported_kwargs(query_local_llm, call_kwargs)
+        return await query_local_llm(
+            http_client, req.prompt, ax_summary, matched_skill, **filtered
+        )
+
     try:
-        decision, llm_ms, model_used = await query_local_llm(
-            http_client, req.prompt, ax_summary, matched_skill, ax_data=ax_data
-        )
+        decision, llm_ms, model_used = await _invoke_decision_llm(active_url)
     except HTTPException as exc:
-        await hub.broadcast(
-            {
-                "type": "error",
-                "state": "default",
-                "beam": "alert",
-                "action": "error",
-                "target_rect": None,
-                "latency_ms": round((time.perf_counter() - total_start) * 1000.0, 2),
-                "speech": "Local model server offline.",
-                "model": DEFAULT_MODEL_NAME,
-                "risk": "low",
-                "error": str(exc.detail),
-                "timestamp": _utc_now(),
-            }
-        )
-        raise
+        if effective_tier == DEEP_TIER:
+            # Seamless fallback to always-warm 2B if 8B returned an HTTP error.
+            effective_tier = FAST_TIER
+            active_url = model_router.fast_url
+            fallback_to_2b = True
+            fallback_reason = fallback_reason or f"8b_http_error:{exc.status_code}"
+            decision, llm_ms, model_used = await _invoke_decision_llm(active_url)
+        else:
+            await hub.broadcast(
+                {
+                    "type": "error",
+                    "state": "default",
+                    "beam": "alert",
+                    "action": "error",
+                    "target_rect": None,
+                    "latency_ms": round((time.perf_counter() - total_start) * 1000.0, 2),
+                    "speech": "Local model server offline.",
+                    "model": DEFAULT_MODEL_NAME,
+                    "risk": "low",
+                    "error": str(exc.detail),
+                    "timestamp": _utc_now(),
+                }
+            )
+            raise
     except Exception as exc:
-        await hub.broadcast(
-            {
-                "type": "error",
-                "state": "default",
-                "beam": "alert",
-                "action": "error",
-                "target_rect": None,
-                "latency_ms": round((time.perf_counter() - total_start) * 1000.0, 2),
-                "speech": "Could not reach local llama-server.",
-                "model": DEFAULT_MODEL_NAME,
-                "risk": "low",
-                "error": str(exc),
-                "timestamp": _utc_now(),
-            }
-        )
-        raise HTTPException(status_code=503, detail=f"Local llama-server unavailable: {exc}")
+        if effective_tier == DEEP_TIER:
+            effective_tier = FAST_TIER
+            active_url = model_router.fast_url
+            fallback_to_2b = True
+            fallback_reason = fallback_reason or f"8b_request_error:{exc}"
+            decision, llm_ms, model_used = await _invoke_decision_llm(active_url)
+        else:
+            await hub.broadcast(
+                {
+                    "type": "error",
+                    "state": "default",
+                    "beam": "alert",
+                    "action": "error",
+                    "target_rect": None,
+                    "latency_ms": round((time.perf_counter() - total_start) * 1000.0, 2),
+                    "speech": "Could not reach local llama-server.",
+                    "model": DEFAULT_MODEL_NAME,
+                    "risk": "low",
+                    "error": str(exc),
+                    "timestamp": _utc_now(),
+                }
+            )
+            raise HTTPException(status_code=503, detail=f"Local llama-server unavailable: {exc}")
+
+    # 4b. Low-confidence 2B output check -> escalate automatically to 8B with instant filler line.
+    if effective_tier == FAST_TIER and routed_tier == FAST_TIER and not _is_plain_greeting(req.prompt):
+        low_conf, low_conf_reason = is_low_confidence_2b_output(decision, elements_by_id, req.prompt)
+        if low_conf:
+            escalated_from_2b = True
+            routed_tier = DEEP_TIER
+            routing_reason = f"low_confidence_2b:{low_conf_reason}"
+            filler_speech = persona_state.escalation_filler(
+                spicy_override=effective_spicy,
+                safety_override=pre_safety,
+                reason="low_confidence_2b_escalation",
+            )
+            await hub.broadcast(
+                {
+                    "type": "status",
+                    "state": "working",
+                    "beam": "active",
+                    "action": "escalating_8b",
+                    "target_rect": None,
+                    "latency_ms": round((time.perf_counter() - total_start) * 1000.0, 2),
+                    "speech": filler_speech,
+                    "filler_speech": filler_speech,
+                    "routed_tier": DEEP_TIER,
+                    "active_tier": DEEP_TIER,
+                    "routing_reason": routing_reason,
+                    "model": model_used,
+                    "risk": "low",
+                    "prompt": req.prompt,
+                    "timestamp": _utc_now(),
+                }
+            )
+            if should_speak and filler_speech:
+                voice_daemon.speak_nonblocking(filler_speech, play=True)
+
+            deep_url, resolved_tier, fb_used, fb_reason = await model_router.resolve_endpoint(
+                http_client, DEEP_TIER
+            )
+            if resolved_tier == DEEP_TIER:
+                try:
+                    deep_decision, deep_ms, deep_model = await _invoke_decision_llm(deep_url)
+                    decision = deep_decision
+                    llm_ms = round(llm_ms + deep_ms, 2)
+                    model_used = deep_model
+                    effective_tier = DEEP_TIER
+                    active_url = deep_url
+                except Exception as exc:
+                    fallback_to_2b = True
+                    fallback_reason = f"8b_escalation_error:{exc}"
+            else:
+                fallback_to_2b = fb_used
+                fallback_reason = fb_reason
+
+    model_router.record_tier_usage(effective_tier, routing_reason, fallback_reason)
 
     # 5. Resolve target_id -> exact target_rect + window_rect + coordinates
     action = str(decision.get("action") or "done")
@@ -1520,15 +1782,24 @@ async def run_command_endpoint(req: CommandRequest) -> Any:
         }
 
     # If Contract v2 routed to `answer` with text=null/empty or truncated mid-sentence,
-    # generate a crisp, complete reply locally via llama-server (0 bytes cloud).
+    # generate a crisp, complete reply locally via llama-server using Bib's prompt-only persona.
+    answer_safety_override = is_safety_context(req.prompt, action=action, risk=risk)
     needs_local_answer = action in {"answer", "speak"} and (
         not (isinstance(text_to_type, str) and text_to_type.strip())
         or bool(decision.get("_truncated"))
     )
     if needs_local_answer:
         try:
+            ans_kwargs = _filter_supported_kwargs(
+                generate_local_answer,
+                {
+                    "base_url": active_url,
+                    "spicy_mode": effective_spicy,
+                    "safety_override": answer_safety_override,
+                },
+            )
             generated_reply, answer_ms = await generate_local_answer(
-                http_client, req.prompt, ax_data, matched_skill
+                http_client, req.prompt, ax_data, matched_skill, **ans_kwargs
             )
             llm_ms = round(llm_ms + answer_ms, 2)
             if generated_reply:
@@ -1616,10 +1887,8 @@ async def run_command_endpoint(req: CommandRequest) -> Any:
         risk = "high"
         mood = "alert"
         beam = "alert"
-        if target_label:
-            speech = f"Safety hold: confirm before acting on '{target_label}'."
-        else:
-            speech = "Safety hold: confirm before running this high-risk action."
+        # Mandatory Safety Override: zero jokes, zero sarcasm, zero profanity.
+        speech = render_safety_confirmation_speech(target_label, destructive_reason)
         has_confirm_target = (
             has_dispatchable_target
             or can_approve_point_target
@@ -1785,6 +2054,20 @@ async def run_command_endpoint(req: CommandRequest) -> Any:
         "model_file": model_meta["model_file"],
         "model_tier": model_meta["model_tier"],
         "model_quant": model_meta["model_quant"],
+        "active_tier": effective_tier,
+        "routed_tier": routed_tier,
+        "routing_reason": routing_reason,
+        "escalated_from_2b": escalated_from_2b,
+        "fallback_to_2b": fallback_to_2b,
+        "fallback_reason": fallback_reason,
+        "filler_speech": filler_speech,
+        "spicy_mode": effective_spicy,
+        "persona_name": BIB_NAME,
+        "persona_mode": (
+            "safety"
+            if (requires_confirmation or answer_safety_override)
+            else ("spicy" if effective_spicy else "clean")
+        ),
         "mode": req.mode,
         "prompt": req.prompt,
         "timestamp": _utc_now(),
@@ -1792,7 +2075,6 @@ async def run_command_endpoint(req: CommandRequest) -> Any:
 
     await hub.broadcast(event_payload)
 
-    should_speak = req.voice_enabled if req.voice_enabled is not None else voice_daemon.enabled
     if should_speak and speech:
         voice_daemon.speak_nonblocking(speech, play=True)
 
@@ -2523,6 +2805,32 @@ async def stream_voice_turn(req: VoiceStreamTurnRequest) -> Any:
 
 
 # ---------------------------------------------------------------------------
+# Bib Persona & Spicy Toggle Endpoints (Prompt-Only, Jury-Safe 1-Click Switch)
+# ---------------------------------------------------------------------------
+
+
+@app.get("/api/persona/status")
+async def get_persona_status() -> dict[str, Any]:
+    return persona_state.get_status()
+
+
+@app.post("/api/persona/spicy")
+@app.post("/api/config/spicy")
+async def toggle_spicy_mode(req: SpicyToggleRequest | None = None) -> dict[str, Any]:
+    explicit: bool | None = None
+    if req is not None:
+        if req.spicy_mode is not None:
+            explicit = req.spicy_mode
+        elif req.spicy is not None:
+            explicit = req.spicy
+        elif req.enabled is not None:
+            explicit = req.enabled
+    status = persona_state.toggle_spicy(explicit)
+    await _broadcast_persona_state(status)
+    return status
+
+
+# ---------------------------------------------------------------------------
 # Vonage Verify v2 2FA Safety Gate Endpoints
 # ---------------------------------------------------------------------------
 
@@ -2636,6 +2944,7 @@ async def websocket_endpoint(ws: WebSocket) -> None:
     model_info = _resolve_default_model_info()
     ax_status = ax_adapter.get_status()
     voice_status = voice_daemon.get_status()
+    p_status = persona_state.get_status()
     await hub.connect(
         ws,
         hello_extra={
@@ -2643,6 +2952,10 @@ async def websocket_endpoint(ws: WebSocket) -> None:
             "model_file": model_info["model_file"],
             "model_tier": model_info["model_tier"],
             "model_quant": model_info["model_quant"],
+            "active_tier": model_router.active_tier,
+            "persona_name": p_status["persona_name"],
+            "spicy_mode": p_status["spicy_mode"],
+            "persona_mode": p_status["persona_mode"],
             "ax_backend": ax_status["active_backend"],
             "agent_desktop_available": ax_status["agent_desktop_available"],
             "voice_enabled": voice_status["enabled"],
@@ -2672,6 +2985,16 @@ async def websocket_endpoint(ws: WebSocket) -> None:
                     explicit = not msg["muted"]
                 status = voice_daemon.toggle_enabled(explicit)
                 await _broadcast_voice_state(status)
+            elif msg_type == "spicy_toggle":
+                explicit_spicy: bool | None = None
+                if isinstance(msg.get("spicy_mode"), bool):
+                    explicit_spicy = msg["spicy_mode"]
+                elif isinstance(msg.get("spicy"), bool):
+                    explicit_spicy = msg["spicy"]
+                elif isinstance(msg.get("enabled"), bool):
+                    explicit_spicy = msg["enabled"]
+                p_next = persona_state.toggle_spicy(explicit_spicy)
+                await _broadcast_persona_state(p_next)
             elif msg_type == "voice_stop":
                 voice_daemon.stop_playback()
                 await _broadcast_voice_state()
