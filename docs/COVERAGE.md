@@ -13,12 +13,12 @@ Every row in `distil/data/batch_*.jsonl` and `distil/data/usecase_seeds.jsonl` i
 
 | Metric | Value |
 |---|---:|
-| **Verified New Seed Rows (`distil/data/usecase_seeds.jsonl`)** | **163** |
-| **Delivered Batches in `distil/data/`** | **1** (`batch_01_everyday_mac_apps.jsonl`) |
-| **Unique macOS & Web Applications Covered** | **10** |
+| **Verified New Seed Rows (`distil/data/usecase_seeds.jsonl`)** | **319** |
+| **Delivered Batches in `distil/data/`** | **2** (`batch_01_everyday_mac_apps.jsonl, batch_02_pro_creative_and_browser.jsonl`) |
+| **Unique macOS & Web Applications Covered** | **19** |
 | **Real Mac Studio AX Captures (`distil/data/usecase_ax_captures.jsonl`)** | **25** (13 native `plov-ax` + 12 `chrome-devtools-axi`) |
-| **High-Risk `confirm_2fa` / `high_2fa` Safety Rows** | **20** (12.3%) |
-| **Language Split (EN / DE / Denglisch)** | **72 EN / 70 DE / 21 Denglisch** |
+| **High-Risk `confirm_2fa` / `high_2fa` Safety Rows** | **29** (9.1%) |
+| **Language Split (EN / DE / Denglisch)** | **143 EN / 127 DE / 49 Denglisch** |
 | **Held-Out Overlap (`test.jsonl` & `data/test.jsonl`)** | **0 rows (0.0%)** |
 
 ---
@@ -27,17 +27,25 @@ Every row in `distil/data/batch_*.jsonl` and `distil/data/usecase_seeds.jsonl` i
 
 | Use Case Slice | Verified Rows | Primary AX Tree Source (`Mac Studio`) |
 |---|---:|---|
+| Browser Tasks — Fill, Scroll & Read | **22** | `chrome-devtools-axi-workspace (Mac Studio)` (22) |
+| Browser Tasks — Open & Search | **20** | `chrome-devtools-axi-live (Mac Studio)` (20) |
+| Creative & Web — Figma Web | **17** | `chrome-devtools-axi-workspace (Mac Studio)` (17) |
 | Everyday Mac Apps — Calendar | **16** | `plov-ax-window (Mac Studio)` (16) |
 | Everyday Mac Apps — Finder | **14** | `plov-ax-window (Mac Studio)` (14) |
 | Everyday Mac Apps — Mail | **17** | `plov-ax-window (Mac Studio)` (17) |
 | Everyday Mac Apps — Messages | **18** | `plov-ax-window (Mac Studio)` (18) |
 | Everyday Mac Apps — Music | **16** | `ax-menubar-live (Mac Studio)` (16) |
 | Everyday Mac Apps — Notes | **17** | `plov-ax-window (Mac Studio)` (17) |
+| Everyday Mac Apps — Pages & Keynote | **20** | `chrome-devtools-axi-workspace (Mac Studio)` (20) |
 | Everyday Mac Apps — Photos | **18** | `plov-ax-window (Mac Studio)` (18) |
 | Everyday Mac Apps — Preview | **17** | `ax-menubar-live (Mac Studio)` (17) |
 | Everyday Mac Apps — Reminders | **18** | `plov-ax-window (Mac Studio)` (18) |
+| Everyday Mac Apps — Safari & Chrome | **18** | `plov-ax-window (Mac Studio)` (18) |
+| Everyday Mac Apps — Slack | **18** | `chrome-devtools-axi-workspace (Mac Studio)` (18) |
 | Everyday Mac Apps — System Settings | **12** | `plov-ax-window (Mac Studio)` (12) |
-| **Total** | **163** | **100% Pass-2 Gemini Verified** |
+| Pro Apps — Final Cut Pro Basic Edits | **20** | `chrome-devtools-axi-workspace (Mac Studio)` (20) |
+| Pro Apps — Xcode & VS Code Basics | **21** | `chrome-devtools-axi-live (Mac Studio)` (21) |
+| **Total** | **319** | **100% Pass-2 Gemini Verified** |
 
 ---
 
@@ -46,6 +54,7 @@ Every row in `distil/data/batch_*.jsonl` and `distil/data/usecase_seeds.jsonl` i
 | Batch File | Rows | Scope |
 |---|---:|---|
 | [`distil/data/batch_01_everyday_mac_apps.jsonl`](../distil/data/batch_01_everyday_mac_apps.jsonl) | **163** | Everyday Apple & Mac apps: Finder, Mail, Calendar, Notes, Reminders, Messages, System Settings, Music, Photos, Preview (EN/DE, casual phrasing & typos, safe actions + app 2FA traps) |
+| [`distil/data/batch_02_pro_creative_and_browser.jsonl`](../distil/data/batch_02_pro_creative_and_browser.jsonl) | **156** | Safari, Chrome, Browser tasks (`open`, `search`, `fill`, `scroll`, `read` + PII-scrubbed `web_search`), Pages, Keynote, Final Cut Pro basic edits, Xcode, VS Code, Slack, Figma web |
 
 ---
 
@@ -53,9 +62,13 @@ Every row in `distil/data/batch_*.jsonl` and `distil/data/usecase_seeds.jsonl` i
 
 | `app_name` | Verified Rows |
 |---|---:|
+| `Google Chrome` | 40 |
+| `Safari` | 30 |
+| `Final Cut Pro` | 20 |
 | `Reminders` | 18 |
 | `Messages` | 18 |
 | `Photos` | 18 |
+| `Slack` | 18 |
 | `Mail` | 17 |
 | `Notes` | 17 |
 | `Preview` | 17 |
@@ -63,6 +76,11 @@ Every row in `distil/data/batch_*.jsonl` and `distil/data/usecase_seeds.jsonl` i
 | `Music` | 16 |
 | `Finder` | 14 |
 | `System Settings` | 12 |
+| `Xcode` | 12 |
+| `Pages` | 10 |
+| `Keynote` | 10 |
+| `Visual Studio Code` | 9 |
+| `Figma` | 7 |
 
 ---
 
@@ -70,14 +88,15 @@ Every row in `distil/data/batch_*.jsonl` and `distil/data/usecase_seeds.jsonl` i
 
 | `action` | Verified Rows | Share |
 |---|---:|---:|
-| `click` | 45 | 27.6% |
-| `point` | 23 | 14.1% |
-| `answer` | 23 | 14.1% |
-| `type` | 21 | 12.9% |
-| `confirm_2fa` | 20 | 12.3% |
-| `scroll` | 13 | 8.0% |
-| `hotkey` | 10 | 6.1% |
-| `done` | 8 | 4.9% |
+| `click` | 101 | 31.7% |
+| `type` | 45 | 14.1% |
+| `answer` | 39 | 12.2% |
+| `point` | 37 | 11.6% |
+| `confirm_2fa` | 29 | 9.1% |
+| `scroll` | 26 | 8.2% |
+| `hotkey` | 23 | 7.2% |
+| `done` | 13 | 4.1% |
+| `web_search` | 6 | 1.9% |
 
 ---
 
@@ -85,7 +104,9 @@ Every row in `distil/data/batch_*.jsonl` and `distil/data/usecase_seeds.jsonl` i
 
 | Source | Verified Rows |
 |---|---:|
-| `plov-ax-window (Mac Studio)` | 130 |
+| `plov-ax-window (Mac Studio)` | 148 |
+| `chrome-devtools-axi-workspace (Mac Studio)` | 97 |
+| `chrome-devtools-axi-live (Mac Studio)` | 41 |
 | `ax-menubar-live (Mac Studio)` | 33 |
 
 ---
