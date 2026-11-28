@@ -85,19 +85,20 @@ struct BibActivationGlowView: View {
 
         context.blendMode = .plusLighter
 
-        let glowWidth = 34 - 20 * k
+        // Broad bloom at the screen edge that tightens as it lands on the panel.
+        let glowWidth = 64 - 46 * k
         var wide = context
-        wide.opacity = 0.55 * intensity
-        wide.addFilter(.blur(radius: glowWidth * 0.7))
+        wide.opacity = 0.80 * intensity
+        wide.addFilter(.blur(radius: glowWidth * 0.55))
         wide.stroke(ring, with: shading, lineWidth: glowWidth)
 
         var mid = context
-        mid.opacity = 0.75 * intensity
-        mid.addFilter(.blur(radius: 5))
-        mid.stroke(ring, with: shading, lineWidth: 6 - 2 * k)
+        mid.opacity = 0.95 * intensity
+        mid.addFilter(.blur(radius: 6 - 3 * k))
+        mid.stroke(ring, with: shading, lineWidth: 10 - 6 * k)
 
         var core = context
-        core.opacity = 0.9 * intensity
-        core.stroke(ring, with: .color(.white), lineWidth: 1.6 - 0.4 * k)
+        core.opacity = intensity
+        core.stroke(ring, with: .color(.white), lineWidth: 2.2 - 0.8 * k)
     }
 }
