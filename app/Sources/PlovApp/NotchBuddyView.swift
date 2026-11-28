@@ -97,15 +97,18 @@ private struct NotchSemanticRimView: View {
                 }
             }
         } else if isVoiceListening {
-            let ocean = BeamPalette.forMode(.active)
-            ZStack {
-                shape
-                    .stroke(ocean.primary.opacity(0.35), lineWidth: 5)
-                    .blur(radius: 6)
-                shape
-                    .stroke(ocean.secondary.opacity(0.85), lineWidth: 1.5)
+            let aurora = BeamPalette.forMode(.active)
+            if reduceMotion {
+                staticActiveRim(palette: aurora)
+            } else {
+                TimelineView(.animation(minimumInterval: 1.0 / 60.0)) { timeline in
+                    let elapsed = timeline.date.timeIntervalSinceReferenceDate
+                    let phase = (elapsed / (aurora.cycleSeconds * 1.15)).truncatingRemainder(dividingBy: 1.0)
+                    let angle = Angle.degrees(phase * 360.0)
+                    let wave = 0.70 + 0.30 * (0.5 + 0.5 * sin(elapsed * .pi * 2.0 / 2.6))
+                    animatedActiveRim(palette: aurora, angle: angle, pulse: wave)
+                }
             }
-            .allowsHitTesting(false)
         } else {
             let hairlineOpacity: Double = switch dockState {
             case .collapsed: isNotchShaped ? 0.08 : 0.18
@@ -129,14 +132,15 @@ private struct NotchSemanticRimView: View {
     private func animatedActiveRim(palette: BeamPalette, angle: Angle, pulse: Double) -> some View {
         let gradient = AngularGradient(
             gradient: Gradient(stops: [
-                .init(color: palette.primary.opacity(0.12), location: 0.00),
-                .init(color: palette.secondary.opacity(0.95), location: 0.22),
-                .init(color: palette.highlight, location: 0.28),
-                .init(color: palette.primary.opacity(0.80), location: 0.38),
+                .init(color: palette.primary.opacity(0.10), location: 0.00),
+                .init(color: palette.secondary.opacity(0.95), location: 0.20),
+                .init(color: palette.highlight, location: 0.27),
+                .init(color: palette.tertiary.opacity(0.86), location: 0.37),
                 .init(color: palette.primary.opacity(0.10), location: 0.55),
-                .init(color: palette.secondary.opacity(0.55), location: 0.78),
-                .init(color: palette.highlight.opacity(0.92), location: 0.84),
-                .init(color: palette.primary.opacity(0.12), location: 1.00)
+                .init(color: palette.tertiary.opacity(0.50), location: 0.74),
+                .init(color: palette.secondary.opacity(0.88), location: 0.82),
+                .init(color: palette.highlight.opacity(0.92), location: 0.87),
+                .init(color: palette.primary.opacity(0.10), location: 1.00)
             ]),
             center: .center,
             angle: angle

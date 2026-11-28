@@ -2,8 +2,9 @@ import AppKit
 import SwiftUI
 
 /// Click-through, full-screen transparent window modeled after Clicky's `OverlayWindow` (MIT).
-/// One instance is created per `NSScreen` so the BorderBeam and target `AXFrame` highlights
-/// work across single-display and multi-monitor macOS setups without stealing focus.
+/// One instance is created per `NSScreen` so the Plov Boreal Aurora edge-light, ambient listening
+/// halo, and target `AXFrame` focus ripples work across single-display and multi-monitor macOS
+/// setups without stealing focus. Strictly capped at max 2 simultaneous beams per screen.
 @MainActor
 final class OverlayWindow: NSWindow {
     init(screen: NSScreen) {
