@@ -384,6 +384,8 @@ def _extract_screen_elements_count(context: Mapping[str, Any]) -> int | None:
 
 def _classify_turn_status(turn: Mapping[str, Any]) -> str:
     raw_status = str(turn.get("status", "ok") or "ok").strip().lower()
+    if raw_status == "incomplete":
+        return "incomplete"
     if raw_status == "error":
         return "error"
     if raw_status == "denied":
@@ -574,7 +576,7 @@ def audit_events(
 
     # Per-turn metrics & root-cause classification.
     latency_buckets: dict[str, list[float]] = {field: [] for field in LATENCY_FIELDS}
-    status_counts = {"ok": 0, "error": 0, "denied": 0, "confirm": 0}
+    status_counts = {"ok": 0, "error": 0, "denied": 0, "confirm": 0, "incomplete": 0}
     root_cause_counts: dict[str, int] = {code: 0 for code in ROOT_CAUSE_CODES}
     findings: list[dict[str, Any]] = list(orphan_findings)
     for item in orphan_findings:
@@ -1049,7 +1051,8 @@ def format_report(report: Mapping[str, Any]) -> str:
     )
     lines.append(
         f"  Turns:   {sess['total_turns']}   "
-        f"(OK={counts['ok']}  Error={counts['error']}  Denied={counts['denied']}  Confirm={counts['confirm']})   |   "
+        f"(OK={counts['ok']}  Error={counts['error']}  Denied={counts['denied']}  "
+        f"Confirm={counts['confirm']}  Incomplete={counts.get('incomplete', 0)})   |   "
         f"Success: {sess['success_rate_pct']:.1f}%"
     )
     ev_c = sess["events"]
@@ -1096,12 +1099,12 @@ def format_report(report: Mapping[str, Any]) -> str:
     else:
         header = (
             f"  {'#':>2} | {'utt':<32} | {'model_ms':>8} | {'exec_ms':>7} | "
-            f"{'total_ms':>8} | {'tools':<22} | {'status':<7} | flags"
+            f"{'total_ms':>8} | {'tools':<22} | {'status':<10} | flags"
         )
         lines.append(header)
         lines.append(
             f"  {'-' * 2}-+-{'-' * 32}-+-{'-' * 8}-+-{'-' * 7}-+-"
-            f"{'-' * 8}-+-{'-' * 22}-+-{'-' * 7}-+-{'-' * 20}"
+            f"{'-' * 8}-+-{'-' * 22}-+-{'-' * 10}-+-{'-' * 20}"
         )
         for turn in turns:
             utt_s = _truncate(turn["utterance"], 32)
@@ -1111,7 +1114,7 @@ def format_report(report: Mapping[str, Any]) -> str:
             lines.append(
                 f"  {turn['index']:>2} | {utt_s:<32} | {_fmt_ms(turn['llm_ms']):>8} | "
                 f"{_fmt_ms(turn['exec_ms']):>7} | {_fmt_ms(turn['total_post_release_ms']):>8} | "
-                f"{tools_s:<22} | {status_s:<7} | {flags_s}"
+                f"{tools_s:<22} | {status_s:<10} | {flags_s}"
             )
 
     return "\n".join(lines)

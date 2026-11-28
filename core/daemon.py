@@ -62,6 +62,7 @@ from core.memory import (
     suggest_recovery,
 )
 from core.mlx_brain import MLXBrain, ParsedToolCall
+from core.recipes import RecipeRegistry
 from core.online import ConnectivityMonitor, GeminiEscalator, OnlineCircuitBreaker, TavilyService
 from core.security import (
     REDACTED_SECURE_FIELD,
@@ -911,6 +912,7 @@ class BipDaemon:
         trace_recorder: TraceRecorder | None = None,
         trace_log_path: pathlib.Path | str | None = None,
         memory: AgentMemory | None = None,
+        recipes: RecipeRegistry | None = None,
         non_blocking_tts: bool = False,
         spotify_controller: SpotifyController | None = None,
         max_agent_iterations: int = 3,
@@ -947,6 +949,7 @@ class BipDaemon:
         self._last_utterance: str = ""
         self.model_label = model_label
         self.memory = memory
+        self.recipes = recipes
         self._non_blocking_tts = bool(non_blocking_tts)
         self._max_agent_iterations = max(1, int(max_agent_iterations))
         self._spotify_controller = spotify_controller or SpotifyController(
@@ -1338,11 +1341,13 @@ class BipDaemon:
             return False
 
         raw_rect = snap.get("window_rect")
+        raw_active_url = snap.get("active_url")
         alert_events = self.update_screen_snapshot(
             raw_elements if has_elements else self._context.screen_elements,
             front_app=str(raw_front_app) if has_front_app else None,
             window_id=snap.get("window_id") if snap.get("window_id") is not None else None,
             window_title=str(snap["window_title"]) if isinstance(snap.get("window_title"), str) else None,
+            active_url=str(raw_active_url) if isinstance(raw_active_url, str) and raw_active_url.strip() else None,
             snapshot_id=str(snap["snapshot_id"]) if isinstance(snap.get("snapshot_id"), str) and snap["snapshot_id"] else None,
             window_rect=raw_rect if isinstance(raw_rect, Mapping) else None,
             ax_ms=float(snap.get("ax_ms", 0.0) or 0.0),
@@ -1838,9 +1843,18 @@ class BipDaemon:
         prefill_hidden_ms = self._context.prefill_hidden_ms
 
         # Fast deterministic dual-window split ("put Chrome on the left and Notes on the right")
+        recipe_ack = ""
         dual_split = detect_dual_window_split(
             clean_command,
             preferred_apps=self.memory.preferences if self.memory is not None else None,
+        )
+        recipe_match = (
+            self.recipes.match(
+                clean_command,
+                preferences=self.memory.preferences if self.memory is not None else None,
+            )
+            if (not dual_split and self.recipes is not None)
+            else None
         )
         if dual_split and len(dual_split) == 2:
             tool_calls = [
@@ -1855,6 +1869,13 @@ class BipDaemon:
                     arguments={"app": dual_split[1]["app"], "layout": dual_split[1]["layout"]},
                 ),
             ]
+        elif recipe_match is not None and recipe_match.steps:
+            tool_calls = [
+                ParsedToolCall(name=tool_name, arguments=dict(tool_args))
+                for tool_name, tool_args in recipe_match.steps
+            ]
+            recipe_ack = recipe_match.spoken_ack or ""
+            self._log(f"[recipe] Matched local workflow '{recipe_match.recipe_name}' ({len(tool_calls)} steps)")
         elif self.brain is not None:
             gen_result = await asyncio.to_thread(
                 self.brain.generate_tool_calls,
@@ -2261,6 +2282,8 @@ class BipDaemon:
 
         if security_ack:
             spoken_ack = security_ack
+        elif recipe_ack and turn_status == "ok" and ok_calls:
+            spoken_ack = recipe_ack
         elif len(ok_calls) >= 2:
             spoken_ack = format_compound_ack(
                 [name for name, _, _, _ in ok_calls],
@@ -3171,6 +3194,7 @@ async def _run_daemon_forever(
     stop_event = shutdown_event if shutdown_event is not None else asyncio.Event()
     trace_log = os.environ.get("BIP_TRACE_LOG", "").strip() or str(DEFAULT_TRACE_LOG_PATH)
     agent_memory = AgentMemory()
+    recipe_registry = RecipeRegistry()
     daemon = BipDaemon(
         socket_path=safe_socket,
         telemetry=telemetry,
@@ -3185,6 +3209,7 @@ async def _run_daemon_forever(
         offline=force_offline,
         trace_log_path=trace_log,
         memory=agent_memory,
+        recipes=recipe_registry,
         non_blocking_tts=True,
     )
     await daemon.start()

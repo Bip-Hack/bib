@@ -6,7 +6,7 @@ Components:
   - `OfflineSTT`: mlx-audio Whisper large-v3-turbo with <=120-token initial_prompt & 250 ms VAD gate.
   - `VoiceOut`: 3-tier shared-`voice_id` TTS:
       Tier 1 (<1 ms, offline studio): pre-recorded 48 kHz Gradium Cloud WAV pack (`assets/voice_pack/`).
-      Tier 2 (~3-5 ms TTFA, offline dynamic): Gradium Phonon 31m (`ptts`) streaming into `sounddevice`.
+      Tier 2 (~3-5 ms TTFA, offline dynamic): Gradium Phonon 31m (`ptts`) -> isolated `/usr/bin/afplay` on macOS.
       Tier 3 (online dynamic): live Gradium Realtime WS (`wss://api.gradium.ai/api/speech/tts`) with
       automatic offline fallback.
 """
@@ -23,6 +23,8 @@ import pathlib
 import queue
 import re
 import struct
+import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -2046,11 +2048,86 @@ class SpeakResult:
     voice_embedding_path: str = ""
 
 
+AFPLAY_PATH = "/usr/bin/afplay"
+
+
+def _unlink_temp_wav(path: str | pathlib.Path | None) -> None:
+    """Best-effort removal of a temporary WAV file created for afplay playback."""
+    if not path:
+        return
+    try:
+        os.unlink(str(path))
+    except OSError:
+        pass
+
+
+def _encode_chunks_to_pcm16(chunks: Sequence[Any], *, raw_pcm_bytes: bool = False) -> bytes:
+    """Convert raw 16-bit LE PCM byte chunks or float32 PCM sample chunks into 16-bit LE PCM bytes."""
+    non_empty = [c for c in chunks if c is not None and (len(c) > 0 if hasattr(c, "__len__") else True)]
+    if not non_empty:
+        return b""
+
+    first = non_empty[0]
+    if raw_pcm_bytes or isinstance(first, (bytes, bytearray, memoryview)):
+        raw = b"".join(bytes(c) for c in non_empty if c)
+        if len(raw) % 2 == 1:
+            raw = raw[:-1]
+        return raw
+
+    if _np is not None:
+        arrays = []
+        for chunk in non_empty:
+            arr = _np.asarray(chunk, dtype=_np.float32)
+            if arr.size > 0:
+                arrays.append(arr.reshape(-1) if arr.ndim == 1 else arr)
+        if not arrays:
+            return b""
+        joined = arrays[0] if len(arrays) == 1 else _np.concatenate(arrays, axis=0)
+        clipped = _np.clip(joined, -1.0, 1.0)
+        return (clipped * 32767.0).astype("<i2").tobytes()
+
+    flat_ints: list[int] = []
+    for chunk in non_empty:
+        for sample in chunk:
+            val = float(sample)
+            if val > 1.0:
+                val = 1.0
+            elif val < -1.0:
+                val = -1.0
+            flat_ints.append(int(round(val * 32767.0)))
+    if not flat_ints:
+        return b""
+    return struct.pack(f"<{len(flat_ints)}h", *flat_ints)
+
+
+def _write_temp_wav(pcm_bytes: bytes, *, sample_rate: int, channels: int = 1) -> str:
+    """Write 16-bit LE PCM bytes to a temp `.wav` file inside system temp dir (<0.3 ms)."""
+    with tempfile.NamedTemporaryFile(prefix="bip_tts_", suffix=".wav", delete=False) as tf:
+        tmp_path = tf.name
+    try:
+        safe_path = str(
+            _resolve_contained_path(tmp_path, (pathlib.Path(tempfile.gettempdir()),))
+        )
+        with wave.open(safe_path, "wb") as wf:
+            wf.setnchannels(max(1, int(channels)))
+            wf.setsampwidth(2)
+            wf.setframerate(max(8_000, int(sample_rate)))
+            wf.writeframes(pcm_bytes)
+        return safe_path
+    except Exception:
+        _unlink_temp_wav(tmp_path)
+        raise
+
+
 class VoiceOut:
     """3-Tier universal TTS sharing `voice_id` (`CUBXfiuKCI89YAL4` — Playful Best Friend) across all 3 tiers.
 
+    On macOS, all live speaker playback runs through an isolated `/usr/bin/afplay` subprocess
+    (never `sounddevice.OutputStream` or global `sounddevice.stop()`), keeping PortAudio's
+    CoreAudio AUHAL engine exclusively dedicated to the live mic `InputStream`.
+
     - Tier 1 (<1 ms, offline studio quality): SHA-256 lookup in `assets/voice_pack/<voice_id>/manifest.json`
-      playing pre-recorded 48 kHz studio WAVs cleanly via `wave` + `numpy` + `sounddevice` (`bytes_uploaded=0`).
+      playing pre-recorded 48 kHz studio WAVs directly via `/usr/bin/afplay` (`bytes_uploaded=0`).
     - Tier 2 (~3 ms TTFA, offline dynamic): Gradium Phonon 31m (`ptts`) loading the custom local
       `models/voices/<voice_id>.safetensors` embedding via `add_voice()` (falling back cleanly to the
       `ptts` catalog `voice_id`, `ptts_voice_id`, or checkpoint default if the `.safetensors` file is absent)
@@ -2105,6 +2182,7 @@ class VoiceOut:
         self._active_cancel_event: threading.Event | None = None
         self._active_sd_stream: Any | None = None
         self._active_proc: Any | None = None
+        self._active_temp_wav: str | None = None
         self._active_async_task: asyncio.Task[Any] | None = None
         self._active_async_loop: asyncio.AbstractEventLoop | None = None
         self._playback_thread: threading.Thread | None = None
@@ -2190,9 +2268,117 @@ class VoiceOut:
                 or (self._active_cancel_event is not None and not self._active_cancel_event.is_set())
             )
 
-    def stop_playback(self) -> bool:
-        """Immediately terminate any active TTS playback (sounddevice stream/stop & afplay subprocess).
+    def _use_afplay(self) -> bool:
+        """True on macOS when `/usr/bin/afplay` should handle live TTS audio instead of PortAudio."""
+        return bool(
+            self.play_audio
+            and self._audio_sink is None
+            and sys.platform == "darwin"
+            and os.path.isfile(AFPLAY_PATH)
+            and os.access(AFPLAY_PATH, os.X_OK)
+        )
 
+    @staticmethod
+    def _terminate_proc(proc: Any) -> None:
+        if proc is None:
+            return
+        try:
+            if proc.poll() is None:
+                proc.terminate()
+                if proc.poll() is None:
+                    try:
+                        proc.wait(timeout=0.05)
+                    except Exception:
+                        proc.kill()
+                        try:
+                            proc.wait(timeout=0.05)
+                        except Exception:
+                            pass
+        except Exception:
+            pass
+
+    def _spawn_afplay(
+        self,
+        wav_path: str,
+        *,
+        gen: int,
+        cancel_event: threading.Event,
+        temp_wav: str | None = None,
+        wait: bool = True,
+        t0: float | None = None,
+        on_started: Callable[[float], None] | None = None,
+    ) -> float:
+        """Play a validated WAV path via isolated `/usr/bin/afplay` (static argv, zero shell)."""
+        start_ts = t0 if t0 is not None else time.perf_counter()
+        if cancel_event.is_set():
+            _unlink_temp_wav(temp_wav)
+            return 0.0
+
+        with self._playback_lock:
+            if cancel_event.is_set() or gen != self._playback_gen:
+                _unlink_temp_wav(temp_wav)
+                return 0.0
+
+        proc = subprocess.Popen(
+            [AFPLAY_PATH, wav_path],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            shell=False,
+        )
+
+        aborted = False
+        with self._playback_lock:
+            if cancel_event.is_set() or gen != self._playback_gen:
+                aborted = True
+            else:
+                self._active_proc = proc
+                self._active_temp_wav = temp_wav
+
+        if aborted:
+            self._terminate_proc(proc)
+            _unlink_temp_wav(temp_wav)
+            return 0.0
+
+        ttfb_ms = (time.perf_counter() - start_ts) * 1000.0
+        if on_started is not None:
+            on_started(ttfb_ms)
+
+        def _cleanup_after_exit() -> None:
+            with self._playback_lock:
+                if self._active_proc is proc:
+                    self._active_proc = None
+                if temp_wav is not None and self._active_temp_wav == temp_wav:
+                    self._active_temp_wav = None
+            _unlink_temp_wav(temp_wav)
+            self._finish_playback(gen, interrupted=cancel_event.is_set())
+
+        if wait:
+            try:
+                proc.wait()
+            finally:
+                _cleanup_after_exit()
+            return ttfb_ms
+
+        def _watch() -> None:
+            try:
+                proc.wait()
+            except Exception:
+                pass
+            finally:
+                _cleanup_after_exit()
+
+        watcher = threading.Thread(target=_watch, name="bip-afplay-watch", daemon=True)
+        with self._playback_lock:
+            if gen == self._playback_gen:
+                self._playback_thread = watcher
+        watcher.start()
+        return ttfb_ms
+
+    def stop_playback(self) -> bool:
+        """Immediately terminate any active TTS playback (afplay subprocess, async feeder, or non-macOS stream).
+
+        NEVER calls `sounddevice.stop()` globally so PortAudio's live mic `InputStream` stays untouched.
         Thread-safe and idempotent. Clears `self._is_speaking` immediately and returns True if
         active playback was interrupted, False otherwise.
         """
@@ -2207,6 +2393,8 @@ class VoiceOut:
             self._active_sd_stream = None
             proc = self._active_proc
             self._active_proc = None
+            temp_wav = self._active_temp_wav
+            self._active_temp_wav = None
             async_task = self._active_async_task
             async_loop = self._active_async_loop
             self._active_async_task = None
@@ -2237,22 +2425,8 @@ class VoiceOut:
             except Exception:
                 pass
 
-        if _sd is not None and hasattr(_sd, "stop"):
-            try:
-                _sd.stop()
-            except Exception:
-                pass
-
-        if proc is not None:
-            try:
-                if proc.poll() is None:
-                    proc.terminate()
-                    try:
-                        proc.wait(timeout=0.15)
-                    except Exception:
-                        proc.kill()
-            except Exception:
-                pass
+        self._terminate_proc(proc)
+        _unlink_temp_wav(temp_wav)
 
         return was_active
 
@@ -2464,6 +2638,32 @@ class VoiceOut:
                     count += 1
                 return ttfb_ms, count
 
+            if self._use_afplay():
+                collected: list[Any] = []
+                for chunk in iterable:
+                    if _is_cancelled():
+                        return ttfb_ms, count
+                    collected.append(chunk)
+                    count += 1
+                if _is_cancelled() or not collected:
+                    return ttfb_ms, count
+                pcm_bytes = _encode_chunks_to_pcm16(collected, raw_pcm_bytes=False)
+                if not pcm_bytes or _is_cancelled():
+                    return ttfb_ms, count
+                tmp_wav = _write_temp_wav(pcm_bytes, sample_rate=sr, channels=channels)
+                active_gen = gen if gen is not None else self._playback_gen
+                active_cancel = cancel_event if cancel_event is not None else threading.Event()
+                ttfb_ms = self._spawn_afplay(
+                    tmp_wav,
+                    gen=active_gen,
+                    cancel_event=active_cancel,
+                    temp_wav=tmp_wav,
+                    wait=True,
+                    t0=start_ts,
+                    on_started=on_first_chunk,
+                )
+                return ttfb_ms, count
+
             if self.play_audio and _sd is not None:
                 if _is_cancelled():
                     return ttfb_ms, count
@@ -2568,10 +2768,45 @@ class VoiceOut:
         on_first_chunk: Callable[[float], None] | None = None,
         meta_out: dict[str, Any] | None = None,
         t0: float | None = None,
+        wait: bool = True,
     ) -> SpeakResult:
         start_ts = t0 if t0 is not None else time.perf_counter()
         safe_wav_str = self._validate_prerecorded_wav_path(wav_path)
         owns_playback = gen is None or cancel_event is None
+
+        if self._use_afplay():
+            with wave.open(safe_wav_str, "rb") as wf:
+                framerate = wf.getframerate()
+            if meta_out is not None:
+                meta_out["sample_rate"] = framerate
+                meta_out["wav_path"] = safe_wav_str
+            if owns_playback:
+                gen, cancel_event = self._begin_playback()
+            try:
+                ttfb_ms = self._spawn_afplay(
+                    safe_wav_str,
+                    gen=gen if gen is not None else self._playback_gen,
+                    cancel_event=cancel_event if cancel_event is not None else threading.Event(),
+                    temp_wav=None,
+                    wait=wait,
+                    t0=start_ts,
+                    on_started=on_first_chunk,
+                )
+            except Exception:
+                if owns_playback and gen is not None:
+                    self._finish_playback(gen, interrupted=True)
+                raise
+            return SpeakResult(
+                mode="prerecorded_wav",
+                voice_id=self.voice_id,
+                ttfb_ms=ttfb_ms,
+                chunks_played=1,
+                fallback_used=False,
+                bytes_uploaded=0,
+                sample_rate=framerate,
+                wav_path=safe_wav_str,
+            )
+
         with wave.open(safe_wav_str, "rb") as wf:
             nchannels = wf.getnchannels()
             sampwidth = wf.getsampwidth()
@@ -2827,12 +3062,78 @@ class VoiceOut:
             else:
                 feeder_task.cancel()
 
+    async def _start_bg_afplay_async_playback(
+        self,
+        *,
+        first_chunk: Any,
+        ait: Any,
+        sample_rate: int,
+        raw_pcm_bytes: bool,
+        gen: int,
+        cancel_ev: threading.Event,
+        t0: float,
+    ) -> None:
+        """Drain an async Tier-3 audio stream, write a temp WAV, and play via isolated `/usr/bin/afplay`."""
+        loop = asyncio.get_running_loop()
+
+        async def _runner() -> None:
+            chunks: list[Any] = [first_chunk]
+            tmp_wav: str | None = None
+            try:
+                async for item in ait:
+                    if cancel_ev.is_set():
+                        return
+                    if raw_pcm_bytes and not item:
+                        continue
+                    chunks.append(item)
+                if cancel_ev.is_set():
+                    return
+                pcm_bytes = _encode_chunks_to_pcm16(chunks, raw_pcm_bytes=raw_pcm_bytes)
+                if not pcm_bytes or cancel_ev.is_set():
+                    return
+                tmp_wav = _write_temp_wav(pcm_bytes, sample_rate=sample_rate, channels=1)
+                if cancel_ev.is_set():
+                    _unlink_temp_wav(tmp_wav)
+                    tmp_wav = None
+                    return
+                played_wav = tmp_wav
+                tmp_wav = None
+                await asyncio.to_thread(
+                    self._spawn_afplay,
+                    played_wav,
+                    gen=gen,
+                    cancel_event=cancel_ev,
+                    temp_wav=played_wav,
+                    wait=True,
+                    t0=t0,
+                )
+            except asyncio.CancelledError:
+                pass
+            except Exception:
+                pass
+            finally:
+                _unlink_temp_wav(tmp_wav)
+                with self._playback_lock:
+                    if self._active_async_task is asyncio.current_task():
+                        self._active_async_task = None
+                        self._active_async_loop = None
+                self._finish_playback(gen, interrupted=cancel_ev.is_set())
+
+        runner_task = asyncio.create_task(_runner())
+        with self._playback_lock:
+            if gen == self._playback_gen:
+                self._active_async_task = runner_task
+                self._active_async_loop = loop
+            else:
+                runner_task.cancel()
+
     async def speak(self, text: str, *, offline: bool | None = None, wait: bool = True) -> SpeakResult:
         """Speak text via 3-tier pipeline: Tier-1 48 kHz WAV -> Tier-2 offline ptts / Tier-3 Gradium WS.
 
-        When `wait=False`, starts playback in a background daemon thread (accurately tracking
-        `self.is_speaking` until playback completes or `stop_playback()` is called) and returns
-        immediately with the measured `ttfb_ms`.
+        When `wait=False`, starts playback asynchronously (via `/usr/bin/afplay` watcher on macOS,
+        or background thread for custom sinks/non-macOS; accurately tracking `self.is_speaking`
+        until playback completes or `stop_playback()` is called) and returns immediately with
+        the measured `ttfb_ms`.
         """
         if not text.strip():
             return SpeakResult(
@@ -2845,7 +3146,8 @@ class VoiceOut:
             )
 
         effective_offline = self.default_offline if offline is None else bool(offline)
-        use_thread = bool(self.play_audio and self._audio_sink is None and _sd is not None)
+        use_afplay = self._use_afplay()
+        use_thread = bool(self.play_audio and self._audio_sink is None and (use_afplay or _sd is not None))
 
         async with self._get_speak_lock():
             if self._has_active_playback():
@@ -2856,6 +3158,8 @@ class VoiceOut:
             if wav_path is not None:
                 try:
                     if not wait:
+                        if use_afplay:
+                            return self._speak_prerecorded_impl(wav_path, wait=False)
                         meta_wav: dict[str, Any] = {"sample_rate": 48_000, "wav_path": str(wav_path)}
                         return await self._run_sync_in_background(
                             lambda gen, cancel_ev, on_first: self._speak_prerecorded_impl(
@@ -2936,14 +3240,25 @@ class VoiceOut:
                             break
                         if has_first:
                             gen, cancel_ev = self._begin_playback()
-                            await self._start_bg_async_playback(
-                                first_chunk=first_chunk,
-                                ait=raw_ait,
-                                sample_rate=stream_sr,
-                                decode_pcm=is_real_gradium,
-                                gen=gen,
-                                cancel_ev=cancel_ev,
-                            )
+                            if use_afplay:
+                                await self._start_bg_afplay_async_playback(
+                                    first_chunk=first_chunk,
+                                    ait=raw_ait,
+                                    sample_rate=stream_sr,
+                                    raw_pcm_bytes=is_real_gradium,
+                                    gen=gen,
+                                    cancel_ev=cancel_ev,
+                                    t0=t0,
+                                )
+                            else:
+                                await self._start_bg_async_playback(
+                                    first_chunk=first_chunk,
+                                    ait=raw_ait,
+                                    sample_rate=stream_sr,
+                                    decode_pcm=is_real_gradium,
+                                    gen=gen,
+                                    cancel_ev=cancel_ev,
+                                )
                             chunks_played = 1
                         return SpeakResult(
                             mode="gradium_online",
@@ -2984,7 +3299,32 @@ class VoiceOut:
 
                 gen, cancel_ev = self._begin_playback()
                 try:
-                    if is_real_gradium:
+                    if use_afplay and (is_real_gradium or hasattr(stream, "iter_bytes") or hasattr(stream, "__aiter__")):
+                        raw_chunks: list[Any] = []
+                        async_src = stream.iter_bytes() if (is_real_gradium or hasattr(stream, "iter_bytes")) else stream
+                        async for item in async_src:
+                            if cancel_ev.is_set():
+                                break
+                            if is_real_gradium and not item:
+                                continue
+                            if chunks_played == 0:
+                                ttfb_ms = (time.perf_counter() - t0) * 1000.0
+                            raw_chunks.append(item)
+                            chunks_played += 1
+                        if raw_chunks and not cancel_ev.is_set():
+                            pcm_bytes = _encode_chunks_to_pcm16(raw_chunks, raw_pcm_bytes=is_real_gradium)
+                            if pcm_bytes and not cancel_ev.is_set():
+                                tmp_wav = _write_temp_wav(pcm_bytes, sample_rate=stream_sr, channels=1)
+                                ttfb_ms = await asyncio.to_thread(
+                                    self._spawn_afplay,
+                                    tmp_wav,
+                                    gen=gen,
+                                    cancel_event=cancel_ev,
+                                    temp_wav=tmp_wav,
+                                    wait=True,
+                                    t0=t0,
+                                )
+                    elif is_real_gradium:
                         sd_stream: Any | None = None
                         if self._audio_sink is None and self.play_audio and _sd is not None:
                             sd_stream = _sd.OutputStream(samplerate=stream_sr, channels=1, dtype="float32")

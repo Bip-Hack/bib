@@ -49,6 +49,7 @@ public struct RawAXNode: Equatable, Sendable {
     public let rect: RectDTO
     public let depth: Int
     public let actions: [String]
+    public let domId: String?
 
     public init(
         id: Int,
@@ -62,7 +63,8 @@ public struct RawAXNode: Equatable, Sendable {
         isSecure: Bool = false,
         rect: RectDTO,
         depth: Int = 0,
-        actions: [String] = []
+        actions: [String] = [],
+        domId: String? = nil
     ) {
         self.id = id
         self.role = role
@@ -76,6 +78,7 @@ public struct RawAXNode: Equatable, Sendable {
         self.rect = rect
         self.depth = depth
         self.actions = actions
+        self.domId = domId
     }
 }
 
@@ -91,6 +94,7 @@ public struct AXElementDTO: Codable, Equatable, Sendable {
     public let isSecure: Bool
     public let targetRect: RectDTO
     public let score: Double
+    public let domId: String?
 
     enum CodingKeys: String, CodingKey {
         case ref
@@ -103,6 +107,7 @@ public struct AXElementDTO: Codable, Equatable, Sendable {
         case isSecure = "is_secure"
         case targetRect = "target_rect"
         case score
+        case domId = "dom_id"
     }
 
     public init(
@@ -115,7 +120,8 @@ public struct AXElementDTO: Codable, Equatable, Sendable {
         enabled: Bool,
         isSecure: Bool,
         targetRect: RectDTO,
-        score: Double
+        score: Double,
+        domId: String? = nil
     ) {
         self.ref = ref
         self.role = role
@@ -127,6 +133,7 @@ public struct AXElementDTO: Codable, Equatable, Sendable {
         self.isSecure = isSecure
         self.targetRect = targetRect
         self.score = score
+        self.domId = domId
     }
 
     /// Formats a single compact line for the `[screen]` prompt section (no coordinates).
@@ -165,6 +172,7 @@ public struct AXSnapshotResponse: Codable, Equatable, Sendable {
     public let windowId: UInt32?
     public let windowTitle: String
     public let windowRect: RectDTO?
+    public let activeUrl: String?
     public let elements: [AXElementDTO]
     public let screenLines: [String]
     public let screenBlock: String
@@ -181,6 +189,7 @@ public struct AXSnapshotResponse: Codable, Equatable, Sendable {
         case windowId = "window_id"
         case windowTitle = "window_title"
         case windowRect = "window_rect"
+        case activeUrl = "active_url"
         case elements
         case screenLines = "screen_lines"
         case screenBlock = "screen_block"
@@ -198,6 +207,7 @@ public struct AXSnapshotResponse: Codable, Equatable, Sendable {
         windowId: UInt32?,
         windowTitle: String,
         windowRect: RectDTO?,
+        activeUrl: String? = nil,
         elements: [AXElementDTO],
         screenLines: [String],
         screenBlock: String,
@@ -213,6 +223,7 @@ public struct AXSnapshotResponse: Codable, Equatable, Sendable {
         self.windowId = windowId
         self.windowTitle = windowTitle
         self.windowRect = windowRect
+        self.activeUrl = activeUrl
         self.elements = elements
         self.screenLines = screenLines
         self.screenBlock = screenBlock

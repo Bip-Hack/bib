@@ -210,14 +210,15 @@ public enum AXTextSanitizer {
     }
 
     /// Resolves element label using priority chain:
-    /// `AXTitle -> AXDescription -> AXTitleUIElement -> AXPlaceholderValue`.
+    /// `AXTitle -> AXDescription -> AXTitleUIElement -> AXPlaceholderValue -> AXDOMIdentifier`.
     public static func resolveLabel(
         title: String?,
         description: String?,
         titleUIElementText: String?,
-        placeholder: String?
+        placeholder: String?,
+        domIdentifier: String? = nil
     ) -> String {
-        for candidate in [title, description, titleUIElementText, placeholder] {
+        for candidate in [title, description, titleUIElementText, placeholder, domIdentifier] {
             if let text = candidate?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty {
                 return text
             }
@@ -354,6 +355,7 @@ public enum AXPruner {
             let compactRole: String
             let sanitizedLabel: String
             let sanitizedValue: String?
+            let sanitizedDomId: String?
             let isSecure: Bool
             var score: Double
         }
@@ -387,6 +389,16 @@ public enum AXPruner {
                 }
             }
 
+            var cleanDomId: String? = nil
+            if let rawDomId = node.domId, !rawDomId.isEmpty {
+                let (cd, qDom) = AXTextSanitizer.sanitize(rawDomId)
+                if qDom {
+                    quarantinedCount += 1
+                } else if !cd.isEmpty {
+                    cleanDomId = cd
+                }
+            }
+
             let hasInteractiveRole = interactiveRoles.contains(node.role) || isSecure
             let hasPressAction = node.actions.contains("AXPress") || node.actions.contains("AXConfirm")
             let isContainer = containerRoles.contains(node.role)
@@ -413,6 +425,7 @@ public enum AXPruner {
                 compactRole: compact,
                 sanitizedLabel: cleanLabel,
                 sanitizedValue: cleanValue,
+                sanitizedDomId: cleanDomId,
                 isSecure: isSecure,
                 score: 0.0
             ))
@@ -480,6 +493,7 @@ public enum AXPruner {
                     stage2[i].sanitizedLabel,
                     stage2[i].sanitizedValue ?? "",
                     stage2[i].node.placeholder ?? "",
+                    stage2[i].sanitizedDomId ?? "",
                     stage2[i].compactRole,
                 ].joined(separator: " ").lowercased()
 
@@ -530,7 +544,8 @@ public enum AXPruner {
                 enabled: item.node.enabled,
                 isSecure: item.isSecure,
                 targetRect: item.node.rect,
-                score: (item.score * 100).rounded() / 100
+                score: (item.score * 100).rounded() / 100,
+                domId: item.sanitizedDomId
             )
             output.append((item.node, dto))
         }
@@ -608,7 +623,7 @@ public final class SnapshotStore: @unchecked Sendable {
 public final class AXReader: @unchecked Sendable {
     public static let perElementTimeout: Float = 1.5
 
-    /// 10 attributes fetched in 1 Mach IPC per node via `AXUIElementCopyMultipleAttributeValues`.
+    /// 11 attributes fetched in 1 Mach IPC per node via `AXUIElementCopyMultipleAttributeValues`.
     public static let batchedAttributes: [String] = [
         kAXRoleAttribute as String,
         kAXSubroleAttribute as String,
@@ -620,6 +635,7 @@ public final class AXReader: @unchecked Sendable {
         kAXEnabledAttribute as String,
         kAXFocusedAttribute as String,
         "AXFrame",
+        "AXDOMIdentifier",
     ]
 
     /// Known Chromium bundle IDs that support `AXEnhancedUserInterface` fallback.
@@ -633,6 +649,73 @@ public final class AXReader: @unchecked Sendable {
         "com.vivaldi.Vivaldi",
         "com.operasoftware.Opera",
     ]
+
+    /// Known browser bundle IDs where active URL extraction checks address bars as well as `AXDocument` / `AXWebArea.AXURL`.
+    public static let browserBundleIds: Set<String> = chromiumBundleIds.union([
+        "com.apple.Safari",
+        "com.apple.SafariTechnologyPreview",
+        "org.mozilla.firefox",
+        "org.mozilla.firefoxdeveloperedition",
+    ])
+
+    /// Normalizes and validates an extracted browser URL (`http://` / `https://`), rejecting unsafe schemes
+    /// and prompt-injection text. When `allowBareHost` is `true` (e.g. Chrome/Arc omnibox values like
+    /// `github.com/org/repo`), prepends `https://` for valid domain/localhost strings.
+    public static func normalizeExtractedURL(_ raw: String?, allowBareHost: Bool = false) -> String? {
+        guard let raw else { return nil }
+        let (clean, quarantined) = AXTextSanitizer.sanitize(raw)
+        guard !quarantined, !clean.isEmpty, clean.count <= 2048 else { return nil }
+        if clean.rangeOfCharacter(from: .whitespacesAndNewlines) != nil {
+            return nil
+        }
+
+        if let url = URLValidator.validateHTTPURL(clean) {
+            return url.absoluteString
+        }
+
+        guard allowBareHost else { return nil }
+        // Reject explicit non-http(s) schemes like file:, javascript:, data:, chrome:, about:
+        if clean.contains("://") { return nil }
+        let hostPart = clean.split(separator: "/", maxSplits: 1).first.map(String.init) ?? ""
+        let lowerHost = hostPart.lowercased()
+        let isLocalhost = (lowerHost == "localhost" || lowerHost.hasPrefix("localhost:"))
+        if !isLocalhost {
+            // Must look like a hostname with a dot and not an arbitrary scheme:payload
+            if hostPart.contains(":") {
+                let pieces = hostPart.split(separator: ":", maxSplits: 1)
+                guard pieces.count == 2,
+                      pieces[0].contains("."),
+                      Int(pieces[1]) != nil else {
+                    return nil
+                }
+            } else if !hostPart.contains(".") {
+                return nil
+            }
+            if hostPart.hasPrefix(".") || hostPart.hasSuffix(".") {
+                return nil
+            }
+        }
+        return URLValidator.validateHTTPURL("https://\(clean)")?.absoluteString
+    }
+
+    /// Identifies browser address-bar inputs (`AXTextField`/`AXComboBox`/`AXSearchField`) during AX walk.
+    public static func isAddressBarElement(
+        role: String,
+        label: String,
+        placeholder: String?,
+        domId: String?
+    ) -> Bool {
+        guard role == "AXTextField" || role == "AXComboBox" || role == "AXSearchField" else {
+            return false
+        }
+        let meta = [label, placeholder ?? "", domId ?? ""].joined(separator: " ").lowercased()
+        return meta.contains("address")
+            || meta.contains("url")
+            || meta.contains("location")
+            || meta.contains("omnibox")
+            || meta.contains("smart search")
+            || meta.contains("web_browser_address")
+    }
 
     /// Known Electron bundle IDs requiring `AXManualAccessibility = kCFBooleanTrue`.
     public static let electronBundleIds: Set<String> = [
@@ -980,11 +1063,18 @@ public final class AXReader: @unchecked Sendable {
         let windowTitle: String
         let windowRect: RectDTO?
         let windowId: UInt32?
+        var activeUrl: String? = nil
+        var addressBarUrl: String? = nil
+        let isBrowser = Self.browserBundleIds.contains(bundleId)
+
         if let win = focusedWindow {
             AXUIElementSetMessagingTimeout(win, Self.perElementTimeout)
             windowTitle = copyStringAttribute(win, attribute: kAXTitleAttribute as String) ?? ""
             windowRect = readElementRect(win)
             windowId = lookupCGWindowID(pid: pid, expectedTitle: windowTitle)
+            if let docRaw = copyURLStringAttribute(win, attribute: kAXDocumentAttribute as String) {
+                activeUrl = Self.normalizeExtractedURL(docRaw, allowBareHost: false)
+            }
             // Hit-test flush on lazy/hidden Electron/Chromium windows
             if electronEnabled || Self.electronBundleIds.contains(bundleId) || Self.chromiumBundleIds.contains(bundleId),
                let wr = windowRect, wr.w > 10, wr.h > 10 {
@@ -1034,7 +1124,7 @@ public final class AXReader: @unchecked Sendable {
 
             let isSecure = (role == "AXSecureTextField" || batch.subrole == "AXSecureTextField")
 
-            // Label resolution chain: AXTitle -> AXDescription -> AXTitleUIElement -> AXPlaceholderValue
+            // Label resolution chain: AXTitle -> AXDescription -> AXTitleUIElement -> AXPlaceholderValue -> AXDOMIdentifier
             var titleUIText: String? = nil
             if (batch.title?.isEmpty ?? true) && (batch.description?.isEmpty ?? true),
                let titleEl = batch.titleUIElement {
@@ -1047,8 +1137,27 @@ public final class AXReader: @unchecked Sendable {
                 title: batch.title,
                 description: batch.description,
                 titleUIElementText: titleUIText,
-                placeholder: batch.placeholder
+                placeholder: batch.placeholder,
+                domIdentifier: batch.domId
             )
+
+            // Active browser URL extraction: AXDocument -> AXWebArea.AXURL -> browser address bar fallback
+            if activeUrl == nil {
+                if role == "AXWebArea",
+                   let webURLRaw = copyURLStringAttribute(el, attribute: kAXURLAttribute as String) {
+                    activeUrl = Self.normalizeExtractedURL(webURLRaw, allowBareHost: false)
+                } else if addressBarUrl == nil,
+                          isBrowser,
+                          !isSecure,
+                          Self.isAddressBarElement(
+                              role: role,
+                              label: resolvedLabel,
+                              placeholder: batch.placeholder,
+                              domId: batch.domId
+                          ) {
+                    addressBarUrl = Self.normalizeExtractedURL(batch.value, allowBareHost: true)
+                }
+            }
 
             // Redact AXSecureTextField values completely
             let safeValue: String? = isSecure ? nil : batch.value
@@ -1070,7 +1179,8 @@ public final class AXReader: @unchecked Sendable {
                 isSecure: isSecure,
                 rect: rect,
                 depth: depth,
-                actions: actions
+                actions: actions,
+                domId: batch.domId
             )
             rawNodes.append(rawNode)
             elementById[nodeId] = el
@@ -1143,6 +1253,8 @@ public final class AXReader: @unchecked Sendable {
         let screenBlock = ([ "[screen]" ] + lines + [ "[/screen]" ]).joined(separator: "\n")
         let elapsedMs = (CFAbsoluteTimeGetCurrent() - start) * 1000.0
 
+        let finalActiveUrl = activeUrl ?? addressBarUrl
+
         return AXSnapshotResponse(
             snapshotId: snapshotId,
             frontApp: appDisplayName,
@@ -1151,6 +1263,7 @@ public final class AXReader: @unchecked Sendable {
             windowId: windowId,
             windowTitle: windowTitle,
             windowRect: windowRect,
+            activeUrl: finalActiveUrl,
             elements: dtos,
             screenLines: lines,
             screenBlock: screenBlock,
@@ -1356,9 +1469,10 @@ public final class AXReader: @unchecked Sendable {
         var enabled: Bool = true
         var focused: Bool = false
         var rect: RectDTO?
+        var domId: String?
     }
 
-    /// Reads 10 attributes in 1 Mach IPC via `AXUIElementCopyMultipleAttributeValues`.
+    /// Reads 11 attributes in 1 Mach IPC via `AXUIElementCopyMultipleAttributeValues`.
     private func readBatchedAttributes(_ element: AXUIElement) -> BatchedNodeValues {
         var result = BatchedNodeValues()
         let cfAttrs = Self.batchedAttributes as CFArray
@@ -1382,6 +1496,7 @@ public final class AXReader: @unchecked Sendable {
         result.enabled = asBool(values[7]) ?? true
         result.focused = asBool(values[8]) ?? false
         result.rect = asCGRect(values[9]).map { RectDTO(cgRect: $0) }
+        result.domId = asString(values[10])
         return result
     }
 
@@ -1462,6 +1577,22 @@ public final class AXReader: @unchecked Sendable {
         guard AXUIElementCopyAttributeValue(element, attribute as CFString, &value) == .success,
               let obj = value else {
             return nil
+        }
+        return asString(obj)
+    }
+
+    /// Reads an AX attribute that may be returned as either `CFURL`/`NSURL` or `CFString` (e.g. `AXURL`, `AXDocument`).
+    private func copyURLStringAttribute(_ element: AXUIElement, attribute: String) -> String? {
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(element, attribute as CFString, &value) == .success,
+              let obj = value else {
+            return nil
+        }
+        if let url = obj as? URL {
+            return url.absoluteString
+        }
+        if let nsurl = obj as? NSURL {
+            return nsurl.absoluteString
         }
         return asString(obj)
     }

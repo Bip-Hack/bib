@@ -309,7 +309,7 @@ def test_session_summary_status_counts_and_latency_percentiles(tmp_path: pathlib
     assert sess["mode"] == "auto"
     assert sess["offline"] is True  # updated by connectivity event
     assert sess["total_turns"] == 4
-    assert sess["counts"] == {"ok": 1, "error": 1, "denied": 1, "confirm": 1}
+    assert sess["counts"] == {"ok": 1, "error": 1, "denied": 1, "confirm": 1, "incomplete": 0}
     assert sess["success_rate_pct"] == 25.0
     assert sess["confirm_replies"] == {"total": 1, "approved": 1, "exec_ok": 1, "exec_error": 0}
     assert sess["events"]["connectivity"] == 1
@@ -727,3 +727,52 @@ def test_cli_json_and_compact_20_turn_table(tmp_path: pathlib.Path) -> None:
     )
     assert proc_err.returncode == 2
     assert "trace_audit error" in proc_err.stderr
+
+
+def test_incomplete_turn_bucket_not_counted_as_error_or_other_tool_error(tmp_path: pathlib.Path) -> None:
+    rows: list[dict[str, Any]] = [
+        _session_start(ts="2026-11-29T01:10:00.000+00:00"),
+        _turn(
+            ts="2026-11-29T01:10:05.000+00:00",
+            turn_id="t_incomplete",
+            utterance="Can you please",
+            stt_ms=110.0,
+            llm_ms=0.0,
+            exec_ms=0.0,
+            tts_ttfb_ms=2.0,
+            total_ms=125.0,
+            steps=[],
+            status="incomplete",
+        ),
+        _turn(
+            ts="2026-11-29T01:10:15.000+00:00",
+            turn_id="t_ok",
+            utterance="open Notes",
+            status="ok",
+        ),
+    ]
+    trace_path = _write_jsonl(tmp_path / "incomplete_turn.jsonl", rows)
+    report = trace_audit.audit_file(trace_path)
+
+    assert report["session"]["total_turns"] == 2
+    assert report["session"]["counts"] == {
+        "ok": 1,
+        "error": 0,
+        "denied": 0,
+        "confirm": 0,
+        "incomplete": 1,
+    }
+    assert report["root_causes"]["counts"]["OTHER_TOOL_ERROR"] == 0
+    assert report["root_causes"]["counts"]["VAD_MID_SENTENCE_CUTOFF"] == 1
+
+    inc_turn = report["turns"][0]
+    assert inc_turn["turn_id"] == "t_incomplete"
+    assert inc_turn["status"] == "incomplete"
+    assert inc_turn["flags"] == ["VAD_MID_SENTENCE_CUTOFF"]
+
+    rendered = trace_audit.format_report(report)
+    assert "Error=0" in rendered
+    assert "Incomplete=1" in rendered
+    assert "INCOMPLETE" in rendered
+    assert "OTHER_TOOL_ERROR" not in rendered
+    assert "VAD_MID_SENTENCE_CUTOFF" in rendered

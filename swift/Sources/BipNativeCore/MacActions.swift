@@ -409,6 +409,72 @@ public struct ScreenMetrics: Equatable, Sendable {
 }
 
 public enum WindowLayoutCalculator {
+    private static let supportedLayouts: Set<String> = [
+        "left_half",
+        "right_half",
+        "maximize",
+        "center",
+        "next_display",
+    ]
+
+    public static func isSupportedLayout(_ layout: String) -> Bool {
+        supportedLayouts.contains(layout)
+    }
+
+    /// Converts an AX window frame (top-left origin, Y downward relative to primary display)
+    /// to AppKit coordinates (bottom-left origin, Y upward) and returns the screen containing
+    /// the window's center point (or largest overlapping screen if the center lies outside).
+    /// Returns `nil` when no screen matches so callers can fall back to `NSScreen.main ?? primary`.
+    public static func screenContaining(
+        axWindowFrame: CGRect,
+        screens: [ScreenMetrics],
+        primaryScreenHeight: CGFloat
+    ) -> ScreenMetrics? {
+        guard !screens.isEmpty else { return nil }
+
+        let axCenter = CGPoint(
+            x: axWindowFrame.origin.x + axWindowFrame.size.width / 2.0,
+            y: axWindowFrame.origin.y + axWindowFrame.size.height / 2.0
+        )
+        let appKitCenter = CGPoint(
+            x: axCenter.x,
+            y: primaryScreenHeight - axCenter.y
+        )
+
+        if let exact = screens.first(where: { $0.fullFrame.contains(appKitCenter) }) {
+            return exact
+        }
+
+        // If the window center is on a boundary or slightly off-screen, pick the screen
+        // with the largest positive intersection area against the converted AppKit rect.
+        if axWindowFrame.size.width > 0 && axWindowFrame.size.height > 0 {
+            let appKitY = primaryScreenHeight - (axWindowFrame.origin.y + axWindowFrame.size.height)
+            let appKitRect = CGRect(
+                x: axWindowFrame.origin.x,
+                y: appKitY,
+                width: axWindowFrame.size.width,
+                height: axWindowFrame.size.height
+            )
+            var bestScreen: ScreenMetrics?
+            var bestArea: CGFloat = 0
+            for screen in screens {
+                let overlap = screen.fullFrame.intersection(appKitRect)
+                if !overlap.isNull && !overlap.isEmpty {
+                    let area = overlap.width * overlap.height
+                    if area > bestArea {
+                        bestArea = area
+                        bestScreen = screen
+                    }
+                }
+            }
+            if let bestScreen {
+                return bestScreen
+            }
+        }
+
+        return nil
+    }
+
     /// Computes target AX top-left origin + size from AppKit `NSScreen.visibleFrame` (bottom-left origin).
     public static func targetAXFrame(
         layout: String,
@@ -1036,7 +1102,7 @@ public final class MacActions: @unchecked Sendable {
             if let launchedApp {
                 let appEl = AXUIElementCreateApplication(launchedApp.processIdentifier)
                 AXUIElementSetMessagingTimeout(appEl, AXReader.perElementTimeout)
-                if let win = waitForVisibleWindow(for: appEl, maxWaitMs: 250, pollIntervalMs: 25) {
+                if let win = waitForVisibleWindow(for: appEl, maxWaitMs: 500, pollIntervalMs: 25) {
                     raiseWindow(win)
                     windowBroughtForward = true
                 }
@@ -1095,7 +1161,7 @@ public final class MacActions: @unchecked Sendable {
         }
         running.activate(options: [.activateAllWindows])
 
-        let visibleWin = waitForVisibleWindow(for: appEl, maxWaitMs: 250, pollIntervalMs: 25)
+        let visibleWin = waitForVisibleWindow(for: appEl, maxWaitMs: 500, pollIntervalMs: 25)
         if let visibleWin {
             raiseWindow(visibleWin)
         }
@@ -1257,6 +1323,19 @@ public final class MacActions: @unchecked Sendable {
         return false
     }
 
+    private func windowPosition(_ window: AXUIElement) -> CGPoint? {
+        var posRef: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(window, kAXPositionAttribute as CFString, &posRef) == .success,
+              let obj = posRef,
+              CFGetTypeID(obj) == AXValueGetTypeID() else {
+            return nil
+        }
+        let axVal = obj as! AXValue
+        guard AXValueGetType(axVal) == .cgPoint else { return nil }
+        var pt = CGPoint.zero
+        return AXValueGetValue(axVal, .cgPoint, &pt) ? pt : nil
+    }
+
     private func windowSize(_ window: AXUIElement) -> CGSize? {
         var sizeRef: CFTypeRef?
         guard AXUIElementCopyAttributeValue(window, kAXSizeAttribute as CFString, &sizeRef) == .success,
@@ -1268,6 +1347,53 @@ public final class MacActions: @unchecked Sendable {
         guard AXValueGetType(axVal) == .cgSize else { return nil }
         var sz = CGSize.zero
         return AXValueGetValue(axVal, .cgSize, &sz) ? sz : nil
+    }
+
+    private func windowFrame(_ window: AXUIElement) -> CGRect? {
+        if let pos = windowPosition(window), let sz = windowSize(window) {
+            return CGRect(origin: pos, size: sz)
+        }
+        var frameRef: CFTypeRef?
+        if AXUIElementCopyAttributeValue(window, "AXFrame" as CFString, &frameRef) == .success,
+           let obj = frameRef,
+           CFGetTypeID(obj) == AXValueGetTypeID() {
+            let axVal = obj as! AXValue
+            if AXValueGetType(axVal) == .cgRect {
+                var rect = CGRect.zero
+                if AXValueGetValue(axVal, .cgRect, &rect) {
+                    return rect
+                }
+            }
+        }
+        return nil
+    }
+
+    private func isWindowFullScreen(_ window: AXUIElement) -> Bool {
+        var fsRef: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(window, "AXFullScreen" as CFString, &fsRef) == .success,
+              let obj = fsRef else {
+            return false
+        }
+        if let b = obj as? Bool { return b }
+        if let num = obj as? NSNumber, CFGetTypeID(num) == CFBooleanGetTypeID() {
+            return num.boolValue
+        }
+        return false
+    }
+
+    private func exitFullScreenIfNeeded(_ window: AXUIElement, maxWaitMs: Int = 500, pollIntervalMs: Int = 25) {
+        guard isWindowFullScreen(window) else { return }
+        let err = AXUIElementSetAttributeValue(window, "AXFullScreen" as CFString, kCFBooleanFalse)
+        guard err == .success else { return }
+        let deadline = CFAbsoluteTimeGetCurrent() + (Double(maxWaitMs) / 1000.0)
+        let sleepUs = UInt32(max(5, pollIntervalMs) * 1000)
+        while CFAbsoluteTimeGetCurrent() < deadline {
+            usleep(sleepUs)
+            if !isWindowFullScreen(window) {
+                usleep(40_000) // Allow Space transition to finish before applying AXPosition/AXSize
+                return
+            }
+        }
     }
 
     private func isVisibleUsableWindow(_ window: AXUIElement) -> Bool {
@@ -1319,7 +1445,7 @@ public final class MacActions: @unchecked Sendable {
 
     private func waitForVisibleWindow(
         for appEl: AXUIElement,
-        maxWaitMs: Int = 250,
+        maxWaitMs: Int = 500,
         pollIntervalMs: Int = 25
     ) -> AXUIElement? {
         if let win = firstVisibleWindow(for: appEl) {
@@ -1346,25 +1472,20 @@ public final class MacActions: @unchecked Sendable {
         _ = AXUIElementPerformAction(window, kAXRaiseAction as CFString)
     }
 
-    // MARK: - 3. arrange_window (3-step AXPosition -> AXSize -> AXPosition)
+    // MARK: - 3. arrange_window (Multi-display aware + AXFullScreen exit + 3-step AXPosition -> AXSize -> AXPosition)
 
     private func arrangeWindow(layout: String, app: String?, start: CFAbsoluteTime) -> ToolExecutionResult {
+        guard WindowLayoutCalculator.isSupportedLayout(layout) else {
+            return fail("arrange_window", start, "Unknown layout: \(layout)")
+        }
+
         let screens = NSScreen.screens
         guard let primary = screens.first else {
             return fail("arrange_window", start, "No displays available")
         }
         let metrics = screens.map { ScreenMetrics(fullFrame: $0.frame, visibleFrame: $0.visibleFrame) }
-        let mainScreen = NSScreen.main ?? primary
-        let currentMetrics = ScreenMetrics(fullFrame: mainScreen.frame, visibleFrame: mainScreen.visibleFrame)
-
-        guard let targetFrame = WindowLayoutCalculator.targetAXFrame(
-            layout: layout,
-            currentScreen: currentMetrics,
-            primaryScreenHeight: primary.frame.height,
-            allScreens: metrics
-        ) else {
-            return fail("arrange_window", start, "Unknown layout: \(layout)")
-        }
+        let fallbackScreen = NSScreen.main ?? primary
+        let fallbackMetrics = ScreenMetrics(fullFrame: fallbackScreen.frame, visibleFrame: fallbackScreen.visibleFrame)
 
         let resolvedAppName = app.flatMap { name -> String? in
             let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1386,7 +1507,7 @@ public final class MacActions: @unchecked Sendable {
 
         var winEl = firstVisibleWindow(for: appEl)
         if winEl == nil {
-            // Unminimize minimized windows and/or reopen the app (bounded ~250ms wait) before giving up.
+            // Unminimize minimized windows and/or reopen the app (bounded 500ms wait) before giving up.
             if running.isHidden {
                 running.unhide()
             }
@@ -1398,7 +1519,7 @@ public final class MacActions: @unchecked Sendable {
                     _ = openApplicationViaWorkspace(at: bundleURL, timeoutSec: 1.5)
                 }
                 running.activate(options: [.activateAllWindows])
-                winEl = waitForVisibleWindow(for: appEl, maxWaitMs: 250, pollIntervalMs: 25)
+                winEl = waitForVisibleWindow(for: appEl, maxWaitMs: 500, pollIntervalMs: 25)
             }
         }
 
@@ -1406,6 +1527,33 @@ public final class MacActions: @unchecked Sendable {
             return fail("arrange_window", start, "No accessible window for \(running.localizedName ?? "app")")
         }
         raiseWindow(window)
+
+        // Exit native macOS fullscreen before resizing/moving across halves, center, or displays.
+        if layout == "left_half" || layout == "right_half" || layout == "center" || layout == "next_display" {
+            exitFullScreenIfNeeded(window)
+        }
+
+        // Detect exact display containing the target window (fixes LSUIElement / multi-display setups).
+        let currentMetrics: ScreenMetrics
+        if let axFrame = windowFrame(window),
+           let detected = WindowLayoutCalculator.screenContaining(
+               axWindowFrame: axFrame,
+               screens: metrics,
+               primaryScreenHeight: primary.frame.height
+           ) {
+            currentMetrics = detected
+        } else {
+            currentMetrics = fallbackMetrics
+        }
+
+        guard let targetFrame = WindowLayoutCalculator.targetAXFrame(
+            layout: layout,
+            currentScreen: currentMetrics,
+            primaryScreenHeight: primary.frame.height,
+            allScreens: metrics
+        ) else {
+            return fail("arrange_window", start, "Unknown layout: \(layout)")
+        }
 
         var origin = targetFrame.origin
         var size = targetFrame.size
@@ -1992,20 +2140,19 @@ public final class MacActions: @unchecked Sendable {
         )
     }
 
-    // MARK: - 15. click(ref)
+    // MARK: - 15. click(ref) — AX-native focus-free AXPress first, CGEvent fallback
 
     private func click(ref: String, snapshotId: String?, start: CFAbsoluteTime) -> ToolExecutionResult {
         guard let stored = axReader.snapshotStore.lookup(ref: ref, snapshotId: snapshotId) else {
             return fail("click", start, "Unknown element ref '\(ref)' in snapshot")
         }
 
+        var fallbackRect = stored.rect
+
         if let el = stored.elementBox?.element {
             AXUIElementSetMessagingTimeout(el, AXReader.perElementTimeout)
 
-            // Ensure element is scrolled into view before clicking
-            _ = AXUIElementPerformAction(el, "AXScrollToVisible" as CFString)
-
-            // Try native AXPress first
+            // Try AX-native focus-free AXPress FIRST (works without stealing focus or fighting mouse movement).
             let pressErr = AXUIElementPerformAction(el, kAXPressAction as CFString)
             if pressErr == .success {
                 return ToolExecutionResult(
@@ -2017,24 +2164,31 @@ public final class MacActions: @unchecked Sendable {
                     data: ["method": .string("ax_press")]
                 )
             }
-            guard stored.rect.w > 0 && stored.rect.h > 0 else {
+
+            // AXPress failed or unsupported: scroll element into view and refresh rect before CGEvent fallback.
+            _ = AXUIElementPerformAction(el, "AXScrollToVisible" as CFString)
+            if let liveFrame = windowFrame(el), liveFrame.width > 0 && liveFrame.height > 0 {
+                fallbackRect = RectDTO(cgRect: liveFrame)
+            }
+
+            guard fallbackRect.w > 0 && fallbackRect.h > 0 else {
                 return fail("click", start, "AXPress failed (AXError=\(pressErr.rawValue)) and element has empty rect")
             }
         } else {
-            guard stored.rect.w > 0 && stored.rect.h > 0 else {
+            guard fallbackRect.w > 0 && fallbackRect.h > 0 else {
                 return fail("click", start, "OCR element '\(ref)' has empty rect")
             }
         }
 
-        // Fallback (or direct OCR click): synthetic CGEvent click with mouse warp + mouseMoved primer + 28 ms down/up gap
-        let center = stored.rect.center
+        // Fallback (or direct OCR click): synthetic CGEvent click at element center with 28 ms down/up gap
+        let center = fallbackRect.center
         performSyntheticClick(at: center)
         return ToolExecutionResult(
             ok: true,
             tool: "click",
             ms: elapsedMs(since: start),
             detail: stored.label.isEmpty ? ref : stored.label,
-            targetRect: stored.rect,
+            targetRect: fallbackRect,
             data: ["method": .string(stored.elementBox == nil ? "cgevent_click_ocr" : "cgevent_click")]
         )
     }

@@ -1095,7 +1095,7 @@ class TestVoiceOutBargeInAndNonBlocking:
         interrupted = voice.stop_playback()
         assert interrupted is True
         assert voice.is_speaking is False
-        assert sd_stop_calls  # sounddevice.stop() was invoked
+        assert sd_stop_calls == []  # sounddevice.stop() must NEVER be called (corrupts AUHAL mic)
 
         # Release the gate; background thread must exit without playing remaining chunks
         chunk_gate.set()
@@ -1227,9 +1227,202 @@ class TestVoiceOutBargeInAndNonBlocking:
         assert "stream.abort" in events
         assert "stream.close" in events
         assert "proc.terminate" in events
-        assert "sd.stop" in events
+        assert "sd.stop" not in events
         # Idempotent when idle
         assert voice.stop_playback() is False
+
+    @pytest.mark.asyncio
+    async def test_rapid_consecutive_wait_false_afplay_stress_and_barge_in(
+        self, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Stress test: 5 rapid wait=False speaks across Tier 1/2/3 + barge-in via isolated afplay.
+
+        Verifies zero errors, single-active-utterance replacement, temp WAV cleanup,
+        Tier-1 WAV preservation, and that PortAudio `sd.stop` / `sd.OutputStream` are NEVER called.
+        """
+        sd_stop_calls: list[bool] = []
+        sd_output_calls: list[bool] = []
+
+        class StrictNoPortAudioOutSD:
+            @staticmethod
+            def stop() -> None:
+                sd_stop_calls.append(True)
+
+            @staticmethod
+            def OutputStream(*args: Any, **kwargs: Any) -> Any:
+                sd_output_calls.append(True)
+                raise AssertionError("sounddevice.OutputStream must NOT be used on macOS when afplay is available")
+
+        monkeypatch.setattr(voice_mod, "_sd", StrictNoPortAudioOutSD)
+        monkeypatch.setattr(voice_mod.sys, "platform", "darwin")
+        monkeypatch.setattr(voice_mod.os.path, "isfile", lambda p: True if p == voice_mod.AFPLAY_PATH else pathlib.Path(p).is_file())
+        monkeypatch.setattr(voice_mod.os, "access", lambda p, mode: True if p == voice_mod.AFPLAY_PATH else True)
+
+        class FakeManagedAfplayProc:
+            def __init__(self, argv: list[str], *, shell: bool) -> None:
+                self.argv = list(argv)
+                self.wav_path = pathlib.Path(argv[1])
+                self.shell = shell
+                self.existed_at_spawn = self.wav_path.is_file()
+                self.terminated = False
+                self.killed = False
+                self._done = threading.Event()
+
+            def poll(self) -> int | None:
+                return 0 if self._done.is_set() else None
+
+            def terminate(self) -> None:
+                self.terminated = True
+                self._done.set()
+
+            def kill(self) -> None:
+                self.killed = True
+                self._done.set()
+
+            def wait(self, timeout: float | None = None) -> int:
+                self._done.wait(timeout=timeout)
+                return 0
+
+        spawned_procs: list[FakeManagedAfplayProc] = []
+        spawn_events: list[threading.Event] = []
+
+        def fake_popen(argv: list[str], **kwargs: Any) -> FakeManagedAfplayProc:
+            assert kwargs.get("shell", False) is False
+            assert argv[0] == voice_mod.AFPLAY_PATH
+            proc = FakeManagedAfplayProc(argv, shell=bool(kwargs.get("shell", False)))
+            spawned_procs.append(proc)
+            if spawn_events:
+                spawn_events[-1].set()
+            return proc
+
+        monkeypatch.setattr(voice_mod.subprocess, "Popen", fake_popen)
+
+        # Tier 1 pre-recorded WAV pack
+        voice_id = DEFAULT_GRADIUM_VOICE_ID
+        pack_dir = tmp_path / "voice_pack" / voice_id
+        t1_quote = "Aaaah, dark mode is on! Way easier on your eyes."
+        sha = voice_text_sha256(t1_quote)
+        wav_name = f"{sha[:16]}.wav"
+        t1_wav_path = pack_dir / wav_name
+        _write_test_wav(t1_wav_path, sample_rate=48_000, nframes=4800)
+        manifest = {
+            "schema_version": 1,
+            "voice_id": voice_id,
+            "voice_name": DEFAULT_GRADIUM_VOICE_NAME,
+            "sample_rate": 48_000,
+            "entries": {
+                sha: {
+                    "quote_id": "system_toggle.dark_mode.on.0",
+                    "text": t1_quote,
+                    "file": wav_name,
+                    "sample_rate": 48_000,
+                }
+            },
+        }
+        (pack_dir / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+
+        # Tier 2 offline ptts engine
+        class FastPTTS:
+            sample_rate = 24_000
+
+            def stream(self, text: str, voice_id: str) -> Any:
+                yield [0.1, -0.1, 0.2, -0.2] * 32
+                yield [0.05, -0.05] * 32
+
+        # Tier 3 online Gradium stream
+        class FastOnlineStream:
+            sample_rate = 48_000
+
+            async def iter_bytes(self) -> Any:
+                yield struct.pack("<32h", *([1000, -1000] * 16))
+                yield struct.pack("<32h", *([500, -500] * 16))
+
+        class FastOnlineGradium:
+            async def tts_stream(self, *, text: str, voice_id: str, ws_url: str) -> FastOnlineStream:
+                return FastOnlineStream()
+
+        voice = VoiceOut(
+            voice_id=voice_id,
+            voice_pack_dir=tmp_path / "voice_pack",
+            ptts_voices_dir=tmp_path / "empty_voices",
+            ptts_engine=FastPTTS(),
+            gradium_client=FastOnlineGradium(),
+            play_audio=True,
+        )
+
+        # Fire 5 rapid consecutive wait=False speak() turns back-to-back (Tier 1, 2, 1, 2, 3)
+        turns = [
+            (t1_quote, True, "prerecorded_wav"),
+            ("Dynamic offline utterance one.", True, "ptts_offline"),
+            (t1_quote, True, "prerecorded_wav"),
+            ("Dynamic offline utterance two.", True, "ptts_offline"),
+            ("Live online utterance five.", False, "gradium_online"),
+        ]
+        results: list[SpeakResult] = []
+        for text, is_offline, expected_mode in turns:
+            ev = threading.Event()
+            spawn_events.append(ev)
+            res = await voice.speak(text, offline=is_offline, wait=False)
+            assert res.mode == expected_mode
+            assert res.ttfb_ms >= 0.0
+            results.append(res)
+            if expected_mode == "gradium_online":
+                # Allow Tier-3 async runner to drain WS & spawn afplay
+                deadline = time.perf_counter() + 1.0
+                while not ev.is_set() and time.perf_counter() < deadline:
+                    await asyncio.sleep(0.005)
+
+        assert len(results) == 5
+        assert len(spawned_procs) == 5
+        assert all(p.existed_at_spawn for p in spawned_procs)
+        # All 4 prior utterances must have been cleanly terminated when replaced!
+        for prev_proc in spawned_procs[:-1]:
+            assert prev_proc.terminated is True
+        # 5th utterance is actively speaking until barge-in
+        assert spawned_procs[-1].terminated is False
+        assert voice.is_speaking is True
+
+        # Instant barge-in terminates 5th utterance cleanly
+        t_stop = time.perf_counter()
+        assert voice.stop_playback() is True
+        stop_ms = (time.perf_counter() - t_stop) * 1000.0
+        assert stop_ms < 50.0
+        assert voice.is_speaking is False
+        assert spawned_procs[-1].terminated is True
+
+        # Wait briefly for watcher threads/tasks to finish cleanup
+        await asyncio.sleep(0.05)
+
+        # Tier-1 pre-recorded WAV MUST still exist; all temp WAVs MUST be unlinked!
+        assert t1_wav_path.is_file()
+        temp_wavs = [p.wav_path for p in spawned_procs if p.wav_path.resolve() != t1_wav_path.resolve()]
+        assert len(temp_wavs) == 3
+        for tw in temp_wavs:
+            assert not tw.exists(), f"Temp WAV was not cleaned up: {tw}"
+
+        # PortAudio output & global stop MUST NEVER have been touched!
+        assert sd_stop_calls == []
+        assert sd_output_calls == []
+
+        # Also check wait=True for Tier 2 & Tier 3 auto-completes and unlinks temp WAVs
+        def instant_popen(argv: list[str], **kwargs: Any) -> FakeManagedAfplayProc:
+            proc = FakeManagedAfplayProc(argv, shell=bool(kwargs.get("shell", False)))
+            proc._done.set()  # Exits immediately as if afplay finished naturally
+            spawned_procs.append(proc)
+            return proc
+
+        monkeypatch.setattr(voice_mod.subprocess, "Popen", instant_popen)
+        res_t2_sync = await voice.speak("Blocking offline afplay reply.", offline=True, wait=True)
+        assert res_t2_sync.mode == "ptts_offline"
+        assert voice.is_speaking is False
+        assert not spawned_procs[-1].wav_path.exists()
+
+        res_t3_sync = await voice.speak("Blocking online afplay reply.", offline=False, wait=True)
+        assert res_t3_sync.mode == "gradium_online"
+        assert voice.is_speaking is False
+        assert not spawned_procs[-1].wav_path.exists()
+        assert sd_stop_calls == []
+        assert sd_output_calls == []
 
     @pytest.mark.asyncio
     async def test_live_audio_controller_ptt_and_wake_barge_in_stop_tts_immediately(
