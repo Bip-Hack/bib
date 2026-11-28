@@ -72,6 +72,9 @@ export const OUTFIT_PRESETS: OutfitPreset[] = [
 
 export const DEFAULT_OUTFIT: BuddyOutfit = {
   presetId: OUTFIT_PRESETS[0].id,
+  customBuddyId: null,
+  customPath: null,
+  customName: null,
   ...OUTFIT_PRESETS[0].outfit,
 };
 

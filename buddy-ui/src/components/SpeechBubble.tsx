@@ -1,4 +1,4 @@
-import { Check, ShieldAlert, X } from 'lucide-react';
+import { ShieldAlert } from 'lucide-react';
 import { BEAM_SPECS } from '../beamConfig';
 import type { PendingConfirmation, TargetRect, VisualBeamMode } from '../types';
 
@@ -9,8 +9,6 @@ interface SpeechBubbleProps {
   targetRect: TargetRect | null;
   pendingConfirmation: PendingConfirmation | null;
   compact?: boolean;
-  onConfirm: () => void;
-  onCancel: () => void;
 }
 
 export function SpeechBubble({
@@ -20,8 +18,6 @@ export function SpeechBubble({
   targetRect,
   pendingConfirmation,
   compact = false,
-  onConfirm,
-  onCancel,
 }: SpeechBubbleProps) {
   const spec = BEAM_SPECS[beamMode];
 
@@ -50,30 +46,10 @@ export function SpeechBubble({
 
       <p className="speech-bubble__text">{speech}</p>
 
-      {pendingConfirmation && (
-        <div className="speech-bubble__confirm">
-          <span className="speech-bubble__guard-note">
-            <ShieldAlert size={13} />
-            <span>2FA / Safety Gate</span>
-          </span>
-          <div className="speech-bubble__confirm-actions">
-            <button
-              type="button"
-              className="confirm-btn confirm-btn--cancel"
-              onClick={onCancel}
-            >
-              <X size={12} />
-              <span>Cancel</span>
-            </button>
-            <button
-              type="button"
-              className="confirm-btn confirm-btn--approve"
-              onClick={onConfirm}
-            >
-              <Check size={12} />
-              <span>Approve</span>
-            </button>
-          </div>
+      {pendingConfirmation && !compact && (
+        <div className="speech-bubble__confirm-hint">
+          <ShieldAlert size={12.5} />
+          <span>Crimson lock active — verify via Vonage 2FA to proceed</span>
         </div>
       )}
     </div>

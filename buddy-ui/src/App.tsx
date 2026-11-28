@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { OverlayView } from './components/OverlayView';
 import { StageView } from './components/StageView';
+import { summonF13Buddy } from './f13';
 import { loadSavedOutfit, OUTFIT_PRESETS, saveOutfit } from './outfits';
 import type { BuddyOutfit, PlovWsEvent } from './types';
 import { usePlovEngine } from './usePlovEngine';
@@ -11,6 +12,7 @@ declare global {
       pushEvent: (event: PlovWsEvent) => void;
       setPreset: (presetId: string) => void;
       runPrompt: (prompt: string) => void;
+      summonBuddy: (promptOrSvg: string) => Promise<void>;
     };
   }
 }
@@ -37,6 +39,9 @@ export function App() {
 
   const reducedMotion = useReducedMotion();
   const [outfit, setOutfit] = useState<BuddyOutfit>(() => loadSavedOutfit());
+  const outfitRef = useRef<BuddyOutfit>(outfit);
+  outfitRef.current = outfit;
+
   const engine = usePlovEngine();
 
   useEffect(() => {
@@ -44,10 +49,10 @@ export function App() {
     document.body.classList.toggle('is-overlay', isOverlay);
   }, [isOverlay]);
 
-  const handleOutfitChange = (next: BuddyOutfit) => {
+  const handleOutfitChange = useCallback((next: BuddyOutfit) => {
     setOutfit(next);
     saveOutfit(next);
-  };
+  }, []);
 
   useEffect(() => {
     window.plovOverlay = {
@@ -55,17 +60,36 @@ export function App() {
       setPreset: (presetId) => {
         const match = OUTFIT_PRESETS.find((preset) => preset.id === presetId);
         if (match) {
-          handleOutfitChange({ presetId: match.id, ...match.outfit });
+          handleOutfitChange({
+            presetId: match.id,
+            customBuddyId: null,
+            customPath: null,
+            customName: null,
+            ...match.outfit,
+          });
         }
       },
       runPrompt: (prompt) => {
         void engine.sendCommand(prompt);
       },
+      summonBuddy: async (promptOrSvg) => {
+        const current = outfitRef.current;
+        const summoned = await summonF13Buddy(promptOrSvg);
+        handleOutfitChange({
+          ...current,
+          presetId: null,
+          type: 'clover',
+          customBuddyId: summoned.id,
+          customPath: summoned.path,
+          customName: summoned.name,
+          color: summoned.color,
+        });
+      },
     };
     return () => {
       delete window.plovOverlay;
     };
-  }, [engine]);
+  }, [engine, handleOutfitChange]);
 
   if (isOverlay) {
     return (

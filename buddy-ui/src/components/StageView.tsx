@@ -3,21 +3,30 @@ import { BotAvatar } from 'bot-avatars';
 import { BorderBeam } from 'border-beam';
 import {
   ArrowUp,
+  Check,
   Cpu,
+  Database,
   Moon,
   Plane,
+  Radio,
   ShieldCheck,
   Shirt,
   Sparkles,
   Sun,
+  Volume2,
+  VolumeX,
+  Wand2,
+  WifiOff,
   Zap,
 } from 'lucide-react';
 import { BEAM_SPECS } from '../beamConfig';
 import { DEMO_PROMPTS, OUTFIT_PRESETS } from '../outfits';
 import type { BuddyOutfit } from '../types';
 import type { PlovEngineSnapshot } from '../usePlovEngine';
-import { OutfitPopover } from './OutfitPopover';
+import { ClickHouseStatsPopover } from './ClickHouseStatsPopover';
+import { OutfitPopover, type PopoverTab } from './OutfitPopover';
 import { SpeechBubble } from './SpeechBubble';
+import { Vonage2FAModal } from './Vonage2FAModal';
 
 interface StageViewProps {
   engine: PlovEngineSnapshot;
@@ -34,10 +43,13 @@ export function StageView({
 }: StageViewProps) {
   const [draft, setDraft] = useState('');
   const [outfitOpen, setOutfitOpen] = useState(false);
+  const [studioTab, setStudioTab] = useState<PopoverTab>('wardrobe');
+  const [statsOpen, setStatsOpen] = useState(false);
   const inputRef = useRef<HTMLInputElement | null>(null);
 
   const spec = BEAM_SPECS[engine.beamMode];
   const beamActive = spec.active && !reducedMotion;
+  const activeCustomPath = outfit.customPath ?? undefined;
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -58,17 +70,24 @@ export function StageView({
     void engine.sendCommand(prompt);
   };
 
-  const latencyTone =
-    engine.latencyMs === null
-      ? 'neutral'
-      : engine.latencyMs < 300
-        ? 'fast'
-        : engine.latencyMs < 600
-          ? 'mid'
-          : 'slow';
+  const openStudioTab = (targetTab: PopoverTab) => {
+    setStatsOpen(false);
+    if (outfitOpen && studioTab === targetTab) {
+      setOutfitOpen(false);
+    } else {
+      setStudioTab(targetTab);
+      setOutfitOpen(true);
+    }
+  };
 
-  const activePresetName =
-    OUTFIT_PRESETS.find((preset) => preset.id === outfit.presetId)?.name ?? 'Custom';
+  const displayMs = engine.latencyMs ?? engine.stats.p50Ms;
+  const latencyTone =
+    displayMs < 300 ? 'fast' : displayMs < 600 ? 'mid' : 'slow';
+
+  const activeBuddyLabel =
+    outfit.customName ??
+    OUTFIT_PRESETS.find((preset) => preset.id === outfit.presetId)?.name ??
+    'Custom';
 
   return (
     <div
@@ -140,10 +159,68 @@ export function StageView({
 
           <span className="hud-divider" aria-hidden="true" />
 
-          {/* Tabular-nums Latency Pill */}
-          <div className={`latency-pill latency-pill--${latencyTone} tabular-nums`}>
-            <span className="latency-dot" />
-            <span>{engine.latencyMs !== null ? `${engine.latencyMs} ms` : '— ms'}</span>
+          {/* ClickHouse Live chDB Stats Drawer/Pill */}
+          <div className="stats-anchor">
+            <button
+              type="button"
+              data-stats-trigger="true"
+              className={`stats-pill-btn latency-pill--${latencyTone} tabular-nums ${
+                statsOpen ? 'is-active' : ''
+              }`}
+              onClick={() => {
+                setStatsOpen((open) => !open);
+                setOutfitOpen(false);
+              }}
+              aria-expanded={statsOpen}
+              title="ClickHouse chDB live telemetry: p50 latency vs 3,000 ms cloud baseline"
+            >
+              <span className="latency-dot" />
+              <Database size={11.5} />
+              <span>{displayMs} ms</span>
+              <span className="stats-pill-btn__speedup">
+                {engine.stats.speedupX.toFixed(1)}×
+              </span>
+            </button>
+
+            <ClickHouseStatsPopover
+              open={statsOpen}
+              stats={engine.stats}
+              onClose={() => setStatsOpen(false)}
+            />
+          </div>
+
+          <span className="hud-divider" aria-hidden="true" />
+
+          {/* Gradium Offline Phonon vs Online Realtime Voice Toggle Pill + Mute */}
+          <div className="voice-pill-group" role="group" aria-label="Gradium voice controls">
+            <button
+              type="button"
+              className={`voice-mode-btn ${
+                engine.voiceMode === 'online' ? 'is-online' : 'is-offline'
+              }`}
+              onClick={() => void engine.toggleVoiceMode()}
+              title="Toggle Gradium voice mode (POST /api/voice/mode)"
+            >
+              {engine.voiceMode === 'offline' ? (
+                <WifiOff size={12} />
+              ) : (
+                <Radio size={12} />
+              )}
+              <span>
+                {engine.voiceMode === 'offline' ? 'Offline Phonon' : 'Online Realtime'}
+              </span>
+            </button>
+            <button
+              type="button"
+              className={`voice-mute-btn ${engine.voiceMuted ? 'is-muted' : ''}`}
+              onClick={() => void engine.toggleVoiceMute()}
+              aria-label={
+                engine.voiceMuted ? 'Unmute Gradium voice' : 'Mute Gradium voice'
+              }
+              title={engine.voiceMuted ? 'Unmute voice' : 'Mute voice'}
+            >
+              {engine.voiceMuted ? <VolumeX size={13} /> : <Volume2 size={13} />}
+            </button>
           </div>
 
           <span className="hud-divider" aria-hidden="true" />
@@ -171,8 +248,6 @@ export function StageView({
             beamMode={engine.beamMode}
             targetRect={engine.targetRect}
             pendingConfirmation={engine.pendingConfirmation}
-            onConfirm={() => void engine.confirmPending()}
-            onCancel={engine.cancelPending}
           />
 
           {/* Active Buddy Card wrapped in BorderBeam */}
@@ -211,13 +286,25 @@ export function StageView({
                     <button
                       type="button"
                       data-outfit-trigger="true"
-                      className={`glass-action-btn glass-action-btn--pill ${
-                        outfitOpen ? 'is-active' : ''
+                      className={`glass-action-btn glass-action-btn--pill glass-action-btn--summon ${
+                        outfitOpen && studioTab === 'f13' ? 'is-active' : ''
                       }`}
-                      onClick={() => setOutfitOpen((open) => !open)}
+                      onClick={() => openStudioTab('f13')}
+                      title="Summon custom 3D buddy from F13 SVG vector"
+                    >
+                      <Wand2 size={13} />
+                      <span>Summon</span>
+                    </button>
+                    <button
+                      type="button"
+                      data-outfit-trigger="true"
+                      className={`glass-action-btn glass-action-btn--pill ${
+                        outfitOpen && studioTab === 'wardrobe' ? 'is-active' : ''
+                      }`}
+                      onClick={() => openStudioTab('wardrobe')}
                     >
                       <Shirt size={14} />
-                      <span>{activePresetName}</span>
+                      <span>{activeBuddyLabel}</span>
                     </button>
                   </div>
                 </div>
@@ -226,7 +313,8 @@ export function StageView({
                 <div className="buddy-avatar-stage">
                   <div className="buddy-avatar-pedestal" aria-hidden="true" />
                   <BotAvatar
-                    type={outfit.type}
+                    type={activeCustomPath ? 'clover' : outfit.type}
+                    path={activeCustomPath}
                     shading={outfit.shading}
                     face={outfit.face}
                     hat={outfit.hat}
@@ -240,7 +328,7 @@ export function StageView({
                     interactive
                     theme="dark"
                     size={144}
-                    aria-label={`Plov buddy (${activePresetName}), ${engine.avatarState}`}
+                    aria-label={`Plov buddy (${activeBuddyLabel}), ${engine.avatarState}`}
                   />
                 </div>
 
@@ -252,17 +340,30 @@ export function StageView({
                     />
                     <span>{spec.label}</span>
                   </span>
-                  <span className="engine-link-caption">
-                    {engine.connected ? 'Local engine live · :8765' : 'Interactive local preview'}
+                  <span className="buddy-card__footer-right">
+                    {activeCustomPath && (
+                      <span
+                        className="f13-card-cached-pill"
+                        title="Custom F13 SVG silhouette cached in localStorage for Airplane Mode"
+                      >
+                        <Check size={10.5} />
+                        <span>Cached for Offline</span>
+                      </span>
+                    )}
+                    <span className="engine-link-caption">
+                      {engine.connected ? 'Local engine live · :8765' : 'Interactive local preview'}
+                    </span>
                   </span>
                 </div>
               </section>
             </BorderBeam>
 
-            {/* Live Outfit Customizer Popover */}
+            {/* Live Wardrobe + F13 Vector Summon Popover */}
             <OutfitPopover
               open={outfitOpen}
               outfit={outfit}
+              activeTab={studioTab}
+              onTabChange={setStudioTab}
               onChange={onOutfitChange}
               onClose={() => setOutfitOpen(false)}
             />
@@ -312,6 +413,14 @@ export function StageView({
           ))}
         </div>
       </footer>
+
+      {/* Vonage Verify v2 Confirmation Modal on Crimson Safety Freeze */}
+      <Vonage2FAModal
+        pending={engine.pendingConfirmation}
+        onStart2FA={engine.startVonage2FA}
+        onVerify2FA={engine.verifyVonage2FA}
+        onCancel={engine.cancelPending}
+      />
     </div>
   );
 }

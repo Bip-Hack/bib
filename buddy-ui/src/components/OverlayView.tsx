@@ -1,12 +1,23 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { BotAvatar } from 'bot-avatars';
 import { BorderBeam } from 'border-beam';
-import { ArrowUp, Plane, Shirt, Terminal } from 'lucide-react';
+import {
+  ArrowUp,
+  Database,
+  Plane,
+  Radio,
+  Terminal,
+  Volume2,
+  VolumeX,
+  Wand2,
+  WifiOff,
+} from 'lucide-react';
 import { BEAM_SPECS } from '../beamConfig';
 import type { BuddyOutfit } from '../types';
 import type { PlovEngineSnapshot } from '../usePlovEngine';
-import { OutfitPopover } from './OutfitPopover';
+import { OutfitPopover, type PopoverTab } from './OutfitPopover';
 import { SpeechBubble } from './SpeechBubble';
+import { Vonage2FAModal } from './Vonage2FAModal';
 
 interface OverlayViewProps {
   engine: PlovEngineSnapshot;
@@ -23,10 +34,20 @@ export function OverlayView({
 }: OverlayViewProps) {
   const [promptOpen, setPromptOpen] = useState(false);
   const [outfitOpen, setOutfitOpen] = useState(false);
+  const [studioTab, setStudioTab] = useState<PopoverTab>('f13');
   const [draft, setDraft] = useState('');
 
   const spec = BEAM_SPECS[engine.beamMode];
   const beamActive = spec.active && !reducedMotion;
+  const activeCustomPath = outfit.customPath ?? undefined;
+
+  // Keep the 380x420 panel clean when a Vonage 2FA gate opens
+  useEffect(() => {
+    if (engine.pendingConfirmation) {
+      setPromptOpen(false);
+      setOutfitOpen(false);
+    }
+  }, [engine.pendingConfirmation]);
 
   const handleSubmit = (event: FormEvent) => {
     event.preventDefault();
@@ -36,29 +57,32 @@ export function OverlayView({
     void engine.sendCommand(text);
   };
 
+  const displayMs = engine.latencyMs ?? engine.stats.p50Ms;
   const latencyTone =
-    engine.latencyMs === null
-      ? 'neutral'
-      : engine.latencyMs < 300
-        ? 'fast'
-        : engine.latencyMs < 600
-          ? 'mid'
-          : 'slow';
+    displayMs < 300 ? 'fast' : displayMs < 600 ? 'mid' : 'slow';
 
   return (
     <div className="overlay-root">
       <div className="overlay-stack">
-        {/* Compact speech bubble floating above the buddy */}
-        <SpeechBubble
-          speech={engine.speech}
-          action={engine.action}
-          beamMode={engine.beamMode}
-          targetRect={engine.targetRect}
-          pendingConfirmation={engine.pendingConfirmation}
-          compact
-          onConfirm={() => void engine.confirmPending()}
-          onCancel={engine.cancelPending}
-        />
+        {/* Compact Vonage 2FA card or live speech bubble */}
+        {engine.pendingConfirmation ? (
+          <Vonage2FAModal
+            pending={engine.pendingConfirmation}
+            compact
+            onStart2FA={engine.startVonage2FA}
+            onVerify2FA={engine.verifyVonage2FA}
+            onCancel={engine.cancelPending}
+          />
+        ) : (
+          <SpeechBubble
+            speech={engine.speech}
+            action={engine.action}
+            beamMode={engine.beamMode}
+            targetRect={engine.targetRect}
+            pendingConfirmation={null}
+            compact
+          />
+        )}
 
         {/* Compact floating translucent buddy pod wrapped in BorderBeam */}
         <div className="overlay-pod-anchor">
@@ -76,7 +100,8 @@ export function OverlayView({
             <div className="overlay-pod">
               <div className="overlay-avatar-stage">
                 <BotAvatar
-                  type={outfit.type}
+                  type={activeCustomPath ? 'clover' : outfit.type}
+                  path={activeCustomPath}
                   shading={outfit.shading}
                   face={outfit.face}
                   hat={outfit.hat}
@@ -98,13 +123,18 @@ export function OverlayView({
                 <div className="overlay-status-row">
                   <span className="micro-offline">
                     <Plane size={10} />
-                    <span>OFFLINE · 0 BYTES</span>
+                    <span>0 BYTES</span>
                   </span>
-                  {engine.latencyMs !== null && (
-                    <span className={`micro-latency micro-latency--${latencyTone} tabular-nums`}>
-                      {engine.latencyMs} ms
-                    </span>
-                  )}
+                  <span
+                    className="micro-chdb tabular-nums"
+                    title={`ClickHouse chDB · ${engine.stats.p50Ms} ms vs ${engine.stats.cloudMs.toLocaleString()} ms cloud`}
+                  >
+                    <Database size={9.5} />
+                    <span>{engine.stats.speedupX.toFixed(0)}× chDB</span>
+                  </span>
+                  <span className={`micro-latency micro-latency--${latencyTone} tabular-nums`}>
+                    {displayMs} ms
+                  </span>
                 </div>
 
                 <div className="overlay-actions">
@@ -117,7 +147,7 @@ export function OverlayView({
                     }}
                     title="Quick command"
                   >
-                    <Terminal size={12} />
+                    <Terminal size={11.5} />
                     <span>Ask</span>
                   </button>
                   <button
@@ -128,18 +158,57 @@ export function OverlayView({
                       setOutfitOpen((v) => !v);
                       setPromptOpen(false);
                     }}
-                    title="Customize outfit"
+                    title="F13 Vector Summon & Wardrobe"
                   >
-                    <Shirt size={12} />
-                    <span>Outfit</span>
+                    <Wand2 size={11.5} />
+                    <span>Summon</span>
                   </button>
+                  <div className="voice-compact-group" role="group" aria-label="Gradium voice">
+                    <button
+                      type="button"
+                      className={`overlay-chip voice-compact-mode ${
+                        engine.voiceMode === 'online' ? 'is-online' : 'is-offline'
+                      }`}
+                      onClick={() => void engine.toggleVoiceMode()}
+                      title={`Gradium Voice: ${
+                        engine.voiceMode === 'offline'
+                          ? 'Offline Phonon'
+                          : 'Online Realtime'
+                      }`}
+                    >
+                      {engine.voiceMode === 'offline' ? (
+                        <WifiOff size={10.5} />
+                      ) : (
+                        <Radio size={10.5} />
+                      )}
+                      <span>
+                        {engine.voiceMode === 'offline' ? 'Phonon' : 'Live'}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      className={`overlay-chip voice-compact-mute ${
+                        engine.voiceMuted ? 'is-muted' : ''
+                      }`}
+                      onClick={() => void engine.toggleVoiceMute()}
+                      aria-label={
+                        engine.voiceMuted ? 'Unmute voice' : 'Mute voice'
+                      }
+                    >
+                      {engine.voiceMuted ? (
+                        <VolumeX size={11} />
+                      ) : (
+                        <Volume2 size={11} />
+                      )}
+                    </button>
+                  </div>
                   <button
                     type="button"
                     className={`overlay-chip ${engine.dryRun ? '' : 'is-live'}`}
                     onClick={() => engine.setDryRun(!engine.dryRun)}
                     title="Toggle Dry-Run / Execute"
                   >
-                    <span>{engine.dryRun ? 'Dry-Run' : 'Execute'}</span>
+                    <span>{engine.dryRun ? 'Dry' : 'Exec'}</span>
                   </button>
                 </div>
               </div>
@@ -169,7 +238,9 @@ export function OverlayView({
           <OutfitPopover
             open={outfitOpen}
             outfit={outfit}
+            activeTab={studioTab}
             compact
+            onTabChange={setStudioTab}
             onChange={onOutfitChange}
             onClose={() => setOutfitOpen(false)}
           />

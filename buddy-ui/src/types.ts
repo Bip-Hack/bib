@@ -14,6 +14,32 @@ export type VisualBeamMode = 'idle' | 'distil' | 'base' | 'alert' | 'done';
 
 export type ModelCompareMode = 'distil' | 'base';
 
+/** Gradium hybrid voice pipeline mode (`Offline Phonon` vs `Online Realtime`). */
+export type VoiceMode = 'offline' | 'online';
+
+export interface ClickHouseStats {
+  p50Ms: number;
+  cloudMs: number;
+  speedupX: number;
+  cloudBytes: number;
+  blockedHighRisk: number;
+  totalQueries: number;
+  liveFromEngine: boolean;
+}
+
+export interface VonageStartResult {
+  requestId: string;
+  channel: string;
+  maskedTarget: string;
+  demoCode?: string;
+  liveFromEngine: boolean;
+}
+
+export interface VonageVerifyResult {
+  ok: boolean;
+  error?: string;
+}
+
 export interface TargetRect {
   x: number;
   y: number;
@@ -63,6 +89,10 @@ export interface PlovCommandResponse {
 export interface BuddyOutfit {
   presetId: string | null;
   type: BotAvatarType;
+  /** Optional F13 normalized 100x100 SVG path fed directly into `<BotAvatar path={...} />`. */
+  customBuddyId?: string | null;
+  customName?: string | null;
+  customPath?: string | null;
   shading: BotAvatarShading;
   face: BotAvatarFace;
   hat: BotAvatarHat;
@@ -77,7 +107,7 @@ export interface OutfitPreset {
   id: string;
   name: string;
   tagline: string;
-  outfit: Omit<BuddyOutfit, 'presetId'>;
+  outfit: Omit<BuddyOutfit, 'presetId' | 'customBuddyId' | 'customPath' | 'customName'>;
 }
 
 export interface PendingConfirmation {
