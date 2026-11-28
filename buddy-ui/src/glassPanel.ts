@@ -88,3 +88,9 @@ export function extendRevealSchedule(
 export function cleanAnswerText(raw: string): string {
   return raw.replace(/\*\*|__|`/g, '').trim();
 }
+
+/** Compact, locale-independent latency label: "412 ms", "1.7 s". */
+export function latencyLabel(milliseconds: number): string {
+  const rounded = Math.max(0, Math.round(milliseconds));
+  return rounded < 1000 ? `${rounded} ms` : `${(rounded / 1000).toFixed(1)} s`;
+}

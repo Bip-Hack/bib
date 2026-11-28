@@ -226,6 +226,19 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
         installClickThroughTeachMonitor()
 
         // Plays the offline glass panel preview on launch (design review and recordings).
+        // `BIB_PANEL_ASK="question"` types a question into the panel and asks the real engine;
+        // `|` separates follow-ups, asked one after another.
+        if let ask = ProcessInfo.processInfo.environment["BIB_PANEL_ASK"], !ask.isEmpty {
+            let questions = ask.split(separator: "|").map { $0.trimmingCharacters(in: .whitespaces) }
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .seconds(1.2))
+                for question in questions where !question.isEmpty {
+                    self?.glassPanelController?.typeAndAsk(question)
+                    try? await Task.sleep(for: .seconds(Double(question.count) * 0.06 + 6.5))
+                }
+            }
+        }
+
         // `BIB_PANEL_DEMO=voice|typed|approval` picks the scenario (`1` means voice).
         if let demoFlag = ProcessInfo.processInfo.environment["BIB_PANEL_DEMO"], !demoFlag.isEmpty {
             let kind = BibGlassPanelController.DemoKind(rawValue: demoFlag) ?? .voice

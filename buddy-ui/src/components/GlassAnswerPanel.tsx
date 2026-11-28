@@ -3,6 +3,7 @@ import { Keyboard, Maximize2, Minimize2, ShieldAlert, Volume2, VolumeX, X } from
 import {
   cleanAnswerText,
   extendRevealSchedule,
+  latencyLabel,
   revealTokens,
   speechEnvelope,
   waveformSamples,
@@ -143,7 +144,7 @@ export function GlassAnswerPanel({
         {answerText && !busy && !listening && !pendingApproval && (
           <span className="glass-chip">
             <span>On this Mac · {modelLabel}</span>
-            {latencyMs !== null && <span className="glass-chip__dim">{latencyMs} ms</span>}
+            {latencyMs !== null && <span className="glass-chip__dim">{latencyLabel(latencyMs)}</span>}
           </span>
         )}
       </div>

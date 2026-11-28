@@ -152,3 +152,15 @@ struct BibGlassPanelTests {
         #expect(BibAnswerText.clean("  **Mercury** is `0.39` AU  ") == "Mercury is 0.39 AU")
     }
 }
+
+@Suite("BibAnswerText")
+struct BibAnswerTextTests {
+    @Test("Latency label never uses locale grouping")
+    func latencyLabel() {
+        #expect(BibAnswerText.latencyLabel(milliseconds: 412) == "412 ms")
+        #expect(BibAnswerText.latencyLabel(milliseconds: 1656) == "1.7 s")
+        #expect(BibAnswerText.latencyLabel(milliseconds: 999) == "999 ms")
+        #expect(BibAnswerText.latencyLabel(milliseconds: 1000) == "1.0 s")
+        #expect(BibAnswerText.latencyLabel(milliseconds: -5) == "0 ms")
+    }
+}

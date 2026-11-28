@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   cleanAnswerText,
+  latencyLabel,
   extendRevealSchedule,
   revealTokens,
   speechEnvelope,
@@ -44,4 +45,10 @@ test('waveform stays bounded, deterministic, and louder with energy', () => {
 
 test('answer cleanup strips Markdown emphasis', () => {
   assert.equal(cleanAnswerText('  **Mercury** is `0.39` AU  '), 'Mercury is 0.39 AU');
+});
+
+test('latency label never uses locale grouping', () => {
+  assert.equal(latencyLabel(412), '412 ms');
+  assert.equal(latencyLabel(1656), '1.7 s');
+  assert.equal(latencyLabel(-3), '0 ms');
 });

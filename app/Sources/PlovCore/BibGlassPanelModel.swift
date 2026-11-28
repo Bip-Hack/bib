@@ -331,4 +331,14 @@ public enum BibAnswerText {
         }
         return text.trimmingCharacters(in: .whitespacesAndNewlines)
     }
+
+    /// Compact, locale-independent latency label: "412 ms", "1.7 s".
+    public static func latencyLabel(milliseconds: Int) -> String {
+        let clamped = max(0, milliseconds)
+        if clamped < 1000 {
+            return "\(clamped) ms"
+        }
+        let tenths = (clamped + 50) / 100
+        return "\(tenths / 10).\(tenths % 10) s"
+    }
 }

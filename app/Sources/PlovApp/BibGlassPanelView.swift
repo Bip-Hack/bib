@@ -364,10 +364,10 @@ struct BibGlassPanelView: View {
         return HStack(spacing: 6) {
             Image(systemName: "lock.fill")
                 .font(.system(size: 9.5, weight: .bold))
-            Text("On this Mac · \(model)")
+            Text(verbatim: "On this Mac · \(model)")
                 .font(.system(size: 12.5, weight: .semibold))
             if let latency = state.latencyMs {
-                Text("\(latency) ms")
+                Text(verbatim: BibAnswerText.latencyLabel(milliseconds: latency))
                     .font(.system(size: 12.5, weight: .semibold))
                     .monospacedDigit()
                     .foregroundStyle(.white.opacity(0.34))

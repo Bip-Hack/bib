@@ -505,6 +505,30 @@ final class BibGlassPanelController {
         }
     }
 
+    /// Types `prompt` into the bar like a person would and submits it to the real local
+    /// engine (same path as pressing Return). Used for scripted end-to-end runs.
+    func typeAndAsk(_ prompt: String) {
+        let wasShown = isShown
+        stopDemo()
+        demoTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            if !wasShown {
+                self.openPrompt(pid: nil, appName: nil)
+                try? await Task.sleep(for: .milliseconds(700))
+            }
+            for character in prompt {
+                guard !Task.isCancelled else { return }
+                self.presentation.draft.append(character)
+                try? await Task.sleep(for: .milliseconds(Int.random(in: 38...72)))
+            }
+            try? await Task.sleep(for: .milliseconds(350))
+            guard !Task.isCancelled else { return }
+            self.presentation.draft = ""
+            self.submitPrompt(prompt)
+            self.demoTask = nil
+        }
+    }
+
     private static let demoQuestion = "How far are all the planets from the sun?"
     private static let demoAnswer = """
         The planets orbit the Sun at very different average distances, measured in astronomical units (AU), where 1 AU is the Earth–Sun distance of about 150 million km.
