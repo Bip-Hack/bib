@@ -11,7 +11,6 @@ export default defineConfig({
       output: {
         manualChunks: {
           'react-vendor': ['react', 'react-dom'],
-          'libraries-dev': ['bot-avatars', 'border-beam'],
         },
       },
     },

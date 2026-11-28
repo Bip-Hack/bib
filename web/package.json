@@ -1,8 +1,8 @@
 {
-  "name": "plov-web",
+  "name": "bip-web",
   "private": true,
   "version": "0.1.0",
-  "description": "Plov landing page — offline macOS desktop AI buddy",
+  "description": "BIP landing page: the offline AI buddy that lives in your MacBook notch",
   "type": "module",
   "scripts": {
     "dev": "vite --host 127.0.0.1 --port 5174",
@@ -11,8 +11,6 @@
     "preview": "vite preview --host 127.0.0.1 --port 4174"
   },
   "dependencies": {
-    "border-beam": "latest",
-    "bot-avatars": "latest",
     "lucide-react": "^0.511.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0"
