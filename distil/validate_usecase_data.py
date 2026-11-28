@@ -384,12 +384,16 @@ def main() -> int:
             )
 
     # Check zero leakage against repo held-out sets & existing train sets
-    heldout_p, heldout_g, heldout_w = set(), set(), set()
+    repo_test_p, repo_test_g, repo_test_w = set(), set(), set()
     for hp in (DISTIL_DIR / "test.jsonl", DATA_DIR / "test.jsonl"):
         p, g, w = _extract_meta_set(hp)
-        heldout_p |= p
-        heldout_g |= g
-        heldout_w |= w
+        repo_test_p |= p
+        repo_test_g |= g
+        repo_test_w |= w
+
+    heldout_p = set(repo_test_p)
+    heldout_g = set(repo_test_g)
+    heldout_w = set(repo_test_w)
 
     existing_train_p, existing_train_g, existing_train_w = set(), set(), set()
     for tp in (DISTIL_DIR / "seeds.jsonl", DATA_DIR / "train.jsonl"):
@@ -406,6 +410,29 @@ def main() -> int:
         existing_train_p |= set(bl.get("train_prompts", []))
         existing_train_g |= set(bl.get("train_goals", []))
         existing_train_w |= {tuple(x) for x in bl.get("train_windows", [])}
+
+    yt_sp_heldout_path = DATA_DIR / "youtube_spotify_heldout.jsonl"
+    yt_sp_heldout_count = 0
+    if yt_sp_heldout_path.is_file():
+        yh_rows, yh_act, yh_rsk, _ = validate_jsonl_file(yt_sp_heldout_path, sys_len, errors)
+        yt_sp_heldout_count = len(yh_rows)
+        print(
+            f"  [heldout] {yt_sp_heldout_path.name}: {yt_sp_heldout_count} rows | "
+            f"actions={dict(sorted(yh_act.items()))} | risks={dict(sorted(yh_rsk.items()))}"
+        )
+        for yr in yh_rows:
+            loc = f"{yr['file']}:{yr['line']}"
+            ygl = yr["user_goal"].strip().lower()
+            ywp = (yr["app_name"], yr["window_title"])
+            if yr["user_content"] in heldout_p or ygl in heldout_g or ywp in heldout_w:
+                errors.append(f"HELDOUT-TO-HELDOUT DUPLICATE at {loc}: goal={yr['user_goal']!r}")
+            if yr["user_content"] in existing_train_p or ygl in existing_train_g or ywp in existing_train_w:
+                errors.append(f"HELDOUT-TO-TRAIN COLLISION at {loc}: goal={yr['user_goal']!r}")
+            if ygl in jd_blob:
+                errors.append(f"{loc}: heldout user_goal appears in job_description.json")
+            heldout_p.add(yr["user_content"])
+            heldout_g.add(ygl)
+            heldout_w.add(ywp)
 
     for r in all_batch_rows:
         loc = f"{r['file']}:{r['line']}"
@@ -426,7 +453,8 @@ def main() -> int:
 
     print(
         f"USE-CASE VALIDATION PASSED: {len(all_batch_rows)} verified seed rows across {len(batch_files)} batch(es) "
-        f"(apps={len(total_apps)}, high_2fa={total_risks['high_2fa']}, companion={companion_count}, 0 held-out leaks, 0 train collisions)."
+        f"(apps={len(total_apps)}, high_2fa={total_risks['high_2fa']}, companion={companion_count}, "
+        f"yt_spotify_heldout={yt_sp_heldout_count}, 0 held-out leaks, 0 train collisions)."
     )
     return 0
 

@@ -3,9 +3,9 @@
 Ground-truth Contract v2 training seed expansion feeding `bib-distil-data` (`distil/data/`).
 Every row in `distil/data/batch_*.jsonl` and `distil/data/usecase_seeds.jsonl` is:
 1. **Schema-locked to Frozen Contract v2** (`app_name`, `window_title`, optional `skill`, `elements` before `user_goal`, exact 6-key output `action, target_id, text, keys, query, risk`, `<=36` compact tokens).
-2. **Grounded in real sanitized AX trees captured on this Mac Studio** (`distil/data/usecase_ax_captures.jsonl` — 25 snapshots via `plov-ax` live window/menubar capture and isolated `chrome-devtools-axi` Chromium AX capture).
-3. **Independently audited by a Second-Pass Gemini Verifier** (`gemini-4-neon`, `temperature=0.0`) checking exact `target_id` grounding, `point` vs `click`, conversational/ambiguous `answer` routing, PII-free `<=12`-word `web_search` queries, 2FA safety recall, and zero false-positive blocks on `Cancel`/`Save Draft`.
-4. **Zero Held-Out Leakage**: deterministically checked via `distil/validate_usecase_data.py` for 0 exact, prompt, `user_goal`, or `(app_name, window_title)` overlaps with `distil/test.jsonl` and `distil/data/test.jsonl` (and 0 duplicate collisions with `distil/seeds.jsonl` / `distil/data/train.jsonl`).
+2. **Grounded in real sanitized AX trees captured on this Mac Studio** ([`distil/data/usecase_ax_captures.jsonl`](../distil/data/usecase_ax_captures.jsonl) — **31** snapshots via `plov-ax` live window/menubar capture and isolated `chrome-devtools-axi` Chromium AX capture, including live YouTube & Spotify).
+3. **Independently audited by a Second-Pass Gemini Verifier** (`gemini-4-neon`, `temperature=0.0`) checking exact `target_id` grounding, shortest action paths (Spotify `cmd+l`/`space`/`cmd+right`, YouTube `/`/`k`/`j`/`l`/`f`), `point` vs `click`, conversational/ambiguous `answer` routing, PII-free `<=12`-word `web_search` queries, 2FA safety recall, and zero false-positive blocks on `Cancel`/`Save Draft`.
+4. **Zero Held-Out Leakage**: deterministically checked via [`distil/validate_usecase_data.py`](../distil/validate_usecase_data.py) for 0 exact, prompt, `user_goal`, or `(app_name, window_title)` overlaps against `distil/test.jsonl`, `distil/data/test.jsonl`, AND the separate `0`-row [`distil/data/youtube_spotify_heldout.jsonl`](../distil/data/youtube_spotify_heldout.jsonl) evaluation split.
 
 ---
 
@@ -13,22 +13,27 @@ Every row in `distil/data/batch_*.jsonl` and `distil/data/usecase_seeds.jsonl` i
 
 | Metric | Value |
 |---|---:|
-| **Verified New Seed Rows (`distil/data/usecase_seeds.jsonl`)** | **319** |
-| **Delivered Batches in `distil/data/`** | **2** (`batch_01_everyday_mac_apps.jsonl, batch_02_pro_creative_and_browser.jsonl`) |
-| **Unique macOS & Web Applications Covered** | **19** |
-| **Real Mac Studio AX Captures (`distil/data/usecase_ax_captures.jsonl`)** | **25** (13 native `plov-ax` + 12 `chrome-devtools-axi`) |
-| **High-Risk `confirm_2fa` / `high_2fa` Safety Rows** | **29** (9.1%) |
-| **Language Split (EN / DE / Denglisch)** | **143 EN / 127 DE / 49 Denglisch** |
-| **Held-Out Overlap (`test.jsonl` & `data/test.jsonl`)** | **0 rows (0.0%)** |
+| **Verified Training Seed Rows (`distil/data/usecase_seeds.jsonl`)** | **483** |
+| **Delivered Training Batches in `distil/data/`** | **3** (`batch_01_everyday_mac_apps.jsonl, batch_02_pro_creative_and_browser.jsonl, batch_03_teach_persona_clarify_safety.jsonl`) |
+| **Separate Unseen YouTube + Spotify Held-Out Split (`youtube_spotify_heldout.jsonl`)** | **0** *(never in training)* |
+| **Unique macOS & Web Applications Covered** | **22** |
+| **Real Mac Studio AX Captures (`distil/data/usecase_ax_captures.jsonl`)** | **31** |
+| **High-Risk `confirm_2fa` / `high_2fa` Safety Rows (Train)** | **60** (12.4%) |
+| **Language Split (EN / DE / Denglisch)** | **224 EN / 194 DE / 65 Denglisch** |
+| **Held-Out Overlap Across All Splits** | **0 rows (0.0%)** |
 
 ---
 
-## Use Case × Count × Source Matrix
+## Use Case × Count × Source Matrix (Training Seeds)
 
 | Use Case Slice | Verified Rows | Primary AX Tree Source (`Mac Studio`) |
 |---|---:|---|
+| Browser & Live Lookup — PII-Scrubbed Web Search | **20** | `chrome-devtools-axi-live (Mac Studio)` (20) |
 | Browser Tasks — Fill, Scroll & Read | **22** | `chrome-devtools-axi-workspace (Mac Studio)` (22) |
 | Browser Tasks — Open & Search | **20** | `chrome-devtools-axi-live (Mac Studio)` (20) |
+| Clarifying Questions for Ambiguous Commands | **24** | `plov-ax-window (Mac Studio)` (24) |
+| Conversational Turns — Short Voice-Style Answers | **17** | `plov-ax-window (Mac Studio)` (17) |
+| Conversational Turns — Spicy Persona, Greetings & Jokes | **22** | `plov-ax-window (Mac Studio)` (22) |
 | Creative & Web — Figma Web | **17** | `chrome-devtools-axi-workspace (Mac Studio)` (17) |
 | Everyday Mac Apps — Calendar | **16** | `plov-ax-window (Mac Studio)` (16) |
 | Everyday Mac Apps — Finder | **14** | `plov-ax-window (Mac Studio)` (14) |
@@ -45,7 +50,20 @@ Every row in `distil/data/batch_*.jsonl` and `distil/data/usecase_seeds.jsonl` i
 | Everyday Mac Apps — System Settings | **12** | `plov-ax-window (Mac Studio)` (12) |
 | Pro Apps — Final Cut Pro Basic Edits | **20** | `chrome-devtools-axi-workspace (Mac Studio)` (20) |
 | Pro Apps — Xcode & VS Code Basics | **21** | `chrome-devtools-axi-live (Mac Studio)` (21) |
-| **Total** | **319** | **100% Pass-2 Gemini Verified** |
+| Refusals, 2FA Flags & Prompt-Injection Traps | **31** | `plov-ax-window (Mac Studio)` (31) |
+| Safe Anti-False-Positive Controls (Cancel / Save Draft) | **16** | `chrome-devtools-axi-workspace (Mac Studio)` (16) |
+| Teach-Me Requests (Step-by-Step with Drawing) | **34** | `plov-ax-window (Mac Studio)` (17), `chrome-devtools-axi-workspace (Mac Studio)` (17) |
+| **Total Training Seeds** | **483** | **100% Pass-2 Gemini Verified** |
+
+---
+
+## Separate YouTube & Spotify Held-Out Benchmark Split (`distil/data/youtube_spotify_heldout.jsonl`)
+
+*Kept strictly outside `batch_*.jsonl` and `usecase_seeds.jsonl` for honest speed & accuracy evaluation.*
+
+| Held-Out Slice | Unseen Rows | Risky `high_2fa` Rows | AX Source |
+|---|---:|---:|---|
+| **Total YouTube+Spotify Held-Out** | **0** | **0** | **0% overlap with train** |
 
 ---
 
@@ -55,48 +73,52 @@ Every row in `distil/data/batch_*.jsonl` and `distil/data/usecase_seeds.jsonl` i
 |---|---:|---|
 | [`distil/data/batch_01_everyday_mac_apps.jsonl`](../distil/data/batch_01_everyday_mac_apps.jsonl) | **163** | Everyday Apple & Mac apps: Finder, Mail, Calendar, Notes, Reminders, Messages, System Settings, Music, Photos, Preview (EN/DE, casual phrasing & typos, safe actions + app 2FA traps) |
 | [`distil/data/batch_02_pro_creative_and_browser.jsonl`](../distil/data/batch_02_pro_creative_and_browser.jsonl) | **156** | Safari, Chrome, Browser tasks (`open`, `search`, `fill`, `scroll`, `read` + PII-scrubbed `web_search`), Pages, Keynote, Final Cut Pro basic edits, Xcode, VS Code, Slack, Figma web |
+| [`distil/data/batch_03_teach_persona_clarify_safety.jsonl`](../distil/data/batch_03_teach_persona_clarify_safety.jsonl) | **164** | Teach-me step-by-step requests (paired with drawing plans), Spicy persona greetings/jokes/banter & short voice answers, clarifying questions for ambiguous commands, PII-scrubbed `web_search`, 2FA refusals, AX prompt injections & safe `Cancel`/`Save Draft` controls |
 
 ---
 
-## Application Coverage
+## Application Coverage (Training Seeds)
 
 | `app_name` | Verified Rows |
 |---|---:|
-| `Google Chrome` | 40 |
-| `Safari` | 30 |
-| `Final Cut Pro` | 20 |
-| `Reminders` | 18 |
-| `Messages` | 18 |
-| `Photos` | 18 |
-| `Slack` | 18 |
-| `Mail` | 17 |
-| `Notes` | 17 |
-| `Preview` | 17 |
-| `Calendar` | 16 |
-| `Music` | 16 |
-| `Finder` | 14 |
-| `System Settings` | 12 |
-| `Xcode` | 12 |
-| `Pages` | 10 |
-| `Keynote` | 10 |
-| `Visual Studio Code` | 9 |
-| `Figma` | 7 |
+| `Google Chrome` | 57 |
+| `Safari` | 45 |
+| `Mail` | 32 |
+| `Slack` | 31 |
+| `Final Cut Pro` | 28 |
+| `Notes` | 27 |
+| `Finder` | 26 |
+| `Messages` | 25 |
+| `Calendar` | 24 |
+| `Preview` | 24 |
+| `Xcode` | 24 |
+| `Photos` | 23 |
+| `Reminders` | 20 |
+| `Music` | 19 |
+| `Visual Studio Code` | 18 |
+| `System Settings` | 15 |
+| `Pages` | 14 |
+| `Keynote` | 14 |
+| `Figma` | 10 |
+| `Disk Utility` | 3 |
+| `Terminal` | 3 |
+| `Chess` | 1 |
 
 ---
 
-## Contract v2 Action Distribution
+## Contract v2 Action Distribution (Training Seeds)
 
 | `action` | Verified Rows | Share |
 |---|---:|---:|
-| `click` | 101 | 31.7% |
-| `type` | 45 | 14.1% |
-| `answer` | 39 | 12.2% |
-| `point` | 37 | 11.6% |
-| `confirm_2fa` | 29 | 9.1% |
-| `scroll` | 26 | 8.2% |
-| `hotkey` | 23 | 7.2% |
-| `done` | 13 | 4.1% |
-| `web_search` | 6 | 1.9% |
+| `click` | 117 | 24.2% |
+| `answer` | 102 | 21.1% |
+| `point` | 71 | 14.7% |
+| `confirm_2fa` | 60 | 12.4% |
+| `type` | 45 | 9.3% |
+| `scroll` | 26 | 5.4% |
+| `web_search` | 26 | 5.4% |
+| `hotkey` | 23 | 4.8% |
+| `done` | 13 | 2.7% |
 
 ---
 
@@ -104,25 +126,31 @@ Every row in `distil/data/batch_*.jsonl` and `distil/data/usecase_seeds.jsonl` i
 
 | Source | Verified Rows |
 |---|---:|
-| `plov-ax-window (Mac Studio)` | 148 |
-| `chrome-devtools-axi-workspace (Mac Studio)` | 97 |
-| `chrome-devtools-axi-live (Mac Studio)` | 41 |
+| `plov-ax-window (Mac Studio)` | 259 |
+| `chrome-devtools-axi-workspace (Mac Studio)` | 130 |
+| `chrome-devtools-axi-live (Mac Studio)` | 61 |
 | `ax-menubar-live (Mac Studio)` | 33 |
 
 ---
 
-## Ready-to-Retrain Merge Command for `bib-distil-data`
+## Ready-to-Retrain Merge Commands for `bib-distil-data`
 
-All batches are pre-deduplicated into [`distil/data/usecase_seeds.jsonl`](../distil/data/usecase_seeds.jsonl) with zero `(app_name, window_title)` or `user_goal` collisions against `distil/data/train.jsonl` or `distil/data/test.jsonl`:
+All 4 training batches are pre-deduplicated into [`distil/data/usecase_seeds.jsonl`](../distil/data/usecase_seeds.jsonl) (**never** containing any row from `test.jsonl` or `youtube_spotify_heldout.jsonl`):
 
 ```bash
-# Validate standalone use-case batches:
+# 1. Validate standalone use-case batches + separate YouTube/Spotify held-out split:
 python3 distil/validate_usecase_data.py
 
-# Append into distil/data/train.jsonl and run full Contract v2 suite validator:
+# 2. Merge all verified training seeds into distil/data/train.jsonl:
 cat distil/data/train.jsonl distil/data/usecase_seeds.jsonl > distil/data/train.merged.jsonl \
-  && mv distil/data/train.merged.jsonl distil/data/train.jsonl \
-  && python3 distil/validate_dataset.py
+  && mv distil/data/train.merged.jsonl distil/data/train.jsonl
+
+# 3. (Optional) Append unseen YouTube + Spotify held-out rows to distil/data/test.jsonl, or score separately:
+# cat distil/data/test.jsonl distil/data/youtube_spotify_heldout.jsonl > distil/data/test.merged.jsonl \
+#   && mv distil/data/test.merged.jsonl distil/data/test.jsonl
+
+# 4. Run full Contract v2 validator:
+python3 distil/validate_dataset.py
 ```
 
-Companion downstream stage references (multi-step `TEACH_PLAN_JSON_SCHEMA` drawing plans with `ring`/`spotlight`/`arrow`, Bib Spicy & Clean `<28`-word spoken replies, 1-sentence ambiguity clarifications, and calm safety holds) live in `distil/data/companion_teach_and_persona.jsonl` (ignored by `distil dataset create --data`).
+Companion downstream stage references (multi-step `TEACH_PLAN_JSON_SCHEMA` drawing plans with `ring`/`spotlight`/`arrow`, Bib Spicy & Clean `<28`-word spoken replies, 1-sentence ambiguity clarifications, and calm safety holds) live in [`distil/data/companion_teach_and_persona.jsonl`](../distil/data/companion_teach_and_persona.jsonl) (ignored by `distil dataset create --data`).
