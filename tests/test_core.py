@@ -699,6 +699,169 @@ class TestMLXBrain:
         assert "<|im_start|>system" not in streamed_prompts[-1]
         assert "<think>\n\n</think>\n\n" in streamed_prompts[-1]
 
+    def test_ref_constraint_large_bpe_vocab_2d_padded_logits_and_qwen35_xml_newline(self) -> None:
+        import numpy as np
+
+        class LargeBPETokenizer:
+            """Mimics Qwen3/Qwen3.5 BPE vocab (>4096 tokens) with padded model logits."""
+
+            def __init__(self) -> None:
+                self._id_to_text: dict[int, str] = {
+                    0: "<parameter=ref>",
+                    1: "\n",
+                    2: "e",
+                    3: "1",
+                    4: "4",
+                    5: "9",
+                    6: "</parameter>",
+                    7: '"ref": "',
+                    8: '"',
+                    9: '"}}\n',
+                    10: "hello",
+                }
+                self._vocab: dict[str, int] = {
+                    "<parameter=ref>": 0,
+                    "\u010a": 1,  # Byte-level BPE newline token
+                    "e": 2,
+                    "1": 3,
+                    "4": 4,
+                    "9": 5,
+                    "</parameter>": 6,
+                    '"ref": "': 7,
+                    '"': 8,
+                    '"}}\n': 9,
+                    "hello": 10,
+                }
+                for idx in range(11, 5000):
+                    tok = f"tok_{idx}"
+                    self._vocab[tok] = idx
+                    self._id_to_text[idx] = tok
+                self.vocab_size = len(self._vocab)
+                self.decoded_single_ids: list[int] = []
+
+            def get_vocab(self) -> dict[str, int]:
+                return dict(self._vocab)
+
+            def decode(self, ids: list[int]) -> str:
+                if len(ids) == 1:
+                    tid = ids[0]
+                    if tid >= self.vocab_size:
+                        raise IndexError(f"Out-of-vocab padded token id decoded: {tid}")
+                    self.decoded_single_ids.append(tid)
+                return "".join(self._id_to_text[i] for i in ids)
+
+        tok = LargeBPETokenizer()
+        valid_refs = [f"e{i}" for i in range(1, 21)]
+        proc = RefConstraintLogitsProcessor(tok, valid_refs)
+        # Fast vocab index must NOT brute-force decode all 5000 tokens
+        assert len(tok.decoded_single_ids) < 50
+
+        # Padded model logits (5120 > 5000 tokenizer vocab) + 2D [1, V] logits & 2D [1, T] tokens
+        logits_2d = np.ones((1, 5120), dtype=np.float32)
+
+        # 1. Right after `<parameter=ref>` (Qwen3.5 splits `>` and `\n`): allow `\n` AND `e`
+        m_open = proc(np.array([[0]]), logits_2d)
+        assert m_open.shape == (1, 5120)
+        assert m_open[0, 1] == 1.0  # '\n' allowed once
+        assert m_open[0, 2] == 1.0  # 'e' allowed
+        assert math.isinf(float(m_open[0, 10])) and float(m_open[0, 10]) < 0
+        assert math.isinf(float(m_open[0, 5119])) and float(m_open[0, 5119]) < 0
+
+        # 2. Right after `<parameter=ref>\n`: NO second `\n`, ONLY `e`
+        m_after_nl = proc(np.array([0, 1]), logits_2d)
+        assert math.isinf(float(m_after_nl[0, 1])) and float(m_after_nl[0, 1]) < 0
+        assert m_after_nl[0, 2] == 1.0
+
+        # 3. Adversarial `e9` -> `e99` check: digit `9` MUST be -inf, closers stay finite
+        m_e9_xml = proc(np.array([0, 1, 2, 5]), logits_2d)
+        assert math.isinf(float(m_e9_xml[0, 5])) and float(m_e9_xml[0, 5]) < 0
+        assert m_e9_xml[0, 1] == 1.0  # '\n' closer allowed
+        assert m_e9_xml[0, 6] == 1.0  # '</parameter>' closer allowed
+
+        # 4. JSON `e14`: merged `"}}\n` closer allowed, further digit `4` masked to -inf
+        m_e14_json = proc(np.array([7, 2, 3, 4]), logits_2d)
+        assert m_e14_json[0, 8] == 1.0  # '"'
+        assert m_e14_json[0, 9] == 1.0  # '"}}\n'
+        assert math.isinf(float(m_e14_json[0, 4])) and float(m_e14_json[0, 4]) < 0
+
+    def test_generation_response_chunks_default_max_tokens_and_hybrid_cache_immutability(self) -> None:
+        from dataclasses import dataclass
+
+        @dataclass
+        class FakeGenResponse:
+            text: str
+
+        class FakeHybridLayer:
+            def __init__(self, kind: str) -> None:
+                self.kind = kind
+                self.state_list: list[int] = []
+
+        encode_flags: list[bool | None] = []
+        seen_max_tokens: list[int] = []
+
+        class StrictNoSpecialTok:
+            vocab_size = 32
+
+            def apply_chat_template(self, messages: list[dict[str, str]], **kwargs: Any) -> str:
+                sys_msg = next(m["content"] for m in messages if m["role"] == "system")
+                usr_msg = next(m["content"] for m in messages if m["role"] == "user")
+                out = f"<|im_start|>system\n{sys_msg}<|im_end|>\n<|im_start|>user\n{usr_msg}<|im_end|>\n"
+                if kwargs.get("add_generation_prompt"):
+                    out += "<|im_start|>assistant\n<think>\n\n</think>\n\n"
+                return out
+
+            def encode(self, text: str, *, add_special_tokens: bool = True) -> list[int]:
+                encode_flags.append(add_special_tokens)
+                return [ord(c) % 32 for c in text[:8]]
+
+            def decode(self, ids: list[int]) -> str:
+                return ""
+
+        def fake_prefill(model: Any, cache: list[FakeHybridLayer], token_ids: list[int]) -> None:
+            for layer in cache:
+                layer.state_list.extend(token_ids)
+
+        def fake_stream(model: Any, tokenizer: Any, prompt: str, **kwargs: Any) -> Any:
+            seen_max_tokens.append(int(kwargs["max_tokens"]))
+            # Mutate the passed turn_cache in place like mlx_lm.generate_step does
+            for layer in kwargs["prompt_cache"]:
+                layer.state_list.append(999)
+            yield FakeGenResponse(text="<tool_call>\n<function=click>\n")
+            yield FakeGenResponse(text="<parameter=ref>\ne14\n</parameter>\n</function>\n</tool_call>")
+
+        brain = MLXBrain(
+            model=object(),
+            tokenizer=StrictNoSpecialTok(),
+            cache_factory=lambda _m: [FakeHybridLayer("ArraysCache"), FakeHybridLayer("KVCache")],
+            prefill_fn=fake_prefill,
+            stream_fn=fake_stream,
+        )
+        # Default max_tokens raised to 512 so 6-tool XML bursts never truncate
+        assert brain.max_tokens == 512
+        assert encode_flags and all(flag is False for flag in encode_flags)
+
+        base_snapshot = [list(layer.state_list) for layer in brain.base_sys_cache]
+
+        # cache_hit=True -> cache_hit=False -> cache_hit=True
+        brain.begin_speculative_prefill("now=2026-11-28T19:00 front_app=Slack online=no", 'e14 button "Deploy"', window_id=1)
+        r1 = brain.generate_tool_calls("Click Deploy", window_id=1)
+        r2 = brain.generate_tool_calls("Click Deploy", window_id=2, context="now=2026-11-28T19:00 front_app=Notes online=no")
+        brain.begin_speculative_prefill("now=2026-11-28T19:00 front_app=Slack online=no", 'e14 button "Deploy"', window_id=1)
+        r3 = brain.generate_tool_calls("Click Deploy", window_id=1)
+
+        assert [r1.cache_hit, r2.cache_hit, r3.cache_hit] == [True, False, True]
+        assert seen_max_tokens == [512, 512, 512]
+        assert r1.tool_calls[0].name == "click"
+        assert r1.tool_calls[0].arguments == {"ref": "e14"}
+        assert r1.raw_output == r3.raw_output
+        # Base hybrid cache was NEVER mutated across all 3 turns
+        assert [list(layer.state_list) for layer in brain.base_sys_cache] == base_snapshot
+
+        # Unsafe path traversal rejected by load()
+        bad_brain = MLXBrain(model_path="../escape/model")
+        with pytest.raises((ValueError, RuntimeError)):
+            bad_brain.load()
+
 
 # ============================================================================
 # 4. Voice: EntityResolver, WakeWordEngine, OfflineSTT, VoiceOut

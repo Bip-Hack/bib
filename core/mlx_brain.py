@@ -13,6 +13,7 @@ import math
 import os
 import re
 import time
+import weakref
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from typing import Any
@@ -27,12 +28,14 @@ try:
     import mlx.core as _mx  # type: ignore[import-not-found]
     import mlx_lm  # type: ignore[import-not-found]
     from mlx_lm.models.cache import make_prompt_cache as _make_prompt_cache  # type: ignore[import-not-found]
+    from mlx_lm.sample_utils import make_sampler as _make_sampler  # type: ignore[import-not-found]
 
     HAS_MLX = True
 except Exception:  # pragma: no cover - optional in non-GPU CI/dev environments
     _mx = None
     mlx_lm = None
     _make_prompt_cache = None
+    _make_sampler = None
     HAS_MLX = False
 
 
@@ -53,8 +56,14 @@ _XML_PARAM_RE = re.compile(
     re.DOTALL,
 )
 _REF_ANCHOR_RE = re.compile(
-    r"(?:<parameter=ref>\s*|\"ref\"\s*:\s*\")([A-Za-z0-9_]*)$"
+    r"(?:<parameter\s*=\s*ref>\s*|\"ref\"\s*:\s*\")([A-Za-z0-9_]*)$"
 )
+_XML_OPEN_REF_RE = re.compile(r"<parameter\s*=\s*ref>")
+_LARGE_VOCAB_THRESHOLD = 4096
+_XML_CLOSER_PREFIXES: tuple[str, ...] = ("</parameter>", "\n", "<")
+_XML_CLOSER_RAW_CHARS: frozenset[str] = frozenset({"<", "\n", "\r", "\u010a"})
+_XML_WS_RAW_STRINGS: frozenset[str] = frozenset({"\n", " ", "\t", "\u010a", "\u0120", "\u2581"})
+_XML_WS_DECODED: frozenset[str] = frozenset({"\n", " ", "\t"})
 
 
 @dataclass(slots=True)
@@ -228,57 +237,262 @@ def parse_tool_calls(text: str) -> tuple[list[ParsedToolCall], str]:
     return parser.tool_calls, plain
 
 
+@dataclass(slots=True)
+class _TokenizerRefIndex:
+    """Per-tokenizer precomputed token index for O(|valid_refs|) ref logits masking."""
+
+    raw_vocab: dict[str, int] | None
+    piece_to_tids: dict[str, tuple[int, ...]]
+    xml_closer_tids: tuple[int, ...]
+    json_closer_tids: tuple[int, ...]
+    xml_leading_ws_tids: tuple[int, ...]
+    tokenizer_vocab_limit: int
+
+
+_TOKENIZER_REF_INDEX_CACHE: weakref.WeakKeyDictionary[Any, _TokenizerRefIndex] = (
+    weakref.WeakKeyDictionary()
+)
+
+
+def _decode_single_token(tokenizer: Any, tid: int) -> str:
+    try:
+        return str(tokenizer.decode([tid]))
+    except Exception:
+        return ""
+
+
+def _build_tokenizer_ref_index(tokenizer: Any) -> _TokenizerRefIndex:
+    """Build a compact ref/closer token index once per tokenizer instance."""
+    vocab_map: dict[str, int] | None = None
+    if hasattr(tokenizer, "get_vocab"):
+        try:
+            raw = tokenizer.get_vocab()
+            if isinstance(raw, dict) and raw:
+                vocab_map = raw
+        except Exception:
+            vocab_map = None
+
+    vocab_size = int(getattr(tokenizer, "vocab_size", 0) or 0)
+    if vocab_map is not None:
+        max_tid = max(vocab_map.values(), default=-1)
+        limit = max(vocab_size, len(vocab_map), max_tid + 1)
+    else:
+        limit = vocab_size
+
+    xml_closers: list[int] = []
+    json_closers: list[int] = []
+    xml_ws: list[int] = []
+    piece_buckets: dict[str, list[int]] = {}
+
+    if vocab_map is not None and len(vocab_map) > _LARGE_VOCAB_THRESHOLD:
+        # Fast O(|closers|) scan for large BPE/SentencePiece vocabularies (e.g. 151k-248k Qwen):
+        # only decode the ~700-900 candidate closer/whitespace tokens once at model load.
+        seen_ws: set[int] = set()
+        for tok_str, tid in vocab_map.items():
+            if not tok_str or not isinstance(tid, int) or tid < 0:
+                continue
+            c0 = tok_str[0]
+            if c0 in _XML_CLOSER_RAW_CHARS:
+                piece = _decode_single_token(tokenizer, tid)
+                if piece and piece.startswith(_XML_CLOSER_PREFIXES):
+                    xml_closers.append(tid)
+                if piece in _XML_WS_DECODED and tid not in seen_ws:
+                    xml_ws.append(tid)
+                    seen_ws.add(tid)
+            elif c0 == '"':
+                piece = _decode_single_token(tokenizer, tid)
+                if piece and piece.startswith('"'):
+                    json_closers.append(tid)
+            elif tok_str in _XML_WS_RAW_STRINGS:
+                piece = _decode_single_token(tokenizer, tid)
+                if piece in _XML_WS_DECODED and tid not in seen_ws:
+                    xml_ws.append(tid)
+                    seen_ws.add(tid)
+
+        # Ensure standard whitespace single-token IDs are present even on non-GPT2 BPE tokenizers.
+        if hasattr(tokenizer, "encode"):
+            for ws_char in ("\n", " "):
+                try:
+                    encoded = tokenizer.encode(ws_char, add_special_tokens=False)
+                except TypeError:
+                    encoded = tokenizer.encode(ws_char)
+                except Exception:
+                    encoded = []
+                if len(encoded) == 1:
+                    tid = int(encoded[0])
+                    if tid >= 0 and tid not in seen_ws:
+                        piece = _decode_single_token(tokenizer, tid)
+                        if piece in _XML_WS_DECODED:
+                            xml_ws.append(tid)
+                            seen_ws.add(tid)
+                            if piece.startswith(_XML_CLOSER_PREFIXES) and tid not in xml_closers:
+                                xml_closers.append(tid)
+
+        return _TokenizerRefIndex(
+            raw_vocab=vocab_map,
+            piece_to_tids={},
+            xml_closer_tids=tuple(sorted(set(xml_closers))),
+            json_closer_tids=tuple(sorted(set(json_closers))),
+            xml_leading_ws_tids=tuple(sorted(seen_ws)),
+            tokenizer_vocab_limit=limit,
+        )
+
+    # Small / mock tokenizer fallback (e.g. unit tests without get_vocab or <=4096 tokens).
+    for tid in range(limit):
+        piece = _decode_single_token(tokenizer, tid)
+        if not piece:
+            continue
+        piece_buckets.setdefault(piece, []).append(tid)
+        if piece.startswith(_XML_CLOSER_PREFIXES):
+            xml_closers.append(tid)
+        if piece.startswith('"'):
+            json_closers.append(tid)
+        if piece in _XML_WS_DECODED:
+            xml_ws.append(tid)
+
+    return _TokenizerRefIndex(
+        raw_vocab=None,
+        piece_to_tids={k: tuple(v) for k, v in piece_buckets.items()},
+        xml_closer_tids=tuple(sorted(set(xml_closers))),
+        json_closer_tids=tuple(sorted(set(json_closers))),
+        xml_leading_ws_tids=tuple(sorted(set(xml_ws))),
+        tokenizer_vocab_limit=limit,
+    )
+
+
+def _get_tokenizer_ref_index(tokenizer: Any) -> _TokenizerRefIndex:
+    try:
+        cached = _TOKENIZER_REF_INDEX_CACHE.get(tokenizer)
+    except TypeError:
+        cached = None
+    if cached is not None:
+        return cached
+    index = _build_tokenizer_ref_index(tokenizer)
+    try:
+        _TOKENIZER_REF_INDEX_CACHE[tokenizer] = index
+    except TypeError:
+        pass
+    return index
+
+
 class RefConstraintLogitsProcessor:
     """Targeted logits processor restricting `ref` values strictly to active `{e1..eN}` tokens."""
 
-    def __init__(self, tokenizer: Any, valid_refs: Iterable[str]) -> None:
+    def __init__(
+        self,
+        tokenizer: Any,
+        valid_refs: Iterable[str],
+        *,
+        vocab_index: _TokenizerRefIndex | None = None,
+    ) -> None:
         self._tokenizer = tokenizer
         self._valid_refs: tuple[str, ...] = tuple(sorted({str(r) for r in valid_refs if r}))
-        self._token_text_cache: dict[int, str] = {}
-        self._vocab_size: int = int(getattr(tokenizer, "vocab_size", 0) or 0)
-        if self._vocab_size == 0 and hasattr(tokenizer, "get_vocab"):
-            self._vocab_size = len(tokenizer.get_vocab())
+        self._valid_ref_set: frozenset[str] = frozenset(self._valid_refs)
+        self._index: _TokenizerRefIndex = (
+            vocab_index if vocab_index is not None else _get_tokenizer_ref_index(tokenizer)
+        )
+        self._piece_tids_cache: dict[str, tuple[int, ...]] = {}
+        self._allowed_cache: dict[tuple[bool, bool, str, int], list[int] | None] = {}
+        self._mx_idx_cache: dict[tuple[bool, bool, str, int], Any] = {}
 
-    def _tok_str(self, tid: int) -> str:
-        text = self._token_text_cache.get(tid)
-        if text is None:
-            text = self._tokenizer.decode([tid])
-            self._token_text_cache[tid] = text
-        return text
+    def _tids_for_exact_piece(self, piece: str) -> tuple[int, ...]:
+        cached = self._piece_tids_cache.get(piece)
+        if cached is not None:
+            return cached
 
-    def _allowed_token_ids(self, tail: str, vocab_size: int) -> list[int] | None:
+        if self._index.raw_vocab is None:
+            tids = self._index.piece_to_tids.get(piece, ())
+            self._piece_tids_cache[piece] = tids
+            return tids
+
+        found: list[int] = []
+        direct_tid = self._index.raw_vocab.get(piece)
+        if isinstance(direct_tid, int) and direct_tid >= 0:
+            if _decode_single_token(self._tokenizer, direct_tid) == piece:
+                found.append(direct_tid)
+
+        if not found and hasattr(self._tokenizer, "encode"):
+            try:
+                encoded = self._tokenizer.encode(piece, add_special_tokens=False)
+            except TypeError:
+                encoded = self._tokenizer.encode(piece)
+            except Exception:
+                encoded = []
+            if len(encoded) == 1:
+                cand_tid = int(encoded[0])
+                if cand_tid >= 0 and _decode_single_token(self._tokenizer, cand_tid) == piece:
+                    found.append(cand_tid)
+
+        res = tuple(found)
+        self._piece_tids_cache[piece] = res
+        return res
+
+    def _allowed_token_ids(self, tail: str, vocab_size: int) -> tuple[tuple[bool, bool, str, int] | None, list[int] | None]:
         match = _REF_ANCHOR_RE.search(tail)
         if not match or not self._valid_refs:
-            return None
+            return None, None
         prefix = match.group(1)
-        is_xml = "<parameter=ref>" in match.group(0)
-        closers = ("</parameter>", "\n", "<") if is_xml else ('"',)
-        allowed: list[int] = []
-        for tid in range(vocab_size):
-            piece = self._tok_str(tid)
-            if not piece:
-                continue
-            if prefix in self._valid_refs and any(piece.startswith(c) for c in closers):
-                allowed.append(tid)
-                continue
-            candidate = prefix + piece
-            if any(ref.startswith(candidate) for ref in self._valid_refs):
-                allowed.append(tid)
-        return allowed if allowed else None
+        matched_text = match.group(0)
+        is_xml = _XML_OPEN_REF_RE.search(matched_text) is not None
+        # Qwen3.5 emits `<parameter=ref>` and `\n` as separate tokens; allow one leading
+        # newline/space immediately after `>` when no whitespace or ref chars exist yet.
+        allow_leading_ws = bool(
+            is_xml and not prefix and not matched_text.endswith(("\n", " ", "\t"))
+        )
+        cache_key = (is_xml, allow_leading_ws, prefix, vocab_size)
+        if cache_key in self._allowed_cache:
+            return cache_key, self._allowed_cache[cache_key]
+
+        allowed_set: set[int] = set()
+        if prefix in self._valid_ref_set:
+            closers = self._index.xml_closer_tids if is_xml else self._index.json_closer_tids
+            for tid in closers:
+                if 0 <= tid < vocab_size:
+                    allowed_set.add(tid)
+
+        if allow_leading_ws:
+            for tid in self._index.xml_leading_ws_tids:
+                if 0 <= tid < vocab_size:
+                    allowed_set.add(tid)
+
+        needed_pieces: set[str] = set()
+        plen = len(prefix)
+        for ref in self._valid_refs:
+            if ref.startswith(prefix) and len(ref) > plen:
+                rem = ref[plen:]
+                for end in range(1, len(rem) + 1):
+                    needed_pieces.add(rem[:end])
+
+        for piece in needed_pieces:
+            for tid in self._tids_for_exact_piece(piece):
+                if 0 <= tid < vocab_size:
+                    allowed_set.add(tid)
+
+        allowed = sorted(allowed_set) if allowed_set else None
+        self._allowed_cache[cache_key] = allowed
+        return cache_key, allowed
 
     def __call__(self, tokens: Any, logits: Any) -> Any:
         if not self._valid_refs:
             return logits
-        tok_list = tokens.tolist() if hasattr(tokens, "tolist") else list(tokens)
-        tail = self._tokenizer.decode(tok_list[-12:]) if tok_list else ""
+        if hasattr(tokens, "ndim") and int(tokens.ndim) > 1:
+            tok_tail = tokens.reshape(-1)[-12:].tolist()
+        elif hasattr(tokens, "tolist"):
+            tok_tail = tokens[-12:].tolist()
+        else:
+            tok_tail = list(tokens)[-12:]
+        tail = self._tokenizer.decode(tok_tail) if tok_tail else ""
         vocab_size = int(logits.shape[-1]) if hasattr(logits, "shape") else len(logits)
-        allowed = self._allowed_token_ids(tail, vocab_size)
-        if allowed is None:
+        cache_key, allowed = self._allowed_token_ids(tail, vocab_size)
+        if allowed is None or cache_key is None:
             return logits
 
         if _mx is not None and isinstance(logits, _mx.array):
+            idx = self._mx_idx_cache.get(cache_key)
+            if idx is None:
+                idx = _mx.array(allowed)
+                self._mx_idx_cache[cache_key] = idx
             mask = _mx.full(logits.shape, -math.inf, dtype=logits.dtype)
-            idx = _mx.array(allowed)
             if logits.ndim == 2:
                 mask[:, idx] = logits[:, idx]
             else:
@@ -316,7 +530,7 @@ class MLXBrain:
         cache_factory: Callable[[Any], Any] | None = None,
         prefill_fn: Callable[[Any, Any, list[int]], None] | None = None,
         stream_fn: Callable[..., Iterable[Any]] | None = None,
-        max_tokens: int = 256,
+        max_tokens: int = 512,
     ) -> None:
         os.environ.setdefault("HF_HUB_OFFLINE", "1")
         os.environ.setdefault("TRANSFORMERS_OFFLINE", "1")
@@ -331,6 +545,7 @@ class MLXBrain:
 
         self.base_sys_cache: Any | None = None
         self._sys_prefix_text: str = ""
+        self._ref_vocab_index: _TokenizerRefIndex | None = None
         self._warm_cache: Any | None = None
         self._warm_window_id: int | str | None = None
         self._warm_prefix_text: str = ""
@@ -348,6 +563,8 @@ class MLXBrain:
         if self._model is None or self._tokenizer is None:
             if not HAS_MLX or mlx_lm is None:
                 raise RuntimeError("mlx / mlx-lm are not installed in this Python environment")
+            if "\x00" in self.model_path or ".." in self.model_path.replace("\\", "/").split("/"):
+                raise ValueError(f"Unsafe model_path rejected: {self.model_path!r}")
             self._model, self._tokenizer = mlx_lm.load(self.model_path)
         self._init_base_sys_cache()
 
@@ -380,7 +597,10 @@ class MLXBrain:
     def _encode(self, text: str) -> list[int]:
         if self._tokenizer is None:
             raise RuntimeError("MLX tokenizer is not loaded")
-        encoded = self._tokenizer.encode(text)
+        try:
+            encoded = self._tokenizer.encode(text, add_special_tokens=False)
+        except TypeError:
+            encoded = self._tokenizer.encode(text)
         return list(encoded) if not isinstance(encoded, list) else encoded
 
     def _run_prefill(self, cache: Any, token_ids: Sequence[int]) -> None:
@@ -401,6 +621,21 @@ class MLXBrain:
             self.base_sys_cache = {"tokens": []}
         self._sys_prefix_text = self._render_system_prefix()
         self._run_prefill(self.base_sys_cache, self._encode(self._sys_prefix_text))
+        if self._tokenizer is not None:
+            self._ref_vocab_index = _get_tokenizer_ref_index(self._tokenizer)
+        # Warm up Metal small-sequence prefill kernels once at load time (eliminates the
+        # ~480 ms first-turn GatedDeltaNet JIT spike on Qwen3.5 without mutating base_sys_cache).
+        if (
+            HAS_MLX
+            and _mx is not None
+            and self._model is not None
+            and self._prefill_fn is None
+            and self._stream_fn is None
+        ):
+            warm_probe = copy.deepcopy(self.base_sys_cache)
+            probe_ids = self._encode("<|im_start|>user\n[context] ")
+            if probe_ids:
+                self._run_prefill(warm_probe, probe_ids)
         self._loaded = True
 
     def begin_speculative_prefill(
@@ -481,36 +716,58 @@ class MLXBrain:
             else:
                 prompt_for_stream = f"[command] {command_text.strip()}<|im_end|>\n<|im_start|>assistant\n"
         else:
-            turn_cache = copy.deepcopy(self.base_sys_cache)
             prefill_hidden_ms = 0.0
             prefix = build_turn_prefix(context, screen_text) if (context or screen_text) else ""
             full_prompt = self._format_full_user_prompt(prefix, command_text)
             if self._sys_prefix_text and full_prompt.startswith(self._sys_prefix_text):
+                turn_cache = copy.deepcopy(self.base_sys_cache)
                 prompt_for_stream = full_prompt[len(self._sys_prefix_text) :]
             else:
+                turn_cache = (
+                    self._cache_factory(self._model)
+                    if self._cache_factory is not None
+                    else copy.deepcopy(self.base_sys_cache)
+                )
                 prompt_for_stream = full_prompt
 
         logits_processors: list[Any] = []
         if valid_refs:
-            logits_processors.append(RefConstraintLogitsProcessor(self._tokenizer, valid_refs))
+            logits_processors.append(
+                RefConstraintLogitsProcessor(
+                    self._tokenizer,
+                    valid_refs,
+                    vocab_index=self._ref_vocab_index,
+                )
+            )
 
         parser = StreamingToolCallParser(on_tool_call=on_tool_call)
         raw_parts: list[str] = []
 
-        stream_callable = self._stream_fn
-        if stream_callable is None:
+        if self._stream_fn is not None:
+            gen = self._stream_fn(
+                self._model,
+                self._tokenizer,
+                prompt=prompt_for_stream,
+                max_tokens=self.max_tokens,
+                prompt_cache=turn_cache,
+                logits_processors=logits_processors or None,
+            )
+        else:
             if not HAS_MLX or mlx_lm is None:
                 raise RuntimeError("mlx_lm.stream_generate unavailable without MLX runtime")
-            stream_callable = mlx_lm.stream_generate
+            # Pass exact pre-encoded token IDs (add_special_tokens=False) to mlx_lm.stream_generate
+            # so no stray BOS token is ever injected mid-prompt after the cached prefix.
+            prompt_tokens = self._encode(prompt_for_stream)
+            stream_kwargs: dict[str, Any] = {
+                "prompt": prompt_tokens if prompt_tokens else prompt_for_stream,
+                "max_tokens": self.max_tokens,
+                "prompt_cache": turn_cache,
+                "logits_processors": logits_processors or None,
+            }
+            if _make_sampler is not None:
+                stream_kwargs["sampler"] = _make_sampler(temp=0.0)
+            gen = mlx_lm.stream_generate(self._model, self._tokenizer, **stream_kwargs)
 
-        gen = stream_callable(
-            self._model,
-            self._tokenizer,
-            prompt=prompt_for_stream,
-            max_tokens=self.max_tokens,
-            prompt_cache=turn_cache,
-            logits_processors=logits_processors or None,
-        )
         for response in gen:
             piece = response.text if hasattr(response, "text") else str(response)
             raw_parts.append(piece)
