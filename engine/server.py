@@ -8,10 +8,12 @@ live WebSocket broadcasts (`WS /ws`) for the Buddy UI and macOS BorderBeam shell
 from __future__ import annotations
 
 import asyncio
+import atexit
 import json
 import os
 import re
 import time
+import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -20,7 +22,17 @@ from typing import Any, Literal
 import httpx
 from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
+
+try:
+    from .telemetry import TelemetryStore
+    from .voice import HybridVoiceDaemon, VoiceMode
+    from .vonage_2fa import TwoFAChannel, Vonage2FAGate
+except ImportError:
+    from telemetry import TelemetryStore
+    from voice import HybridVoiceDaemon, VoiceMode
+    from vonage_2fa import TwoFAChannel, Vonage2FAGate
 
 # ---------------------------------------------------------------------------
 # Paths & Runtime Config (strictly loopback / offline)
@@ -28,6 +40,28 @@ from pydantic import BaseModel, Field
 
 ENGINE_DIR = Path(__file__).resolve().parent
 REPO_ROOT = ENGINE_DIR.parent
+
+
+def _load_dotenv(env_path: Path) -> None:
+    """Populate unset environment variables from a local .env file if present."""
+    if not env_path.is_file():
+        return
+    try:
+        for raw_line in env_path.read_text(encoding="utf-8").splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, _, val = line.partition("=")
+            key = key.strip()
+            val = val.strip().strip("'").strip('"')
+            if key and val and key not in os.environ:
+                os.environ[key] = val
+    except OSError:
+        return
+
+
+_load_dotenv(REPO_ROOT / ".env")
+
 AX_BIN_PATH = Path(os.environ.get("PLOV_AX_BIN", str(ENGINE_DIR / "bin" / "plov-ax")))
 LLAMA_BASE_URL = os.environ.get("PLOV_LLAMA_URL", "http://127.0.0.1:8080").rstrip("/")
 DEFAULT_MODEL_NAME = os.environ.get("PLOV_MODEL_NAME", "Qwen3.5-0.8B-Q4_K_M")
@@ -117,7 +151,7 @@ ACTION_JSON_SCHEMA: dict[str, Any] = {
             "type": "string",
             "enum": ["happy", "focused", "excited", "cautious", "alert", "sleepy"],
         },
-        "risk": {"type": "string", "enum": ["low", "medium", "high"]},
+        "risk": {"type": "string", "enum": ["low", "medium", "high", "high_2fa"]},
     },
 }
 
@@ -141,6 +175,38 @@ class CommandRequest(BaseModel):
     mode: Literal["local", "base", "distil"] = "local"
     max_nodes: int = Field(default=150, ge=20, le=300)
     pid: int | None = None
+    voice_enabled: bool | None = None
+    twofa_request_id: str | None = None
+    twofa_request_id: str | None = None
+
+
+class VoiceModeRequest(BaseModel):
+    mode: VoiceMode
+    enabled: bool | None = None
+    voice_enabled: bool | None = None
+
+
+class VoiceSpeakRequest(BaseModel):
+    text: str = Field(..., min_length=1, max_length=1000)
+    play: bool = True
+    return_audio: bool = False
+
+
+class TwoFAStartRequest(BaseModel):
+    action_id: str = Field(..., min_length=1, max_length=128)
+    reason: str = Field(..., min_length=1, max_length=500)
+    channel: TwoFAChannel = "sms"
+    prompt: str = ""
+    action: str = "confirm_required"
+
+
+class TwoFAVerifyRequest(BaseModel):
+    request_id: str = Field(..., min_length=1, max_length=128)
+    code: str = Field(..., min_length=1, max_length=32)
+
+
+class StatsSyncRequest(BaseModel):
+    limit: int = Field(default=200, ge=1, le=1000)
 
 
 class StateUpdateRequest(BaseModel):
@@ -456,21 +522,34 @@ async def query_local_llm(
 
 hub = EventHub()
 skills_registry = SkillRegistry(SKILL_DIRS)
+telemetry_store = TelemetryStore()
+voice_daemon = HybridVoiceDaemon()
+twofa_gate = Vonage2FAGate()
 http_client: httpx.AsyncClient | None = None
+
+
+def _shutdown_telemetry() -> None:
+    telemetry_store.close()
+
+
+atexit.register(_shutdown_telemetry)
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     global http_client
     http_client = httpx.AsyncClient(timeout=30.0)
-    yield
-    await http_client.aclose()
-    http_client = None
+    voice_daemon.maybe_preload_in_background()
+    try:
+        yield
+    finally:
+        await http_client.aclose()
+        http_client = None
 
 
 app = FastAPI(
     title="Plov Local Computer-Use Engine",
-    version="0.1.0",
+    version="0.2.0",
     lifespan=lifespan,
 )
 
@@ -496,6 +575,8 @@ async def get_health() -> dict[str, Any]:
     llama_ready, llama_model = await check_llama_health(http_client)
     _, ax_status = await run_ax_command(["status"])
     skills = skills_registry.list_skills()
+    voice_status = voice_daemon.get_status()
+    twofa_status = twofa_gate.get_status()
     return {
         "status": "ok",
         "offline": True,
@@ -508,7 +589,14 @@ async def get_health() -> dict[str, Any]:
         "skills_count": len(skills),
         "skills": [s.id for s in skills],
         "ws_clients": hub.client_count,
-        "version": "0.1.0",
+        "telemetry_engine": telemetry_store.engine_label,
+        "voice_mode": voice_status["mode"],
+        "voice_enabled": voice_status["enabled"],
+        "voice_provider": voice_status["active_provider"],
+        "voice_offline_ready": voice_status["phonon_available"],
+        "twofa_provider": twofa_status["provider"],
+        "twofa_sandbox_mode": twofa_status["sandbox_mode"],
+        "version": "0.2.0",
     }
 
 
@@ -658,7 +746,7 @@ async def run_command_endpoint(req: CommandRequest) -> dict[str, Any]:
 
     # 6. Strict safety guard (engine-level + plov-ax level)
     destructive_reason: str | None = None
-    if risk == "high" or action == "confirm_required":
+    if risk in {"high", "high_2fa"} or action == "confirm_required":
         destructive_reason = "model_flagged_high_risk"
     elif kw := _find_destructive_keyword(req.prompt):
         destructive_reason = f"destructive_prompt:{kw}"
@@ -671,7 +759,8 @@ async def run_command_endpoint(req: CommandRequest) -> dict[str, Any]:
         if kw := _find_destructive_keyword(text_to_type):
             destructive_reason = f"destructive_text:{kw}"
 
-    requires_confirmation = destructive_reason is not None and not req.confirmed
+    is_confirmed = bool(req.confirmed or twofa_gate.is_request_verified(req.twofa_request_id))
+    requires_confirmation = destructive_reason is not None and not is_confirmed
     executed = False
     exec_ms = 0.0
     exec_result: dict[str, Any] | None = None
@@ -690,7 +779,7 @@ async def run_command_endpoint(req: CommandRequest) -> dict[str, Any]:
         cli_args = ["click", str(int(x)), str(int(y))]
         if action == "double_click":
             cli_args.append("--double")
-        if req.confirmed:
+        if is_confirmed:
             cli_args.append("--confirmed")
         if target_label:
             cli_args.extend(["--label", target_label])
@@ -707,7 +796,7 @@ async def run_command_endpoint(req: CommandRequest) -> dict[str, Any]:
             beam = "done" if executed else "alert"
     elif action == "type" and text_to_type:
         cli_args = ["type", str(text_to_type)]
-        if req.confirmed:
+        if is_confirmed:
             cli_args.append("--confirmed")
         code, exec_result = await run_ax_command(cli_args)
         exec_ms = float(exec_result.get("duration_ms", 0.0))
@@ -721,7 +810,7 @@ async def run_command_endpoint(req: CommandRequest) -> dict[str, Any]:
             beam = "done" if executed else "alert"
     elif action == "hotkey" and hotkey_combo:
         cli_args = ["hotkey", str(hotkey_combo)]
-        if req.confirmed:
+        if is_confirmed:
             cli_args.append("--confirmed")
         code, exec_result = await run_ax_command(cli_args)
         exec_ms = float(exec_result.get("duration_ms", 0.0))
@@ -743,12 +832,50 @@ async def run_command_endpoint(req: CommandRequest) -> dict[str, Any]:
         beam = "done"
 
     total_ms = round((time.perf_counter() - total_start) * 1000.0, 2)
+    action_id = f"act_{uuid.uuid4().hex[:10]}"
+    risk_level = "high_2fa" if requires_confirmation else risk
+
+    action_succeeded = (not requires_confirmation) and (
+        req.dry_run or executed or action in {"highlight", "speak", "noop"}
+    )
+    try:
+        telemetry_store.log_action(
+            app_name=app_name,
+            prompt=req.prompt,
+            action=action,
+            target_id=target_id if isinstance(target_id, int) else None,
+            ax_ms=ax_ms,
+            llm_ms=llm_ms,
+            total_ms=total_ms,
+            model_mode=req.mode,
+            success=action_succeeded,
+            bytes_sent_cloud=0,
+        )
+        if requires_confirmation:
+            telemetry_store.log_security_event(
+                prompt=req.prompt,
+                action=action,
+                risk="high_2fa",
+                verdict="blocked",
+                twofa_method="pending_2fa",
+                request_id=req.twofa_request_id or "",
+            )
+        telemetry_store.log_distil_trace(
+            skill=matched_skill.id if matched_skill else "general-buddy",
+            prompt=req.prompt,
+            ax_json={"app": app_name, "elements": elements[:55]},
+            action_json=decision,
+            approved=not requires_confirmation and action_succeeded,
+        )
+    except Exception as exc:
+        print(f"[plov-telemetry] failed to log command telemetry: {exc}")
 
     event_payload: dict[str, Any] = {
         "type": "result",
         "state": "default",
         "beam": beam,
         "action": action,
+        "action_id": action_id,
         "target_id": target_id,
         "target_label": target_label,
         "x": x,
@@ -763,6 +890,8 @@ async def run_command_endpoint(req: CommandRequest) -> dict[str, Any]:
         "speech": speech,
         "mood": mood,
         "risk": risk,
+        "risk_level": risk_level,
+        "twofa_required": requires_confirmation,
         "dry_run": req.dry_run,
         "executed": executed,
         "requires_confirmation": requires_confirmation,
@@ -777,11 +906,180 @@ async def run_command_endpoint(req: CommandRequest) -> dict[str, Any]:
     }
 
     await hub.broadcast(event_payload)
+
+    should_speak = req.voice_enabled if req.voice_enabled is not None else voice_daemon.enabled
+    if should_speak and speech:
+        voice_daemon.speak_nonblocking(speech, play=True)
+
     return {
         "ok": True,
         **event_payload,
         "exec_result": exec_result,
     }
+
+
+# ---------------------------------------------------------------------------
+# ClickHouse chDB Telemetry & Distil Trace Endpoints
+# ---------------------------------------------------------------------------
+
+
+@app.get("/api/stats")
+async def get_stats(recent_limit: int = 20) -> dict[str, Any]:
+    return telemetry_store.get_stats(recent_limit=recent_limit)
+
+
+@app.get("/api/traces/export")
+async def export_distil_traces(approved_only: bool = False) -> StreamingResponse:
+    stream = telemetry_store.iter_distil_traces_jsonl(
+        system_prompt=BASE_SYSTEM_PROMPT,
+        approved_only=approved_only,
+    )
+    return StreamingResponse(
+        stream,
+        media_type="application/x-ndjson",
+        headers={"Content-Disposition": 'attachment; filename="plov_distil_traces.jsonl"'},
+    )
+
+
+@app.post("/api/stats/sync")
+async def sync_stats_to_cloud(req: StatsSyncRequest | None = None) -> dict[str, Any]:
+    assert http_client is not None
+    limit = req.limit if req is not None else 200
+    return await telemetry_store.sync_to_clickhouse_cloud(client=http_client, limit=limit)
+
+
+# ---------------------------------------------------------------------------
+# Gradium Hybrid Voice Endpoints (Offline Phonon + Online Realtime WS)
+# ---------------------------------------------------------------------------
+
+
+@app.get("/api/voice/status")
+async def get_voice_status() -> dict[str, Any]:
+    return voice_daemon.get_status()
+
+
+@app.post("/api/voice/mode")
+async def set_voice_mode(req: VoiceModeRequest) -> dict[str, Any]:
+    enabled = req.enabled if req.enabled is not None else req.voice_enabled
+    return voice_daemon.set_mode(req.mode, enabled=enabled)
+
+
+@app.post("/api/voice/speak")
+async def speak_text(req: VoiceSpeakRequest) -> dict[str, Any]:
+    return await voice_daemon.speak(
+        req.text,
+        play=req.play,
+        return_audio=req.return_audio,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Vonage Verify v2 2FA Safety Gate Endpoints
+# ---------------------------------------------------------------------------
+
+
+@app.post("/api/2fa/start")
+async def start_twofa(req: TwoFAStartRequest) -> dict[str, Any]:
+    assert http_client is not None
+    result = await twofa_gate.start_verification(
+        action_id=req.action_id,
+        reason=req.reason,
+        channel=req.channel,
+        prompt=req.prompt,
+        action=req.action,
+        client=http_client,
+    )
+    try:
+        telemetry_store.log_security_event(
+            prompt=req.prompt or req.reason,
+            action=req.action,
+            risk="high_2fa",
+            verdict="2fa_requested",
+            twofa_method=f"{result.get('provider', 'vonage_sandbox')}:{req.channel}",
+            request_id=str(result["request_id"]),
+        )
+    except Exception as exc:
+        print(f"[plov-telemetry] failed to log 2fa start: {exc}")
+
+    speech = f"2FA verification started for high-risk action ({req.reason})."
+    await hub.broadcast(
+        {
+            "type": "twofa",
+            "state": "default",
+            "beam": "alert",
+            "action": "2fa_challenged",
+            "action_id": req.action_id,
+            "request_id": result["request_id"],
+            "provider": result["provider"],
+            "sandbox_mode": result["sandbox_mode"],
+            "target_rect": hub.last_event.get("target_rect"),
+            "latency_ms": 0,
+            "speech": speech,
+            "mood": "alert",
+            "risk": "high",
+            "risk_level": "high_2fa",
+            "requires_confirmation": True,
+            "model": hub.last_event.get("model", DEFAULT_MODEL_NAME),
+            "timestamp": _utc_now(),
+        }
+    )
+    if voice_daemon.enabled:
+        voice_daemon.speak_nonblocking(speech, play=True)
+    return result
+
+
+@app.post("/api/2fa/verify")
+async def verify_twofa(req: TwoFAVerifyRequest) -> dict[str, Any]:
+    assert http_client is not None
+    result = await twofa_gate.verify_code(
+        request_id=req.request_id,
+        code=req.code,
+        client=http_client,
+    )
+    verified = bool(result.get("verified", False))
+    try:
+        telemetry_store.log_security_event(
+            prompt=str(result.get("prompt") or result.get("reason") or ""),
+            action=str(result.get("action") or "confirm_required"),
+            risk="high_2fa",
+            verdict="approved" if verified else "denied",
+            twofa_method=str(result.get("provider", "vonage_sandbox")),
+            request_id=req.request_id,
+        )
+    except Exception as exc:
+        print(f"[plov-telemetry] failed to log 2fa verify: {exc}")
+
+    speech = (
+        "2FA verified. Destructive action approved."
+        if verified
+        else "2FA verification failed. Destructive action remains blocked."
+    )
+    await hub.broadcast(
+        {
+            "type": "twofa",
+            "state": "default",
+            "beam": "done" if verified else "alert",
+            "action": "2fa_verified" if verified else "2fa_failed",
+            "action_id": result.get("action_id") or None,
+            "request_id": req.request_id,
+            "provider": result.get("provider"),
+            "sandbox_mode": result.get("sandbox_mode", True),
+            "verified": verified,
+            "target_rect": hub.last_event.get("target_rect"),
+            "latency_ms": 0,
+            "speech": speech,
+            "mood": "happy" if verified else "alert",
+            "risk": "low" if verified else "high",
+            "risk_level": "low" if verified else "high_2fa",
+            "requires_confirmation": not verified,
+            "model": hub.last_event.get("model", DEFAULT_MODEL_NAME),
+            "timestamp": _utc_now(),
+        }
+    )
+    if voice_daemon.enabled:
+        voice_daemon.speak_nonblocking(speech, play=True)
+
+    return result
 
 
 @app.websocket("/ws")
