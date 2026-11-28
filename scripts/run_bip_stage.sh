@@ -412,7 +412,7 @@ LIVE_STARTED=1
 # 1. Start signed /Applications/Bip.app via LaunchServices (`open -g -n -a`)
 #    so macOS preserves BipDevSign TCC grants (Accessibility + Screen Recording).
 echo "[stage 1/3] Starting signed ${BIP_APP} -> ${NATIVE_SOCK}..."
-open -g -n -a "${BIP_APP}" --args --socket "${NATIVE_SOCK}"
+open -g -n -a "${BIP_APP}" --args --socket "${NATIVE_SOCK}" </dev/null
 
 # Wait up to 5 seconds (100 * 50ms) for native.sock to appear
 READY=0
@@ -451,6 +451,7 @@ echo "[stage 1/3] BipNative ready (pid=${NATIVE_PID:-unknown}, accessibility=${A
 
 # 2. Configure Python core.daemon on ui.sock (runs in foreground TTY so Andrii sees live logs
 #    and can press [Enter] for Push-to-Talk or type commands directly).
+export PYTHONUNBUFFERED=1
 export BIP_NATIVE_SOCK="${NATIVE_SOCK}"
 export BIP_NATIVE_SOCKET="${NATIVE_SOCK}"
 export BIP_VOICE_ID="${BIP_VOICE_ID:-CUBXfiuKCI89YAL4}"
@@ -501,14 +502,14 @@ rm -f "${OVERLAY_PID_FILE}"
     sleep 0.05
   done
   if [[ "${UI_READY}" -eq 1 ]]; then
-    "${OVERLAY_BIN}" "${OVERLAY_ARGS[@]}" >"${OVERLAY_LOG}" 2>&1 &
+    "${OVERLAY_BIN}" "${OVERLAY_ARGS[@]}" </dev/null >"${OVERLAY_LOG}" 2>&1 &
     local_ov_pid=$!
     echo "${local_ov_pid}" > "${OVERLAY_PID_FILE}"
     echo "[stage 3/3] BipOverlay attached to ${UI_SOCK} (pid=${local_ov_pid})"
   else
     echo "[stage 3/3][WARN] Timed out waiting for ${UI_SOCK}; BipOverlay not launched." >&2
   fi
-) &
+) </dev/null &
 WATCHER_PID=$!
 
 echo "[stage 2/3] Launching core.daemon in foreground [${MODE_LABEL}] -> ${UI_SOCK} (Ctrl+C or 'quit' to stop)..."

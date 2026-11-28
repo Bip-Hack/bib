@@ -1806,6 +1806,11 @@ def _read_lines_from_stream(
                 pass
 
 
+def _default_tty_prompt() -> None:
+    sys.stdout.write("bip> ")
+    sys.stdout.flush()
+
+
 async def run_interactive_stdin(
     stream: Any,
     *,
@@ -1813,6 +1818,7 @@ async def run_interactive_stdin(
     audio_controller: LiveAudioController | None = None,
     shutdown_event: asyncio.Event | None = None,
     log_fn: Callable[[str], None] = _default_log,
+    prompt_fn: Callable[[], None] | None = None,
 ) -> None:
     """Async interactive Terminal stdin loop handling text commands, [Enter] PTT, quit, and EOF."""
     if stream is None:
@@ -1828,6 +1834,8 @@ async def run_interactive_stdin(
         is_tty = bool(stream.isatty())
     except Exception:
         is_tty = False
+
+    active_prompt_fn = prompt_fn if prompt_fn is not None else (_default_tty_prompt if is_tty else None)
 
     fd: int | None = None
     try:
@@ -1860,6 +1868,8 @@ async def run_interactive_stdin(
     lines_processed = 0
     try:
         while shutdown_event is None or not shutdown_event.is_set():
+            if active_prompt_fn is not None:
+                active_prompt_fn()
             get_task = asyncio.create_task(line_queue.get())
             if shutdown_event is not None:
                 stop_task = asyncio.create_task(shutdown_event.wait())
@@ -2093,6 +2103,13 @@ async def _run_daemon_forever(
 
     stdin_task: asyncio.Task[Any] | None = None
     if enable_stdin:
+        if audio_controller is not None and audio_controller.mic_active:
+            log_fn(
+                '[bip] Ready — say "Hey Bip", press [Enter] for push-to-talk, '
+                "or type a command ('quit' to exit)."
+            )
+        else:
+            log_fn("[bip] Ready — type a command below ('quit' to exit).")
         target_stream = sys.stdin if stdin_stream is None else stdin_stream
         stdin_task = asyncio.create_task(
             run_interactive_stdin(

@@ -79,7 +79,9 @@ from core.telemetry import (
 )
 from core.voice import (
     DEFAULT_GRADIUM_VOICE_ID,
+    DEFAULT_WAKE_KEYWORDS,
     MAX_STT_INITIAL_PROMPT_TOKENS,
+    SILENT_MIC_WARNING_TEXT,
     EntityResolver,
     LiveAudioController,
     OfflineSTT,
@@ -976,6 +978,205 @@ class TestVoicePipeline:
         vad_prob[0] = 0.99
         now[0] += 5.0
         assert engine.process_frame(loud).gate_reason == "disabled"
+
+    def test_wake_word_streaming_non_starvation_rolling_gate_and_keywords_upgrade(
+        self, tmp_path: pathlib.Path
+    ) -> None:
+        now = [50.0]
+        accepted_frames: list[int] = []
+        reset_count = [0]
+
+        class StreamingSpotter:
+            def __init__(self) -> None:
+                self.emit_on_count: int | None = None
+                self.keyword_to_emit = "HEY_BIP"
+
+            def create_stream(self) -> Any:
+                class _St:
+                    def accept_waveform(self, sr: int, samples: list[float]) -> None:
+                        accepted_frames.append(len(samples))
+
+                return _St()
+
+            def is_ready(self, stream: Any) -> bool:
+                return False
+
+            def decode_stream(self, stream: Any) -> None:
+                pass
+
+            def get_result(self, stream: Any) -> str:
+                if self.emit_on_count is not None and len(accepted_frames) == self.emit_on_count:
+                    return self.keyword_to_emit
+                return ""
+
+            def reset_stream(self, stream: Any) -> None:
+                reset_count[0] += 1
+
+        vad_val = [0.05]
+        spotter = StreamingSpotter()
+        engine = WakeWordEngine(
+            enabled=True,
+            vad_fn=lambda _f, _sr: vad_val[0],
+            kws_spotter=spotter,
+            clock=lambda: now[0],
+        )
+
+        # 1. Prime 3s noise floor with quiet ambient room (~0.01 RMS = -40 dB)
+        quiet = [0.01] * 512
+        for _ in range(15):
+            dec = engine.process_frame(quiet)
+            assert not dec.triggered
+        assert len(accepted_frames) == 15  # Quiet frames STILL fed to streaming KWS!
+
+        # 2. Simulate realistic "Hey Bip":
+        #    3 soft "HH" onset frames (low SNR, low VAD)
+        #    -> 4 loud voiced "EY1" frames (high SNR, high VAD)
+        #    -> 2 brief inter-word "B" closure frames (low SNR, low VAD)
+        #    -> 3 voiced "IH1" frames (high SNR, high VAD)
+        #    -> 2 soft "P" release frames (low SNR, low VAD) where KWS emits HEY_BIP!
+        soft = [0.015] * 512  # -36.5 dB (+3.5 dB SNR < 9 dB)
+        voiced = [0.15] * 512  # -16.5 dB (+23.5 dB SNR >= 9 dB)
+
+        # Target frame index: 15 quiet + 3 soft + 4 voiced + 2 gap + 3 voiced + 2 soft = 29
+        spotter.emit_on_count = 29
+
+        # Soft "HH" onset (low SNR, low VAD) MUST reach accept_waveform
+        vad_val[0] = 0.20
+        for _ in range(3):
+            assert not engine.process_frame(soft).triggered
+        assert len(accepted_frames) == 18
+
+        # Voiced "EY1" MUST NOT corrupt ambient noise floor (-40 dB)
+        vad_val[0] = 0.95
+        for _ in range(4):
+            dec_v = engine.process_frame(voiced)
+            assert not dec_v.triggered
+            assert dec_v.floor_db == pytest.approx(-40.0, abs=0.2)
+
+        # Inter-word "B" pause (low SNR, low VAD) MUST reach accept_waveform
+        vad_val[0] = 0.25
+        for _ in range(2):
+            assert not engine.process_frame(soft).triggered
+        assert len(accepted_frames) == 24
+
+        # Voiced "IH1"
+        vad_val[0] = 0.92
+        for _ in range(3):
+            assert not engine.process_frame(voiced).triggered
+
+        # Soft "P" release (frame 28 no emit, frame 29 emits HEY_BIP on a LOW-SNR/LOW-VAD frame!)
+        vad_val[0] = 0.30
+        assert not engine.process_frame(soft).triggered
+        dec_trigger = engine.process_frame(soft)
+        assert len(accepted_frames) == 29  # ZERO frames dropped across entire utterance!
+        assert dec_trigger.triggered is True
+        assert dec_trigger.keyword == "HEY_BIP"
+        assert dec_trigger.gate_reason == "wake_triggered"
+        assert dec_trigger.suppressed_reason == ""
+        assert reset_count[0] == 1
+
+        # Refractory lockout active immediately after disarm
+        engine.disarm()
+        now[0] += 0.5
+        dec_ref = engine.process_frame(voiced)
+        assert dec_ref.triggered is False
+        assert dec_ref.gate_reason == "refractory"
+        assert len(accepted_frames) == 29  # Does not feed during refractory
+
+        # 3. Past refractory: quiet background TV saying "Hey Bip" (+3.5 dB < 9 dB SNR, high VAD)
+        #    MUST still feed KWS, MUST be suppressed, and MUST NOT reset KWS stream!
+        now[0] += 2.0
+        tv_quiet = [0.015] * 512  # +3.5 dB above -40 dB floor
+        vad_val[0] = 0.88
+        resets_before_tv = reset_count[0]
+        spotter.emit_on_count = len(accepted_frames) + 2
+        assert not engine.process_frame(tv_quiet).triggered
+        dec_tv = engine.process_frame(tv_quiet)
+        assert dec_tv.triggered is False
+        assert dec_tv.suppressed_reason == "below_rms_gate"
+        assert dec_tv.gate_reason == "below_rms_gate"
+        assert reset_count[0] == resets_before_tv  # Streaming continuity preserved!
+
+        # 4. Loud non-speech clap followed by quiet TV speech (no co-occurring high-SNR voiced frame)
+        #    MUST still be suppressed!
+        vad_val[0] = 0.15
+        engine.process_frame(voiced)  # loud non-speech clap
+        vad_val[0] = 0.90
+        spotter.emit_on_count = len(accepted_frames) + 1
+        dec_clap_tv = engine.process_frame(tv_quiet)
+        assert dec_clap_tv.triggered is False
+        assert dec_clap_tv.suppressed_reason == "below_rms_gate"
+
+        # 5. Default keywords file uses verified #0.35 threshold and upgrades legacy #0.55 file
+        kw_new = WakeWordEngine.ensure_keywords_file(tmp_path / "fresh" / "keywords.txt")
+        text_new = kw_new.read_text(encoding="utf-8")
+        assert "#0.35 @HEY_BIP" in text_new
+        assert "#0.35 @OK_BIP" in text_new
+        assert "#0.55" not in text_new
+        assert any("#0.35" in line for line in DEFAULT_WAKE_KEYWORDS)
+
+        legacy_file = tmp_path / "legacy" / "keywords.txt"
+        legacy_file.parent.mkdir(parents=True, exist_ok=True)
+        legacy_file.write_text(
+            "HH EY1 B IH1 P :1.5 #0.55 @Hey Bip\nOW1 K EY1 B IH1 P :1.5 #0.55 @OK Bip\n",
+            encoding="utf-8",
+        )
+        WakeWordEngine.ensure_keywords_file(legacy_file)
+        upgraded = legacy_file.read_text(encoding="utf-8")
+        assert "#0.35 @HEY_BIP" in upgraded
+        assert "#0.55" not in upgraded
+
+        # 6. Multi-phase staggered streaming (3 streams at 0/3/6 frame phase offsets)
+        #    pre-seeds phase shifts, feeds every frame to all streams, and re-seeds on reset.
+        stream_logs: list[list[int]] = []
+        stagger_resets = [0]
+
+        class PhaseSpotter:
+            def create_stream(self) -> Any:
+                idx = len(stream_logs)
+                stream_logs.append([])
+
+                class _PSt:
+                    stream_idx = idx
+
+                    def accept_waveform(self, sr: int, samples: list[float]) -> None:
+                        stream_logs[idx].append(len(samples))
+
+                return _PSt()
+
+            def is_ready(self, stream: Any) -> bool:
+                return False
+
+            def decode_stream(self, stream: Any) -> None:
+                pass
+
+            def get_result(self, stream: Any) -> str:
+                # Only phase stream #2 detects keyword on 2nd real frame
+                if stream.stream_idx == 2 and len(stream_logs[2]) >= 3:
+                    return "HEY_BIP"
+                return ""
+
+            def reset_stream(self, stream: Any) -> None:
+                stagger_resets[0] += 1
+
+        stagger_now = [200.0]
+        stagger_engine = WakeWordEngine(
+            enabled=True,
+            vad_fn=lambda f, _sr: 0.95 if f[0] > 0.1 else 0.05,
+            kws_spotter=PhaseSpotter(),
+            phase_stagger_streams=3,
+            clock=lambda: stagger_now[0],
+        )
+        # Phase pre-seed at init: stream 0 = [], stream 1 = [3*512], stream 2 = [6*512]
+        assert stream_logs == [[], [1536], [3072]]
+        assert not stagger_engine.process_frame(quiet).triggered
+        dec_stagger = stagger_engine.process_frame(voiced)
+        assert dec_stagger.triggered is True
+        assert dec_stagger.keyword == "HEY_BIP"
+        assert stagger_resets[0] == 3
+        # After reset, phase offsets re-seeded cleanly on streams 1 and 2
+        assert stream_logs[1][-1] == 1536
+        assert stream_logs[2][-1] == 3072
 
     def test_offline_stt_prompt_cap_temperature_and_250ms_vad_gate(self) -> None:
         many_labels = [f"VeryLongButtonLabelNumber{i} With Extra Words" for i in range(60)]
@@ -2473,6 +2674,65 @@ class TestLiveDaemonVoiceAndTerminal:
         assert any("Unavailable" in line for line in degrade_logs)
 
     @pytest.mark.asyncio
+    async def test_live_audio_controller_silent_zero_mic_tcc_detector(self) -> None:
+        logs: list[str] = []
+        wake_engine = WakeWordEngine(enabled=True, vad_fn=lambda _f, _sr: 0.0)
+        stt = OfflineSTT(vad_fn=lambda _f, _sr: 0.0, transcribe_fn=lambda _a, **_kw: {"text": ""})
+
+        async def _noop_transcript(_text: str, _ms: float) -> None:
+            pass
+
+        ctrl = LiveAudioController(
+            wake_engine=wake_engine,
+            stt=stt,
+            on_transcript=_noop_transcript,
+            on_log=logs.append,
+            sample_rate=16_000,
+            frame_samples=512,
+            silent_mic_warn_sec=2.0,
+        )
+
+        zeros = [0.0] * 512
+        # 62 frames = 1.984 s (< 2.0 s) -> no warning yet
+        for _ in range(62):
+            await ctrl.process_frame(zeros)
+        assert logs == []
+
+        # Frame 63 = 2.016 s (>= 2.0 s) -> emits exact macOS Microphone TCC warning ONCE
+        await ctrl.process_frame(zeros)
+        assert logs == [SILENT_MIC_WARNING_TEXT]
+
+        # Continuing zero frames MUST NOT spam duplicate warnings
+        for _ in range(50):
+            await ctrl.process_frame(zeros)
+        assert logs == [SILENT_MIC_WARNING_TEXT]
+
+        # Once real non-zero audio arrives, detector disarms cleanly and never warns again
+        real_ambient = [0.002] * 512
+        await ctrl.process_frame(real_ambient)
+        assert ctrl._saw_nonzero_audio is True
+        assert ctrl._silent_mic_warned is False
+        for _ in range(100):
+            await ctrl.process_frame(zeros)
+        assert logs == [SILENT_MIC_WARNING_TEXT]
+
+        # Fresh controller that receives real non-zero audio immediately NEVER warns on later silence
+        logs2: list[str] = []
+        ctrl2 = LiveAudioController(
+            wake_engine=WakeWordEngine(enabled=True, vad_fn=lambda _f, _sr: 0.0),
+            stt=stt,
+            on_transcript=_noop_transcript,
+            on_log=logs2.append,
+            sample_rate=16_000,
+            frame_samples=512,
+            silent_mic_warn_sec=2.0,
+        )
+        await ctrl2.process_frame(real_ambient)
+        for _ in range(100):
+            await ctrl2.process_frame(zeros)
+        assert logs2 == []
+
+    @pytest.mark.asyncio
     async def test_interactive_terminal_dispatcher_and_stdin_loop(
         self, tmp_path: pathlib.Path
     ) -> None:
@@ -2536,18 +2796,21 @@ class TestLiveDaemonVoiceAndTerminal:
                     == "quit"
                 )
 
-                # Stdin loop over piped StringIO processes commands and triggers shutdown_event cleanly
+                # Stdin loop over piped StringIO processes commands, triggers prompt_fn, and sets shutdown_event cleanly
                 shutdown = asyncio.Event()
+                prompts: list[str] = []
                 await run_interactive_stdin(
                     io.StringIO("\nopen Notes\nquit\n"),
                     daemon=daemon,
                     audio_controller=FakeAudioCtrl(),  # type: ignore[arg-type]
                     shutdown_event=shutdown,
                     log_fn=logs.append,
+                    prompt_fn=lambda: prompts.append("bip> "),
                 )
                 assert shutdown.is_set() is True
                 assert "open Notes" in handled
                 assert len(ptt_calls) == 2
+                assert prompts == ["bip> ", "bip> ", "bip> "]
 
                 # Empty EOF stream (/dev/null detached) does NOT prematurely set shutdown_event
                 shutdown_detached = asyncio.Event()

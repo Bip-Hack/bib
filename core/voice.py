@@ -98,8 +98,16 @@ DEFAULT_KWS_KEYWORDS_FILE = "keywords.txt"
 GRADIUM_TTS_WS_URL = "wss://api.gradium.ai/api/speech/tts"
 GRADIUM_VOICE_EMBEDDING_URL_TEMPLATE = "https://api.gradium.ai/api/voices/embeddings/{voice_id}/default/blob"
 DEFAULT_WAKE_KEYWORDS = (
+    "HH EY1 B IH1 P :1.5 #0.35 @HEY_BIP",
+    "OW1 K EY1 B IH1 P :1.5 #0.35 @OK_BIP",
+)
+_LEGACY_STRICT_WAKE_KEYWORDS = (
     "HH EY1 B IH1 P :1.5 #0.55 @Hey Bip",
     "OW1 K EY1 B IH1 P :1.5 #0.55 @OK Bip",
+)
+SILENT_MIC_WARNING_TEXT = (
+    "[mic] WARNING: Receiving 0.0 silence — enable System Settings -> Privacy & Security -> "
+    "Microphone -> Terminal (typed commands still work below)."
 )
 
 
@@ -463,6 +471,20 @@ def compute_rms(samples: Sequence[float] | Any) -> float:
     return math.sqrt(sum(float(x) * float(x) for x in vals) / len(vals))
 
 
+def compute_peak(samples: Sequence[float] | Any) -> float:
+    """Compute peak absolute amplitude for float PCM audio samples."""
+    if _np is not None and isinstance(samples, _np.ndarray):
+        if samples.size == 0:
+            return 0.0
+        return float(_np.max(_np.abs(samples)))
+    peak = 0.0
+    for x in samples:
+        ax = abs(float(x))
+        if ax > peak:
+            peak = ax
+    return peak
+
+
 def rms_to_db(rms: float) -> float:
     return 20.0 * math.log10(max(rms, 1e-7))
 
@@ -477,16 +499,23 @@ class WakeFrameDecision:
     floor_db: float = -120.0
     vad_prob: float = 0.0
     gate_reason: str = ""
+    suppressed_reason: str = ""
 
 
 class WakeWordEngine:
     """Offline sherpa-onnx open-vocab phoneme KWS ("Hey Bip" / "OK Bip") behind 4-layer gate.
 
-    4-layer loud-hall gate:
-      1. Adaptive 3.0 s rolling RMS noise floor + 9.0 dB threshold.
-      2. Silero VAD speech probability > 0.65.
-      3. sherpa-onnx KWS (#0.55) -> immediate `reset_stream()` + 1.5 s refractory lockout.
-      4. 1.5 s no-speech abort after arming if user does not follow up with speech.
+    Streaming architecture (zero frame starvation):
+      - Every continuous 32 ms frame outside refractory is fed directly into both Silero VAD
+        and the streaming sherpa-onnx Zipformer KWS transducer so soft consonants ("H", "B", "p")
+        and inter-word pauses are never dropped.
+      - Adaptive 3.0 s rolling RMS noise floor updates ONLY on non-speech frames so loud speech
+        cannot corrupt the background floor.
+      - When KWS emits a candidate keyword, the trigger decision is gated on a rolling ~500 ms
+        window requiring peak SNR >= `rms_margin_db` (9.0 dB), peak VAD > `vad_threshold` (0.65),
+        and co-occurring voiced high-SNR speech in that window.
+      - Passed triggers reset the KWS stream, start a 1.5 s refractory lockout, and arm Layer 4
+        (1.5 s no-speech abort). Suppressed candidates preserve streaming continuity.
     """
 
     def __init__(
@@ -497,19 +526,23 @@ class WakeWordEngine:
         frame_ms: int = 32,
         rms_margin_db: float = 9.0,
         floor_window_sec: float = 3.0,
+        gate_window_ms: float = 512.0,
         vad_threshold: float = 0.65,
-        kws_threshold: float = 0.55,
+        kws_threshold: float = 0.35,
         refractory_sec: float = 1.5,
         no_speech_abort_sec: float = 1.5,
         keywords_file: pathlib.Path | str | None = None,
         vad_fn: Callable[[Sequence[float] | Any, int], float] | None = None,
         kws_spotter: Any | None = None,
+        phase_stagger_streams: int | None = None,
         clock: Callable[[], float] | None = None,
     ) -> None:
         self.enabled = enabled
         self.sample_rate = sample_rate
         self.frame_ms = frame_ms
+        self._frame_samples = max(1, int(round(sample_rate * frame_ms / 1000.0)))
         self.rms_margin_db = rms_margin_db
+        self.gate_window_ms = gate_window_ms
         self.vad_threshold = vad_threshold
         self.kws_threshold = kws_threshold
         self.refractory_sec = refractory_sec
@@ -518,9 +551,28 @@ class WakeWordEngine:
 
         max_floor_frames = max(10, int((floor_window_sec * 1000.0) / max(1, frame_ms)))
         self._rms_history_db: deque[float] = deque(maxlen=max_floor_frames)
+        max_gate_frames = max(1, int(round(gate_window_ms / max(1, frame_ms))))
+        self._recent_gate_window: deque[tuple[float, float, float]] = deque(maxlen=max_gate_frames)
         self._vad_fn = vad_fn
         self._kws_spotter = kws_spotter
         self._kws_stream: Any | None = None
+        self._kws_streams: list[Any] = []
+        if phase_stagger_streams is None:
+            is_real_sherpa = _sherpa_onnx is not None and isinstance(
+                self._kws_spotter, _sherpa_onnx.KeywordSpotter
+            )
+            num_streams = 3 if is_real_sherpa else 1
+        else:
+            num_streams = max(1, int(phase_stagger_streams))
+        if num_streams == 1:
+            self._kws_phase_offsets: tuple[int, ...] = (0,)
+        elif num_streams == 2:
+            self._kws_phase_offsets = (0, 5)
+        elif num_streams == 3:
+            self._kws_phase_offsets = (0, 3, 6)
+        else:
+            self._kws_phase_offsets = tuple(int(round(i * 10.0 / num_streams)) for i in range(num_streams))
+
         self._keywords_file = (
             _resolve_contained_path(keywords_file, _default_allowed_roots())
             if keywords_file
@@ -528,11 +580,28 @@ class WakeWordEngine:
         )
 
         self._last_trigger_ts: float = -1e9
+        self._refractory_until: float = -1e9
         self._armed_since_ts: float | None = None
         self._saw_followup_speech: bool = False
 
         if self._kws_spotter is not None and hasattr(self._kws_spotter, "create_stream"):
-            self._kws_stream = self._kws_spotter.create_stream()
+            self._init_kws_streams()
+
+    def _seed_stream_phase(self, stream: Any, pad_frames: int) -> None:
+        if pad_frames > 0 and hasattr(stream, "accept_waveform"):
+            stream.accept_waveform(self.sample_rate, [0.0] * (pad_frames * self._frame_samples))
+
+    def _init_kws_streams(self) -> None:
+        self._kws_streams = []
+        self._kws_stream = None
+        if self._kws_spotter is None or not hasattr(self._kws_spotter, "create_stream"):
+            return
+        for pad_frames in self._kws_phase_offsets:
+            st = self._kws_spotter.create_stream()
+            self._seed_stream_phase(st, pad_frames)
+            self._kws_streams.append(st)
+        if self._kws_streams:
+            self._kws_stream = self._kws_streams[0]
 
     def set_enabled(self, enabled: bool) -> None:
         self.enabled = bool(enabled)
@@ -543,7 +612,7 @@ class WakeWordEngine:
 
     @staticmethod
     def ensure_keywords_file(path: pathlib.Path | str) -> pathlib.Path:
-        """Write default open-vocab phoneme keywords.txt for 'Hey Bip' / 'OK Bip'."""
+        """Write default open-vocab phoneme keywords.txt for 'Hey Bip' / 'OK Bip' (#0.35)."""
         allowed_roots = _default_allowed_roots()
         target = _resolve_contained_path(path, allowed_roots)
         safe_target = pathlib.Path(os.path.realpath(str(target)))
@@ -555,21 +624,33 @@ class WakeWordEngine:
         ):
             raise ValueError(f"Keywords path outside allowed roots: {safe_target}")
         safe_target.parent.mkdir(parents=True, exist_ok=True)
-        if not safe_target.exists():
+        needs_write = not safe_target.exists()
+        if not needs_write:
+            try:
+                existing = safe_target.read_text(encoding="utf-8").strip()
+                if existing == "\n".join(_LEGACY_STRICT_WAKE_KEYWORDS):
+                    needs_write = True
+            except OSError:
+                needs_write = False
+        if needs_write:
             safe_target.write_text("\n".join(DEFAULT_WAKE_KEYWORDS) + "\n", encoding="utf-8")
         return safe_target
 
     def _reset_kws_stream(self) -> None:
-        if self._kws_spotter is not None and self._kws_stream is not None:
-            if hasattr(self._kws_spotter, "reset_stream"):
-                self._kws_spotter.reset_stream(self._kws_stream)
-            elif hasattr(self._kws_spotter, "create_stream"):
-                self._kws_stream = self._kws_spotter.create_stream()
+        self._recent_gate_window.clear()
+        if self._kws_spotter is None or not self._kws_streams:
+            return
+        if hasattr(self._kws_spotter, "reset_stream"):
+            for st, pad_frames in zip(self._kws_streams, self._kws_phase_offsets):
+                self._kws_spotter.reset_stream(st)
+                self._seed_stream_phase(st, pad_frames)
+        elif hasattr(self._kws_spotter, "create_stream"):
+            self._init_kws_streams()
 
     def _estimate_noise_floor_db(self) -> float:
         if not self._rms_history_db:
             return -60.0
-        # 30th percentile of rolling 3 s window represents background hall noise floor
+        # 30th percentile of rolling 3 s non-speech window represents background hall noise floor
         ordered = sorted(self._rms_history_db)
         idx = int(0.30 * (len(ordered) - 1))
         return max(-75.0, ordered[idx])
@@ -584,34 +665,35 @@ class WakeWordEngine:
     def _run_kws(self, frame: Sequence[float] | Any) -> str:
         if self._kws_spotter is None:
             return ""
-        if self._kws_stream is None and hasattr(self._kws_spotter, "create_stream"):
-            self._kws_stream = self._kws_spotter.create_stream()
-        if self._kws_stream is None:
+        if not self._kws_streams and hasattr(self._kws_spotter, "create_stream"):
+            self._init_kws_streams()
+        if not self._kws_streams:
             return ""
         samples = frame.tolist() if hasattr(frame, "tolist") else list(frame)
-        self._kws_stream.accept_waveform(self.sample_rate, samples)
-        while self._kws_spotter.is_ready(self._kws_stream):
-            self._kws_spotter.decode_stream(self._kws_stream)
-        result = self._kws_spotter.get_result(self._kws_stream)
-        if isinstance(result, str):
-            return result.strip()
-        return str(getattr(result, "keyword", "")).strip()
+        detected = ""
+        for st in self._kws_streams:
+            st.accept_waveform(self.sample_rate, samples)
+            while self._kws_spotter.is_ready(st):
+                self._kws_spotter.decode_stream(st)
+            result = self._kws_spotter.get_result(st)
+            kw = result.strip() if isinstance(result, str) else str(getattr(result, "keyword", "")).strip()
+            if kw and not detected:
+                detected = kw
+        return detected
 
     def process_frame(self, frame: Sequence[float] | Any) -> WakeFrameDecision:
-        """Process a single PCM audio frame through the 4-layer loud-hall wake gate."""
+        """Process a single PCM audio frame without starving the streaming KWS transducer."""
         now = self._clock()
         if not self.enabled:
             return WakeFrameDecision(gate_reason="disabled")
 
         rms = compute_rms(frame)
         cur_db = rms_to_db(rms)
-        if not self._rms_history_db:
-            self._rms_history_db.append(cur_db)
-        floor_db = self._estimate_noise_floor_db()
+        vad_p = self._eval_vad(frame)
 
         # Layer 4 check when already armed: abort if 1.5 s passes with no user speech
         if self._armed_since_ts is not None:
-            vad_p = self._eval_vad(frame)
+            floor_db = self._estimate_noise_floor_db()
             if vad_p > self.vad_threshold:
                 self._saw_followup_speech = True
                 return WakeFrameDecision(
@@ -640,40 +722,66 @@ class WakeWordEngine:
                 gate_reason="awaiting_speech",
             )
 
-        # Update adaptive 3 s noise floor history before checking gate
-        self._rms_history_db.append(cur_db)
+        # Update adaptive 3 s noise floor ONLY on non-speech frames so loud speech cannot corrupt it
+        if vad_p <= self.vad_threshold:
+            self._rms_history_db.append(cur_db)
+        floor_db = self._estimate_noise_floor_db()
+        snr_db = cur_db - floor_db
 
         # Refractory lockout check (Layer 3)
-        if (now - self._last_trigger_ts) < self.refractory_sec:
-            return WakeFrameDecision(
-                rms_db=cur_db,
-                floor_db=floor_db,
-                gate_reason="refractory",
-            )
-
-        # Layer 1: Adaptive 3 s rolling RMS floor + 9 dB gate
-        if cur_db < (floor_db + self.rms_margin_db):
-            return WakeFrameDecision(
-                rms_db=cur_db,
-                floor_db=floor_db,
-                gate_reason="below_rms_gate",
-            )
-
-        # Layer 2: Silero VAD probability > 0.65
-        vad_p = self._eval_vad(frame)
-        if vad_p <= self.vad_threshold:
+        if now < self._refractory_until or (now - self._last_trigger_ts) < self.refractory_sec:
             return WakeFrameDecision(
                 rms_db=cur_db,
                 floor_db=floor_db,
                 vad_prob=vad_p,
-                gate_reason="below_vad_gate",
+                gate_reason="refractory",
             )
 
-        # Layer 3: sherpa-onnx KWS hit -> reset_stream() + 1.5 s refractory + arm for Layer 4
+        # Record rolling ~500 ms acoustic/VAD gate window and ALWAYS feed KWS continuously
+        self._recent_gate_window.append((cur_db, snr_db, vad_p))
         kw = self._run_kws(frame)
+
+        peak_snr_db = max(entry[1] for entry in self._recent_gate_window)
+        peak_vad = max(entry[2] for entry in self._recent_gate_window)
+        has_voiced_high_snr = any(
+            s >= self.rms_margin_db and v > self.vad_threshold
+            for _, s, v in self._recent_gate_window
+        )
+
+        # Gate any KWS hit against the rolling ~500 ms SNR + Silero VAD window (Layers 1 & 2)
         if kw:
+            if peak_snr_db < self.rms_margin_db:
+                return WakeFrameDecision(
+                    triggered=False,
+                    rms_db=cur_db,
+                    floor_db=floor_db,
+                    vad_prob=vad_p,
+                    gate_reason="below_rms_gate",
+                    suppressed_reason="below_rms_gate",
+                )
+            if peak_vad <= self.vad_threshold:
+                return WakeFrameDecision(
+                    triggered=False,
+                    rms_db=cur_db,
+                    floor_db=floor_db,
+                    vad_prob=vad_p,
+                    gate_reason="below_vad_gate",
+                    suppressed_reason="below_vad_gate",
+                )
+            if not has_voiced_high_snr:
+                return WakeFrameDecision(
+                    triggered=False,
+                    rms_db=cur_db,
+                    floor_db=floor_db,
+                    vad_prob=vad_p,
+                    gate_reason="below_rms_gate",
+                    suppressed_reason="below_rms_gate",
+                )
+
+            # Layer 3: Validated KWS trigger -> reset_stream() + 1.5 s refractory + arm Layer 4
             self._reset_kws_stream()
             self._last_trigger_ts = now
+            self._refractory_until = now + self.refractory_sec
             self._armed_since_ts = now
             self._saw_followup_speech = False
             return WakeFrameDecision(
@@ -682,15 +790,22 @@ class WakeWordEngine:
                 armed=True,
                 rms_db=cur_db,
                 floor_db=floor_db,
-                vad_prob=vad_p,
+                vad_prob=max(vad_p, peak_vad),
                 gate_reason="wake_triggered",
             )
+
+        if peak_snr_db < self.rms_margin_db:
+            gate_reason = "below_rms_gate"
+        elif peak_vad <= self.vad_threshold:
+            gate_reason = "below_vad_gate"
+        else:
+            gate_reason = "no_keyword"
 
         return WakeFrameDecision(
             rms_db=cur_db,
             floor_db=floor_db,
             vad_prob=vad_p,
-            gate_reason="no_keyword",
+            gate_reason=gate_reason,
         )
 
     def disarm(self) -> None:
@@ -1966,12 +2081,18 @@ class VoiceOut:
             if self.play_audio and _sd is not None:
                 with _sd.OutputStream(samplerate=sr, channels=channels, dtype="float32") as stream:
                     for chunk in iterable:
-                        if count == 0:
-                            ttfb_ms = (time.perf_counter() - start_ts) * 1000.0
                         if _np is not None:
                             chunk_arr = _np.ascontiguousarray(_np.asarray(chunk, dtype=_np.float32))
+                            if chunk_arr.size == 0:
+                                continue
+                            if count == 0:
+                                ttfb_ms = (time.perf_counter() - start_ts) * 1000.0
                             stream.write(chunk_arr)
                         else:
+                            if not chunk:
+                                continue
+                            if count == 0:
+                                ttfb_ms = (time.perf_counter() - start_ts) * 1000.0
                             stream.write(chunk)
                         count += 1
                 return ttfb_ms, count
@@ -2272,6 +2393,7 @@ class LiveAudioController:
         initial_silence_timeout_sec: float = 3.5,
         max_capture_sec: float = 8.0,
         echo_cooldown_sec: float = 0.35,
+        silent_mic_warn_sec: float = 2.0,
         clock: Callable[[], float] | None = None,
         input_stream_factory: Callable[..., Any] | None = None,
     ) -> None:
@@ -2294,6 +2416,10 @@ class LiveAudioController:
         self.initial_silence_timeout_sec = float(initial_silence_timeout_sec)
         self.max_capture_sec = float(max_capture_sec)
         self.echo_cooldown_sec = max(0.0, float(echo_cooldown_sec))
+        self.silent_mic_warn_sec = max(0.1, float(silent_mic_warn_sec))
+        self._silent_zero_threshold_frames = max(
+            1, int(math.ceil((self.silent_mic_warn_sec * 1000.0) / max(1.0, self.frame_ms)))
+        )
         self._clock = clock or time.monotonic
         self._input_stream_factory = input_stream_factory
 
@@ -2307,6 +2433,9 @@ class LiveAudioController:
         self._capture_source: str = "wake"
         self._last_rms_emit_frame: int = 0
         self._suppress_until_ts: float = -1e9
+        self._consecutive_zero_frames: int = 0
+        self._saw_nonzero_audio: bool = False
+        self._silent_mic_warned: bool = False
 
         self._loop: asyncio.AbstractEventLoop | None = None
         self._queue: asyncio.Queue[Any] = asyncio.Queue(maxsize=256)
@@ -2435,6 +2564,7 @@ class LiveAudioController:
                 apps, screen_labels, contacts = (), (), ()
 
         try:
+            self._reset_vad()
             stt_res = await asyncio.to_thread(
                 self.stt.transcribe,
                 audio,
@@ -2464,8 +2594,27 @@ class LiveAudioController:
         self._enter_idle_wake()
         self._drain_queue()
 
+    def _check_silent_mic_tcc(self, frame: Sequence[float] | Any) -> None:
+        """Detect macOS Microphone TCC 0.0-silence stream and warn once after >= 2.0 s."""
+        peak = compute_peak(frame)
+        if peak < 1e-7:
+            if not self._saw_nonzero_audio:
+                self._consecutive_zero_frames += 1
+                if (
+                    not self._silent_mic_warned
+                    and self._consecutive_zero_frames >= self._silent_zero_threshold_frames
+                ):
+                    self._silent_mic_warned = True
+                    self._log(SILENT_MIC_WARNING_TEXT)
+        else:
+            self._consecutive_zero_frames = 0
+            self._saw_nonzero_audio = True
+            self._silent_mic_warned = False
+
     async def process_frame(self, frame: Sequence[float] | Any) -> None:
         """Process one 32 ms 16 kHz audio frame through the live voice state machine."""
+        self._check_silent_mic_tcc(frame)
+
         if self._state == self.STATE_TRANSCRIBING:
             return
 
@@ -2589,6 +2738,9 @@ class LiveAudioController:
             return False
 
         self._stream = stream
+        self._consecutive_zero_frames = 0
+        self._saw_nonzero_audio = False
+        self._silent_mic_warned = False
         self._running = True
         self.mic_active = True
         self._consumer_task = asyncio.create_task(self._consumer_loop())
