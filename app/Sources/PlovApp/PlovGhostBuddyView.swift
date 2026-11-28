@@ -119,7 +119,10 @@ struct PlovGhostBuddyView: View {
         if shouldRunTimeline {
             TimelineView(.animation(minimumInterval: timelineInterval)) { timeline in
                 let elapsed = timeline.date.timeIntervalSinceReferenceDate
-                let resolvedEye = explicitEyeOffset ?? (tracksGlobalCursor ? globalCursorEyeOffset() : .zero)
+                let resolvedEye = explicitEyeOffset
+                    ?? (tracksGlobalCursor
+                        ? globalCursorEyeOffset()
+                        : (posture == .thinking ? GhostEyeOffset.thinkingWander(at: elapsed) : .zero))
                 let sample = GhostAnimationSample.evaluate(
                     posture: posture,
                     elapsed: elapsed,
@@ -155,7 +158,7 @@ struct PlovGhostBuddyView: View {
     }
 
     private var timelineInterval: Double {
-        if posture == .point || posture == .alert || posture == .happy || tracksGlobalCursor {
+        if posture == .point || posture == .alert || posture == .happy || posture == .speaking || tracksGlobalCursor {
             return 1.0 / 60.0
         }
         return 1.0 / 30.0
@@ -361,6 +364,8 @@ struct PlovGhostBuddyView: View {
             Color(red: 0.72, green: 0.84, blue: 1.0)
         case .listening, .thinking, .point:
             BeamPalette.forMode(.active).secondary
+        case .speaking:
+            Color(red: 0.86, green: 0.90, blue: 1.0)
         case .happy:
             BeamPalette.forMode(.done).secondary
         case .alert:
@@ -374,6 +379,7 @@ struct PlovGhostBuddyView: View {
         switch posture {
         case .idle: 0.20
         case .listening, .thinking: 0.44
+        case .speaking: 0.40
         case .point: 0.48
         case .happy: 0.46
         case .alert: 0.56

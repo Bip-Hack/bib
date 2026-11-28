@@ -119,6 +119,11 @@ final class SpeechInputController {
     private let logger = Logger(subsystem: "dev.plov.app", category: "SpeechInput")
     private let state: PlovAppState
     private let onOpenCommandHUD: @MainActor () -> Void
+    private let onPresentVoicePanel: @MainActor () -> Void
+    private let onDismissVoicePanel: @MainActor () -> Void
+    /// Whether the glass panel was already open when this voice turn started, so an empty
+    /// turn returns to the previous state instead of closing a panel the user opened.
+    private var panelWasOpenBeforeVoice: Bool = false
     private let onSyncOverlay: @MainActor () -> Void
     private let onVoicePermissionIssue: @MainActor (VoicePermissionIssue) -> Void
 
@@ -156,11 +161,15 @@ final class SpeechInputController {
     init(
         state: PlovAppState,
         onOpenCommandHUD: @escaping @MainActor () -> Void,
+        onPresentVoicePanel: @escaping @MainActor () -> Void,
+        onDismissVoicePanel: @escaping @MainActor () -> Void,
         onSyncOverlay: @escaping @MainActor () -> Void,
         onVoicePermissionIssue: @escaping @MainActor (VoicePermissionIssue) -> Void
     ) {
         self.state = state
         self.onOpenCommandHUD = onOpenCommandHUD
+        self.onPresentVoicePanel = onPresentVoicePanel
+        self.onDismissVoicePanel = onDismissVoicePanel
         self.onSyncOverlay = onSyncOverlay
         self.onVoicePermissionIssue = onVoicePermissionIssue
     }
@@ -406,6 +415,19 @@ final class SpeechInputController {
                 onSyncOverlay()
             }
         }
+        settleEmptyVoicePanelTurn()
+    }
+
+    /// Removes the "Listening…" bubble when a turn ends without words, and closes the panel
+    /// again if it was opened only for this voice turn.
+    private func settleEmptyVoicePanelTurn() {
+        if stateMachine.phase.isListening { return }
+        if case .finalizing = stateMachine.phase { return }
+        let session = state.panelSession
+        session.discardEmptyLiveUserTurn()
+        if !session.hasTurns && !session.isAwaitingAnswer && state.isGlassPanelOpen && !panelWasOpenBeforeVoice {
+            onDismissVoicePanel()
+        }
     }
 
     private func triggerBargeInStop() {
@@ -435,6 +457,11 @@ final class SpeechInputController {
         state.syncNotchActivity()
         onSyncOverlay()
 
+        BibAudioLevelMeter.shared.reset()
+        panelWasOpenBeforeVoice = state.isGlassPanelOpen
+        onPresentVoicePanel()
+        state.panelSession.setUserText("", live: true)
+
         Task { @MainActor [weak self] in
             guard let self, self.activeSessionID == sessionID else { return }
             let permission = await self.resolveAndRequestPermissions()
@@ -455,6 +482,8 @@ final class SpeechInputController {
                 self.state.voiceErrorMessage = message
                 self.state.voicePermissionIssue = issue
                 self.state.speech = message
+                self.state.panelSession.discardEmptyLiveUserTurn()
+                self.state.panelSession.fail(message)
                 let denyEffects = self.stateMachine.handle(.permissionDenied(message: message))
                 self.apply(effects: denyEffects)
                 self.onVoicePermissionIssue(issue)
@@ -637,6 +666,7 @@ final class SpeechInputController {
             didHearSpeechActivity = true
             state.liveTranscript = latestTranscript
             state.speech = latestTranscript
+            state.panelSession.setUserText(latestTranscript, live: true)
             _ = stateMachine.handle(.partialTranscript(latestTranscript))
             onSyncOverlay()
 
@@ -712,6 +742,7 @@ final class SpeechInputController {
                     : text
                 self.latestTranscript = resolved
                 self.state.liveTranscript = resolved
+                self.state.panelSession.setUserText(resolved, live: true)
                 let effects = self.stateMachine.handle(.finalTranscriptReady(resolved))
                 self.apply(effects: effects)
             }
@@ -779,6 +810,8 @@ final class SpeechInputController {
         state.speech = "“\(cleaned)”"
         state.syncNotchActivity()
         onSyncOverlay()
+        state.panelSession.setUserText(cleaned, live: false)
+        state.panelSession.beginAwaitingAnswer()
 
         streamTurnTask = Task { @MainActor [weak self] in
             guard let self else { return }
@@ -809,6 +842,7 @@ final class SpeechInputController {
                     case "delta":
                         if let text = chunk.text, !text.isEmpty {
                             self.state.speech = text
+                            self.state.panelSession.setBibText(text)
                             self.onSyncOverlay()
                         }
                     case "audio_started":
@@ -826,7 +860,9 @@ final class SpeechInputController {
                         }
                         if let text = chunk.text, !text.isEmpty {
                             self.state.speech = text
+                            self.state.panelSession.setBibText(text)
                         }
+                        self.state.panelSession.finishBibTurn()
                         if let firstAudioMs = chunk.first_audio_ms ?? chunk.total_llm_ms {
                             self.state.latencyMs = Int(firstAudioMs.rounded())
                         }
@@ -837,6 +873,7 @@ final class SpeechInputController {
                         self.state.beamMode = .alert
                         self.state.voiceErrorMessage = chunk.error ?? "Voice stream error."
                         self.state.speech = self.state.voiceErrorMessage
+                        self.state.panelSession.fail(self.state.voiceErrorMessage ?? "Voice stream error.")
                         self.onSyncOverlay()
                     default:
                         break
@@ -849,6 +886,7 @@ final class SpeechInputController {
                 self.state.beamMode = .alert
                 self.state.voiceErrorMessage = error.localizedDescription
                 self.state.speech = "Voice stream unavailable: \(error.localizedDescription)"
+                self.state.panelSession.fail("I couldn't reach my local voice loop. \(error.localizedDescription)")
                 self.onSyncOverlay()
                 self.logger.error("Streaming voice turn failed: \(error.localizedDescription, privacy: .public)")
             }
@@ -881,6 +919,7 @@ final class SpeechInputController {
             request.append(buffer)
             let rms = computeRMS(buffer: buffer)
             level.update(rms: rms)
+            BibAudioLevelMeter.shared.push(rms: rms)
             if rms > speechActivityRMSThreshold {
                 onSpeechActivity()
             }
@@ -896,6 +935,7 @@ final class SpeechInputController {
             pcmSink.append(buffer: buffer)
             let rms = computeRMS(buffer: buffer)
             level.update(rms: rms)
+            BibAudioLevelMeter.shared.push(rms: rms)
             if rms > speechActivityRMSThreshold {
                 onSpeechActivity()
             }

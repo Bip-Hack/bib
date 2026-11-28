@@ -72,8 +72,11 @@ final class PlovAppState {
     var lassoSession = SpatialLassoSession()
     var flightNonce: Int = 0
 
-    // Interactive Ask HUD + Approval Card + Answer Card state
-    var isCommandHUDOpen: Bool = false
+    // Glass answer panel (type-to-Bib bar, conversation, approval) state
+    /// The glass panel is on screen. While it owns the conversation, the screen-edge glow
+    /// flows into it instead of lingering as a perimeter beam.
+    var isGlassPanelOpen: Bool = false
+    let panelSession = BibPanelSession()
     var isCommandSubmitting: Bool = false
     var isApprovalExecuting: Bool = false
     var capturedTargetPID: Int32?
@@ -160,10 +163,10 @@ final class PlovAppState {
     }
 
     var isActivityActive: Bool {
-        if isPaused && !beamMode.isVisible && !hasActiveAnnotations && !lassoSession.isVisible && activeComparison == nil && pendingApproval == nil && commandAnswer == nil && !isCommandHUDOpen {
+        if isPaused && !beamMode.isVisible && !hasActiveAnnotations && !lassoSession.isVisible && activeComparison == nil && pendingApproval == nil && commandAnswer == nil && !isGlassPanelOpen {
             return false
         }
-        if beamMode.isVisible || hasActiveAnnotations || lassoSession.isVisible || activeComparison != nil || buddyState == .working || isVoiceListening || pendingApproval != nil || commandAnswer != nil || isCommandHUDOpen {
+        if beamMode.isVisible || hasActiveAnnotations || lassoSession.isVisible || activeComparison != nil || buddyState == .working || isVoiceListening || pendingApproval != nil || commandAnswer != nil || isGlassPanelOpen {
             return true
         }
         if let speech, !speech.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {

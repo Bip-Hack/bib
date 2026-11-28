@@ -1,0 +1,641 @@
+import AppKit
+import Foundation
+import os
+import PlovCore
+import SwiftUI
+
+/// Borderless floating panel that can take keyboard focus (Return submits, Escape closes)
+/// without activating the menu bar app.
+@MainActor
+final class KeyableCommandPanel: NSPanel {
+    override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { false }
+}
+
+/// Hosts `BibGlassPanelView` in a transparent, oversized panel hanging under the menu bar /
+/// notch, and runs the typed command, approval and voice flows that feed it.
+///
+/// The window never resizes: every morph (bar -> conversation, content growth, expand) is a
+/// SwiftUI spring inside it, so motion runs at display refresh rate and stays interruptible.
+/// Mouse events pass through everywhere except the visible panel.
+@MainActor
+final class BibGlassPanelController {
+    let presentation = BibPanelPresentation()
+
+    private let state: PlovAppState
+    private let session: BibPanelSession
+    private let metrics = BibGlassPanelMetrics()
+    private let panel: KeyableCommandPanel
+    private let hostingView: NSHostingView<BibGlassPanelView>
+    private let logger = Logger(subsystem: "dev.plov.app", category: "GlassPanel")
+    private let onToggleVoiceOutput: @MainActor () -> Void
+    private let onToggleCompareMode: @MainActor () -> Void
+    private let onTalkMicTapped: @MainActor () -> Void
+
+    /// Panel rect inside the hosting view (top-left origin), reported by SwiftUI layout.
+    private var panelRectInWindow: CGRect = .zero
+    private var mouseMonitors: [Any] = []
+    private var orderOutGeneration = 0
+    private var autoDismissTask: Task<Void, Never>?
+    private var demoTask: Task<Void, Never>?
+
+    init(
+        state: PlovAppState,
+        onToggleVoiceOutput: @escaping @MainActor () -> Void,
+        onToggleCompareMode: @escaping @MainActor () -> Void = {},
+        onTalkMicTapped: @escaping @MainActor () -> Void
+    ) {
+        self.state = state
+        self.session = state.panelSession
+        self.onToggleVoiceOutput = onToggleVoiceOutput
+        self.onToggleCompareMode = onToggleCompareMode
+        self.onTalkMicTapped = onTalkMicTapped
+
+        let visible = Self.activeVisibleFrame()
+        let frame = metrics.windowFrame(visibleFrame: visible)
+        panel = KeyableCommandPanel(
+            contentRect: frame,
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        panel.level = .statusBar
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        // SwiftUI draws the panel's own soft shadow; a window shadow would outline the
+        // transparent margin.
+        panel.hasShadow = false
+        panel.isMovableByWindowBackground = false
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        panel.hidesOnDeactivate = false
+        panel.isReleasedWhenClosed = false
+        panel.animationBehavior = .none
+
+        // Placeholder root; replaced below once `self` can be captured.
+        hostingView = NSHostingView(rootView: BibGlassPanelView(
+            state: state,
+            session: state.panelSession,
+            presentation: presentation,
+            metrics: metrics,
+            visibleScreenHeight: visible.height,
+            actions: BibGlassPanelActions(
+                close: {}, submit: { _ in }, approve: {}, declineApproval: {},
+                toggleMute: {}, toggleCompare: {}, tapMic: {}, panelFrameChanged: { _ in }
+            )
+        ))
+        hostingView.frame = CGRect(origin: .zero, size: frame.size)
+        hostingView.autoresizingMask = [.width, .height]
+        hostingView.sizingOptions = []
+        panel.contentView = hostingView
+        hostingView.rootView = makeRootView(visibleScreenHeight: visible.height)
+    }
+
+    var isShown: Bool { presentation.isVisible }
+
+    // MARK: - Presentation
+
+    /// Opens the type-to-Bib bar (quick tap of ⌥Space, menu "Ask Bib").
+    func openPrompt(pid: Int32?, appName: String?) {
+        state.capturedTargetPID = pid
+        state.capturedTargetAppName = appName
+        state.lastErrorMessage = nil
+        if state.pendingApproval == nil && !state.isVoiceSpeaking && !session.isAwaitingAnswer {
+            session.reset()
+            state.commandAnswer = nil
+        }
+        session.isKeyboardActive = true
+        present(focusInput: true)
+    }
+
+    /// Opens (or keeps open) the panel for a push-to-talk turn without stealing keyboard focus.
+    func presentForVoice() {
+        session.beginExchange()
+        if !isShown {
+            session.isKeyboardActive = false
+        }
+        present(focusInput: false)
+    }
+
+    /// Shows the approval inside the panel when an engine event asks for one.
+    func showApprovalCardIfNeeded() {
+        guard let approval = state.pendingApproval else { return }
+        if session.turns.last?.role != .bib || session.isAwaitingAnswer {
+            session.setBibText(Self.approvalSentence(for: approval))
+            session.finishBibTurn()
+        }
+        present(focusInput: false)
+    }
+
+    func dismiss() {
+        autoDismissTask?.cancel()
+        stopDemo()
+        if let approval = state.pendingApproval {
+            let baseURL = state.engineBaseURL
+            let actionId = approval.actionId
+            state.pendingApproval = nil
+            state.clearBeam()
+            if !actionId.hasPrefix("demo-") {
+                Task { await PlovEngineHTTPClient.cancelAction(baseURL: baseURL, actionId: actionId) }
+            }
+        }
+        if state.isVoiceSpeaking {
+            let baseURL = state.engineBaseURL
+            state.applyVoiceStatus(enabled: nil, speaking: false)
+            Task { await PlovEngineHTTPClient.stopVoicePlayback(baseURL: baseURL) }
+        }
+        state.isGlassPanelOpen = false
+        state.isCommandSubmitting = false
+        state.isApprovalExecuting = false
+        state.commandAnswer = nil
+        state.lastErrorMessage = nil
+        state.syncNotchActivity()
+
+        orderOutGeneration &+= 1
+        let generation = orderOutGeneration
+        let animation = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? BibPanelMotion.reduced : BibPanelMotion.close
+        withAnimation(animation) {
+            presentation.isVisible = false
+        } completion: { [weak self] in
+            guard let self, self.orderOutGeneration == generation, !self.presentation.isVisible else { return }
+            self.panel.orderOut(nil)
+            self.session.reset()
+            self.session.isExpanded = false
+        }
+        panel.ignoresMouseEvents = true
+    }
+
+    func stop() {
+        removeMouseMonitors()
+        autoDismissTask?.cancel()
+        panel.orderOut(nil)
+        panel.close()
+    }
+
+    private func present(focusInput: Bool) {
+        autoDismissTask?.cancel()
+        orderOutGeneration &+= 1
+        let visible = Self.activeVisibleFrame()
+        let targetFrame = metrics.windowFrame(visibleFrame: visible)
+        if panel.frame != targetFrame {
+            panel.setFrame(targetFrame, display: false)
+            hostingView.rootView = makeRootView(visibleScreenHeight: visible.height)
+        }
+
+        let wasVisible = presentation.isVisible
+        state.isGlassPanelOpen = true
+        state.syncNotchActivity()
+        installMouseMonitorsIfNeeded()
+
+        if focusInput {
+            panel.makeKeyAndOrderFront(nil)
+            presentation.focusRequest &+= 1
+        } else {
+            panel.orderFrontRegardless()
+        }
+
+        if !wasVisible {
+            session.panelScreenRect = expectedPanelScreenRect()
+            session.noteActivation()
+            let animation = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? BibPanelMotion.reduced : BibPanelMotion.open
+            withAnimation(animation) {
+                presentation.isVisible = true
+            }
+        }
+        updateMousePassThrough(screenPoint: NSEvent.mouseLocation)
+    }
+
+    private func makeRootView(visibleScreenHeight: CGFloat) -> BibGlassPanelView {
+        BibGlassPanelView(
+            state: state,
+            session: session,
+            presentation: presentation,
+            metrics: metrics,
+            visibleScreenHeight: visibleScreenHeight,
+            actions: BibGlassPanelActions(
+                close: { [weak self] in self?.dismiss() },
+                submit: { [weak self] prompt in self?.submitPrompt(prompt) },
+                approve: { [weak self] in self?.approvePending() },
+                declineApproval: { [weak self] in self?.declinePending() },
+                toggleMute: { [weak self] in self?.onToggleVoiceOutput() },
+                toggleCompare: { [weak self] in self?.onToggleCompareMode() },
+                tapMic: { [weak self] in self?.onTalkMicTapped() },
+                panelFrameChanged: { [weak self] frame in self?.panelFrameDidChange(frame) }
+            )
+        )
+    }
+
+    // MARK: - Geometry & pass-through
+
+    private func panelFrameDidChange(_ frame: CGRect) {
+        panelRectInWindow = frame
+        if let rect = screenRect(forWindowRect: frame) {
+            session.panelScreenRect = rect
+        }
+        updateMousePassThrough(screenPoint: NSEvent.mouseLocation)
+    }
+
+    /// Converts a top-left window-content rect into global top-left (CG) screen coordinates.
+    private func screenRect(forWindowRect rect: CGRect) -> CGRect? {
+        guard rect.width > 0, let primaryHeight = NSScreen.screens.first?.frame.height else { return nil }
+        let windowFrame = panel.frame
+        let appKitRect = CGRect(
+            x: windowFrame.minX + rect.minX,
+            y: windowFrame.maxY - rect.maxY,
+            width: rect.width,
+            height: rect.height
+        )
+        return CGRect(
+            x: appKitRect.minX,
+            y: primaryHeight - appKitRect.maxY,
+            width: appKitRect.width,
+            height: appKitRect.height
+        )
+    }
+
+    /// Where the panel will settle, so the activation glow can fly to it before layout lands.
+    private func expectedPanelScreenRect() -> CGRect? {
+        let windowWidth = panel.frame.width
+        let width = session.hasTurns ? metrics.width(isExpanded: session.isExpanded) : metrics.compactWidth
+        let height: CGFloat
+        if session.hasTurns || state.isVoiceListening {
+            height = max(panelRectInWindow.height, metrics.minConversationHeight)
+        } else {
+            height = metrics.barHeight
+        }
+        let rect = CGRect(
+            x: (windowWidth - width) / 2,
+            y: metrics.windowMargin,
+            width: width,
+            height: height
+        )
+        return screenRect(forWindowRect: rect)
+    }
+
+    private func installMouseMonitorsIfNeeded() {
+        guard mouseMonitors.isEmpty else { return }
+        let mask: NSEvent.EventTypeMask = [.mouseMoved, .leftMouseDragged, .leftMouseDown]
+        if let global = NSEvent.addGlobalMonitorForEvents(matching: mask, handler: { [weak self] _ in
+            let location = NSEvent.mouseLocation
+            Task { @MainActor [weak self] in
+                self?.updateMousePassThrough(screenPoint: location)
+            }
+        }) {
+            mouseMonitors.append(global)
+        }
+        if let local = NSEvent.addLocalMonitorForEvents(matching: mask, handler: { [weak self] event in
+            let location = NSEvent.mouseLocation
+            MainActor.assumeIsolated {
+                self?.updateMousePassThrough(screenPoint: location)
+            }
+            return event
+        }) {
+            mouseMonitors.append(local)
+        }
+    }
+
+    private func removeMouseMonitors() {
+        for monitor in mouseMonitors {
+            NSEvent.removeMonitor(monitor)
+        }
+        mouseMonitors.removeAll()
+    }
+
+    /// Lets clicks fall through the transparent margin to whatever sits underneath.
+    private func updateMousePassThrough(screenPoint: CGPoint) {
+        guard presentation.isVisible, panelRectInWindow.width > 0 else {
+            panel.ignoresMouseEvents = true
+            return
+        }
+        let windowFrame = panel.frame
+        let local = CGPoint(x: screenPoint.x - windowFrame.minX, y: windowFrame.maxY - screenPoint.y)
+        let inside = panelRectInWindow.insetBy(dx: -4, dy: -4).contains(local)
+        if panel.ignoresMouseEvents == inside {
+            panel.ignoresMouseEvents = !inside
+        }
+    }
+
+    private static func activeVisibleFrame() -> CGRect {
+        let mouse = NSEvent.mouseLocation
+        let screen = NSScreen.screens.first(where: { $0.frame.contains(mouse) })
+            ?? NSScreen.main
+            ?? NSScreen.screens.first
+        return screen?.visibleFrame ?? CGRect(x: 0, y: 0, width: 1440, height: 900)
+    }
+
+    // MARK: - Typed command flow
+
+    private func submitPrompt(_ prompt: String) {
+        guard !prompt.isEmpty, !state.isCommandSubmitting else { return }
+        autoDismissTask?.cancel()
+
+        withAnimation(BibPanelMotion.morph) {
+            session.beginExchange()
+            session.setUserText(prompt, live: false)
+            session.beginAwaitingAnswer()
+        }
+        state.isCommandSubmitting = true
+        state.lastErrorMessage = nil
+        state.commandAnswer = nil
+        let targetPID = state.capturedTargetPID
+        let baseURL = state.engineBaseURL
+        let teachEnabled = state.isTeachModeEnabled
+        let compareEnabled = state.isCompareModeEnabled
+
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                let event: PlovEvent
+                if teachEnabled {
+                    event = try await PlovEngineHTTPClient.submitTeach(
+                        baseURL: baseURL,
+                        prompt: prompt,
+                        pid: targetPID,
+                        maxSteps: 4
+                    )
+                } else {
+                    event = try await PlovEngineHTTPClient.submitCommand(
+                        baseURL: baseURL,
+                        prompt: prompt,
+                        pid: targetPID,
+                        requireApproval: true,
+                        compare: compareEnabled
+                    )
+                }
+                self.state.isCommandSubmitting = false
+                self.state.apply(event: event)
+                self.presentAnswer(for: event, prompt: prompt)
+            } catch {
+                self.state.isCommandSubmitting = false
+                self.state.lastErrorMessage = error.localizedDescription
+                self.session.fail("I couldn't reach my local brain. \(error.localizedDescription)")
+                self.logger.error("Command failed: \(error.localizedDescription, privacy: .public)")
+            }
+        }
+    }
+
+    private func presentAnswer(for event: PlovEvent, prompt: String) {
+        if let approval = state.pendingApproval {
+            session.setBibText(Self.approvalSentence(for: approval))
+        } else if let answer = state.commandAnswer {
+            if answer.prompt.isEmpty {
+                state.commandAnswer?.prompt = prompt
+            }
+            session.setBibText(answer.text)
+        } else {
+            let reply = (event.speech ?? event.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            session.setBibText(reply.isEmpty ? "Done." : reply)
+        }
+        session.finishBibTurn()
+    }
+
+    static func approvalSentence(for approval: PendingApproval) -> String {
+        let speech = approval.speech.trimmingCharacters(in: .whitespacesAndNewlines)
+        let target = approval.targetLabel.isEmpty ? "that" : "“\(approval.targetLabel)”"
+        let plan: String
+        switch approval.action {
+        case "type":
+            plan = "I'll type “\(approval.text ?? "")” into \(target)."
+        case "hotkey":
+            plan = "I'll press \(approval.keys ?? "the shortcut") in \(approval.appName)."
+        case "scroll":
+            plan = "I'll scroll \(approval.text ?? "down") on \(target)."
+        case "point", "highlight":
+            plan = "That's \(target) in \(approval.appName)."
+        default:
+            plan = "I'll click \(target) in \(approval.appName)."
+        }
+        if speech.isEmpty || speech == "Ready to act." {
+            return plan
+        }
+        return "\(speech) \(plan)"
+    }
+
+    private func approvePending() {
+        guard let approval = state.pendingApproval, !state.isApprovalExecuting else { return }
+        if approval.actionId.hasPrefix("demo-") {
+            state.pendingApproval = nil
+            session.beginExchange()
+            session.setBibText("Done. Downloads is open.")
+            session.finishBibTurn()
+            scheduleAutoDismiss(afterSeconds: 2.2)
+            return
+        }
+        state.isApprovalExecuting = true
+        state.lastErrorMessage = nil
+        let baseURL = state.engineBaseURL
+
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                let event = try await PlovEngineHTTPClient.approveAction(
+                    baseURL: baseURL,
+                    actionId: approval.actionId,
+                    confirmed: true
+                )
+                self.state.isApprovalExecuting = false
+                self.state.pendingApproval = nil
+                self.state.apply(event: event)
+                let reply = (event.speech ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                self.session.beginExchange()
+                self.session.setBibText(reply.isEmpty ? "Done." : reply)
+                self.session.finishBibTurn()
+                self.scheduleAutoDismiss(afterSeconds: 1.6)
+            } catch {
+                self.state.isApprovalExecuting = false
+                self.state.lastErrorMessage = error.localizedDescription
+                self.session.beginExchange()
+                self.session.fail("That didn't work: \(error.localizedDescription)")
+                self.logger.error("Approve failed: \(error.localizedDescription, privacy: .public)")
+            }
+        }
+    }
+
+    private func declinePending() {
+        guard let approval = state.pendingApproval else { return }
+        let baseURL = state.engineBaseURL
+        let actionId = approval.actionId
+        state.pendingApproval = nil
+        state.clearBeam()
+        session.beginExchange()
+        session.setBibText("Okay, leaving it alone.")
+        session.finishBibTurn()
+        guard !actionId.hasPrefix("demo-") else { return }
+        Task { await PlovEngineHTTPClient.cancelAction(baseURL: baseURL, actionId: actionId) }
+    }
+
+    /// Gets out of the way after an action completed, unless the user starts something new.
+    private func scheduleAutoDismiss(afterSeconds seconds: Double) {
+        autoDismissTask?.cancel()
+        let turnCount = session.turns.count
+        autoDismissTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(seconds))
+            guard !Task.isCancelled, let self else { return }
+            guard self.session.turns.count == turnCount,
+                  !self.state.isVoiceListening,
+                  !self.state.isVoiceSpeaking,
+                  self.state.pendingApproval == nil else { return }
+            self.dismiss()
+        }
+    }
+
+    // MARK: - Offline preview
+
+    /// Plays a scripted voice turn (listen -> think -> stream answer while speaking) with no
+    /// engine, microphone or network, for design review and recordings.
+    enum DemoKind: String {
+        case voice
+        case typed
+        case approval
+    }
+
+    func playDemo(_ kind: DemoKind = .voice) {
+        let wasShown = isShown
+        if wasShown {
+            dismiss()
+        }
+        stopDemo()
+        demoTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(wasShown ? 450 : 50))
+            guard !Task.isCancelled, let self else { return }
+            switch kind {
+            case .voice: await self.runDemoScript()
+            case .typed: await self.runTypedDemo(question: Self.demoQuestion, answer: Self.demoAnswer)
+            case .approval: await self.runApprovalDemo()
+            }
+        }
+    }
+
+    private static let demoQuestion = "How far are all the planets from the sun?"
+    private static let demoAnswer = """
+        The planets orbit the Sun at very different average distances, measured in astronomical units (AU), where 1 AU is the Earth–Sun distance of about 150 million km.
+
+        Mercury 0.39 AU · Venus 0.72 AU · Earth 1.00 AU · Mars 1.52 AU · Jupiter 5.20 AU · Saturn 9.54 AU · Uranus 19.2 AU · Neptune 30.1 AU.
+
+        Orbits are ellipses, so each distance drifts over the year. Worked that out with zero bytes of internet, by the way.
+        """
+
+    /// Type-to-Bib: the bar opens, the question is typed, and the bar morphs into the panel.
+    private func runTypedDemo(question: String, answer: String) async {
+        state.modelName = "Qwen3.5-2B"
+        state.latencyMs = 388
+        openPrompt(pid: nil, appName: nil)
+        try? await Task.sleep(for: .milliseconds(900))
+        for character in question {
+            guard !Task.isCancelled else { return }
+            presentation.draft.append(character)
+            try? await Task.sleep(for: .milliseconds(Int.random(in: 38...75)))
+        }
+        try? await Task.sleep(for: .milliseconds(450))
+        guard !Task.isCancelled else { return }
+        presentation.draft = ""
+        withAnimation(BibPanelMotion.morph) {
+            session.beginExchange()
+            session.setUserText(question, live: false)
+            session.beginAwaitingAnswer()
+        }
+        try? await Task.sleep(for: .milliseconds(1100))
+        guard !Task.isCancelled else { return }
+        session.setBibText(answer)
+        session.finishBibTurn()
+        demoTask = nil
+    }
+
+    /// Bib proposes an action and waits for "Do it" / "Nah" inside the panel.
+    private func runApprovalDemo() async {
+        state.modelName = "Qwen3.5-2B"
+        state.latencyMs = 296
+        openPrompt(pid: nil, appName: "Finder")
+        try? await Task.sleep(for: .milliseconds(700))
+        let question = "Open my Downloads folder"
+        for character in question {
+            guard !Task.isCancelled else { return }
+            presentation.draft.append(character)
+            try? await Task.sleep(for: .milliseconds(Int.random(in: 38...70)))
+        }
+        try? await Task.sleep(for: .milliseconds(400))
+        guard !Task.isCancelled else { return }
+        presentation.draft = ""
+        withAnimation(BibPanelMotion.morph) {
+            session.beginExchange()
+            session.setUserText(question, live: false)
+            session.beginAwaitingAnswer()
+        }
+        try? await Task.sleep(for: .milliseconds(900))
+        guard !Task.isCancelled else { return }
+        let approval = PendingApproval(
+            actionId: "demo-approval",
+            action: "click",
+            targetLabel: "Downloads",
+            appName: "Finder",
+            speech: "Easy one.",
+            risk: "safe",
+            requiresConfirmation: false
+        )
+        state.pendingApproval = approval
+        session.setBibText(Self.approvalSentence(for: approval))
+        session.finishBibTurn()
+        demoTask = nil
+    }
+
+    private func stopDemo() {
+        guard let task = demoTask else { return }
+        task.cancel()
+        demoTask = nil
+        state.isVoiceListening = false
+        state.isVoiceSpeaking = false
+    }
+
+    private func runDemoScript() async {
+        let question = Self.demoQuestion
+        let answer = Self.demoAnswer
+        state.modelName = "Qwen3.5-2B"
+        state.latencyMs = 412
+
+        // Listen: live transcript with a synthetic voice level.
+        BibAudioLevelMeter.shared.reset()
+        state.isVoiceListening = true
+        presentForVoice()
+        session.setUserText("", live: true)
+        let words = BibTextReveal.tokens(of: question)
+        let listenStart = ProcessInfo.processInfo.systemUptime
+        var shown = 0
+        while !Task.isCancelled {
+            let elapsed = ProcessInfo.processInfo.systemUptime - listenStart
+            if elapsed > 2.9 { break }
+            let syllable = abs(sin(elapsed * 2 * .pi * 2.4)) * (0.6 + 0.4 * sin(elapsed * 5.1))
+            let speaking = elapsed > 0.45 && elapsed < 2.55
+            BibAudioLevelMeter.shared.push(rms: Float(speaking ? 0.02 + 0.11 * syllable : 0.004))
+            let due = speaking ? min(words.count, Int((elapsed - 0.45) / 0.2) + 1) : (elapsed >= 2.55 ? words.count : 0)
+            if due != shown {
+                shown = due
+                session.setUserText(words.prefix(due).joined(), live: true)
+            }
+            try? await Task.sleep(for: .milliseconds(16))
+        }
+        guard !Task.isCancelled else { return }
+
+        // Think.
+        state.isVoiceListening = false
+        withAnimation(BibPanelMotion.morph) {
+            session.setUserText(question, live: false)
+            session.beginAwaitingAnswer()
+        }
+        try? await Task.sleep(for: .milliseconds(1300))
+        guard !Task.isCancelled else { return }
+
+        // Stream the answer in token bursts while speaking.
+        state.isVoiceSpeaking = true
+        let tokens = BibTextReveal.tokens(of: answer)
+        var index = 0
+        while index < tokens.count, !Task.isCancelled {
+            index = min(tokens.count, index + Int.random(in: 2...4))
+            session.setBibText(tokens.prefix(index).joined())
+            try? await Task.sleep(for: .milliseconds(Int.random(in: 70...120)))
+        }
+        session.finishBibTurn()
+        try? await Task.sleep(for: .seconds(4.5))
+        guard !Task.isCancelled else { return }
+        state.isVoiceSpeaking = false
+        demoTask = nil
+    }
+}

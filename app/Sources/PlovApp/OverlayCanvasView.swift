@@ -44,13 +44,35 @@ struct OverlayCanvasView: View {
         return "\(state.flightNonce)-\(beatPart)-\(rectPart)"
     }
 
+    /// While the glass panel shows a plain conversation, its activation glow and bottom-edge
+    /// waveform carry the light; a lingering perimeter beam would compete with it. Real
+    /// pointing targets, window beams and drawings still render.
+    private var panelOwnsGlow: Bool {
+        state.isGlassPanelOpen && state.targetRect == nil && state.windowRect == nil
+            && !state.hasActiveAnnotations && !state.lassoSession.isVisible
+    }
+
+    /// The glass panel rect in this screen's local coordinates, when the panel is on it.
+    private var localPanelRect: CGRect? {
+        guard let rect = state.panelSession.panelScreenRect,
+              let local = ScreenCoordinateMapper.cgRectToOverlayLocal(
+            rect,
+            screenFrame: screenFrame,
+            primaryScreenHeight: primaryScreenHeight
+        ) else { return nil }
+        let bounds = CGRect(origin: .zero, size: screenFrame.size)
+        return bounds.contains(CGPoint(x: local.midX, y: local.midY)) ? local : nil
+    }
+
     var body: some View {
         ZStack(alignment: .topLeading) {
             Color.clear
 
             if shouldRenderOverlay {
-                perimeterOrWindowBeam
-                    .transition(.opacity)
+                if !panelOwnsGlow {
+                    perimeterOrWindowBeam
+                        .transition(.opacity)
+                }
 
                 if !state.hasActiveAnnotations, let comparison = state.activeComparison {
                     CompareOverlayLayerView(
@@ -83,7 +105,9 @@ struct OverlayCanvasView: View {
                     )
                 }
 
-                if !state.hasActiveAnnotations && !state.lassoSession.isVisible && state.activeComparison == nil && isPrimaryScreen && !(state.dockMode == .notch && state.isBuddyVisible) {
+                if !state.hasActiveAnnotations && !state.lassoSession.isVisible && state.activeComparison == nil
+                    && isPrimaryScreen && !state.isGlassPanelOpen
+                    && !(state.dockMode == .notch && state.isBuddyVisible) {
                     stageStatusPill
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                         .padding(.top, max(38, topSafeInset + 10))
@@ -158,6 +182,14 @@ struct OverlayCanvasView: View {
                     liveTranscript: state.liveTranscript
                 )
                 .transition(.opacity)
+            }
+
+            if let panelRect = localPanelRect {
+                BibActivationGlowView(
+                    activationCount: state.panelSession.activationCount,
+                    panelRect: panelRect,
+                    screenSize: screenFrame.size
+                )
             }
         }
         .frame(width: screenFrame.width, height: screenFrame.height)
