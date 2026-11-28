@@ -32,6 +32,7 @@ final class OverlayViewModel {
     @ObservationIgnored var onMenuPresentationChange: (@MainActor (MenuBarPresentation) -> Void)?
 
     @ObservationIgnored private let config: LaunchConfig
+    @ObservationIgnored private var socketClient: UISocketClient?
     @ObservationIgnored private var streamTask: Task<Void, Never>?
     @ObservationIgnored private var previewTask: Task<Void, Never>?
     @ObservationIgnored private var tickTask: Task<Void, Never>?
@@ -69,6 +70,7 @@ final class OverlayViewModel {
     }
 
     func stop() {
+        socketClient = nil
         streamTask?.cancel()
         streamTask = nil
         previewTask?.cancel()
@@ -112,6 +114,24 @@ final class OverlayViewModel {
         guard menu.speechBubblesEnabled != enabled else { return }
         menu.speechBubblesEnabled = enabled
         refreshPresentation()
+    }
+
+    /// `⌥Space` / "Listen Now": asks the core over `ui.sock` to start listening and shows the listening
+    /// pose on the corner mascot at once. Returns false when no core is connected to hear the request.
+    @discardableResult
+    func triggerListen() -> Bool {
+        let delivered = config.mockMode || (socketClient?.sendTriggerListen() ?? false)
+        guard delivered else { return false }
+
+        let timestamp = Date()
+        now = timestamp
+        var nextMascot = mascot
+        nextMascot.beginLocalListening(engine: engine, now: timestamp)
+        if nextMascot != mascot {
+            mascot = nextMascot
+        }
+        refreshPresentation()
+        return true
     }
 
     /// Replays the 7-beat self-test once on top of whatever is live (restarts the loop in `--mock` mode).
@@ -213,6 +233,7 @@ final class OverlayViewModel {
 
     private func startSocketStream() {
         let client = UISocketClient(socketPath: config.socketPath)
+        socketClient = client
         streamTask = Task { @MainActor [weak self] in
             for await item in client.events() {
                 guard let self, !Task.isCancelled else { break }

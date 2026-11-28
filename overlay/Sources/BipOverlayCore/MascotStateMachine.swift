@@ -206,6 +206,8 @@ public struct MascotStateMachine: Sendable, Equatable {
         public var speakingBubbleTTL: TimeInterval = 7.0
         public var stickyBubbleGrace: TimeInterval = 1.6
         public var idlePointerLookStrength: Double = 0.65
+        /// How long the pose started by `beginLocalListening` lasts when the core never answers.
+        public var localListeningTimeout: TimeInterval = 4.0
 
         public init() {}
     }
@@ -230,6 +232,8 @@ public struct MascotStateMachine: Sendable, Equatable {
     public private(set) var accent: MascotAccent
     /// Remaining share of the Crimson Lock countdown (`1 -> 0`), `nil` outside a lock.
     public private(set) var blockedFraction: Double?
+    /// Deadline of the optimistic listening pose shown on `⌥Space` before the core confirms it.
+    public private(set) var localListeningUntil: Date?
 
     private var speakingDwell: TimeInterval
     private var turnActionLabels: [String]
@@ -248,6 +252,7 @@ public struct MascotStateMachine: Sendable, Equatable {
         self.audioLevel = 0.0
         self.accent = .local
         self.blockedFraction = nil
+        self.localListeningUntil = nil
         self.speakingDwell = timing.speakingMinDwell
         self.turnActionLabels = []
     }
@@ -268,7 +273,22 @@ public struct MascotStateMachine: Sendable, Equatable {
 
     /// Folds one `ui.sock` event in. Call right after `ChoreographyEngine.apply(_:now:)` with the updated engine.
     public mutating func apply(_ event: IPCEvent, engine: ChoreographyEngine, now: Date) {
+        if case .status = event {
+            localListeningUntil = nil // the core has spoken: its state is the truth from here on
+        }
         updateBubble(for: event, engine: engine, now: now)
+        reconcile(engine: engine, now: now)
+    }
+
+    /// `⌥Space` / "Listen Now": shows the listening pose at once, before the core confirms it on `ui.sock`.
+    /// The core's next `status` event takes over; without one the pose ends after `timing.localListeningTimeout`.
+    /// Never overrides a busy or blocked mascot.
+    public mutating func beginLocalListening(engine: ChoreographyEngine, now: Date) {
+        localListeningUntil = now.addingTimeInterval(timing.localListeningTimeout)
+        if effectiveRawMood(for: engine) == .listening {
+            turnActionLabels.removeAll()
+            showBubble("I'm listening…", tone: .hearing, ttl: nil, now: now)
+        }
         reconcile(engine: engine, now: now)
     }
 
@@ -321,8 +341,17 @@ public struct MascotStateMachine: Sendable, Equatable {
         return minimumDwell(for: mood)
     }
 
-    private mutating func reconcile(engine: ChoreographyEngine, now: Date) {
+    /// The engine's mood, with the optimistic `⌥Space` listening pose filling in while the engine is idle.
+    private func effectiveRawMood(for engine: ChoreographyEngine) -> MascotMood {
         let raw = Self.rawMood(for: engine)
+        return raw == .idle && localListeningUntil != nil ? .listening : raw
+    }
+
+    private mutating func reconcile(engine: ChoreographyEngine, now: Date) {
+        if let deadline = localListeningUntil, now >= deadline {
+            localListeningUntil = nil
+        }
+        let raw = effectiveRawMood(for: engine)
 
         if raw == .blocked || raw == .listening {
             // The defense stance and a fresh "Hey Bip" are never queued behind leftovers of the last turn.
@@ -521,7 +550,7 @@ public struct MascotStateMachine: Sendable, Equatable {
             return
         }
         // A sticky bubble lives as long as the mood that owns it, then fades after a short grace.
-        let raw = Self.rawMood(for: engine)
+        let raw = effectiveRawMood(for: engine)
         let ownerActive: Bool
         switch current.tone {
         case .blocked: ownerActive = raw == .blocked

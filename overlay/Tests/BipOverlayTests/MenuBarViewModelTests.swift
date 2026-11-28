@@ -29,7 +29,7 @@ final class MenuBarViewModelTests: XCTestCase {
         let model = MenuBarViewModel().presentation(engine: connectedEngine(), mood: .idle)
 
         XCTAssertEqual(model.title, "Bip")
-        XCTAssertEqual(model.subtitle, "Ready · Offline · 0 B uploaded")
+        XCTAssertEqual(model.stateText, "Ready")
         XCTAssertEqual(model.tone, .ready)
         XCTAssertTrue(model.isActive)
 
@@ -56,15 +56,16 @@ final class MenuBarViewModelTests: XCTestCase {
             return engine
         }()
 
-        // Idle: state plus the privacy proof; the tone tells offline and online apart.
-        XCTAssertEqual(menu.statusSubtitle(engine: connectedEngine(), mood: .idle), "Ready · Offline · 0 B uploaded")
-        XCTAssertEqual(menu.statusSubtitle(engine: ChoreographyEngine(screen: screen, connectionState: .mock, now: t0), mood: .idle), "Ready · Offline · 0 B uploaded")
-        XCTAssertEqual(menu.statusSubtitle(engine: online, mood: .idle), "Ready · Online · cloud assist")
+        // Idle: one word; the privacy line and the tone tell offline and online apart.
+        XCTAssertEqual(menu.stateText(engine: connectedEngine(), mood: .idle), "Ready")
+        XCTAssertEqual(menu.stateText(engine: ChoreographyEngine(screen: screen, connectionState: .mock, now: t0), mood: .idle), "Ready")
+        XCTAssertEqual(menu.stateText(engine: online, mood: .idle), "Ready")
+        XCTAssertEqual(menu.privacyText(engine: online), "Online · cloud assist")
         XCTAssertEqual(menu.statusTone(engine: connectedEngine(), mood: .idle), .ready)
         XCTAssertEqual(menu.statusTone(engine: online, mood: .idle), .cloud)
         for state in [ConnectionState.connecting, .disconnected("connect failed")] {
             let waiting = ChoreographyEngine(screen: screen, connectionState: state, now: t0)
-            XCTAssertEqual(menu.statusSubtitle(engine: waiting, mood: .idle), "Waiting for Bip core")
+            XCTAssertEqual(menu.stateText(engine: waiting, mood: .idle), "Waiting for Bip core")
             XCTAssertEqual(menu.statusTone(engine: waiting, mood: .idle), .waiting)
         }
 
@@ -77,14 +78,14 @@ final class MenuBarViewModelTests: XCTestCase {
             (.blocked, "Blocked", .blocked),
         ]
         for (mood, state, tone) in expected {
-            XCTAssertEqual(menu.statusSubtitle(engine: connectedEngine(), mood: mood), "\(state) · Offline · 0 B uploaded")
+            XCTAssertEqual(menu.stateText(engine: connectedEngine(), mood: mood), state)
             XCTAssertEqual(menu.statusTone(engine: connectedEngine(), mood: mood), tone)
         }
         XCTAssertEqual(menu.statusTone(engine: online, mood: .acting), .cloud)
 
         // Master switch off wins over everything.
         menu.isActive = false
-        XCTAssertEqual(menu.statusSubtitle(engine: connectedEngine(), mood: .blocked), "Paused")
+        XCTAssertEqual(menu.stateText(engine: connectedEngine(), mood: .blocked), "Paused")
         XCTAssertEqual(menu.statusTone(engine: connectedEngine(), mood: .blocked), .paused)
         XCTAssertFalse(menu.presentation(engine: connectedEngine(), mood: .idle).isActive)
     }
@@ -126,7 +127,6 @@ final class MenuBarViewModelTests: XCTestCase {
         send(.latency(LatencyEvent(offline: true, totalPostReleaseMs: 300, bytesUploaded: 0)))
         model = menu.presentation(engine: engine, mood: .idle)
         XCTAssertEqual(model.privacyText, "Offline · 1.2 KB uploaded")
-        XCTAssertEqual(model.subtitle, "Ready · Offline · 1.2 KB uploaded")
         XCTAssertFalse(model.isPrivacyClean)
 
         send(.telemetrySnapshot(TelemetrySnapshotEvent(bytesUploaded: 4096)))
@@ -230,7 +230,8 @@ final class MenuBarViewModelTests: XCTestCase {
         }
 
         let model = menu.presentation(engine: engine, mood: .idle)
-        XCTAssertEqual(model.subtitle, "Ready · Offline · 0 B uploaded")
+        XCTAssertEqual(model.stateText, "Ready")
+        XCTAssertEqual(model.privacyText, "Offline · 0 B uploaded")
         XCTAssertEqual(model.latencyBadge, "148 ms")
         XCTAssertEqual(model.latencyDetail, "Model 148 ms · Turn 318 ms")
         XCTAssertEqual(model.recentActions.map(\.label), [

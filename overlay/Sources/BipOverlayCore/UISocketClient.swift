@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import os
 
 public enum UISocketStreamItem: Sendable, Equatable {
     case connected
@@ -13,6 +14,12 @@ public final class UISocketClient: Sendable {
     public let socketPath: String
     public let initialBackoffSeconds: Double
     public let maxBackoffSeconds: Double
+
+    /// UI -> core command that arms utterance capture (push-to-talk), as one NDJSON line without the newline.
+    public static let triggerListenLine = #"{"type":"trigger_listen"}"#
+
+    /// File descriptor of the open connection (`-1` while disconnected), shared by `events()` and `send`.
+    private let connection = OSAllocatedUnfairLock<Int32>(initialState: -1)
 
     public static var defaultSocketPath: String {
         FileManager.default.homeDirectoryForCurrentUser
@@ -35,6 +42,7 @@ public final class UISocketClient: Sendable {
         let path = socketPath
         let initialBackoff = initialBackoffSeconds
         let maxBackoff = maxBackoffSeconds
+        let connection = self.connection
 
         return AsyncStream { continuation in
             let worker = Task.detached(priority: .userInitiated) {
@@ -50,9 +58,14 @@ public final class UISocketClient: Sendable {
 
                     case let .success(fd):
                         backoff = initialBackoff
+                        connection.withLock { $0 = fd }
                         continuation.yield(.connected)
                         let disconnectReason = Self.readLoop(fd: fd, continuation: continuation)
-                        Darwin.close(fd)
+                        // Closed under the lock, so `send` never writes to a closed or reused descriptor.
+                        connection.withLock { current in
+                            if current == fd { current = -1 }
+                            Darwin.close(fd)
+                        }
                         if Task.isCancelled { break }
                         continuation.yield(.disconnected(disconnectReason))
                         let sleepNs = UInt64(backoff * 1_000_000_000)
@@ -66,6 +79,34 @@ public final class UISocketClient: Sendable {
             continuation.onTermination = { _ in
                 worker.cancel()
             }
+        }
+    }
+
+    // MARK: - UI -> Core Commands
+
+    /// Asks the core to start listening now: writes `{"type":"trigger_listen"}` plus a newline over the
+    /// already-open `ui.sock` connection. Returns false when there is no open connection to write to.
+    @discardableResult
+    public func sendTriggerListen() -> Bool {
+        send(line: Self.triggerListenLine)
+    }
+
+    private func send(line: String) -> Bool {
+        let bytes = Array((line + "\n").utf8)
+        return connection.withLock { fd in
+            guard fd >= 0 else { return false }
+            var offset = 0
+            while offset < bytes.count {
+                let written = bytes[offset...].withUnsafeBytes { Darwin.write(fd, $0.baseAddress, $0.count) }
+                if written > 0 {
+                    offset += written
+                } else if written < 0, errno == EINTR {
+                    continue
+                } else {
+                    return false // peer is gone (SO_NOSIGPIPE turns the signal into EPIPE)
+                }
+            }
+            return true
         }
     }
 

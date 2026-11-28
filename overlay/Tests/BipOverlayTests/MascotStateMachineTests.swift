@@ -334,6 +334,54 @@ final class MascotStateMachineTests: XCTestCase {
         XCTAssertNil(rig.mascot.bubble)
     }
 
+    // MARK: Push-to-talk feedback
+
+    func testListenNowShowsTheListeningPoseAtOnceAndYieldsToTheCore() {
+        func at(_ seconds: TimeInterval) -> Date { t0.addingTimeInterval(seconds) }
+
+        // ⌥Space: listening pose and bubble before the core has said anything; the engine stays truthful.
+        var rig = makeRig()
+        rig.mascot.beginLocalListening(engine: rig.engine, now: at(0.0))
+        XCTAssertEqual(rig.mascot.mood, .listening)
+        XCTAssertEqual(rig.mascot.bubble?.text, "I'm listening…")
+        XCTAssertEqual(rig.mascot.bubble?.tone, .hearing)
+        XCTAssertEqual(rig.engine.agentState, .idle)
+        rig.tick(at: at(1.0))
+        XCTAssertEqual(rig.mascot.mood, .listening)
+
+        // The core confirms: its status events drive the mascot from here on.
+        rig.send(status(.listening, rms: 0.4), at: at(1.2))
+        XCTAssertNil(rig.mascot.localListeningUntil)
+        XCTAssertEqual(rig.mascot.mood, .listening)
+        rig.send(status(.thinking), at: at(2.0))
+        rig.tick(at: at(6.0))
+        XCTAssertEqual(rig.mascot.mood, .thinking, "the local timeout no longer applies")
+
+        // No answer from the core: the pose ends on its own and the bubble fades.
+        var lonely = makeRig()
+        lonely.mascot.beginLocalListening(engine: lonely.engine, now: at(0.0))
+        lonely.tick(at: at(3.9))
+        XCTAssertEqual(lonely.mascot.mood, .listening)
+        lonely.tick(at: at(4.1))
+        XCTAssertEqual(lonely.mascot.mood, .idle)
+        XCTAssertNil(lonely.mascot.localListeningUntil)
+        lonely.tick(at: at(6.0))
+        XCTAssertNil(lonely.mascot.bubble)
+
+        // A core that answers "idle" (push-to-talk refused) ends the pose immediately.
+        var refused = makeRig()
+        refused.mascot.beginLocalListening(engine: refused.engine, now: at(0.0))
+        refused.send(status(.wakeArmed), at: at(0.4))
+        XCTAssertEqual(refused.mascot.mood, .idle)
+
+        // The Crimson Lock defense stance is never overridden.
+        var locked = makeRig()
+        locked.send(.securityAlert(SecurityAlertEvent(rule: "ax_prompt_injection", summary: "x")), at: at(0.0))
+        locked.mascot.beginLocalListening(engine: locked.engine, now: at(0.5))
+        XCTAssertEqual(locked.mascot.mood, .blocked)
+        XCTAssertEqual(locked.mascot.bubble?.tone, .blocked)
+    }
+
     // MARK: Dock geometry
 
     func testDockPinsBottomRightInsideSafeInsetsAndConvertsToAppKit() {

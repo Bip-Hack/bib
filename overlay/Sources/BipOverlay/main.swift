@@ -61,6 +61,7 @@ final class OverlayAppDelegate: NSObject, NSApplicationDelegate {
             self.menuBar = MenuBarController(
                 viewModel: vm,
                 actions: MenuBarActions(
+                    listenNow: { [weak self] in self?.listenNow() },
                     openDashboard: { [weak self] in self?.openDashboard() },
                     runDemoPreview: { [weak vm] in vm?.runDemoPreview() },
                     quit: { NSApp.terminate(nil) }
@@ -72,6 +73,16 @@ final class OverlayAppDelegate: NSObject, NSApplicationDelegate {
         // registered without stealing focus.
         _ = hotkeyManager.registerLightsOutHotkey { [weak vm] in
             vm?.toggleLightsOut()
+        }
+
+        // Global ⌥Space push-to-talk: works from any focused app, no terminal focus needed.
+        let pushToTalkRegistered = hotkeyManager.registerPushToTalkHotkey { [weak self] in
+            self?.listenNow()
+        }
+        if !pushToTalkRegistered {
+            FileHandle.standardError.write(Data(
+                "BipOverlay: could not register \(GlobalHotkey.pushToTalk.display); use Listen Now in the Bip menu\n".utf8
+            ))
         }
 
         // Keep full-screen panel synced if display resolution or arrangement changes.
@@ -119,6 +130,13 @@ final class OverlayAppDelegate: NSObject, NSApplicationDelegate {
             eyeOrigin: eyeOrigin,
             safeInsets: MascotSafeInsets.fromAppKit(screenFrame: screen.frame, visibleFrame: screen.visibleFrame)
         )
+    }
+
+    /// `⌥Space` and the menu's Listen Now row: one path, with a beep when no core is there to listen.
+    private func listenNow() {
+        if viewModel?.triggerListen() != true {
+            NSSound.beep()
+        }
     }
 
     /// Opens the local, zero-CDN `out/stage_dashboard.html` in the default browser.

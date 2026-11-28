@@ -1,86 +1,96 @@
+import BipOverlayCore
 import Carbon
 import Foundation
 
-/// Registers global `⌥⌘L` ("Lights Out") hotkey via Carbon `RegisterEventHotKey`
-/// without stealing focus or requiring Input Monitoring permissions.
+/// Registers the overlay's global hotkeys (`⌥⌘L` Lights Out, `⌥Space` push-to-talk) via Carbon
+/// `RegisterEventHotKey` without stealing focus or requiring Input Monitoring permissions.
 @MainActor
 final class GlobalHotkeyManager {
-    private var hotKeyRef: EventHotKeyRef?
+    /// Signature 'BIPL' shared by every Bip hotkey.
+    nonisolated private static let signature: OSType = 0x4249_504C
+
+    private var hotKeyRefs: [UInt32: EventHotKeyRef] = [:]
     private var eventHandlerRef: EventHandlerRef?
-    private var callbackBox: CallbackBox?
+    private let handlers = HandlerBox()
 
-    /// Strong reference holder bridged to the Carbon C callback via `Unmanaged`.
-    private final class CallbackBox: @unchecked Sendable {
-        let onTrigger: @MainActor @Sendable () -> Void
-
-        init(onTrigger: @escaping @MainActor @Sendable () -> Void) {
-            self.onTrigger = onTrigger
-        }
+    /// Handlers by hotkey id, bridged to the Carbon C callback via `Unmanaged`. Touched on the main actor only.
+    private final class HandlerBox: @unchecked Sendable {
+        var byID: [UInt32: @MainActor @Sendable () -> Void] = [:]
     }
 
     init() {}
 
-    /// Registers `⌥⌘L` globally. Returns true if Carbon registration succeeded.
+    /// Registers `hotkey` globally. Returns true if Carbon registration succeeded.
     @discardableResult
-    func registerLightsOutHotkey(onTrigger: @escaping @MainActor @Sendable () -> Void) -> Bool {
-        unregister()
+    func register(_ hotkey: GlobalHotkey, onTrigger: @escaping @MainActor @Sendable () -> Void) -> Bool {
+        unregister(hotkey)
+        guard installEventHandlerIfNeeded() else { return false }
 
-        let box = CallbackBox(onTrigger: onTrigger)
-        self.callbackBox = box
-
-        var eventType = EventTypeSpec(
-            eventClass: OSType(kEventClassKeyboard),
-            eventKind: UInt32(kEventHotKeyPressed)
-        )
-
-        let userData = Unmanaged.passUnretained(box).toOpaque()
-        var handler: EventHandlerRef?
-        let installStatus = InstallEventHandler(
-            GetApplicationEventTarget(),
-            GlobalHotkeyManager.carbonHandler,
-            1,
-            &eventType,
-            userData,
-            &handler
-        )
-        guard installStatus == noErr, let handler else {
-            self.callbackBox = nil
-            return false
-        }
-        self.eventHandlerRef = handler
-
-        // Signature 'BIPL' (0x4249504C), ID 1 -> ⌥⌘L (kVK_ANSI_L = 0x25)
-        let hotKeyID = EventHotKeyID(signature: OSType(0x4249_504C), id: 1)
+        let hotKeyID = EventHotKeyID(signature: Self.signature, id: hotkey.rawValue)
         var hotKey: EventHotKeyRef?
-        let registerStatus = RegisterEventHotKey(
-            UInt32(kVK_ANSI_L),
-            UInt32(optionKey | cmdKey),
+        let status = RegisterEventHotKey(
+            hotkey.keyCode,
+            hotkey.carbonModifiers,
             hotKeyID,
             GetApplicationEventTarget(),
             0,
             &hotKey
         )
-        guard registerStatus == noErr, let hotKey else {
-            RemoveEventHandler(handler)
-            self.eventHandlerRef = nil
-            self.callbackBox = nil
-            return false
-        }
+        guard status == noErr, let hotKey else { return false }
 
-        self.hotKeyRef = hotKey
+        hotKeyRefs[hotkey.rawValue] = hotKey
+        handlers.byID[hotkey.rawValue] = onTrigger
         return true
     }
 
-    func unregister() {
-        if let hotKeyRef {
+    /// Registers `⌥⌘L` globally. Returns true if Carbon registration succeeded.
+    @discardableResult
+    func registerLightsOutHotkey(onTrigger: @escaping @MainActor @Sendable () -> Void) -> Bool {
+        register(.lightsOut, onTrigger: onTrigger)
+    }
+
+    /// Registers `⌥Space` globally. Returns true if Carbon registration succeeded.
+    @discardableResult
+    func registerPushToTalkHotkey(onTrigger: @escaping @MainActor @Sendable () -> Void) -> Bool {
+        register(.pushToTalk, onTrigger: onTrigger)
+    }
+
+    func unregister(_ hotkey: GlobalHotkey) {
+        handlers.byID[hotkey.rawValue] = nil
+        if let hotKeyRef = hotKeyRefs.removeValue(forKey: hotkey.rawValue) {
             UnregisterEventHotKey(hotKeyRef)
-            self.hotKeyRef = nil
+        }
+    }
+
+    func unregister() {
+        for hotkey in GlobalHotkey.allCases {
+            unregister(hotkey)
         }
         if let eventHandlerRef {
             RemoveEventHandler(eventHandlerRef)
             self.eventHandlerRef = nil
         }
-        callbackBox = nil
+    }
+
+    private func installEventHandlerIfNeeded() -> Bool {
+        if eventHandlerRef != nil { return true }
+
+        var eventType = EventTypeSpec(
+            eventClass: OSType(kEventClassKeyboard),
+            eventKind: UInt32(kEventHotKeyPressed)
+        )
+        var handler: EventHandlerRef?
+        let status = InstallEventHandler(
+            GetApplicationEventTarget(),
+            GlobalHotkeyManager.carbonHandler,
+            1,
+            &eventType,
+            Unmanaged.passUnretained(handlers).toOpaque(),
+            &handler
+        )
+        guard status == noErr, let handler else { return false }
+        eventHandlerRef = handler
+        return true
     }
 
     nonisolated private static let carbonHandler: EventHandlerUPP = { _, event, userData in
@@ -95,13 +105,14 @@ final class GlobalHotkeyManager {
             nil,
             &hotKeyID
         )
-        guard status == noErr, hotKeyID.id == 1 else {
+        guard status == noErr, hotKeyID.signature == GlobalHotkeyManager.signature else {
             return OSStatus(eventNotHandledErr)
         }
 
-        let box = Unmanaged<CallbackBox>.fromOpaque(userData).takeUnretainedValue()
+        let id = hotKeyID.id
+        let box = Unmanaged<HandlerBox>.fromOpaque(userData).takeUnretainedValue()
         Task { @MainActor in
-            box.onTrigger()
+            box.byID[id]?()
         }
         return noErr
     }

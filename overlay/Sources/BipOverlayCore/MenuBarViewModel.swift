@@ -21,7 +21,7 @@ public struct BipStackInfo: Sendable, Equatable {
 
 // MARK: - Menu Presentation Model
 
-/// Tints the status line under the title.
+/// Picks the glyph and color of the status row's circle.
 public enum MenuBarStatusTone: String, Sendable, Equatable, CaseIterable {
     /// Offline and ready.
     case ready
@@ -39,10 +39,10 @@ public enum MenuBarStatusTone: String, Sendable, Equatable, CaseIterable {
 
 /// Everything the native Bip menu shows, as plain data (top to bottom).
 public struct MenuBarPresentation: Sendable, Equatable {
-    // Header: name, one status line, master switch
+    // Header: name and master switch
     public let title: String
-    /// `Ready · Offline · 0 B uploaded`
-    public let subtitle: String
+    /// What Bip is doing: `Ready`, `Listening`, `Blocked`, `Paused`, `Waiting for Bip core`.
+    public let stateText: String
     public let tone: MenuBarStatusTone
     public let isActive: Bool
 
@@ -269,9 +269,8 @@ public struct MenuBarViewModel: Sendable, Equatable {
 
     // MARK: Header
 
-    /// Status line under the title: what Bip is doing plus the privacy proof,
-    /// e.g. `Ready · Offline · 0 B uploaded`, `Blocked · Offline · 0 B uploaded`.
-    public func statusSubtitle(engine: ChoreographyEngine, mood: MascotMood) -> String {
+    /// What Bip is doing, in a word: `Ready`, `Listening`, `Blocked`, …
+    public func stateText(engine: ChoreographyEngine, mood: MascotMood) -> String {
         guard isActive else { return "Paused" }
         let state: String
         switch mood {
@@ -288,7 +287,7 @@ public struct MenuBarViewModel: Sendable, Equatable {
                 state = "Ready"
             }
         }
-        return "\(state) · \(privacyText(engine: engine))"
+        return state
     }
 
     public func statusTone(engine: ChoreographyEngine, mood: MascotMood) -> MenuBarStatusTone {
@@ -338,7 +337,7 @@ public struct MenuBarViewModel: Sendable, Equatable {
 
         return MenuBarPresentation(
             title: "Bip",
-            subtitle: statusSubtitle(engine: engine, mood: mood),
+            stateText: stateText(engine: engine, mood: mood),
             tone: statusTone(engine: engine, mood: mood),
             isActive: isActive,
             privacyText: privacyText(engine: engine),

@@ -3,7 +3,7 @@ import BipOverlayCore
 import SwiftUI
 
 /// Offscreen visual check (`BipOverlay --snapshot <dir>`): replays the mock choreography on a synthetic
-/// clock and renders the real corner-dock view in every state to one PNG sheet. No window, no screen, no focus:
+/// clock and renders the real corner-dock view and the real menu rows to PNG sheets. No window, no screen, no focus:
 /// it runs over SSH and on a locked Mac, so every mascot renderer can be eyeballed before a demo.
 @MainActor
 enum SnapshotExporter {
@@ -46,6 +46,7 @@ enum SnapshotExporter {
         var stepIndex = 0
         var nextStepAt = steps.first?.delayFromPrevious ?? 0.0
         var tiles: [(label: String, image: NSImage)] = []
+        var menuStates: [(label: String, model: MenuBarPresentation, appearance: NSAppearance.Name)] = []
 
         for capture in captures {
             while elapsed < capture.at {
@@ -69,6 +70,18 @@ enum SnapshotExporter {
             .background(desktopBackdrop)
             if let image = render(dock) {
                 tiles.append((capture.label, image))
+            }
+
+            switch capture.label {
+            case "1 idle":
+                menuStates.append(("Ready, before the first command", viewModel.menuPresentation, .darkAqua))
+            case "5 speaking":
+                menuStates.append(("Mid-turn", viewModel.menuPresentation, .darkAqua))
+                menuStates.append(("Light mode", viewModel.menuPresentation, .aqua))
+            case "6 blocked":
+                menuStates.append(("Prompt injection blocked", viewModel.menuPresentation, .darkAqua))
+            default:
+                break
             }
 
         }
@@ -101,7 +114,12 @@ enum SnapshotExporter {
             FileHandle.standardError.write(Data("snapshot: rendering failed\n".utf8))
             return 1
         }
-        print("snapshot: wrote \(sheetURL.path)")
+        let menuURL = directoryURL.appendingPathComponent("menu_states.png")
+        guard MenuSnapshotSheet.write(menuStates, to: menuURL) else {
+            FileHandle.standardError.write(Data("snapshot: menu rendering failed\n".utf8))
+            return 1
+        }
+        print("snapshot: wrote \(sheetURL.path) and \(menuURL.path)")
         return 0
     }
 
@@ -131,5 +149,111 @@ enum SnapshotExporter {
         } catch {
             return false
         }
+    }
+}
+
+// MARK: - Menu Sheet
+
+/// The menu's own rows stacked like `NSMenu` stacks them, on a flat stand-in for the menu material.
+@MainActor
+private final class MenuSnapshotPanel: NSView {
+    private var separatorLines: [CGFloat] = []
+
+    override var isFlipped: Bool { true }
+
+    convenience init(model: MenuBarPresentation, appearance: NSAppearance.Name) {
+        self.init(frame: .zero)
+        self.appearance = NSAppearance(named: appearance)
+        autoresizesSubviews = false // rows keep the menu width when the panel takes its final frame
+
+        let content = BipMenuContent()
+        content.apply(model)
+
+        var y = MenuMetrics.menuPadding
+        for element in content.elements where !element.isHidden {
+            if let view = element.view {
+                view.frame = NSRect(x: 0.0, y: y, width: MenuMetrics.width, height: view.frame.height)
+                addSubview(view)
+                y += view.frame.height
+            } else {
+                separatorLines.append(y + MenuMetrics.separatorHeight / 2.0)
+                y += MenuMetrics.separatorHeight
+            }
+        }
+        frame = NSRect(x: 0.0, y: 0.0, width: MenuMetrics.width, height: y + MenuMetrics.menuPadding)
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        let shape = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 12.0, yRadius: 12.0)
+        (isDark ? NSColor(white: 0.17, alpha: 1.0) : NSColor(white: 0.96, alpha: 1.0)).setFill()
+        shape.fill()
+        (isDark ? NSColor(white: 1.0, alpha: 0.16) : NSColor(white: 0.0, alpha: 0.14)).setStroke()
+        shape.lineWidth = 1.0
+        shape.stroke()
+
+        NSColor.separatorColor.setFill()
+        for y in separatorLines {
+            NSRect(x: MenuMetrics.inset, y: y - 0.5, width: bounds.width - MenuMetrics.inset * 2.0, height: 1.0).fill()
+        }
+    }
+}
+
+@MainActor
+private enum MenuSnapshotSheet {
+    static func write(
+        _ states: [(label: String, model: MenuBarPresentation, appearance: NSAppearance.Name)],
+        to url: URL
+    ) -> Bool {
+        guard !states.isEmpty else { return false }
+        let gap: CGFloat = 20.0
+        let captionHeight: CGFloat = 26.0
+        let columns = 2
+
+        let panels = states.map { MenuSnapshotPanel(model: $0.model, appearance: $0.appearance) }
+        let rowCount = (panels.count + columns - 1) / columns
+        let rowHeights = (0..<rowCount).map { row in
+            panels[(row * columns)..<min(panels.count, (row + 1) * columns)].map(\.frame.height).max() ?? 0.0
+        }
+
+        let sheet = FlippedView(frame: NSRect(
+            x: 0.0,
+            y: 0.0,
+            width: gap + CGFloat(columns) * (MenuMetrics.width + gap),
+            height: gap + rowHeights.reduce(0.0) { $0 + $1 + captionHeight + gap }
+        ))
+
+        var y = gap
+        for row in 0..<rowCount {
+            for column in 0..<columns {
+                let index = row * columns + column
+                guard index < panels.count else { break }
+                let x = gap + CGFloat(column) * (MenuMetrics.width + gap)
+                panels[index].setFrameOrigin(NSPoint(x: x, y: y))
+                sheet.addSubview(panels[index])
+
+                let caption = NSTextField(labelWithString: states[index].label)
+                caption.font = .systemFont(ofSize: NSFont.smallSystemFontSize, weight: .medium)
+                caption.textColor = NSColor(white: 0.55, alpha: 1.0)
+                caption.frame = NSRect(x: x + 2.0, y: y + panels[index].frame.height + 6.0, width: MenuMetrics.width, height: 16.0)
+                sheet.addSubview(caption)
+            }
+            y += rowHeights[row] + captionHeight + gap
+        }
+
+        sheet.layoutSubtreeIfNeeded()
+        guard let bitmap = sheet.bitmapImageRepForCachingDisplay(in: sheet.bounds) else { return false }
+        sheet.cacheDisplay(in: sheet.bounds, to: bitmap)
+        guard let png = bitmap.representation(using: .png, properties: [:]) else { return false }
+        do {
+            try png.write(to: url, options: .atomic)
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    private final class FlippedView: NSView {
+        override var isFlipped: Bool { true }
     }
 }

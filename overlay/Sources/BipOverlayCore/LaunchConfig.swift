@@ -16,7 +16,7 @@ public struct LaunchConfig: Sendable, Equatable {
     /// Legacy bottom-center HUD pill. Off by default: it floated over app input bars;
     /// its status now lives in the menu bar menu and the corner mascot.
     public let hudPillEnabled: Bool
-    /// When set, render the six mascot states to a PNG sheet in this directory and exit
+    /// When set, render the mascot states and the menu to PNG sheets in this directory and exit
     /// (offscreen: works over SSH and on a locked screen).
     public let snapshotDirectory: String?
 
@@ -155,8 +155,12 @@ public struct LaunchConfig: Sendable, Equatable {
           --no-menu-bar     Do not add the menu bar icon and its menu
           --mascot <id>     Mascot renderer to draw (default: the catalog's default renderer)
           --hud-pill        Bring back the legacy bottom-center HUD pill (off by default)
-          --snapshot <dir>  Render the six mascot states to a PNG sheet in <dir>, then exit
+          --snapshot <dir>  Render the mascot states and the menu to PNG sheets in <dir>, then exit
           -h, --help        Show this help message
+
+        Hotkeys (system-wide, from any app):
+          ⌥Space            Listen now (push-to-talk)
+          ⌥⌘L               Lights Out curtain
 
         Environment:
           BIP_OVERLAY_MASCOT=0 | BIP_OVERLAY_BUBBLES=0 | BIP_OVERLAY_MENUBAR=0 | BIP_OVERLAY_HUD=1
