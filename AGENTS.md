@@ -62,7 +62,8 @@ Phase 2 / stretch only: iPhone `MultipeerConnectivity` remote. Keep Desktop rock
 ## Key Documentation
 
 - [`README.md`](README.md) — Overview, architecture, partner matrix, quickstart
-- [`docs/VERIFIER_VERDICT.md`](docs/VERIFIER_VERDICT.md) — Audited build choice (Option B-Gated) and 4 critical build-trap fixes
+- [`docs/TEAM_WORKFLOW.md`](docs/TEAM_WORKFLOW.md) — Open 5-person + agent workflow, `skills/*.json` plugins, and local preview run steps
+- [`docs/VERIFIER_AUDIT.md`](docs/VERIFIER_AUDIT.md) — Audited build choice (Option B-Gated) and 4 critical build-trap fixes
 - [`docs/CLICKY_ARCHITECTURE.md`](docs/CLICKY_ARCHITECTURE.md) — HeyClicky adaptation blueprint + Liquid Glass & `BorderBeamKit` UI spec
 - [`docs/CHESS_COACH.md`](docs/CHESS_COACH.md) — Plov Chess MVP plan, Stockfish + Distil schema & programmatic eval
 - [`docs/CREATIVE_TASKS.md`](docs/CREATIVE_TASKS.md) — 15 creative offline macOS buddy tasks & shortlist

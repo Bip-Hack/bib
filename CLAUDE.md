@@ -4,7 +4,8 @@ Read [`AGENTS.md`](AGENTS.md) first — it is the single source of truth for Plo
 
 Quick pointers:
 - Project overview & team tracks: [`README.md`](README.md)
-- Audited build choice & trap fixes: [`docs/VERIFIER_VERDICT.md`](docs/VERIFIER_VERDICT.md)
+- Open team workflow & plugin architecture: [`docs/TEAM_WORKFLOW.md`](docs/TEAM_WORKFLOW.md)
+- Audited build choice & trap fixes: [`docs/VERIFIER_AUDIT.md`](docs/VERIFIER_AUDIT.md)
 - Clicky + `BorderBeamKit` UI architecture: [`docs/CLICKY_ARCHITECTURE.md`](docs/CLICKY_ARCHITECTURE.md)
 - Plov Chess MVP deep-dive: [`docs/CHESS_COACH.md`](docs/CHESS_COACH.md)
 - 15 creative offline buddy tasks: [`docs/CREATIVE_TASKS.md`](docs/CREATIVE_TASKS.md)

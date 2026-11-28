@@ -8,7 +8,9 @@ Modeled cleanly after [HeyClicky](https://github.com/farzaa/clicky)'s floating m
 
 > **Scope focus:** macOS Desktop first. Offline iPhone P2P remote (`MultipeerConnectivity`) is deferred to Phase 2 / stretch once the desktop loop and demo are rock-solid.
 >
-> **Audited Build Strategy ([`docs/VERIFIER_VERDICT.md`](docs/VERIFIER_VERDICT.md)):** **Option B-Gated — "Chess-First Modular Plov Buddy."** Commit 100% of Hours 0–10 to shipping **Cartridge #1: Plov Chess** (offline Stockfish 19 + Distil Labs tactical coach + Liquid Glass & `libraries.dev/beam` Border Beam overlay, tied to Big Berlin Hack's 16:00 Chess Tournament) at 10/10 polish. Enforce a hard **Sun 02:00 gate**: only if Chess MVP + Distil Eval #1 are green, activate **Cartridge #2: Live Mac Companion** (`AXUIElement` desktop actions + Crimson Border Beam Vonage 2FA freeze).
+> **Audited Build Strategy ([`docs/VERIFIER_AUDIT.md`](docs/VERIFIER_AUDIT.md)):** **Option B-Gated — "Chess-First Modular Plov Buddy."** Commit 100% of Hours 0–10 to shipping **Cartridge #1: Plov Chess** (offline Stockfish 19 + Distil Labs tactical coach + Liquid Glass & `libraries.dev/beam` Border Beam overlay, tied to Big Berlin Hack's 16:00 Chess Tournament) at 10/10 polish. Enforce a hard **Sun 02:00 gate**: only if Chess MVP + Distil Eval #1 are green, activate **Cartridge #2: Live Mac Companion** (`AXUIElement` desktop actions + Crimson Border Beam Vonage 2FA freeze).
+>
+> **Open Team Workflow ([`docs/TEAM_WORKFLOW.md`](docs/TEAM_WORKFLOW.md)):** All 5 team members and their coding agents are free to build any creative skill plugin (`skills/*.json`), UI upgrade (`buddy-ui/`), macOS shell feature (`app/`), or backend capability (`engine/`). No Distil training is started yet while we validate the live offline Desktop preview.
 
 ---
 
@@ -66,13 +68,15 @@ Modeled cleanly after [HeyClicky](https://github.com/farzaa/clicky)'s floating m
 | [`distil/`](distil/README.md) | Distil Labs dataset schemas, synthetic data config, training runs, LoRA-to-GGUF conversion, held-out benchmarks |
 | [`web/`](web/README.md) | Project landing page & live Base-vs-Distil benchmark viewer |
 | [`video/`](video/README.md) | 2-minute submission video script, recording checklist, and assets |
-| [`docs/VERIFIER_VERDICT.md`](docs/VERIFIER_VERDICT.md) | Audited build recommendation (**Option B-Gated**), Top 3 creative picks, UI guardrails, and 4 build-trap fixes |
+| [`docs/TEAM_WORKFLOW.md`](docs/TEAM_WORKFLOW.md) | Open 5-person + agent workflow, `skills/*.json` plugin architecture, and `./start-sample.sh` quickstart |
+| [`docs/VERIFIER_AUDIT.md`](docs/VERIFIER_AUDIT.md) | Audited build recommendation (**Option B-Gated**), Top 3 creative picks, UI guardrails, and 4 build-trap fixes |
 | [`docs/CLICKY_ARCHITECTURE.md`](docs/CLICKY_ARCHITECTURE.md) | `farzaa/clicky` audit, fresh adaptation matrix, Liquid Glass HUD & `libraries.dev/beam` SwiftUI/React Border Beam spec |
 | [`docs/CHESS_COACH.md`](docs/CHESS_COACH.md) | Deep-dive plan for **Plov Chess** (Stockfish 19, Distil schema & programmatic eval, 90-sec stage script, 5-person split) |
 | [`docs/CREATIVE_TASKS.md`](docs/CREATIVE_TASKS.md) | 15 creative offline macOS buddy skills (Grandmaster Cursor, ChromaSprite, ShaderSprite, BeatSprite, and 11 more) |
 | [`docs/JUDGING.md`](docs/JUDGING.md) | Big Berlin Hack rules, tracks, side challenges, scoring weights, and deadlines |
 | [`docs/FEASIBILITY.md`](docs/FEASIBILITY.md) | Live-verified Apple M1 Max benchmarks and mandatory technical guardrails |
 | [`docs/IDEAS_50.md`](docs/IDEAS_50.md) | 50 researched offline product ideas, Top 10 shortlist, and Top 3 finalist deep dives |
+| [`docs/USE_CASES.md`](docs/USE_CASES.md) | 60 demo use cases for the 2-minute pitch |
 | [`AGENTS.md`](AGENTS.md) | Coding conventions, architecture contracts, and security rules for AI coding agents ([`CLAUDE.md`](CLAUDE.md) mirrors it) |
 
 ---
