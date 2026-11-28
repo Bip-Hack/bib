@@ -346,7 +346,7 @@ struct BibGlassPanelView: View {
                 text: turn.text,
                 reveal: turn.reveal,
                 isError: turn.isError,
-                fontSize: session.isExpanded ? 19 : 18
+                fontSize: session.isExpanded ? 17.5 : 16.5
             )
             .padding(.top, previous?.role == .user ? 34 : 14)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -737,7 +737,7 @@ struct BibUserBubble: View {
                     .foregroundStyle(.white.opacity(0.96))
             }
         }
-        .font(.system(size: 15.5, weight: .medium))
+        .font(.system(size: 15, weight: .medium))
         .lineSpacing(1.5)
         .multilineTextAlignment(.leading)
         .fixedSize(horizontal: false, vertical: true)
@@ -848,12 +848,12 @@ struct BibRevealingText: View {
         _ blocks: [Paragraph],
         @ViewBuilder content: @escaping (Paragraph) -> Content
     ) -> some View {
-        VStack(alignment: .leading, spacing: fontSize * 0.62) {
+        VStack(alignment: .leading, spacing: fontSize * 0.6) {
             ForEach(blocks) { paragraph in
                 content(paragraph)
                     .font(.system(size: fontSize, weight: .regular))
                     .kerning(-0.2)
-                    .lineSpacing(fontSize * 0.08)
+                    .lineSpacing(fontSize * 0.13)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -881,7 +881,7 @@ struct BibThinkingLabel: View {
 
     var body: some View {
         let label = Text("Thinking")
-            .font(.system(size: 17, weight: .regular))
+            .font(.system(size: 16.5, weight: .regular))
             .kerning(-0.15)
         if reduceMotion {
             label.foregroundStyle(.white.opacity(0.5))

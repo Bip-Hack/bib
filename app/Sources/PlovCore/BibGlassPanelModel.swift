@@ -51,8 +51,8 @@ public enum BibPanelPhase: String, Sendable, Equatable, CaseIterable {
 /// words fade in over `fadeDuration` and never start earlier than `wordInterval` after the
 /// previous word, so bursts of tokens still read as a calm, even cascade.
 public struct BibTextReveal: Sendable, Equatable {
-    public static let defaultWordInterval: TimeInterval = 0.030
-    public static let defaultFadeDuration: TimeInterval = 0.26
+    public static let defaultWordInterval: TimeInterval = 0.014
+    public static let defaultFadeDuration: TimeInterval = 0.24
 
     public private(set) var revealTimes: [TimeInterval] = []
     public var wordInterval: TimeInterval

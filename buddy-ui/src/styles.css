@@ -2817,8 +2817,7 @@ input {
 }
 
 
-/* ============================================================================
-   Partner Upgrades: ClickHouse chDB Action Memory & Tavily Online Research
+/* =====================================================================   Partner Upgrades: ClickHouse chDB Action Memory & Tavily Online Research
    ============================================================================ */
 
 .offline-badge--btn {
@@ -3281,6 +3280,347 @@ input {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+=======
+/* ------------------------------------------------------------------------------------------
+ * Bib glass answer panel (mirrors native BibGlassPanelView; measured from the Apple
+ * Intelligence reference: radius ~0.077W, 36px round controls inset 14px, body ~0.036W).
+ * ---------------------------------------------------------------------------------------- */
+.glass-panel {
+  --glass-radius: 34px;
+  position: relative;
+  width: 100%;
+  max-width: 440px;
+  min-height: 236px;
+  display: flex;
+  flex-direction: column;
+  border-radius: var(--glass-radius);
+  overflow: hidden;
+  isolation: isolate;
+  color: #fff;
+  background:
+    linear-gradient(180deg, rgba(0, 0, 0, 0.5) 0%, rgba(0, 0, 0, 0.34) 45%, rgba(0, 0, 0, 0.16) 100%),
+    rgba(40, 40, 46, 0.42);
+  backdrop-filter: blur(44px) saturate(160%);
+  -webkit-backdrop-filter: blur(44px) saturate(160%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.3),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.14),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.07),
+    inset 0 0 18px rgba(255, 255, 255, 0.05),
+    0 18px 56px -10px rgba(0, 0, 0, 0.55),
+    0 1px 3px rgba(0, 0, 0, 0.25);
+  animation: glass-panel-in 420ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  transform-origin: top center;
+  transition: max-width 440ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.glass-panel.is-expanded {
+  max-width: 620px;
+}
+
+@keyframes glass-panel-in {
+  from {
+    opacity: 0;
+    transform: translateY(-10px) scale(0.92);
+    filter: blur(8px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+    filter: blur(0);
+  }
+}
+
+.glass-panel__header,
+.glass-panel__footer {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  padding: 14px;
+}
+
+.glass-panel__footer {
+  align-items: flex-end;
+  margin-top: auto;
+}
+
+.glass-panel__avatar {
+  width: 40px;
+  height: 40px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(255, 255, 255, 0.24) 0%, rgba(255, 255, 255, 0) 70%);
+  transition: background 400ms ease;
+}
+
+.glass-panel__avatar.is-listening {
+  background: radial-gradient(circle, rgba(140, 204, 255, 0.4) 0%, rgba(140, 204, 255, 0) 70%);
+}
+
+.glass-panel__avatar.is-thinking {
+  background: radial-gradient(circle, rgba(189, 168, 255, 0.4) 0%, rgba(189, 168, 255, 0) 70%);
+}
+
+.glass-circle {
+  width: 36px;
+  height: 36px;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  border-radius: 50%;
+  border: 0;
+  color: rgba(255, 255, 255, 0.92);
+  background: rgba(255, 255, 255, 0.115);
+  box-shadow:
+    inset 0 0.8px 0 rgba(255, 255, 255, 0.3),
+    inset 0 -0.8px 0 rgba(255, 255, 255, 0.1),
+    0 2px 6px rgba(0, 0, 0, 0.22);
+  cursor: pointer;
+  transition:
+    background 150ms ease,
+    transform 160ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.glass-circle:hover {
+  background: rgba(255, 255, 255, 0.17);
+}
+
+.glass-circle:active {
+  transform: scale(0.9);
+  background: rgba(255, 255, 255, 0.24);
+}
+
+.glass-circle.is-dimmed {
+  color: rgba(255, 255, 255, 0.55);
+}
+
+.glass-circle:focus-visible,
+.glass-capsule:focus-visible {
+  outline: 2px solid rgba(255, 255, 255, 0.6);
+  outline-offset: 2px;
+}
+
+.glass-panel__scroll {
+  position: relative;
+  z-index: 1;
+  padding: 2px 30px 10px;
+  display: flex;
+  flex-direction: column;
+  max-height: 520px;
+  overflow-y: auto;
+  scrollbar-width: none;
+}
+
+.glass-panel__bubble-row {
+  display: flex;
+  justify-content: flex-end;
+  padding-left: 64px;
+  margin-right: -6px;
+}
+
+.glass-bubble {
+  position: relative;
+  margin: 0;
+  padding: 10px 15px;
+  border-radius: 17px;
+  background: rgba(33, 33, 36, 0.82);
+  font-size: 15px;
+  font-weight: 500;
+  line-height: 1.3;
+  color: rgba(255, 255, 255, 0.96);
+  animation: glass-fade-up 260ms ease-out both;
+}
+
+.glass-bubble::after {
+  content: '';
+  position: absolute;
+  right: -5px;
+  bottom: -6px;
+  width: 22px;
+  height: 18px;
+  background: inherit;
+  clip-path: path('M0 4 Q14 14 27 18 Q20 10 16 0 Z');
+}
+
+.glass-bubble.is-live {
+  color: rgba(255, 255, 255, 0.48);
+}
+
+.glass-panel__thinking {
+  margin: 26px 0 0;
+  font-size: 16.5px;
+  letter-spacing: -0.01em;
+  color: rgba(255, 255, 255, 0.32);
+  background: linear-gradient(90deg, rgba(255, 255, 255, 0.32) 30%, #fff 50%, rgba(255, 255, 255, 0.32) 70%) 0 0 / 300% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  animation: glass-shimmer 1.35s linear infinite;
+}
+
+@keyframes glass-shimmer {
+  from {
+    background-position: 100% 0;
+  }
+  to {
+    background-position: 0% 0;
+  }
+}
+
+.glass-answer {
+  margin-top: 34px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.glass-answer p {
+  margin: 0;
+  font-size: 16.5px;
+  line-height: 1.3;
+  letter-spacing: -0.012em;
+  color: rgba(255, 255, 255, 0.97);
+  white-space: pre-wrap;
+}
+
+.glass-panel.is-expanded .glass-answer p {
+  font-size: 17.5px;
+}
+
+.glass-word {
+  animation: glass-word-in 240ms cubic-bezier(0.33, 0, 0.2, 1) both;
+}
+
+@keyframes glass-word-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes glass-fade-up {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.glass-panel__actions {
+  display: flex;
+  gap: 10px;
+  margin-top: 16px;
+}
+
+.glass-capsule {
+  min-width: 96px;
+  height: 34px;
+  padding: 0 16px;
+  border-radius: 999px;
+  border: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.92);
+  background: rgba(255, 255, 255, 0.12);
+  box-shadow: inset 0 0 0 0.8px rgba(255, 255, 255, 0.14);
+  cursor: pointer;
+  transition: transform 160ms cubic-bezier(0.22, 1, 0.36, 1), background 150ms ease;
+}
+
+.glass-capsule:active {
+  transform: scale(0.96);
+}
+
+.glass-capsule--primary {
+  color: rgba(0, 0, 0, 0.88);
+  background: rgba(255, 255, 255, 0.94);
+  box-shadow: none;
+}
+
+.glass-capsule:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.glass-panel__hint {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 14px 0 0;
+  font-size: 13px;
+  color: rgba(255, 196, 192, 0.92);
+}
+
+.glass-chip {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  margin-top: 18px;
+  padding: 0 11px;
+  border-radius: 999px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.5);
+  background: rgba(255, 255, 255, 0.075);
+  animation: glass-fade-up 300ms ease-out both;
+}
+
+.glass-chip__dim {
+  color: rgba(255, 255, 255, 0.34);
+  font-variant-numeric: tabular-nums;
+}
+
+.glass-panel__wave {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 0;
+  width: 100%;
+  height: 92px;
+  pointer-events: none;
+  animation: glass-wave-in 350ms ease-out both;
+}
+
+@keyframes glass-wave-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .glass-panel,
+  .glass-bubble,
+  .glass-chip,
+  .glass-word {
+    animation-duration: 160ms;
+    animation-name: glass-wave-in;
+  }
+
+  .glass-panel__thinking {
+    animation: none;
+  }
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .glass-panel {
+    background: #1c1c1f;
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
 }
 
 /* ============================================================================

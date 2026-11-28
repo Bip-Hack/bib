@@ -146,6 +146,8 @@ export interface PlovEngineSnapshot {
   voiceSpeaking: boolean;
   voiceListening: boolean;
   voiceTranscript: string;
+  /** Latest question sent to Bib (typed, spoken, or relayed from the native app). */
+  lastPrompt: string;
   voiceProvider: string;
   voiceOnlineConfigured: boolean;
   spicyMode: boolean;
@@ -609,6 +611,7 @@ export function usePlovEngine(): PlovEngineSnapshot {
   const [voiceSpeaking, setVoiceSpeaking] = useState<boolean>(false);
   const [voiceListening, setVoiceListening] = useState<boolean>(false);
   const [voiceTranscript, setVoiceTranscript] = useState<string>('');
+  const [lastPrompt, setLastPrompt] = useState<string>('');
   const [voiceProvider, setVoiceProvider] = useState<string>('offline_phonon');
   const [voiceOnlineConfigured, setVoiceOnlineConfigured] = useState<boolean>(false);
   const [spicyMode, setSpicyMode] = useState<boolean>(() => loadInitialSpicyMode());
@@ -1006,6 +1009,7 @@ export function usePlovEngine(): PlovEngineSnapshot {
       }
       if (typeof event.prompt === 'string' && event.prompt.trim().length > 0) {
         lastPromptRef.current = event.prompt.trim();
+        setLastPrompt(event.prompt.trim());
       }
       if (event.source_mode === 'online' || event.online_search === true) {
         setSourceMode('online');
@@ -1375,6 +1379,7 @@ export function usePlovEngine(): PlovEngineSnapshot {
       if (!prompt) return;
 
       lastPromptRef.current = prompt;
+      setLastPrompt(prompt);
       streamAbortRef.current?.abort();
       const controller = new AbortController();
       streamAbortRef.current = controller;
@@ -1881,6 +1886,7 @@ export function usePlovEngine(): PlovEngineSnapshot {
       if (!prompt) return;
 
       lastPromptRef.current = prompt;
+      setLastPrompt(prompt);
       const confirmed = Boolean(options?.confirmed);
       clearTimers();
       setRunCount((count) => count + 1);
@@ -2258,6 +2264,7 @@ export function usePlovEngine(): PlovEngineSnapshot {
     voiceSpeaking,
     voiceListening,
     voiceTranscript,
+    lastPrompt,
     voiceProvider,
     voiceOnlineConfigured,
     spicyMode,
