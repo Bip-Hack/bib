@@ -3,6 +3,7 @@ import ApplicationServices
 import CoreGraphics
 import Darwin
 import Foundation
+import Vision
 
 // MARK: - Sendable Box for AXUIElement
 
@@ -18,7 +19,7 @@ public final class AXElementBox: @unchecked Sendable {
 /// Stored element kept in memory per `snapshot_id` so actions resolve both `AXUIElement` and `CGRect`.
 public struct StoredAXElement: Sendable {
     public let ref: String
-    public let elementBox: AXElementBox
+    public let elementBox: AXElementBox?
     public let rect: RectDTO
     public let role: String
     public let label: String
@@ -26,7 +27,7 @@ public struct StoredAXElement: Sendable {
 
     public init(
         ref: String,
-        elementBox: AXElementBox,
+        elementBox: AXElementBox?,
         rect: RectDTO,
         role: String,
         label: String,
@@ -38,6 +39,20 @@ public struct StoredAXElement: Sendable {
         self.role = role
         self.label = label
         self.isSecure = isSecure
+    }
+}
+
+/// Recognized text observation from offline Apple Vision OCR (pure value type for unit testing).
+public struct OCRTextBox: Equatable, Sendable {
+    public let text: String
+    /// Vision normalized bounding box (`[0, 1] x [0, 1]`, bottom-left origin).
+    public let normalizedBox: CGRect
+    public let confidence: Float
+
+    public init(text: String, normalizedBox: CGRect, confidence: Float = 1.0) {
+        self.text = text
+        self.normalizedBox = normalizedBox
+        self.confidence = confidence
     }
 }
 
@@ -272,9 +287,16 @@ public enum AXPruner {
         "please", "click", "press", "tap", "type", "open", "go",
     ]
 
+    public static func isInteractiveRole(_ axRole: String) -> Bool {
+        interactiveRoles.contains(axRole)
+    }
+
     public static func compactRoleName(_ axRole: String, subrole: String? = nil) -> String {
         if subrole == "AXSecureTextField" || axRole == "AXSecureTextField" {
             return "password"
+        }
+        if subrole == "AXOCRButton" {
+            return "button"
         }
         switch axRole {
         case "AXButton", "AXMenuButton": return "button"
@@ -303,6 +325,16 @@ public enum AXPruner {
         public let items: [(node: RawAXNode, dto: AXElementDTO)]
         public let redactedCount: Int
         public let quarantinedCount: Int
+
+        public init(
+            items: [(node: RawAXNode, dto: AXElementDTO)],
+            redactedCount: Int,
+            quarantinedCount: Int
+        ) {
+            self.items = items
+            self.redactedCount = redactedCount
+            self.quarantinedCount = quarantinedCount
+        }
     }
 
     /// Runs the 5-stage goal-aware pruner capping output at `<= maxElements` (default 40).
@@ -616,6 +648,271 @@ public final class AXReader: @unchecked Sendable {
         "com.electron.app",
     ]
 
+    /// Minimum number of pruned interactive AX elements before triggering offline Vision OCR fallback.
+    public static let ocrFallbackMinInteractiveThreshold = 3
+
+    /// Sensitive apps where automatic Vision OCR fallback is strictly skipped.
+    public static let sensitiveAppNames: Set<String> = [
+        "mail",
+        "apple mail",
+        "messages",
+        "1password",
+        "keychain access",
+        "passwords",
+        "bitwarden",
+        "keepassxc",
+        "signal",
+        "whatsapp",
+        "telegram",
+    ]
+
+    /// Sensitive bundle IDs where automatic Vision OCR fallback is strictly skipped.
+    public static let sensitiveBundleIds: Set<String> = [
+        "com.apple.mail",
+        "com.apple.mobilesms",
+        "com.1password.1password",
+        "com.agilebits.onepassword7",
+        "com.apple.keychainaccess",
+        "com.apple.passwords",
+        "com.bitwarden.desktop",
+        "org.keepassxc.keepassxc",
+        "org.whispersystems.signal-desktop",
+        "net.whatsapp.whatsapp",
+        "ru.keepcoder.telegram",
+        "ph.telegra.telegraph",
+    ]
+
+    /// Sensitive window title fragments (banking, vault, password/login screens) that skip OCR fallback.
+    public static let sensitiveTitleKeywords: [String] = [
+        "bank",
+        "banking",
+        "vault",
+        "password",
+        "passkey",
+        "login",
+        "log in",
+        "sign in",
+        "signin",
+        "keychain",
+        "1password",
+        "bitwarden",
+        "keepass",
+        "checkout",
+        "credit card",
+        "private browsing",
+        "incognito",
+        "two-factor",
+        "2fa",
+    ]
+
+    private static let buttonLeadWords: Set<String> = [
+        "ok", "cancel", "save", "export", "open", "close", "send", "submit",
+        "next", "back", "continue", "done", "apply", "delete", "remove", "add",
+        "new", "edit", "share", "download", "upload", "print", "copy", "paste",
+        "search", "play", "pause", "start", "stop", "confirm", "accept",
+        "decline", "retry", "refresh", "yes", "no", "settings", "help",
+        "import", "create", "reset", "zoom", "fit", "view", "run",
+    ]
+
+    /// Returns true if the active app or window title is sensitive and must skip Vision OCR fallback.
+    public static func isSensitiveContext(
+        appName: String,
+        bundleId: String = "",
+        windowTitle: String = ""
+    ) -> Bool {
+        let lowerApp = appName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if !lowerApp.isEmpty {
+            if sensitiveAppNames.contains(lowerApp) {
+                return true
+            }
+            for denied in sensitiveAppNames where lowerApp.hasPrefix(denied + " ") || lowerApp.contains("1password") || lowerApp.contains("bitwarden") || lowerApp.contains("keepass") {
+                return true
+            }
+        }
+
+        let lowerBundle = bundleId.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if !lowerBundle.isEmpty && sensitiveBundleIds.contains(lowerBundle) {
+            return true
+        }
+
+        let lowerTitle = windowTitle.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if !lowerTitle.isEmpty {
+            for keyword in sensitiveTitleKeywords where lowerTitle.contains(keyword) {
+                return true
+            }
+        }
+        return false
+    }
+
+    /// Classifies concise action-oriented OCR text labels as button-like (`compactRole = "button"`).
+    public static func isButtonLikeOCRLabel(_ label: String) -> Bool {
+        let trimmed = label.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count >= 2, trimmed.count <= 24,
+              trimmed != "[REDACTED_UNTRUSTED_TEXT]" else {
+            return false
+        }
+        if trimmed.contains(".") || trimmed.contains(",") || trimmed.contains(";") || trimmed.contains(":") {
+            return false
+        }
+        let words = trimmed.split(whereSeparator: { $0.isWhitespace }).map { String($0).lowercased() }
+        guard words.count >= 1 && words.count <= 3, let first = words.first else {
+            return false
+        }
+        return buttonLeadWords.contains(first) || buttonLeadWords.contains(trimmed.lowercased())
+    }
+
+    /// Runs offline on-device Apple Vision text recognition on a `CGImage`.
+    public static func recognizeTextBoxes(in cgImage: CGImage) -> [OCRTextBox] {
+        guard cgImage.width > 0, cgImage.height > 0 else { return [] }
+        let request = VNRecognizeTextRequest()
+        request.recognitionLevel = .accurate
+        request.usesLanguageCorrection = true
+
+        let handler = VNImageRequestHandler(cgImage: cgImage, orientation: .up, options: [:])
+        do {
+            try handler.perform([request])
+        } catch {
+            return []
+        }
+
+        guard let observations = request.results, !observations.isEmpty else {
+            return []
+        }
+
+        var results: [OCRTextBox] = []
+        results.reserveCapacity(observations.count)
+        for obs in observations {
+            guard let candidate = obs.topCandidates(1).first else { continue }
+            let trimmed = candidate.string.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            results.append(OCRTextBox(
+                text: trimmed,
+                normalizedBox: obs.boundingBox,
+                confidence: candidate.confidence
+            ))
+        }
+        return results
+    }
+
+    /// Converts Vision OCR text boxes into sanitized `RawAXNode` items mapped into desktop `windowRect`.
+    public static func ocrObservationsToRawNodes(
+        _ observations: [OCRTextBox],
+        windowRect: RectDTO,
+        startingId: Int = 10_000
+    ) -> [RawAXNode] {
+        guard windowRect.w > 0, windowRect.h > 0 else { return [] }
+        var nodes: [RawAXNode] = []
+        nodes.reserveCapacity(observations.count)
+        var nextId = startingId
+
+        for obs in observations {
+            let (cleanLabel, _) = AXTextSanitizer.sanitize(obs.text)
+            guard !cleanLabel.isEmpty else { continue }
+
+            let norm = obs.normalizedBox
+            let x = windowRect.x + Double(norm.minX) * windowRect.w
+            let y = windowRect.y + (1.0 - Double(norm.maxY)) * windowRect.h
+            let w = max(2.0, Double(norm.width) * windowRect.w)
+            let h = max(2.0, Double(norm.height) * windowRect.h)
+
+            let clampedX = max(windowRect.x, min(x, windowRect.x + windowRect.w - 2.0))
+            let clampedY = max(windowRect.y, min(y, windowRect.y + windowRect.h - 2.0))
+            let clampedW = min(w, (windowRect.x + windowRect.w) - clampedX)
+            let clampedH = min(h, (windowRect.y + windowRect.h) - clampedY)
+
+            let mappedRect = RectDTO(
+                x: clampedX.rounded(),
+                y: clampedY.rounded(),
+                w: max(2.0, clampedW.rounded()),
+                h: max(2.0, clampedH.rounded())
+            )
+
+            let buttonLike = isButtonLikeOCRLabel(cleanLabel)
+            let node = RawAXNode(
+                id: nextId,
+                role: "AXStaticText",
+                subrole: buttonLike ? "AXOCRButton" : "AXOCRText",
+                label: cleanLabel,
+                value: nil,
+                placeholder: nil,
+                enabled: true,
+                focused: false,
+                isSecure: false,
+                rect: mappedRect,
+                depth: 1,
+                actions: buttonLike ? ["AXPress"] : []
+            )
+            nextId += 1
+            nodes.append(node)
+        }
+        return nodes
+    }
+
+    /// Runs the full offline Vision OCR -> `RawAXNode` -> `AXPruner` fallback pipeline on a `CGImage`.
+    /// Skips OCR automatically for sensitive apps/titles or when `>= 3` interactive AX elements already exist.
+    public static func runVisionOCRFallback(
+        on cgImage: CGImage,
+        windowRect: RectDTO,
+        existingNodes: [RawAXNode],
+        frontApp: String,
+        bundleId: String = "",
+        windowTitle: String = "",
+        goal: String? = nil,
+        maxElements: Int = AXPruner.maxElementsDefault
+    ) -> AXPruner.PrunedResult {
+        let existingPruned = AXPruner.prune(
+            nodes: existingNodes,
+            windowRect: windowRect,
+            goal: goal,
+            maxElements: maxElements
+        )
+
+        if isSensitiveContext(appName: frontApp, bundleId: bundleId, windowTitle: windowTitle) {
+            return existingPruned
+        }
+
+        let interactiveCount = existingPruned.items.filter {
+            AXPruner.isInteractiveRole($0.dto.role) || $0.dto.isSecure
+        }.count
+        if interactiveCount >= ocrFallbackMinInteractiveThreshold {
+            return existingPruned
+        }
+
+        let observations = recognizeTextBoxes(in: cgImage)
+        guard !observations.isEmpty else {
+            return existingPruned
+        }
+
+        var ocrQuarantined = 0
+        for obs in observations {
+            if AXTextSanitizer.sanitize(obs.text).quarantined {
+                ocrQuarantined += 1
+            }
+        }
+
+        let startingId = (existingNodes.map(\.id).max() ?? 0) + 10_000
+        let ocrNodes = ocrObservationsToRawNodes(
+            observations,
+            windowRect: windowRect,
+            startingId: startingId
+        )
+        guard !ocrNodes.isEmpty else {
+            return existingPruned
+        }
+
+        let mergedPruned = AXPruner.prune(
+            nodes: existingNodes + ocrNodes,
+            windowRect: windowRect,
+            goal: goal,
+            maxElements: maxElements
+        )
+        return AXPruner.PrunedResult(
+            items: mergedPruned.items,
+            redactedCount: mergedPruned.redactedCount,
+            quarantinedCount: mergedPruned.quarantinedCount + ocrQuarantined
+        )
+    }
+
     public let snapshotStore: SnapshotStore
     public let backoffCache: AXEnablementBackoffCache
 
@@ -788,12 +1085,37 @@ public final class AXReader: @unchecked Sendable {
         }
 
         // Run 5-stage goal-aware pruner (<= 40 elements)
-        let pruned = AXPruner.prune(
+        var pruned = AXPruner.prune(
             nodes: rawNodes,
             windowRect: windowRect,
             goal: goal,
             maxElements: maxElements
         )
+
+        // U2: Automatic offline Apple Vision OCR fallback when non-sensitive window yields < 3 interactive elements
+        let interactiveCount = pruned.items.filter {
+            AXPruner.isInteractiveRole($0.dto.role) || $0.dto.isSecure
+        }.count
+        if interactiveCount < Self.ocrFallbackMinInteractiveThreshold,
+           !Self.isSensitiveContext(appName: appDisplayName, bundleId: bundleId, windowTitle: windowTitle),
+           let wid = windowId,
+           wid != 0,
+           let wr = windowRect,
+           wr.w > 10,
+           wr.h > 10,
+           CGPreflightScreenCaptureAccess(),
+           let cgImage = Self.captureSingleWindowImageSync(windowId: wid, timeoutSec: 0.45) {
+            pruned = Self.runVisionOCRFallback(
+                on: cgImage,
+                windowRect: wr,
+                existingNodes: rawNodes,
+                frontApp: appDisplayName,
+                bundleId: bundleId,
+                windowTitle: windowTitle,
+                goal: goal,
+                maxElements: maxElements
+            )
+        }
 
         var stored: [StoredAXElement] = []
         var dtos: [AXElementDTO] = []
@@ -805,16 +1127,15 @@ public final class AXReader: @unchecked Sendable {
         for (rawNode, dto) in pruned.items {
             dtos.append(dto)
             lines.append(dto.formattedScreenLine())
-            if let axEl = elementById[rawNode.id] {
-                stored.append(StoredAXElement(
-                    ref: dto.ref,
-                    elementBox: AXElementBox(axEl),
-                    rect: dto.targetRect,
-                    role: dto.role,
-                    label: dto.label,
-                    isSecure: dto.isSecure
-                ))
-            }
+            let axBox = elementById[rawNode.id].map { AXElementBox($0) }
+            stored.append(StoredAXElement(
+                ref: dto.ref,
+                elementBox: axBox,
+                rect: dto.targetRect,
+                role: dto.role,
+                label: dto.label,
+                isSecure: dto.isSecure
+            ))
         }
 
         snapshotStore.save(snapshotId: snapshotId, elements: stored)
@@ -1227,8 +1548,41 @@ public final class AXReader: @unchecked Sendable {
         return firstForPid
     }
 
+    private static func captureSingleWindowImageSync(
+        windowId: UInt32,
+        timeoutSec: TimeInterval
+    ) -> CGImage? {
+        guard windowId != 0, CGPreflightScreenCaptureAccess() else {
+            return nil
+        }
+        let sem = DispatchSemaphore(value: 0)
+        let box = LockedCGImageBox()
+        Task.detached(priority: .userInitiated) {
+            let img = await WindowCapture.captureWindowCGImage(windowId: windowId)
+            box.set(img)
+            sem.signal()
+        }
+        _ = sem.wait(timeout: .now() + timeoutSec)
+        return box.get()
+    }
+
     private func elapsedMs(since start: CFAbsoluteTime) -> Double {
         ((CFAbsoluteTimeGetCurrent() - start) * 1000.0).rounded(toPlaces: 2)
+    }
+}
+
+private final class LockedCGImageBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var image: CGImage?
+    func set(_ img: CGImage?) {
+        lock.lock()
+        image = img
+        lock.unlock()
+    }
+    func get() -> CGImage? {
+        lock.lock()
+        defer { lock.unlock() }
+        return image
     }
 }
 

@@ -33,6 +33,7 @@ let package = Package(
                 .linkedFramework("Network"),
                 .linkedFramework("ScreenCaptureKit"),
                 .linkedFramework("UniformTypeIdentifiers"),
+                .linkedFramework("Vision"),
             ]
         ),
         .executableTarget(

@@ -19,7 +19,7 @@ import json
 import os
 import pathlib
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -285,10 +285,150 @@ class EscalationResult:
     bytes_uploaded: int = 0
     blocked_reason: str = ""
     offline_bypassed: bool = False
+    redacted_pii_boxes: int = 0
+    redaction_ms: float = 0.0
+
+
+def _to_float(value: Any, default: float = 0.0) -> float:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _to_int(value: Any, default: int = 0) -> int:
+    try:
+        return int(round(float(value)))
+    except (TypeError, ValueError):
+        return default
+
+
+def _normalize_single_gemini_action(raw: Any) -> list[dict[str, Any]]:
+    """Normalize a single Gemini Desktop Computer Use action into canonical Bip action dicts."""
+    if not isinstance(raw, Mapping):
+        if hasattr(raw, "__dict__"):
+            raw = {k: v for k, v in vars(raw).items() if not k.startswith("_")}
+        else:
+            return []
+
+    # Unwrap function_call / tool_call envelopes from Gemini Interactions API outputs
+    if raw.get("type") in {"function_call", "tool_call"} and "name" in raw:
+        args = raw.get("arguments") or raw.get("args") or {}
+        if isinstance(args, str):
+            try:
+                args = json.loads(args)
+            except json.JSONDecodeError:
+                args = {}
+        if isinstance(args, Mapping):
+            merged: dict[str, Any] = dict(args)
+            merged["type"] = str(raw["name"])
+            raw = merged
+
+    kind = str(raw.get("type") or raw.get("action") or raw.get("name") or "").strip().lower()
+    if not kind:
+        return []
+
+    # 1. Click actions
+    if kind in {"click", "left_click", "right_click", "double_click", "click_at", "click_point", "mouse_click"}:
+        coord = raw.get("coordinate") or raw.get("point") or raw.get("position")
+        if isinstance(coord, (list, tuple)) and len(coord) >= 2:
+            x, y = _to_float(coord[0]), _to_float(coord[1])
+        elif isinstance(coord, Mapping):
+            x, y = _to_float(coord.get("x")), _to_float(coord.get("y"))
+        else:
+            x, y = _to_float(raw.get("x")), _to_float(raw.get("y"))
+
+        button = str(raw.get("button", "")).strip().lower()
+        if not button:
+            if kind == "right_click":
+                button = "right"
+            elif kind == "double_click":
+                button = "double"
+            else:
+                button = "left"
+        if button not in {"left", "right", "double"}:
+            button = "left"
+        return [{"type": "click", "x": x, "y": y, "button": button}]
+
+    # 2. Drag actions
+    if kind in {"drag", "drag_and_drop", "drag_points", "mouse_drag"}:
+        start = raw.get("from") or raw.get("start") or raw.get("source")
+        end = raw.get("to") or raw.get("end") or raw.get("destination") or raw.get("target")
+
+        if isinstance(start, (list, tuple)) and len(start) >= 2:
+            from_x, from_y = _to_float(start[0]), _to_float(start[1])
+        elif isinstance(start, Mapping):
+            from_x, from_y = _to_float(start.get("x")), _to_float(start.get("y"))
+        else:
+            from_x = _to_float(raw.get("from_x", raw.get("start_x", raw.get("x", 0.0))))
+            from_y = _to_float(raw.get("from_y", raw.get("start_y", raw.get("y", 0.0))))
+
+        if isinstance(end, (list, tuple)) and len(end) >= 2:
+            to_x, to_y = _to_float(end[0]), _to_float(end[1])
+        elif isinstance(end, Mapping):
+            to_x, to_y = _to_float(end.get("x")), _to_float(end.get("y"))
+        else:
+            to_x = _to_float(raw.get("to_x", raw.get("destination_x", raw.get("end_x", 0.0))))
+            to_y = _to_float(raw.get("to_y", raw.get("destination_y", raw.get("end_y", 0.0))))
+
+        return [
+            {
+                "type": "drag",
+                "from_x": from_x,
+                "from_y": from_y,
+                "to_x": to_x,
+                "to_y": to_y,
+            }
+        ]
+
+    # 3. Type actions (with optional click-first for type_text_at)
+    if kind in {"type", "type_text", "type_raw", "type_text_at", "input_text"}:
+        out: list[dict[str, Any]] = []
+        if kind == "type_text_at" and "x" in raw and "y" in raw:
+            out.append(
+                {
+                    "type": "click",
+                    "x": _to_float(raw.get("x")),
+                    "y": _to_float(raw.get("y")),
+                    "button": "left",
+                }
+            )
+        text = str(raw.get("text", ""))
+        submit = bool(raw.get("submit", raw.get("press_enter", False)))
+        out.append({"type": "type", "text": text, "submit": submit})
+        return out
+
+    # 4. Key / hotkey actions
+    if kind in {"key", "key_combination", "press_keys", "keypress", "hotkey"}:
+        raw_keys = raw.get("keys", raw.get("key", ""))
+        if isinstance(raw_keys, (list, tuple)):
+            keys = "+".join(str(k).strip() for k in raw_keys if str(k).strip())
+        else:
+            keys = str(raw_keys).strip()
+        return [{"type": "key", "keys": keys}]
+
+    # 5. Scroll actions
+    if kind in {"scroll", "scroll_document", "scroll_at"}:
+        direction = str(raw.get("direction", "down")).strip().lower()
+        if direction not in {"up", "down", "left", "right"}:
+            direction = "down"
+        amount = max(1, _to_int(raw.get("amount", raw.get("magnitude", 3)), default=3))
+        return [{"type": "scroll", "direction": direction, "amount": amount}]
+
+    # Preserve unknown structured actions without dropping them
+    return [dict(raw)]
+
+
+def parse_gemini_actions(raw_actions: Iterable[Any]) -> list[dict[str, Any]]:
+    """Normalize an iterable of raw Gemini Computer Use actions into canonical dicts."""
+    normalized: list[dict[str, Any]] = []
+    for item in raw_actions:
+        normalized.extend(_normalize_single_gemini_action(item))
+    return normalized
 
 
 class GeminiEscalator:
-    """Gemini 4 Desktop Computer Use escalator with strict Layer-3 privacy consent."""
+    """Gemini 4 Desktop Computer Use escalator with local PII redaction & sensitive-context hard blocks."""
 
     def __init__(
         self,
@@ -300,6 +440,7 @@ class GeminiEscalator:
         primary_model: str = PRIMARY_GEMINI_MODEL,
         fallback_model: str = FALLBACK_GEMINI_MODEL,
         decision_model: str = DECISION_VERIFY_MODEL,
+        auto_escalate: bool = True,
     ) -> None:
         self._breaker = breaker
         self._confirm_gate = confirm_gate
@@ -308,6 +449,7 @@ class GeminiEscalator:
         self.primary_model = primary_model
         self.fallback_model = fallback_model
         self.decision_model = decision_model
+        self.auto_escalate = bool(auto_escalate)
         self.timeout = build_http_timeout(connect_sec=1.0, read_sec=15.0)
 
     def _get_client(self) -> Any:
@@ -332,13 +474,38 @@ class GeminiEscalator:
         *,
         goal: str,
         reason: str,
-        window_png: bytes,
-        action_id: str | None,
+        window_png: bytes = b"",
+        action_id: str | None = None,
         active_app: str = "",
         window_title: str = "",
         screen_elements: Iterable[ScreenElement] | None = None,
         verify_with_decision_model: bool = False,
+        auto_escalate: bool | None = None,
+        capture_result: Mapping[str, Any] | None = None,
+        redacted_pii_boxes: int = 0,
+        redaction_ms: float = 0.0,
     ) -> EscalationResult:
+        # Merge single-window capture metadata when provided as a capture dict
+        if capture_result is not None:
+            if not window_png:
+                raw_bytes = capture_result.get("png_bytes")
+                raw_b64 = capture_result.get("png_base64")
+                if isinstance(raw_bytes, (bytes, bytearray)) and raw_bytes:
+                    window_png = bytes(raw_bytes)
+                elif isinstance(raw_b64, str) and raw_b64:
+                    try:
+                        window_png = base64.b64decode(raw_b64)
+                    except Exception:
+                        window_png = b""
+            if redacted_pii_boxes == 0 and "redacted_pii_boxes" in capture_result:
+                redacted_pii_boxes = max(0, _to_int(capture_result.get("redacted_pii_boxes"), default=0))
+            if redaction_ms == 0.0 and "redaction_ms" in capture_result:
+                redaction_ms = max(0.0, _to_float(capture_result.get("redaction_ms"), default=0.0))
+
+        redacted_pii_boxes = max(0, int(redacted_pii_boxes))
+        redaction_ms = max(0.0, float(redaction_ms))
+        effective_auto = self.auto_escalate if auto_escalate is None else bool(auto_escalate)
+
         # 1. Zero-ms offline bypass: zero bytes uploaded.
         if not self._breaker.allow_network():
             return EscalationResult(
@@ -346,9 +513,11 @@ class GeminiEscalator:
                 bytes_uploaded=0,
                 blocked_reason="Offline mode active; cloud escalation skipped (0 bytes uploaded)",
                 offline_bypassed=True,
+                redacted_pii_boxes=redacted_pii_boxes,
+                redaction_ms=redaction_ms,
             )
 
-        # 2. Hard-block sensitive apps / banking windows / password fields.
+        # 2. Hard-block sensitive apps / banking windows / password fields (ALWAYS, even when auto_escalate=True).
         sensitive, sensitive_reason = is_sensitive_context(
             active_app=active_app,
             window_title=window_title,
@@ -359,21 +528,28 @@ class GeminiEscalator:
                 ok=False,
                 bytes_uploaded=0,
                 blocked_reason=f"Hard-blocked escalation: {sensitive_reason}",
+                redacted_pii_boxes=redacted_pii_boxes,
+                redaction_ms=redaction_ms,
             )
 
-        # 3. Require verified single-use Layer-3/4 user privacy consent token.
-        if not action_id or not self._confirm_gate.consume_approved(action_id, expected_tool="escalate"):
-            return EscalationResult(
-                ok=False,
-                bytes_uploaded=0,
-                blocked_reason="Missing or expired Layer-3 user privacy consent for escalate",
-            )
+        # 3. Strict consent mode (auto_escalate=False) requires verified single-use Layer-3/4 token.
+        if not effective_auto:
+            if not action_id or not self._confirm_gate.consume_approved(action_id, expected_tool="escalate"):
+                return EscalationResult(
+                    ok=False,
+                    bytes_uploaded=0,
+                    blocked_reason="Missing or expired Layer-3 user privacy consent for escalate",
+                    redacted_pii_boxes=redacted_pii_boxes,
+                    redaction_ms=redaction_ms,
+                )
 
         if not window_png:
             return EscalationResult(
                 ok=False,
                 bytes_uploaded=0,
                 blocked_reason="Single-window screenshot bytes required for visual escalation",
+                redacted_pii_boxes=redacted_pii_boxes,
+                redaction_ms=redaction_ms,
             )
 
         encoded_img = base64.b64encode(window_png).decode("ascii")
@@ -407,6 +583,8 @@ class GeminiEscalator:
                     model_used=model_used,
                     bytes_uploaded=bytes_uploaded,
                     blocked_reason=f"Gemini escalation failed: {exc}",
+                    redacted_pii_boxes=redacted_pii_boxes,
+                    redaction_ms=redaction_ms,
                 )
 
         self._breaker.record_success()
@@ -423,7 +601,10 @@ class GeminiEscalator:
                 "reason": reason,
                 "goal": goal,
                 "active_app": active_app,
+                "auto_escalate": effective_auto,
                 "bytes_uploaded": bytes_uploaded,
+                "redacted_pii_boxes": redacted_pii_boxes,
+                "redaction_ms": round(redaction_ms, 2),
                 "actions": actions,
                 "summary": summary,
                 "verified": verified,
@@ -437,6 +618,8 @@ class GeminiEscalator:
             actions=actions,
             verified=verified,
             bytes_uploaded=bytes_uploaded,
+            redacted_pii_boxes=redacted_pii_boxes,
+            redaction_ms=redaction_ms,
         )
 
     @staticmethod
@@ -457,13 +640,43 @@ class GeminiEscalator:
 
     @staticmethod
     def _extract_response(response: Any) -> tuple[str, list[dict[str, Any]]]:
-        if isinstance(response, dict):
-            summary = str(response.get("text", response.get("summary", ""))).strip()
-            actions = list(response.get("actions", []))
-            return summary, actions
-        summary = str(getattr(response, "text", "") or getattr(response, "output_text", "")).strip()
-        raw_actions = getattr(response, "actions", None) or []
-        return summary, list(raw_actions)
+        text_parts: list[str] = []
+        raw_actions: list[Any] = []
+
+        if isinstance(response, Mapping):
+            direct_text = str(response.get("text", response.get("summary", ""))).strip()
+            if direct_text:
+                text_parts.append(direct_text)
+            if isinstance(response.get("actions"), list):
+                raw_actions.extend(response["actions"])
+            outputs = response.get("outputs")
+            if isinstance(outputs, list):
+                for item in outputs:
+                    if isinstance(item, Mapping):
+                        if item.get("type") == "text" and item.get("text"):
+                            text_parts.append(str(item["text"]).strip())
+                        elif item.get("type") in {"function_call", "tool_call"} or "action" in item:
+                            raw_actions.append(item)
+        else:
+            direct_text = str(getattr(response, "text", "") or getattr(response, "output_text", "")).strip()
+            if direct_text:
+                text_parts.append(direct_text)
+            attr_actions = getattr(response, "actions", None)
+            if attr_actions:
+                raw_actions.extend(list(attr_actions))
+            outputs = getattr(response, "outputs", None)
+            if outputs:
+                for item in outputs:
+                    itype = getattr(item, "type", None) or (item.get("type") if isinstance(item, Mapping) else None)
+                    if itype == "text":
+                        txt = getattr(item, "text", None) or (item.get("text") if isinstance(item, Mapping) else "")
+                        if txt:
+                            text_parts.append(str(txt).strip())
+                    elif itype in {"function_call", "tool_call"}:
+                        raw_actions.append(item)
+
+        summary = " ".join(p for p in text_parts if p).strip()
+        return summary, parse_gemini_actions(raw_actions)
 
     async def _verify_decision(
         self,

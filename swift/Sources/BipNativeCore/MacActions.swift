@@ -721,9 +721,92 @@ public final class MacActions: @unchecked Sendable {
             }
             return axReader.invokeMenu(app: args["app"]?.stringValue, path: path)
 
+        case "drag_points":
+            guard let fromX = args["from_x"]?.doubleValue,
+                  let fromY = args["from_y"]?.doubleValue,
+                  let toX = args["to_x"]?.doubleValue,
+                  let toY = args["to_y"]?.doubleValue else {
+                return fail(tool, start, "Missing required arguments: from_x, from_y, to_x, to_y")
+            }
+            let steps = args["steps"]?.intValue ?? 18
+            let durationMs = args["duration_ms"]?.intValue ?? 180
+            return dragPoints(
+                fromX: fromX,
+                fromY: fromY,
+                toX: toX,
+                toY: toY,
+                steps: steps,
+                durationMs: durationMs,
+                start: start
+            )
+
+        case "click_point":
+            guard let x = args["x"]?.doubleValue,
+                  let y = args["y"]?.doubleValue else {
+                return fail(tool, start, "Missing required arguments: x, y")
+            }
+            let button = args["button"]?.stringValue ?? "left"
+            return clickPoint(x: x, y: y, button: button, start: start)
+
+        case "type_raw":
+            guard let text = args["text"]?.stringValue else {
+                return fail(tool, start, "Missing required argument: text")
+            }
+            let submit = args["submit"]?.boolValue ?? false
+            return typeRaw(text: text, submit: submit, start: start)
+
         default:
             return fail(tool, start, "Unsupported native tool: \(tool)")
         }
+    }
+
+    // MARK: - Coordinate Validation & Drag Path Interpolation (Pure Helpers)
+
+    /// Validates that `(x, y)` is finite, non-negative, and within screen bounds.
+    public static func validateScreenPoint(
+        x: Double,
+        y: Double,
+        bounds: CGRect? = nil
+    ) -> CGPoint? {
+        guard x.isFinite, y.isFinite, x >= 0, y >= 0 else {
+            return nil
+        }
+        let limit: CGRect
+        if let bounds {
+            limit = bounds
+        } else {
+            let screens = NSScreen.screens
+            if screens.isEmpty {
+                limit = CGRect(x: 0, y: 0, width: 7680, height: 4320)
+            } else {
+                let maxW = screens.map { $0.frame.maxX }.max() ?? 7680
+                let maxH = screens.map { $0.frame.maxY }.max() ?? 4320
+                limit = CGRect(x: 0, y: 0, width: max(1, maxW), height: max(1, maxH))
+            }
+        }
+        guard x <= Double(limit.maxX), y <= Double(limit.maxY) else {
+            return nil
+        }
+        return CGPoint(x: x, y: y)
+    }
+
+    /// Generates a smooth linearly interpolated sequence of drag points from `from` to `to`.
+    /// Clamps `steps` to `1...120` and returns `clampedSteps + 1` points starting at `from` and ending at `to`.
+    public static func interpolateDragPoints(
+        from: CGPoint,
+        to: CGPoint,
+        steps: Int = 18
+    ) -> [CGPoint] {
+        let clampedSteps = max(1, min(steps, 120))
+        var points: [CGPoint] = []
+        points.reserveCapacity(clampedSteps + 1)
+        for idx in 0...clampedSteps {
+            let t = CGFloat(idx) / CGFloat(clampedSteps)
+            let px = from.x + (to.x - from.x) * t
+            let py = from.y + (to.y - from.y) * t
+            points.append(CGPoint(x: px, y: py))
+        }
+        return points
     }
 
     // MARK: - 1. open_app & 2. quit_app
@@ -1465,30 +1548,34 @@ public final class MacActions: @unchecked Sendable {
             return fail("click", start, "Unknown element ref '\(ref)' in snapshot")
         }
 
-        let el = stored.elementBox.element
-        AXUIElementSetMessagingTimeout(el, AXReader.perElementTimeout)
+        if let el = stored.elementBox?.element {
+            AXUIElementSetMessagingTimeout(el, AXReader.perElementTimeout)
 
-        // Ensure element is scrolled into view before clicking
-        _ = AXUIElementPerformAction(el, "AXScrollToVisible" as CFString)
+            // Ensure element is scrolled into view before clicking
+            _ = AXUIElementPerformAction(el, "AXScrollToVisible" as CFString)
 
-        // Try native AXPress first
-        let pressErr = AXUIElementPerformAction(el, kAXPressAction as CFString)
-        if pressErr == .success {
-            return ToolExecutionResult(
-                ok: true,
-                tool: "click",
-                ms: elapsedMs(since: start),
-                detail: stored.label.isEmpty ? ref : stored.label,
-                targetRect: stored.rect,
-                data: ["method": .string("ax_press")]
-            )
+            // Try native AXPress first
+            let pressErr = AXUIElementPerformAction(el, kAXPressAction as CFString)
+            if pressErr == .success {
+                return ToolExecutionResult(
+                    ok: true,
+                    tool: "click",
+                    ms: elapsedMs(since: start),
+                    detail: stored.label.isEmpty ? ref : stored.label,
+                    targetRect: stored.rect,
+                    data: ["method": .string("ax_press")]
+                )
+            }
+            guard stored.rect.w > 0 && stored.rect.h > 0 else {
+                return fail("click", start, "AXPress failed (AXError=\(pressErr.rawValue)) and element has empty rect")
+            }
+        } else {
+            guard stored.rect.w > 0 && stored.rect.h > 0 else {
+                return fail("click", start, "OCR element '\(ref)' has empty rect")
+            }
         }
 
-        // Fallback: synthetic CGEvent click with mouse warp + mouseMoved primer + 28 ms down/up gap
-        guard stored.rect.w > 0 && stored.rect.h > 0 else {
-            return fail("click", start, "AXPress failed (AXError=\(pressErr.rawValue)) and element has empty rect")
-        }
-
+        // Fallback (or direct OCR click): synthetic CGEvent click with mouse warp + mouseMoved primer + 28 ms down/up gap
         let center = stored.rect.center
         performSyntheticClick(at: center)
         return ToolExecutionResult(
@@ -1497,11 +1584,11 @@ public final class MacActions: @unchecked Sendable {
             ms: elapsedMs(since: start),
             detail: stored.label.isEmpty ? ref : stored.label,
             targetRect: stored.rect,
-            data: ["method": .string("cgevent_click")]
+            data: ["method": .string(stored.elementBox == nil ? "cgevent_click_ocr" : "cgevent_click")]
         )
     }
 
-    private func performSyntheticClick(at point: CGPoint) {
+    private func performSyntheticClick(at point: CGPoint, button: String = "left") {
         CGWarpMouseCursorPosition(point)
         CGAssociateMouseAndMouseCursorPosition(1)
 
@@ -1509,12 +1596,41 @@ public final class MacActions: @unchecked Sendable {
             move.post(tap: .cghidEventTap)
         }
         usleep(8_000)
-        if let down = CGEvent(mouseEventSource: nil, mouseType: .leftMouseDown, mouseCursorPosition: point, mouseButton: .left) {
-            down.post(tap: .cghidEventTap)
-        }
-        usleep(28_000) // Required 28 ms down/up gap for Electron & Chromium hit testing
-        if let up = CGEvent(mouseEventSource: nil, mouseType: .leftMouseUp, mouseCursorPosition: point, mouseButton: .left) {
-            up.post(tap: .cghidEventTap)
+
+        switch button.lowercased() {
+        case "right":
+            if let down = CGEvent(mouseEventSource: nil, mouseType: .rightMouseDown, mouseCursorPosition: point, mouseButton: .right) {
+                down.post(tap: .cghidEventTap)
+            }
+            usleep(28_000)
+            if let up = CGEvent(mouseEventSource: nil, mouseType: .rightMouseUp, mouseCursorPosition: point, mouseButton: .right) {
+                up.post(tap: .cghidEventTap)
+            }
+
+        case "double":
+            for clickCount in Int64(1)...Int64(2) {
+                if let down = CGEvent(mouseEventSource: nil, mouseType: .leftMouseDown, mouseCursorPosition: point, mouseButton: .left) {
+                    down.setIntegerValueField(.mouseEventClickState, value: clickCount)
+                    down.post(tap: .cghidEventTap)
+                }
+                usleep(24_000)
+                if let up = CGEvent(mouseEventSource: nil, mouseType: .leftMouseUp, mouseCursorPosition: point, mouseButton: .left) {
+                    up.setIntegerValueField(.mouseEventClickState, value: clickCount)
+                    up.post(tap: .cghidEventTap)
+                }
+                if clickCount == 1 {
+                    usleep(40_000)
+                }
+            }
+
+        default:
+            if let down = CGEvent(mouseEventSource: nil, mouseType: .leftMouseDown, mouseCursorPosition: point, mouseButton: .left) {
+                down.post(tap: .cghidEventTap)
+            }
+            usleep(28_000) // Required 28 ms down/up gap for Electron & Chromium hit testing
+            if let up = CGEvent(mouseEventSource: nil, mouseType: .leftMouseUp, mouseCursorPosition: point, mouseButton: .left) {
+                up.post(tap: .cghidEventTap)
+            }
         }
     }
 
@@ -1544,17 +1660,34 @@ public final class MacActions: @unchecked Sendable {
             )
         }
 
-        let el = stored.elementBox.element
-        AXUIElementSetMessagingTimeout(el, AXReader.perElementTimeout)
-        _ = AXUIElementPerformAction(el, "AXScrollToVisible" as CFString)
+        if let el = stored.elementBox?.element {
+            AXUIElementSetMessagingTimeout(el, AXReader.perElementTimeout)
+            _ = AXUIElementPerformAction(el, "AXScrollToVisible" as CFString)
 
-        // Focus element via AXFocused or synthetic click
-        let focusErr = AXUIElementSetAttributeValue(el, kAXFocusedAttribute as CFString, kCFBooleanTrue)
-        if focusErr != .success && stored.rect.w > 0 && stored.rect.h > 0 {
+            // Focus element via AXFocused or synthetic click
+            let focusErr = AXUIElementSetAttributeValue(el, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+            if focusErr != .success && stored.rect.w > 0 && stored.rect.h > 0 {
+                performSyntheticClick(at: stored.rect.center)
+                usleep(25_000)
+            }
+        } else if stored.rect.w > 0 && stored.rect.h > 0 {
             performSyntheticClick(at: stored.rect.center)
             usleep(25_000)
         }
 
+        let method = typeIntoFocusedElement(text, submit: submit)
+
+        return ToolExecutionResult(
+            ok: true,
+            tool: "type_text",
+            ms: elapsedMs(since: start),
+            detail: "Typed \(text.count) chars into \(stored.label.isEmpty ? ref : stored.label)\(submit ? " + Return" : "")",
+            targetRect: stored.rect,
+            data: ["method": .string(method), "chars": .int(text.count)]
+        )
+    }
+
+    private func typeIntoFocusedElement(_ text: String, submit: Bool) -> String {
         let method: String
         if text.count <= UnicodeTypingPlanner.pasteThresholdChars {
             method = "cgevent_unicode"
@@ -1588,14 +1721,129 @@ public final class MacActions: @unchecked Sendable {
             usleep(12_000)
             postSingleKey(CGKeyCode(kVK_Return))
         }
+        return method
+    }
 
+    // MARK: - U1b Coordinate Actions (`drag_points`, `click_point`, `type_raw`)
+
+    private func dragPoints(
+        fromX: Double,
+        fromY: Double,
+        toX: Double,
+        toY: Double,
+        steps: Int,
+        durationMs: Int,
+        start: CFAbsoluteTime
+    ) -> ToolExecutionResult {
+        guard let fromPt = Self.validateScreenPoint(x: fromX, y: fromY),
+              let toPt = Self.validateScreenPoint(x: toX, y: toY) else {
+            return fail("drag_points", start, "Invalid or out-of-bounds drag coordinates")
+        }
+
+        let clampedSteps = max(2, min(steps, 120))
+        let clampedDurationMs = max(20, min(durationMs, 5_000))
+        let points = Self.interpolateDragPoints(from: fromPt, to: toPt, steps: clampedSteps)
+        let perStepUs = UInt32((clampedDurationMs * 1000) / max(1, points.count - 1))
+
+        CGWarpMouseCursorPosition(fromPt)
+        CGAssociateMouseAndMouseCursorPosition(1)
+
+        if let move = CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: fromPt, mouseButton: .left) {
+            move.post(tap: .cghidEventTap)
+        }
+        usleep(8_000)
+
+        if let down = CGEvent(mouseEventSource: nil, mouseType: .leftMouseDown, mouseCursorPosition: fromPt, mouseButton: .left) {
+            down.post(tap: .cghidEventTap)
+        }
+        usleep(16_000)
+
+        for pt in points.dropFirst() {
+            if let drag = CGEvent(mouseEventSource: nil, mouseType: .leftMouseDragged, mouseCursorPosition: pt, mouseButton: .left) {
+                drag.post(tap: .cghidEventTap)
+            }
+            usleep(perStepUs)
+        }
+
+        usleep(12_000)
+        if let up = CGEvent(mouseEventSource: nil, mouseType: .leftMouseUp, mouseCursorPosition: toPt, mouseButton: .left) {
+            up.post(tap: .cghidEventTap)
+        }
+
+        let targetRect = RectDTO(
+            x: max(0.0, (toX - 16.0).rounded()),
+            y: max(0.0, (toY - 16.0).rounded()),
+            w: 32.0,
+            h: 32.0
+        )
         return ToolExecutionResult(
             ok: true,
-            tool: "type_text",
+            tool: "drag_points",
             ms: elapsedMs(since: start),
-            detail: "Typed \(text.count) chars into \(stored.label.isEmpty ? ref : stored.label)\(submit ? " + Return" : "")",
-            targetRect: stored.rect,
-            data: ["method": .string(method), "chars": .int(text.count)]
+            detail: "Dragged (\(Int(fromX)), \(Int(fromY))) -> (\(Int(toX)), \(Int(toY))) in \(clampedSteps) steps",
+            targetRect: targetRect,
+            data: [
+                "from_x": .double(fromX),
+                "from_y": .double(fromY),
+                "to_x": .double(toX),
+                "to_y": .double(toY),
+                "steps": .int(clampedSteps),
+            ]
+        )
+    }
+
+    private func clickPoint(
+        x: Double,
+        y: Double,
+        button: String,
+        start: CFAbsoluteTime
+    ) -> ToolExecutionResult {
+        guard let point = Self.validateScreenPoint(x: x, y: y) else {
+            return fail("click_point", start, "Invalid or out-of-bounds click coordinates")
+        }
+        let normalizedButton = button.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard normalizedButton == "left" || normalizedButton == "right" || normalizedButton == "double" else {
+            return fail("click_point", start, "Unsupported mouse button: \(button)")
+        }
+
+        performSyntheticClick(at: point, button: normalizedButton)
+
+        let targetRect = RectDTO(
+            x: max(0.0, (x - 12.0).rounded()),
+            y: max(0.0, (y - 12.0).rounded()),
+            w: 24.0,
+            h: 24.0
+        )
+        return ToolExecutionResult(
+            ok: true,
+            tool: "click_point",
+            ms: elapsedMs(since: start),
+            detail: "Clicked (\(Int(x)), \(Int(y))) [\(normalizedButton)]",
+            targetRect: targetRect,
+            data: [
+                "x": .double(x),
+                "y": .double(y),
+                "button": .string(normalizedButton),
+            ]
+        )
+    }
+
+    private func typeRaw(
+        text: String,
+        submit: Bool,
+        start: CFAbsoluteTime
+    ) -> ToolExecutionResult {
+        let method = typeIntoFocusedElement(text, submit: submit)
+        return ToolExecutionResult(
+            ok: true,
+            tool: "type_raw",
+            ms: elapsedMs(since: start),
+            detail: "Typed \(text.count) raw chars\(submit ? " + Return" : "")",
+            data: [
+                "method": .string(method),
+                "chars": .int(text.count),
+                "submit": .bool(submit),
+            ]
         )
     }
 

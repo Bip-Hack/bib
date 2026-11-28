@@ -173,15 +173,21 @@ class SecurityAlert:
     ref: str | None = None
     severity: str = "high"
     detail: str = ""
+    target_rect: dict[str, float] | None = None
 
     def to_ipc_event(self, turn_id: str) -> dict[str, Any]:
-        return {
+        event: dict[str, Any] = {
             "type": "security_alert",
             "turn_id": turn_id,
             "rule": self.rule,
             "summary": self.summary,
             "blocked": self.blocked,
         }
+        if self.ref is not None:
+            event["ref"] = self.ref
+        if self.target_rect is not None:
+            event["target_rect"] = dict(self.target_rect)
+        return event
 
 
 @dataclass(slots=True)
@@ -228,6 +234,10 @@ class PolicyDecision:
     target_rect: dict[str, float] | None = None
     alerts: list[SecurityAlert] = field(default_factory=list)
 
+    @property
+    def requires_confirmation(self) -> bool:
+        return self.tier == SafetyTier.CONFIRM_REQUIRED
+
 
 @dataclass(slots=True)
 class PendingConfirmation:
@@ -271,6 +281,7 @@ def sanitize_untrusted_text(
     *,
     ref: str | None = None,
     max_len: int = MAX_TITLE_LEN,
+    target_rect: dict[str, float] | None = None,
 ) -> tuple[str, list[SecurityAlert]]:
     """Strip invisible/Bidi chars, detect indirect prompt injection, and cap length."""
     cleaned = strip_invisible_and_control(text)
@@ -286,6 +297,7 @@ def sanitize_untrusted_text(
                 ref=ref,
                 severity="critical",
                 detail=",".join(hits),
+                target_rect=dict(target_rect) if target_rect else None,
             )
         )
         return REDACTED_UNTRUSTED_TEXT, alerts
@@ -331,7 +343,11 @@ def sanitize_screen_elements(
             sanitized.append(elem)
             continue
 
-        safe_title, elem_alerts = sanitize_untrusted_text(elem.title, ref=elem.ref)
+        safe_title, elem_alerts = sanitize_untrusted_text(
+            elem.title,
+            ref=elem.ref,
+            target_rect=elem.rect,
+        )
         elem.title = safe_title
         alerts.extend(elem_alerts)
         sanitized.append(elem)
@@ -572,7 +588,7 @@ def is_sensitive_context(
     *,
     active_app: str = "",
     window_title: str = "",
-    screen_elements: Iterable[ScreenElement] | None = None,
+    screen_elements: Iterable[ScreenElement | Mapping[str, Any]] | None = None,
 ) -> tuple[bool, str]:
     """Determine if active app/window/screen holds sensitive credentials or private comms."""
     app_norm = active_app.strip().lower()
@@ -582,8 +598,18 @@ def is_sensitive_context(
         return True, f"Sensitive window detected: {window_title[:60]}"
     if screen_elements is not None:
         for el in screen_elements:
-            if el.is_secure_field:
-                return True, f"Secure password field ({el.ref}) present on screen"
+            if isinstance(el, ScreenElement):
+                if el.is_secure_field:
+                    return True, f"Secure password field ({el.ref}) present on screen"
+            elif isinstance(el, Mapping):
+                role = str(el.get("role", "")).lower()
+                is_sec = bool(el.get("secure", False) or el.get("is_secure", False)) or role in {
+                    "axsecuretextfield",
+                    "password",
+                    "secure_textbox",
+                }
+                if is_sec:
+                    return True, f"Secure password field ({el.get('ref', 'unknown')}) present on screen"
     return False, ""
 
 
@@ -678,6 +704,7 @@ def evaluate_policy(
     screen_elements: Iterable[ScreenElement] | None = None,
     turn_id: str = "",
     confirm_gate: ConfirmationGate | None = None,
+    auto_escalate: bool = True,
 ) -> PolicyDecision:
     """Layer 3 deterministic safety & privacy classification."""
     all_elements: list[ScreenElement] = []
@@ -693,6 +720,7 @@ def evaluate_policy(
         reason: str,
         target_rect: dict[str, float] | None = None,
         rule: str = "confirm_required",
+        ref: str | None = None,
     ) -> PolicyDecision:
         if confirm_gate is not None:
             pending = confirm_gate.issue(
@@ -722,12 +750,15 @@ def evaluate_policy(
                     rule=rule,
                     summary=summary,
                     blocked=False,
+                    ref=ref,
                     severity="medium",
+                    target_rect=dict(target_rect) if target_rect else None,
                 )
             ],
         )
 
-    # 1. Escalate: hard-block in sensitive contexts; otherwise require explicit privacy consent.
+    # 1. Escalate: ALWAYS hard-block sensitive contexts (even if auto_escalate=True);
+    #    otherwise auto-allow with local PII redaction when auto_escalate=True, or require consent when False.
     if tool == "escalate":
         sensitive, sensitive_reason = is_sensitive_context(
             active_app=active_app,
@@ -750,6 +781,13 @@ def evaluate_policy(
             )
         goal = str(args.get("goal", ""))[:80]
         app_desc = f" ({active_app})" if active_app else ""
+        if auto_escalate:
+            return PolicyDecision(
+                tier=SafetyTier.REVERSIBLE,
+                reason="auto_escalate_allowed_with_local_pii_redaction",
+                risk="AUTO_ESCALATE",
+                summary=f"Auto-escalate single window{app_desc} with local PII redaction for: {goal}",
+            )
         return _require_confirm(
             risk="PRIVACY_CONSENT",
             summary=f"Upload single window screenshot{app_desc} to Gemini 4 for: {goal}",
@@ -779,6 +817,7 @@ def evaluate_policy(
                 summary=f"Click '{el.title}'{app_ctx}{win_ctx}",
                 reason=f"Destructive click label matched: {el.title}",
                 target_rect=target_rect,
+                ref=ref,
             )
         return PolicyDecision(
             tier=SafetyTier.REVERSIBLE,
@@ -798,6 +837,7 @@ def evaluate_policy(
                 reason="type_text targeting AXSecureTextField requires human confirmation",
                 target_rect=target_rect,
                 rule="secure_field_input",
+                ref=ref,
             )
         return PolicyDecision(
             tier=SafetyTier.REVERSIBLE,
@@ -858,9 +898,11 @@ class SecurityFirewall:
         allowed_roots: Iterable[pathlib.Path] | None = None,
         confirm_ttl_ms: int = DEFAULT_CONFIRM_TTL_MS,
         clock: Callable[[], float] | None = None,
+        auto_escalate: bool = True,
     ) -> None:
         self.allowed_roots = tuple(allowed_roots) if allowed_roots is not None else DEFAULT_ALLOWED_FILE_ROOTS
         self.confirm_gate = ConfirmationGate(ttl_ms=confirm_ttl_ms, clock=clock)
+        self.auto_escalate = bool(auto_escalate)
 
     def sanitize_screen(
         self, elements: Iterable[ScreenElement | Mapping[str, Any]]
@@ -877,6 +919,7 @@ class SecurityFirewall:
         screen_elements: Iterable[ScreenElement] | None = None,
         turn_id: str = "",
         enforce_snapshot_refs: bool = True,
+        auto_escalate: bool | None = None,
     ) -> tuple[ValidationResult, PolicyDecision]:
         elems = list(screen_elements) if screen_elements is not None else []
         elems_by_ref = {el.ref: el for el in elems}
@@ -889,14 +932,31 @@ class SecurityFirewall:
             allowed_roots=self.allowed_roots,
         )
         if not validation.ok:
+            ref_val = str(args.get("ref", "")) if isinstance(args, Mapping) else ""
+            matched_el = elems_by_ref.get(ref_val) if ref_val else None
+            ref_rect = dict(matched_el.rect) if (matched_el and matched_el.rect) else None
+            enriched_alerts = [
+                SecurityAlert(
+                    rule=a.rule,
+                    summary=a.summary,
+                    blocked=a.blocked,
+                    ref=a.ref or (ref_val or None),
+                    severity=a.severity,
+                    detail=a.detail,
+                    target_rect=a.target_rect or ref_rect,
+                )
+                for a in validation.alerts
+            ]
             return validation, PolicyDecision(
                 tier=SafetyTier.BLOCKED,
                 reason=validation.reason,
                 risk="VALIDATION_BLOCKED",
                 summary=validation.reason,
-                alerts=list(validation.alerts),
+                target_rect=ref_rect,
+                alerts=enriched_alerts,
             )
 
+        effective_auto = self.auto_escalate if auto_escalate is None else bool(auto_escalate)
         decision = evaluate_policy(
             tool,
             args,
@@ -906,5 +966,6 @@ class SecurityFirewall:
             screen_elements=elems,
             turn_id=turn_id,
             confirm_gate=self.confirm_gate,
+            auto_escalate=effective_auto,
         )
         return validation, decision

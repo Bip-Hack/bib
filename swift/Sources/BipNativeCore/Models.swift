@@ -277,6 +277,8 @@ public struct WindowCaptureResult: Codable, Equatable, Sendable {
     public let pngBase64: String?
     public let path: String?
     public let ms: Double
+    public let redactedPiiBoxes: Int
+    public let redactionMs: Double
     public let error: String?
 
     enum CodingKeys: String, CodingKey {
@@ -289,6 +291,8 @@ public struct WindowCaptureResult: Codable, Equatable, Sendable {
         case pngBase64 = "png_base64"
         case path
         case ms
+        case redactedPiiBoxes = "redacted_pii_boxes"
+        case redactionMs = "redaction_ms"
         case error
     }
 
@@ -302,6 +306,8 @@ public struct WindowCaptureResult: Codable, Equatable, Sendable {
         pngBase64: String?,
         path: String?,
         ms: Double,
+        redactedPiiBoxes: Int = 0,
+        redactionMs: Double = 0.0,
         error: String? = nil
     ) {
         self.ok = ok
@@ -313,7 +319,25 @@ public struct WindowCaptureResult: Codable, Equatable, Sendable {
         self.pngBase64 = pngBase64
         self.path = path
         self.ms = ms
+        self.redactedPiiBoxes = redactedPiiBoxes
+        self.redactionMs = redactionMs
         self.error = error
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.ok = try container.decode(Bool.self, forKey: .ok)
+        self.windowId = try container.decode(UInt32.self, forKey: .windowId)
+        self.appName = try container.decode(String.self, forKey: .appName)
+        self.windowTitle = try container.decode(String.self, forKey: .windowTitle)
+        self.width = try container.decode(Int.self, forKey: .width)
+        self.height = try container.decode(Int.self, forKey: .height)
+        self.pngBase64 = try container.decodeIfPresent(String.self, forKey: .pngBase64)
+        self.path = try container.decodeIfPresent(String.self, forKey: .path)
+        self.ms = try container.decode(Double.self, forKey: .ms)
+        self.redactedPiiBoxes = try container.decodeIfPresent(Int.self, forKey: .redactedPiiBoxes) ?? 0
+        self.redactionMs = try container.decodeIfPresent(Double.self, forKey: .redactionMs) ?? 0.0
+        self.error = try container.decodeIfPresent(String.self, forKey: .error)
     }
 }
 

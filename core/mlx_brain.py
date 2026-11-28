@@ -330,9 +330,11 @@ class MLXBrain:
         self._stream_fn = stream_fn
 
         self.base_sys_cache: Any | None = None
+        self._sys_prefix_text: str = ""
         self._warm_cache: Any | None = None
         self._warm_window_id: int | str | None = None
         self._warm_prefix_text: str = ""
+        self._warm_user_header: str = ""
         self._warm_prefill_ms: float = 0.0
         self._loaded = False
 
@@ -351,17 +353,27 @@ class MLXBrain:
 
     def _render_system_prefix(self) -> str:
         assert self._tokenizer is not None
-        messages = [{"role": "system", "content": SYSTEM_PROMPT}]
+        # Qwen3.5's Jinja chat template raises TemplateError ("No user query found")
+        # when called with only a system message. Render [system, probe user] and split
+        # right before `<|im_start|>user\n` so both Qwen3.5 and Qwen3 work identically.
         if hasattr(self._tokenizer, "apply_chat_template"):
-            return str(
+            probe_marker = "<|im_start|>user\n"
+            probe_messages = [
+                {"role": "system", "content": SYSTEM_PROMPT},
+                {"role": "user", "content": "__BIP_SYSTEM_PREFIX_PROBE__"},
+            ]
+            rendered = str(
                 self._tokenizer.apply_chat_template(
-                    messages,
+                    probe_messages,
                     tools=TOOLS,
                     tokenize=False,
                     add_generation_prompt=False,
                     enable_thinking=False,
                 )
             )
+            if probe_marker in rendered:
+                return rendered.split(probe_marker, 1)[0]
+            return rendered
         return f"<|im_start|>system\n{SYSTEM_PROMPT}\n<|im_end|>\n"
 
     def _encode(self, text: str) -> list[int]:
@@ -385,8 +397,8 @@ class MLXBrain:
             self.base_sys_cache = self._cache_factory(self._model)
         else:
             self.base_sys_cache = {"tokens": []}
-        sys_text = self._render_system_prefix()
-        self._run_prefill(self.base_sys_cache, self._encode(sys_text))
+        self._sys_prefix_text = self._render_system_prefix()
+        self._run_prefill(self.base_sys_cache, self._encode(self._sys_prefix_text))
         self._loaded = True
 
     def begin_speculative_prefill(
@@ -408,6 +420,7 @@ class MLXBrain:
         self._warm_cache = turn_cache
         self._warm_window_id = window_id
         self._warm_prefix_text = prefix_text
+        self._warm_user_header = user_header
         self._warm_prefill_ms = elapsed_ms
         return elapsed_ms
 
@@ -453,25 +466,25 @@ class MLXBrain:
         if cache_hit:
             turn_cache = self._warm_cache
             prefill_hidden_ms = self._warm_prefill_ms
+            warm_prefix = self._warm_prefix_text
+            warm_user_header = self._warm_user_header
             # Invalidate warm slot after consuming so cache state never leaks across turns
             self._warm_cache = None
-            prompt_for_stream = f"[command] {command_text.strip()}<|im_end|>\n<|im_start|>assistant\n"
+            full_prompt = self._format_full_user_prompt(warm_prefix, command_text)
+            already_prefilled = f"{self._sys_prefix_text}{warm_user_header}"
+            if already_prefilled and full_prompt.startswith(already_prefilled):
+                prompt_for_stream = full_prompt[len(already_prefilled) :]
+            else:
+                prompt_for_stream = f"[command] {command_text.strip()}<|im_end|>\n<|im_start|>assistant\n"
         else:
             turn_cache = copy.deepcopy(self.base_sys_cache)
             prefill_hidden_ms = 0.0
             prefix = build_turn_prefix(context, screen_text) if (context or screen_text) else ""
-            prompt_for_stream = self._format_full_user_prompt(prefix, command_text)
-
-        # Always compute chat template check with explicit enable_thinking=False when available
-        if cache_hit and hasattr(self._tokenizer, "apply_chat_template"):
-            # Ensures callers/mocks always observe explicit enable_thinking=False per turn
-            _ = self._tokenizer.apply_chat_template(
-                [{"role": "user", "content": f"[command] {command_text.strip()}"}],
-                tools=TOOLS,
-                tokenize=False,
-                add_generation_prompt=True,
-                enable_thinking=False,
-            )
+            full_prompt = self._format_full_user_prompt(prefix, command_text)
+            if self._sys_prefix_text and full_prompt.startswith(self._sys_prefix_text):
+                prompt_for_stream = full_prompt[len(self._sys_prefix_text) :]
+            else:
+                prompt_for_stream = full_prompt
 
         logits_processors: list[Any] = []
         if valid_refs:

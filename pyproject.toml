@@ -44,6 +44,9 @@ stt-ab = [
     "parakeet-mlx==0.8.0",
 ]
 
+[tool.setuptools.packages.find]
+include = ["core*", "distil*"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 asyncio_mode = "auto"

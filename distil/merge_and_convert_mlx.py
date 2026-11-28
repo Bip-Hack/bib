@@ -211,7 +211,7 @@ def verify_mlx_checkpoint(mlx_model_dir: pathlib.Path) -> dict[str, Any]:
     )
     full_messages = base_messages + [{"role": "user", "content": probe_user}]
 
-    # 1. Verify enable_thinking=False suppresses <think> tag injection
+    # 1. Verify enable_thinking=False does not leave an unclosed <think> block at prompt tail
     prompt_no_think = tokenizer.apply_chat_template(
         full_messages,
         tools=TOOLS,
@@ -219,17 +219,24 @@ def verify_mlx_checkpoint(mlx_model_dir: pathlib.Path) -> dict[str, Any]:
         add_generation_prompt=True,
         enable_thinking=False,
     )
-    if "<think>\n" in prompt_no_think.splitlines()[-1:]:
-        raise AssertionError("enable_thinking=False still emitted an open <think> tag at prompt tail")
+    tail_after_assistant = prompt_no_think.rsplit("<|im_start|>assistant", 1)[-1]
+    if "<think>" in tail_after_assistant and "</think>" not in tail_after_assistant:
+        raise AssertionError("enable_thinking=False still emitted an unclosed <think> tag at prompt tail")
 
-    # 2. Prefill base_sys_cache on system+tools prefix, then assert deepcopy invariance
-    prefix_text = tokenizer.apply_chat_template(
-        base_messages,
-        tools=TOOLS,
-        tokenize=False,
-        add_generation_prompt=False,
-        enable_thinking=False,
-    )
+    # 2. Prefill base_sys_cache on system+tools prefix, then assert deepcopy invariance.
+    # Render [system, user] and split on `<|im_start|>user\n` because Qwen3.5's Jinja
+    # template raises TemplateError ("No user query found") on system-only messages.
+    user_marker = "<|im_start|>user\n"
+    if user_marker in prompt_no_think:
+        prefix_text = prompt_no_think.split(user_marker, 1)[0]
+    else:
+        prefix_text = tokenizer.apply_chat_template(
+            base_messages,
+            tools=TOOLS,
+            tokenize=False,
+            add_generation_prompt=False,
+            enable_thinking=False,
+        )
     prefix_tokens = mx.array([tokenizer.encode(prefix_text)])
     base_sys_cache = make_prompt_cache(model)
     model(prefix_tokens, cache=base_sys_cache)

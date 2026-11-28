@@ -23,6 +23,13 @@ from datetime import UTC, datetime
 from typing import Any
 
 try:
+    import chdb as _chdb_pkg  # type: ignore[import-not-found]
+
+    # chdb==4.5.1 chdb/arrow.py imports g_arrow_stream_active from package root,
+    # which __init__.py omits; initialize it cleanly before importing chdb.arrow.
+    if not hasattr(_chdb_pkg, "g_arrow_stream_active"):
+        _chdb_pkg.g_arrow_stream_active = threading.Event()  # type: ignore[attr-defined]
+
     import chdb.arrow as _chdb_arrow  # type: ignore[import-not-found]
     import pyarrow as _pa  # type: ignore[import-not-found]
 
@@ -604,7 +611,7 @@ class TelemetryStore:
 
     def _chdb_query_rows(self, sql: str, params: Mapping[str, Any]) -> list[dict[str, Any]]:
         assert self._chdb_session is not None
-        result = self._chdb_session.query(sql, fmt="JSONEachRow", params=dict(params))
+        result = self._chdb_session.query(sql, "JSONEachRow", params=dict(params))
         if isinstance(result, list):
             return result
         text = str(result).strip()
