@@ -267,7 +267,7 @@ async def test_vonage_live_rest_contract_hides_sandbox_hint(
     def handler(request: httpx.Request) -> httpx.Response:
         if request.url == httpx.URL("https://api.nexmo.com/v2/verify"):
             body = json.loads(request.content.decode())
-            assert body["brand"] == "Plov"
+            assert body["brand"] == "Bib"
             assert body["workflow"][0]["channel"] == "sms"
             assert body["workflow"][0]["to"] == "491700000000"
             return httpx.Response(202, json={"request_id": "vonage-req-999"})
@@ -462,7 +462,7 @@ def test_server_partner_endpoints_and_ws_smoke(
             assert v_mode.status_code == 200
             assert v_mode.json()["mode"] == "offline_phonon"
 
-            v_speak = client.post("/api/voice/speak", json={"text": "Plov ready.", "play": False})
+            v_speak = client.post("/api/voice/speak", json={"text": "Bib ready.", "play": False})
             assert v_speak.status_code == 200
             assert v_speak.json()["provider"] == "offline_phonon"
             assert v_speak.json()["offline"] is True

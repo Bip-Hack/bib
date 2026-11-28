@@ -170,11 +170,11 @@ export function SpeedRaceSection({ reducedMotion }: SpeedRaceSectionProps) {
       <div className="flex flex-col justify-between gap-6 md:flex-row md:items-end">
         <div className="max-w-2xl">
           <h2 className="font-display text-3xl leading-[1.08] font-semibold tracking-[-0.03em] text-white sm:text-4xl">
-            Cloud Computer Use vs. Plov Local
+            Cloud Computer Use vs. Bib Local
           </h2>
           <p className="mt-3.5 text-base leading-[1.6] text-[#a9b2c4]">
             Cloud agents capture full-screen PNGs, upload megabytes over Wi-Fi, and wait ~3,000 ms
-            per click. Plov queries native macOS accessibility nodes and runs a distilled 0.8B model
+            per click. Bib queries native macOS accessibility nodes and runs a distilled 0.8B model
             on Metal in ~240–350 ms/step.
           </p>
         </div>
@@ -216,7 +216,7 @@ export function SpeedRaceSection({ reducedMotion }: SpeedRaceSectionProps) {
                     <Zap className="h-4 w-4" aria-hidden="true" />
                   </span>
                   <div>
-                    <h3 className="text-base font-semibold text-white">Plov Local · Apple M1 Max</h3>
+                    <h3 className="text-base font-semibold text-white">Bib Local · Apple M1 Max</h3>
                     <p className="font-mono-tech text-xs text-[#8e98ad]">
                       ~240–350 ms/step · 127.0.0.1 Metal Loop
                     </p>

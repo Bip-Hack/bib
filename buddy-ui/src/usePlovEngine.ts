@@ -226,10 +226,10 @@ function buildSimulatedResult(
   const isRisky = RISKY_KEYWORDS.test(trimmed) && !confirmed;
   const isBase = compareMode === 'base';
 
-  if (/^\s*(hey|hi|hello|hallo|servus|moin|yo|heya)([\s,!?.]+(plov|plovik|buddy))?[\s,!?.]*$/i.test(trimmed)) {
+  if (/^\s*(hey|hi|hello|hallo|servus|moin|yo|heya)([\s,!?.]+(bib|plov|plovik|buddy))?[\s,!?.]*$/i.test(trimmed)) {
     return {
       action: 'ANSWER',
-      speech: "Hey! I'm Plov, running 100% locally on your Mac. What can I help you with?",
+      speech: "Hey! I'm Bib, running 100% locally on your Mac. What can I help you with?",
       latencyMs: isBase ? 310 : 182,
       risk: 'low',
       targetRect: { x: 560, y: 380, w: 0, h: 0 },
@@ -324,7 +324,7 @@ export function usePlovEngine(): PlovEngineSnapshot {
   const [busy, setBusy] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [beamMode, setBeamMode] = useState<VisualBeamMode>('idle');
-  const [speech, setSpeech] = useState('Ready on your Mac. Zero bytes leave this machine.');
+  const [speech, setSpeech] = useState("Hi, I'm Bib — ready on your Mac. Zero bytes leave this machine.");
   const [action, setAction] = useState('READY');
   const [latencyMs, setLatencyMs] = useState<number | null>(224);
   const [modelName, setModelName] = useState('Qwen3.5-2B · Metal');
@@ -748,7 +748,6 @@ export function usePlovEngine(): PlovEngineSnapshot {
   const toggleVoiceMode = useCallback(async () => {
     if (voiceMode === 'offline' && !voiceOnlineConfigured) {
       setVoiceMode('offline');
-      setSpeech('Gradium Offline Phonon active (set GRADIUM_API_KEY to enable Online Realtime).');
       await syncVoiceEndpoint('offline', voiceMuted);
       return;
     }
@@ -759,11 +758,6 @@ export function usePlovEngine(): PlovEngineSnapshot {
     } catch {
       // Ignore storage errors.
     }
-    setSpeech(
-      nextMode === 'offline'
-        ? 'Gradium Offline Phonon (ptts Q4) active — 100% local speech.'
-        : 'Gradium Online Realtime WebSocket active — ultra-low latency stream.',
-    );
     await syncVoiceEndpoint(nextMode, voiceMuted);
   }, [syncVoiceEndpoint, voiceMode, voiceMuted, voiceOnlineConfigured]);
 
@@ -865,12 +859,7 @@ export function usePlovEngine(): PlovEngineSnapshot {
       }
       return current;
     });
-    setModelName(mode === 'base' ? 'Qwen3.5-0.8B · Base' : 'Qwen3.5-0.8B · Metal');
-    setSpeech(
-      mode === 'base'
-        ? 'Base compare active — Amber edge flags untrained 0.8B output.'
-        : 'Local Distil mode active — Ocean edge signals full Metal precision.',
-    );
+    setModelName(mode === 'base' ? 'Qwen3.5-0.8B · Base' : 'Qwen3.5-2B · Metal');
   }, []);
 
   const toggleSleep = useCallback(() => {

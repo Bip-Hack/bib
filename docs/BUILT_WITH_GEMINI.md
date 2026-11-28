@@ -1,8 +1,8 @@
 # Built with Gemini 4 + Firstmate Multi-Agent Fleets
 
-Plov was engineered at **Big Berlin Hack 2026** using a parallel multi-agent software factory powered by **Google DeepMind Gemini 4 (Neon + Carbon)** orchestrated through **Firstmate multi-worktree fleets** and **`agy` swarms** running live on an **Apple M1 Max** workstation.
+Bib was engineered at **Big Berlin Hack 2026** using a parallel multi-agent software factory powered by **Google DeepMind Gemini 4 (Neon + Carbon)** orchestrated through **Firstmate multi-worktree fleets** and **`agy` swarms** running live on an **Apple M1 Max** workstation.
 
-Instead of treating AI as a single chat window taking turns on one file at a time, the 5-person Plov team split the entire desktop AI stack — native macOS Swift 6 shell, React `bot-avatars` / `border-beam` HUD, Python 3.12 Computer-Use engine, Distil Labs 4B dataset pipeline, and showcase landing page — into isolated, concurrently executing specialist lanes with continuous PR verification and hardware-in-the-loop testing.
+Instead of treating AI as a single chat window taking turns on one file at a time, the 5-person Bib team split the entire desktop AI stack — native macOS Swift 6 shell, React `bot-avatars` / `border-beam` HUD, Python 3.12 Computer-Use engine, Distil Labs 4B dataset pipeline, and showcase landing page — into isolated, concurrently executing specialist lanes with continuous PR verification and hardware-in-the-loop testing.
 
 ---
 
@@ -10,7 +10,7 @@ Instead of treating AI as a single chat window taking turns on one file at a tim
 
 We paired two complementary Gemini 4 variants so every lane ran on the model tuned for its craft:
 
-| Model | Role in the Plov Fleet | Deliverables Owned |
+| Model | Role in the Bib Fleet | Deliverables Owned |
 |---|---|---|
 | **Gemini 4 Neon** | Systems architect, low-level macOS & ML engineer, PR reviewer | Swift 6 `@MainActor` AppKit/SwiftUI shell (`app/`), `vercel-labs/agent-desktop` + batched `AXUIElement` (`plov-ax`) hybrid driver, Python 3.12 FastAPI engine (`engine/`), persistent ClickHouse `chDB` MergeTree telemetry, Vonage Verify v2 Crimson 2FA circuit-breaker, Distil Labs v0.43 4B dataset & leakage validator (`distil/`), originality audits, and automated PR code review |
 | **Gemini 4 Carbon** | High-velocity visual & interaction designer | Floating `buddy-ui/` React + Vite overlay (`bot-avatars` Outfit Studio, state-coded `border-beam` Ocean/Amber/Crimson/Emerald edges, F13 SVG-to-3D summon), interactive Lavish visual design boards, and the Apple-grade `web/` showcase landing page |
@@ -25,7 +25,7 @@ Every engineering lane runs inside its own disposable **treehouse git worktree**
 
 ```mermaid
 flowchart TD
-    H["5-Person Plov Team (Big Berlin Hack 2026)"] --> FM["Firstmate Fleet Orchestrator + agy Swarms"]
+    H["5-Person Bib Team (Big Berlin Hack 2026)"] --> FM["Firstmate Fleet Orchestrator + agy Swarms"]
 
     FM --> L1["Lane 1 · Gemini 4 Neon (Treehouse Worktree #1)\nSwift 6 macOS Shell + BorderBeam Overlay (app/)"]
     FM --> L2["Lane 2 · Gemini 4 Neon (Treehouse Worktree #2)\nagent-desktop + plov-ax + 4B Engine + chDB/Voice/2FA"]
@@ -67,7 +67,7 @@ Mock-only hackathon demos break on stage. Every engine and macOS lane verifies d
 
 ### 4. Strict Originality & Hygiene Audits
 Every pull request enforces clean-room originality and hackathon security discipline:
-- **Zero copied third-party app code:** Plov adapts the floating cursor-buddy UX concept while every Swift, TypeScript, and Python file in `app/`, `buddy-ui/`, `engine/`, and `web/` is written from scratch.
+- **Zero copied third-party app code:** Bib adapts the floating cursor-buddy UX concept while every Swift, TypeScript, and Python file in `app/`, `buddy-ui/`, `engine/`, and `web/` is written from scratch.
 - **Zero secret leaks or weight commits:** `.env` files, API tokens, and `.gguf` weights stay strictly outside git; all local daemons bind exclusively to `127.0.0.1`.
 - **Zero unapproved cloud spend:** Distil Labs 4B configs and held-out datasets are validated locally (`distil/validate_dataset.py`, 0% train/test leakage) before any cloud training run is triggered.
 

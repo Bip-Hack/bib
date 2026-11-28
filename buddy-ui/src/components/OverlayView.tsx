@@ -118,7 +118,7 @@ export function OverlayView({
                   reducedMotion={reducedMotion}
                   targetRect={engine.targetRect}
                   whirl={engine.busy ? 1.2 : 0}
-                  ariaLabel={`Plovik Ghost buddy, ${ghostPosture}`}
+                  ariaLabel={`Bib Ghost buddy, ${ghostPosture}`}
                 />
               </div>
 
@@ -179,14 +179,16 @@ export function OverlayView({
                       onClick={() => void engine.toggleVoiceMute()}
                       aria-pressed={!engine.voiceMuted}
                       aria-label={
-                        engine.voiceMuted ? 'Unmute Plov voice' : 'Mute Plov voice'
+                        engine.voiceMuted ? 'Unmute Bib voice' : 'Mute Bib voice'
                       }
                       title={
                         engine.voiceMuted
-                          ? 'Voice OFF — click to unmute'
+                          ? 'Muted — click to unmute'
                           : engine.voiceSpeaking
-                            ? 'Speaking — click to mute'
-                            : 'Voice ON — click to mute'
+                            ? 'Bib is speaking — click to mute'
+                            : engine.voiceMode === 'online' && engine.voiceOnlineConfigured
+                              ? 'Online Voice — click to mute'
+                              : 'Offline Voice — click to mute'
                       }
                     >
                       {engine.voiceMuted ? (
@@ -196,9 +198,9 @@ export function OverlayView({
                       )}
                       <span>
                         {engine.voiceMuted
-                          ? 'OFF'
+                          ? 'Muted'
                           : engine.voiceSpeaking
-                            ? 'LIVE'
+                            ? 'Speaking'
                             : 'ON'}
                       </span>
                     </button>
@@ -212,12 +214,12 @@ export function OverlayView({
                       onClick={() => void engine.toggleVoiceMode()}
                       title={
                         engine.voiceOnlineConfigured
-                          ? `Gradium Voice: ${
+                          ? `Voice: ${
                               engine.voiceMode === 'offline'
-                                ? 'Offline Phonon'
-                                : 'Online Realtime'
+                                ? 'Offline Voice'
+                                : 'Online Voice'
                             }`
-                          : 'Offline Phonon active (set GRADIUM_API_KEY for Online Realtime)'
+                          : 'Offline Voice active'
                       }
                     >
                       {engine.voiceMode === 'online' && engine.voiceOnlineConfigured ? (
@@ -227,8 +229,8 @@ export function OverlayView({
                       )}
                       <span>
                         {engine.voiceMode === 'online' && engine.voiceOnlineConfigured
-                          ? 'Live'
-                          : 'Phonon'}
+                          ? 'Online Voice'
+                          : 'Offline Voice'}
                       </span>
                     </button>
                   </div>
@@ -251,7 +253,7 @@ export function OverlayView({
                 type="text"
                 value={draft}
                 onChange={(event) => setDraft(event.target.value)}
-                placeholder="Ask Plov locally..."
+                placeholder="Ask Bib anything..."
                 autoFocus
               />
               <button

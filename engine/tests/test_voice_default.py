@@ -171,7 +171,7 @@ def test_chat_and_action_responses_dispatch_tts_and_runtime_toggle_updates_healt
                 {
                     "action": "answer",
                     "target_id": None,
-                    "text": "Hey! Plov is listening locally on your Mac.",
+                    "text": "Hey! Bib is listening locally on your Mac.",
                     "keys": None,
                     "query": None,
                     "risk": "safe",
@@ -210,8 +210,8 @@ def test_chat_and_action_responses_dispatch_tts_and_runtime_toggle_updates_healt
             assert hey_resp.status_code == 200
             hey_body = hey_resp.json()
             assert hey_body["action"] == "answer"
-            assert hey_body["speech"] == "Hey! Plov is listening locally on your Mac."
-            assert spoken_lines[-1] == ("Hey! Plov is listening locally on your Mac.", True)
+            assert hey_body["speech"] == "Hey! Bib is listening locally on your Mac."
+            assert spoken_lines[-1] == ("Hey! Bib is listening locally on your Mac.", True)
 
             # Action response ("where is Search?") also dispatches TTS speech
             act_resp = client.post(
@@ -290,8 +290,8 @@ async def test_macos_say_fallback_when_phonon_or_afplay_unavailable(
         property(lambda _self: True),
     )
 
-    res = await daemon.speak("Hello from Plov!", play=True)
+    res = await daemon.speak("Hello from Bib!", play=True)
     assert res["ok"] is True
     assert res["played"] is True
     assert res["provider"] == "macos_say"
-    assert said == ["Hello from Plov!"]
+    assert said == ["Hello from Bib!"]

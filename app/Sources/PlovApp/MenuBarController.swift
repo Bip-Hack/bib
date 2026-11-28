@@ -96,7 +96,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         if let button = item.button {
             button.image = makePlovStatusIcon()
             button.image?.isTemplate = true
-            button.toolTip = "Plov Local AI Buddy"
+            button.toolTip = "Bib Local AI Buddy"
         }
 
         menu.delegate = self
@@ -108,7 +108,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     private func buildMenuItems() {
         menu.removeAllItems()
 
-        let summary = NSMenuItem(title: "Plov · Starting...", action: nil, keyEquivalent: "")
+        let summary = NSMenuItem(title: "Bib · Starting...", action: nil, keyEquivalent: "")
         summary.isEnabled = false
         menu.addItem(summary)
         statusSummaryItem = summary
@@ -116,7 +116,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         menu.addItem(.separator())
 
         let askPlovik = NSMenuItem(
-            title: "Ask Plovik... (⌥Space / ⌥⌘P)",
+            title: "Ask Bib... (⌥Space / ⌥⌘P)",
             action: #selector(handleAskPlovik),
             keyEquivalent: "p"
         )
@@ -253,7 +253,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         menu.addItem(.separator())
 
         let quitItem = NSMenuItem(
-            title: "Quit Plov",
+            title: "Quit Bib",
             action: #selector(handleQuit),
             keyEquivalent: "q"
         )

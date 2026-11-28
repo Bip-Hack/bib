@@ -85,12 +85,12 @@ export function HeroSection({ reducedMotion }: HeroSectionProps) {
           </div>
 
           <h1 className="font-display text-4xl leading-[1.05] font-semibold tracking-[-0.035em] text-white sm:text-5xl lg:text-[3.55rem]">
-            Meet Plovik — your offline{' '}
+            Meet Bib — your offline{' '}
             <span className="text-[#9ec5ff]">fluffy Ghost</span> Mac buddy. Zero bytes to the cloud.
           </h1>
 
           <p className="mt-6 max-w-[62ch] text-base leading-[1.6] text-[#b2bacb] sm:text-lg">
-            Plovik lives in your MacBook notch and beside your cursor in a non-activating{' '}
+            Bib lives in your MacBook notch and beside your cursor in a non-activating{' '}
             <code className="rounded bg-white/[0.06] px-1.5 py-0.5 font-mono-tech text-[0.9em] text-[#e2e8f5]">
               NSPanel
             </code>
@@ -198,7 +198,7 @@ export function HeroSection({ reducedMotion }: HeroSectionProps) {
               {/* Expressive Ghost Posture Switcher */}
               <div
                 role="group"
-                aria-label="Preview Plovik animation states"
+                aria-label="Preview Bib animation states"
                 className="mt-3 flex flex-wrap items-center gap-1.5"
               >
                 {POSTURE_CHIPS.map((chip) => {
@@ -231,7 +231,7 @@ export function HeroSection({ reducedMotion }: HeroSectionProps) {
 
               {/* Speech bubble readout */}
               <div className="mt-3.5 rounded-xl bg-[#111319] px-3.5 py-2.5 text-[13px] leading-snug text-[#d5dceb] shadow-[inset_0_0_0_1px_rgba(255,255,255,0.06)]">
-                <span className="mr-2 font-mono-tech text-[11px] text-[#6d9bff]">plov://hud</span>
+                <span className="mr-2 font-mono-tech text-[11px] text-[#6d9bff]">bib://hud</span>
                 <span>
                   “
                   {posture === 'point'
@@ -274,7 +274,7 @@ export function HeroSection({ reducedMotion }: HeroSectionProps) {
               <div className="flex flex-wrap items-center justify-between gap-2 border-t border-white/[0.07] pt-3 text-xs text-[#8f98ab]">
                 <span className="inline-flex items-center gap-1.5">
                   <MousePointerClick className="h-3.5 w-3.5 text-[#4FD1FF]" aria-hidden="true" />
-                  <span>Move cursor anywhere to track eyes · Click Plovik to hop</span>
+                  <span>Move cursor anywhere to track eyes · Click Bib to hop</span>
                 </span>
                 <span className="font-mono-tech text-[11px] text-[#aeb7ca]">
                   shading=&quot;fabric&quot; · hops: {hopCount}
@@ -320,7 +320,7 @@ export function HeroSection({ reducedMotion }: HeroSectionProps) {
 
                 <div
                   role="group"
-                  aria-label="Select Plovik Ghost, outfit preset, or F13 custom SVG silhouette"
+                  aria-label="Select Ghost skin, outfit preset, or F13 custom SVG silhouette"
                   className="grid grid-cols-2 gap-2"
                 >
                   {HERO_BUDDIES.map((preset, index) => {

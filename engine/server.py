@@ -286,7 +286,7 @@ CONTRACT_V2_SKILLS = {"general-buddy", "chess-coach", "creative-dj"}
 PENDING_ACTION_TTL_SEC = 120.0
 
 _FALLBACK_CONTRACT_SYSTEM_PROMPT = (
-    "You are Plov, an offline desktop co-pilot running on a local on-device model. "
+    "You are Bib, an offline desktop co-pilot running on a local on-device model. "
     "The input is one JSON object: `app_name`, `window_title`, optional `skill`, `elements` "
     "(visible UI as `{id, role, title}` from the Accessibility tree), then `user_goal`. "
     "Return ONE compact single-line JSON object with exact 6 keys: "
@@ -303,7 +303,7 @@ def _load_contract_system_prompt() -> str:
         data = json.loads(jd_path.read_text(encoding="utf-8"))
         task_desc = str(data.get("task_description") or "").strip()
         if task_desc:
-            return task_desc
+            return re.sub(r"^You are Plov\b", "You are Bib", task_desc)
     except Exception:
         pass
     return _FALLBACK_CONTRACT_SYSTEM_PROMPT
@@ -312,8 +312,9 @@ def _load_contract_system_prompt() -> str:
 BASE_SYSTEM_PROMPT = _load_contract_system_prompt()
 
 CONVERSATIONAL_SYSTEM_PROMPT = (
-    "You are Plov, a helpful, concise macOS desktop buddy running 100% locally on Apple Silicon "
-    "(0 bytes sent to the cloud). Reply in 1-3 short, friendly sentences matching the user's language "
+    "You are Bib, a helpful, concise macOS desktop buddy running 100% locally on Apple Silicon "
+    "(0 bytes sent to the cloud). Always refer to yourself as Bib (for example, \"I'm Bib\"). "
+    "Reply in 1-3 short, friendly sentences matching the user's language "
     "(English or German). Use the active screen summary only when relevant to the question."
 )
 
@@ -530,7 +531,7 @@ class EventHub:
             "action": "noop",
             "target_rect": None,
             "latency_ms": 0,
-            "speech": "Plov offline engine ready.",
+            "speech": "Bib offline engine ready.",
             "model": model_info["model_name"],
             "model_file": model_info["model_file"],
             "model_tier": model_info["model_tier"],
@@ -736,7 +737,7 @@ def _build_answer_context_summary(ax_data: dict[str, Any] | None) -> str:
 
 
 _PLAIN_GREETING_RE = re.compile(
-    r"^\s*(?:hey|hi|hello|hallo|servus|moin|yo|sup|heya|good\s+(?:morning|afternoon|evening)|guten\s+(?:morgen|tag|abend))(?:[\s,!?.]+(?:plov|plovik|buddy|there))?[\s,!?.]*$",
+    r"^\s*(?:hey|hi|hello|hallo|servus|moin|yo|sup|heya|good\s+(?:morning|afternoon|evening)|guten\s+(?:morgen|tag|abend))(?:[\s,!?.]+(?:bib|plov|plovik|buddy|there))?[\s,!?.]*$",
     re.IGNORECASE,
 )
 
@@ -999,7 +1000,7 @@ async def lifespan(_app: FastAPI):
 
 
 app = FastAPI(
-    title="Plov Local Computer-Use Engine",
+    title="Bib Local Computer-Use Engine",
     version="0.2.0",
     lifespan=lifespan,
 )

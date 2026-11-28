@@ -158,12 +158,12 @@ export function OutfitPopover({
       ref={panelRef}
       className={`outfit-popover ${compact ? 'outfit-popover--compact' : ''}`}
       role="dialog"
-      aria-label="Customize Plov outfit and F13 vector buddy"
+      aria-label="Customize Bib outfit and F13 vector buddy"
     >
       <div className="outfit-popover__header">
         <div className="outfit-popover__title">
           {tab === 'f13' ? <Wand2 size={14} /> : <Sparkles size={14} />}
-          <span>{tab === 'f13' ? 'Summon Your Buddy' : 'Plov Wardrobe'}</span>
+          <span>{tab === 'f13' ? 'Summon Your Buddy' : 'Bib Wardrobe'}</span>
         </div>
         <button
           type="button"

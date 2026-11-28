@@ -441,7 +441,7 @@ struct BuddyContentSurfaceView: View {
             .padding(.top, 2)
 
             VStack(spacing: 4) {
-                Text("Plovik Ghost Buddy")
+                Text("Bib")
                     .font(.system(size: 14, weight: .semibold, design: .rounded))
                     .foregroundStyle(.white)
 
@@ -484,7 +484,7 @@ struct BuddyContentSurfaceView: View {
                             : Color(red: 1.0, green: 0.35, blue: 0.32)
                     )
                 )
-                .help(state.isVoiceEnabled ? "Mute Plov Voice Output (⌥⌘V)" : "Unmute Plov Voice Output (⌥⌘V)")
+                .help(state.isVoiceEnabled ? "Mute Bib Voice Output (⌥⌘V)" : "Unmute Bib Voice Output (⌥⌘V)")
 
                 Button("Retry UI") {
                     bridge.reload()

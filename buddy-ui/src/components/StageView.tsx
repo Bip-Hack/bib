@@ -36,6 +36,17 @@ interface StageViewProps {
   onOutfitChange: (next: BuddyOutfit) => void;
 }
 
+function formatModelBadge(rawModel: string): string {
+  const cleaned = rawModel
+    .trim()
+    .replace(/\.gguf$/i, '')
+    .replace(/-(?:IQ\d+_[A-Z0-9_]+|Q\d+_[A-Z0-9_]+|Q\d+_\d+|BF16|F16|FP16)$/i, '')
+    .replace(/\s*·\s*Metal$/i, '')
+    .replace(/\s*\(Local Metal\)$/i, '')
+    .trim();
+  return cleaned || rawModel;
+}
+
 export function StageView({
   engine,
   outfit,
@@ -89,6 +100,16 @@ export function StageView({
     outfit.customName ??
     OUTFIT_PRESETS.find((preset) => preset.id === outfit.presetId)?.name ??
     'Custom';
+
+  const compactModelLabel = formatModelBadge(engine.modelName);
+  const isOnlineVoice = engine.voiceMode === 'online' && engine.voiceOnlineConfigured;
+  const voiceStatusLabel = engine.voiceMuted
+    ? 'Muted'
+    : engine.voiceSpeaking
+      ? 'Speaking'
+      : isOnlineVoice
+        ? 'Online Voice'
+        : 'Offline Voice';
 
   const ghostPosture = resolveGhostPosture({
     sleeping: engine.sleeping,
@@ -201,13 +222,13 @@ export function StageView({
 
           <span className="hud-divider" aria-hidden="true" />
 
-          {/* Gradium Offline Phonon vs Online Realtime Voice Toggle Pill + Obvious Speaker ON/OFF */}
+          {/* Compact Voice Status Pill (Offline Voice / Online Voice / Muted) */}
           <div
             className={`voice-pill-group ${
               !engine.voiceMuted && engine.voiceSpeaking ? 'is-speaking' : ''
             }`}
             role="group"
-            aria-label="Gradium voice controls"
+            aria-label="Bib voice controls"
           >
             <button
               type="button"
@@ -221,50 +242,30 @@ export function StageView({
               onClick={() => void engine.toggleVoiceMute()}
               aria-pressed={!engine.voiceMuted}
               aria-label={
-                engine.voiceMuted ? 'Unmute Plov voice output' : 'Mute Plov voice output'
+                engine.voiceMuted ? 'Unmute Bib voice output' : 'Mute Bib voice output'
               }
               title={
                 engine.voiceMuted
-                  ? 'Voice output OFF — click to unmute (POST /api/voice/toggle)'
+                  ? 'Muted — click to unmute'
                   : engine.voiceSpeaking
-                    ? 'Plov is speaking — click to mute'
-                    : 'Voice output ON — click to mute (POST /api/voice/toggle)'
+                    ? 'Bib is speaking — click to mute'
+                    : `${voiceStatusLabel} — click to mute`
               }
             >
               {engine.voiceMuted ? <VolumeX size={13.5} /> : <Volume2 size={13.5} />}
-              <span>
-                {engine.voiceMuted
-                  ? 'Voice OFF'
-                  : engine.voiceSpeaking
-                    ? 'Speaking'
-                    : 'Voice ON'}
-              </span>
+              <span>{voiceStatusLabel}</span>
             </button>
-            <button
-              type="button"
-              className={`voice-mode-btn ${
-                engine.voiceMode === 'online' && engine.voiceOnlineConfigured
-                  ? 'is-online'
-                  : 'is-offline'
-              }`}
-              onClick={() => void engine.toggleVoiceMode()}
-              title={
-                engine.voiceOnlineConfigured
-                  ? 'Switch Gradium voice backend (Offline Phonon vs Online Realtime)'
-                  : 'Offline Phonon active (set GRADIUM_API_KEY to enable Online Realtime)'
-              }
-            >
-              {engine.voiceMode === 'online' && engine.voiceOnlineConfigured ? (
-                <Radio size={12} />
-              ) : (
-                <WifiOff size={12} />
-              )}
-              <span>
-                {engine.voiceMode === 'online' && engine.voiceOnlineConfigured
-                  ? 'Gradium Live'
-                  : 'Phonon'}
-              </span>
-            </button>
+            {engine.voiceOnlineConfigured && (
+              <button
+                type="button"
+                className={`voice-mode-btn ${isOnlineVoice ? 'is-online' : 'is-offline'}`}
+                onClick={() => void engine.toggleVoiceMode()}
+                title="Switch between Offline Voice and Online Voice"
+              >
+                {isOnlineVoice ? <Radio size={12} /> : <WifiOff size={12} />}
+                <span>{isOnlineVoice ? 'Switch Offline' : 'Switch Online'}</span>
+              </button>
+            )}
           </div>
 
           <span className="hud-divider" aria-hidden="true" />
@@ -311,13 +312,13 @@ export function StageView({
               css={spec.css}
               className="buddy-card-beam"
             >
-              <section className="buddy-card" aria-label="Plov desktop buddy">
+              <section className="buddy-card" aria-label="Bib desktop buddy">
                 <div className="buddy-card__top">
                   <div className="buddy-identity">
-                    <span className="buddy-identity__name">Plov</span>
-                    <span className="buddy-identity__model">
+                    <span className="buddy-identity__name">Bib</span>
+                    <span className="buddy-identity__model" title={engine.modelName}>
                       <Cpu size={11} />
-                      <span>{engine.modelName}</span>
+                      <span className="buddy-identity__model-text">{compactModelLabel}</span>
                     </span>
                   </div>
 
@@ -333,20 +334,24 @@ export function StageView({
                       }`}
                       onClick={() => void engine.toggleVoiceMute()}
                       aria-pressed={!engine.voiceMuted}
-                      title={engine.voiceMuted ? 'Turn voice ON' : 'Mute voice'}
-                      aria-label={engine.voiceMuted ? 'Turn voice ON' : 'Mute voice'}
+                      title={
+                        engine.voiceMuted
+                          ? 'Muted — click to unmute'
+                          : `${voiceStatusLabel} — click to mute`
+                      }
+                      aria-label={engine.voiceMuted ? 'Unmute Bib voice' : 'Mute Bib voice'}
                     >
-                      {engine.voiceMuted ? <VolumeX size={13.5} /> : <Volume2 size={13.5} />}
+                      {engine.voiceMuted ? <VolumeX size={13} /> : <Volume2 size={13} />}
                       <span>
                         {engine.voiceMuted ? 'Muted' : engine.voiceSpeaking ? 'Speaking' : 'ON'}
                       </span>
                     </button>
                     <button
                       type="button"
-                      className="glass-action-btn"
+                      className="glass-action-btn glass-action-btn--icon"
                       onClick={engine.toggleSleep}
-                      title={engine.sleeping ? 'Wake Plov' : 'Nap mode'}
-                      aria-label={engine.sleeping ? 'Wake Plov' : 'Put Plov to sleep'}
+                      title={engine.sleeping ? 'Wake Bib' : 'Nap mode'}
+                      aria-label={engine.sleeping ? 'Wake Bib' : 'Put Bib to sleep'}
                     >
                       {engine.sleeping ? <Sun size={14} /> : <Moon size={14} />}
                     </button>
@@ -369,14 +374,15 @@ export function StageView({
                         outfitOpen && studioTab === 'wardrobe' ? 'is-active' : ''
                       }`}
                       onClick={() => openStudioTab('wardrobe')}
+                      title={`Skin: ${activeBuddyLabel}`}
                     >
-                      <Shirt size={14} />
-                      <span>{activeBuddyLabel}</span>
+                      <Shirt size={13} />
+                      <span className="glass-action-btn__label">{activeBuddyLabel}</span>
                     </button>
                   </div>
                 </div>
 
-                {/* Unclipped overflow-visible stage for Plovik Ghost Buddy */}
+                {/* Unclipped overflow-visible stage for Bib Ghost Buddy */}
                 <div className="buddy-avatar-stage">
                   <div className="buddy-avatar-pedestal" aria-hidden="true" />
                   <PlovGhostBuddy
@@ -386,7 +392,7 @@ export function StageView({
                     reducedMotion={reducedMotion}
                     targetRect={engine.targetRect}
                     whirl={engine.busy ? 1.2 : 0}
-                    ariaLabel={`Plovik buddy (${activeBuddyLabel}), ${ghostPosture}`}
+                    ariaLabel={`Bib (${activeBuddyLabel}), ${ghostPosture}`}
                   />
                 </div>
 
@@ -438,8 +444,8 @@ export function StageView({
             className="command-bar__input"
             value={draft}
             onChange={(event) => setDraft(event.target.value)}
-            placeholder="Tell Plov what to guide or do on your Mac..."
-            aria-label="Command for Plov"
+            placeholder="Ask Bib anything..."
+            aria-label="Command for Bib"
           />
           <kbd className="command-bar__kbd" aria-hidden="true">
             ⌘K

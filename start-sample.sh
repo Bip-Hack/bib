@@ -33,10 +33,10 @@ for arg in "$@"; do
             cat <<'EOF'
 Usage: ./start-sample.sh [--no-app] [--no-ui] [--download-2b]
 
-Starts the 100% local Plov Mac prototype stack on 127.0.0.1:
+Starts the 100% local Bib Mac prototype stack on 127.0.0.1:
   1. llama-server (:8080) with base Qwen3.5-2B GGUF + JSON-schema grammar
   2. plov-ax native macOS AX capture + AXPress helper
-  3. Plov FastAPI + WebSocket engine (:8765)
+  3. Bib FastAPI + WebSocket engine (:8765)
   4. buddy-ui (:5173, unless --no-ui)
   5. PlovApp native macOS overlay + hotkey (Option+Space / Option+Cmd+P) + Approval Card (unless --no-app)
 
@@ -236,21 +236,21 @@ fi
 
 echo ""
 echo "=================================================================="
-echo "  PLOV LOCAL MAC PROTOTYPE — 100% OFFLINE ON 127.0.0.1"
+echo "  BIB LOCAL MAC PROTOTYPE — 100% OFFLINE ON 127.0.0.1"
 echo "=================================================================="
 echo "  Local LLM (Metal):   http://127.0.0.1:$LLAMA_PORT  ($MODEL_BASENAME · $MODEL_TIER)"
 echo "  AX Backend:          $ACTIVE_AX_BACKEND"
 echo "  Voice TTS:           enabled=$VOICE_ENABLED (mode=$VOICE_MODE · Phonon offline / Gradium online)"
-echo "  Plov Engine API:     http://127.0.0.1:$ENGINE_PORT/api/health"
-echo "  Plov WebSocket:      ws://127.0.0.1:$ENGINE_PORT/ws"
+echo "  Bib Engine API:      http://127.0.0.1:$ENGINE_PORT/api/health"
+echo "  Bib WebSocket:       ws://127.0.0.1:$ENGINE_PORT/ws"
 if [[ "$UI_STARTED" == "true" ]]; then
 echo "  Buddy UI (Preview):  http://127.0.0.1:$UI_PORT"
 echo "  Buddy UI (Overlay):  http://127.0.0.1:$UI_PORT/?mode=overlay"
 fi
 if [[ "$APP_STARTED" == "true" ]]; then
-echo "  macOS Shell:         PlovApp running in Menu Bar"
+echo "  macOS Shell:         Bib running in Menu Bar (PlovApp)"
 echo "  Live Prototype Loop: Press Option+Space (or Option+Cmd+P)"
-echo "                       -> AX capture -> Plovik points -> Approval Card -> AXPress"
+echo "                       -> AX capture -> Bib points -> Approval Card -> AXPress"
 else
 echo "  macOS Shell:         not launched (run without --no-app or: (cd \"$APP_DIR\" && swift run PlovApp))"
 fi

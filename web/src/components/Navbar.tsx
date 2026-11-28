@@ -29,7 +29,7 @@ export function Navbar() {
               <ellipse cx="60" cy="46" rx="5.6" ry="8.2" fill="#1E1A33" />
             </svg>
           </span>
-          <span className="font-display text-base font-semibold tracking-tight">Plov</span>
+          <span className="font-display text-base font-semibold tracking-tight">Bib</span>
           <span className="hidden rounded-md bg-white/[0.06] px-1.5 py-0.5 font-mono-tech text-[11px] text-[#9aa3b8] sm:inline-block">
             macOS 14.2+
           </span>

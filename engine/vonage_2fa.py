@@ -121,7 +121,7 @@ class Vonage2FAGate:
                     VONAGE_VERIFY_URL,
                     auth=(api_key, api_secret),
                     json={
-                        "brand": "Plov",
+                        "brand": "Bib",
                         "workflow": [{"channel": "sms", "to": phone}],
                     },
                     headers={"Accept": "application/json"},

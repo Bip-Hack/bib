@@ -56,7 +56,7 @@ export function QuickstartFooter({ reducedMotion }: QuickstartFooterProps) {
       <div className="grid items-start gap-10 lg:grid-cols-[0.9fr_1.1fr]">
         <div>
           <h2 className="font-display text-3xl leading-[1.08] font-semibold tracking-[-0.03em] text-white sm:text-4xl">
-            Run Plov Locally in Three Commands
+            Run Bib Locally in Three Commands
           </h2>
           <p className="mt-3.5 text-base leading-[1.6] text-[#a9b2c4]">
             Built for Apple Silicon Macs (macOS 14.2+, Xcode 15+, Homebrew{' '}
@@ -170,7 +170,7 @@ export function QuickstartFooter({ reducedMotion }: QuickstartFooterProps) {
       {/* Minimal clean colophon — zero personal contact details */}
       <div className="mt-16 flex flex-col items-start justify-between gap-4 border-t border-white/[0.06] pt-6 text-xs text-[#7f899e] sm:flex-row sm:items-center">
         <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
-          <span className="font-medium text-[#b9c2d4]">Plov</span>
+          <span className="font-medium text-[#b9c2d4]">Bib</span>
           <span>Offline macOS Desktop AI Companion · Big Berlin Hack 2026</span>
         </div>
 

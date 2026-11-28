@@ -38,7 +38,7 @@ export const CHESS_KNIGHT_SVG_PATH =
 export const HERO_BUDDIES: BuddyPresetItem[] = [
   {
     id: 'plovik-ghost',
-    name: 'Plovik Ghost',
+    name: 'Ghost',
     subtitle: 'Ghost · Fluffy Fur · Eyes',
     kind: 'outfit',
     type: 'ghost',
@@ -154,7 +154,7 @@ export const HERO_BUDDIES: BuddyPresetItem[] = [
     quips: [
       'Summoned live from a 100×100 F13 SVG vector path into 3D plush fur!',
       'Big Berlin Hack mascot — baked pillow normals + studio rim light in 38 ms.',
-      'Drop any SVG silhouette into Plov to spawn a custom cursor buddy.',
+      'Drop any SVG silhouette into Bib to spawn a custom cursor buddy.',
     ],
     vectorSpec: 'viewBox="0 0 100 100" · 14 cubic segments → 64×64 matcap pillow + faux-fur pile',
   },
