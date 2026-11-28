@@ -1,6 +1,6 @@
-# `engine/` — Plov Offline Computer-Use & Partner Stack Engine
+# `engine/` — Bib Offline Computer-Use & Partner Stack Engine
 
-100% offline-first local macOS Computer-Use backend running strictly on `127.0.0.1:8765`, combining [`vercel-labs/agent-desktop`](https://github.com/vercel-labs/agent-desktop) (Apache-2.0) with Plov's native Swift `plov-ax` fallback, local Metal `llama-server` (4B-tier default with 0.8B cache fallback), ClickHouse `chDB`, Gradium Hybrid Voice (offline Phonon + online Realtime WS), and Vonage Verify v2 2FA safety gating.
+100% offline-first local macOS Computer-Use backend running strictly on `127.0.0.1:8765`, combining [`vercel-labs/agent-desktop`](https://github.com/vercel-labs/agent-desktop) (Apache-2.0) with Bib's native Swift `plov-ax` fallback, local Metal `llama-server` (4B-tier default with 0.8B cache fallback), ClickHouse `chDB`, Gradium Hybrid Voice (offline Phonon + online Realtime WS), and Vonage Verify v2 2FA safety gating.
 
 ## Architecture
 

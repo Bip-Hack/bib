@@ -102,9 +102,12 @@ final class PlovAppState {
 
     var voiceStatusPillText: String {
         if !isVoiceEnabled {
-            return "Voice OFF"
+            return "Muted"
         }
-        return isVoiceSpeaking ? "Speaking" : "Voice ON"
+        if isVoiceSpeaking {
+            return "Speaking"
+        }
+        return voiceProvider == "online_gradium" ? "Online Voice" : "Offline Voice"
     }
 
     var onNotchStateDidChange: (@MainActor () -> Void)?

@@ -8,8 +8,9 @@ import {
 } from '../src/ghostPhysics.ts';
 import { DEFAULT_OUTFIT, OUTFIT_PRESETS } from '../src/outfits.ts';
 
-test('default Plovik outfit is the fluffy white Ghost with dark oval eyes', () => {
+test('default Bib outfit is the fluffy white Ghost with dark oval eyes', () => {
   assert.equal(OUTFIT_PRESETS[0].id, 'plovik-ghost');
+  assert.equal(OUTFIT_PRESETS[0].name, 'Ghost');
   assert.equal(DEFAULT_OUTFIT.presetId, 'plovik-ghost');
   assert.equal(DEFAULT_OUTFIT.type, 'ghost');
   assert.equal(DEFAULT_OUTFIT.shading, 'fabric');

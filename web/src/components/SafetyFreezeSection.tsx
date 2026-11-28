@@ -42,7 +42,7 @@ export function SafetyFreezeSection({ reducedMotion }: SafetyFreezeSectionProps)
           </h2>
           <p className="mt-3.5 text-base leading-[1.6] text-[#a9b2c4]">
             Local speed never means unchecked authority. Before any destructive filesystem mutation,
-            shell deletion, or external send fires, Plov intercepts the{' '}
+            shell deletion, or external send fires, Bib intercepts the{' '}
             <code className="rounded bg-white/[0.06] px-1.5 py-0.5 font-mono-tech text-[0.9em] text-[#e2e8f5]">
               CGEvent
             </code>
@@ -240,7 +240,7 @@ export function SafetyFreezeSection({ reducedMotion }: SafetyFreezeSectionProps)
                       interactive={false}
                       theme="dark"
                       size={44}
-                      aria-label={isFrozen ? 'Plovik Ghost buddy paused in safety freeze' : 'Plovik Ghost buddy active'}
+                      aria-label={isFrozen ? 'Bib Ghost buddy paused in safety freeze' : 'Bib Ghost buddy active'}
                     />
                   </div>
                 </div>

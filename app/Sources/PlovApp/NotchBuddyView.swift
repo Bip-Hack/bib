@@ -468,7 +468,7 @@ struct NotchBuddyView: View {
                     NotchIconButton(
                         systemName: "chevron.down",
                         tint: nil,
-                        helpText: "Expand Plov Buddy",
+                        helpText: "Expand Bib Buddy",
                         action: onExpand
                     )
                 }
@@ -519,7 +519,7 @@ struct NotchBuddyView: View {
                     .fill(connectionDotColor)
                     .frame(width: 6.5, height: 6.5)
 
-                Text(geometry.kind == .simulated ? "Plov · Preview" : "Plov")
+                Text(geometry.kind == .simulated ? "Bib · Preview" : "Bib")
                     .font(.system(size: 11, weight: .semibold, design: .rounded))
                     .foregroundStyle(.white.opacity(0.88))
                     .lineLimit(1)
@@ -571,7 +571,7 @@ struct NotchBuddyView: View {
         HStack(spacing: 8) {
             miniPlovOrb(size: 18)
 
-            Text("Plov")
+            Text("Bib")
                 .font(.system(size: 12.5, weight: .semibold, design: .rounded))
                 .foregroundStyle(.white)
 
@@ -778,9 +778,9 @@ struct NotchBuddyView: View {
             return "Bib listening..."
         }
         if state.isPaused {
-            return "Plov · Paused"
+            return "Bib · Paused"
         }
-        return "Plov · Ready"
+        return "Bib · Ready"
     }
 
     private var liveStatusHeadline: String {
@@ -794,9 +794,9 @@ struct NotchBuddyView: View {
             return "Listening for local command..."
         }
         if state.isPaused {
-            return "Plov paused"
+            return "Bib paused"
         }
-        return "Plov ready · 100% local"
+        return "Bib ready · 100% local"
     }
 
     private var badgeText: String {
@@ -830,7 +830,7 @@ struct NotchBuddyView: View {
         if isActionStoppable {
             return "Stop Active Action"
         }
-        return state.isPaused ? "Resume Plov" : "Pause Plov"
+        return state.isPaused ? "Resume Bib" : "Pause Bib"
     }
 
     private func bottomCornerRadius(for dockState: NotchDockState, isNotchShaped: Bool) -> CGFloat {

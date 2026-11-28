@@ -648,7 +648,7 @@ private struct CommandHUDRootView: View {
                     .font(.system(size: 13, weight: .bold))
                     .foregroundStyle(accent)
 
-                Text(answer.action == "web_search" ? "Plovik · Web Search Ready" : "Plovik · Local Reply")
+                Text(answer.action == "web_search" ? "Bib · Web Search Ready" : "Bib · Local Reply")
                     .font(.system(size: 13, weight: .semibold, design: .rounded))
                     .foregroundStyle(.white)
 
@@ -797,7 +797,7 @@ private struct CommandHUDRootView: View {
                     animateContinuously: state.isCommandSubmitting && !reduceMotion
                 )
 
-                Text("Ask Plovik")
+                Text("Ask Bib")
                     .font(.system(size: 13.5, weight: .semibold, design: .rounded))
                     .foregroundStyle(.white)
 
@@ -851,8 +851,8 @@ private struct CommandHUDRootView: View {
             HStack(spacing: 10) {
                 TextField(
                     state.isTeachModeEnabled
-                        ? "e.g. \"How do I export this as PDF?\""
-                        : "e.g. \"Click Downloads\" or \"How do I export?\"",
+                        ? "Ask Bib how to do something..."
+                        : "Ask Bib anything...",
                     text: $promptText
                 )
                     .textFieldStyle(.plain)
@@ -986,7 +986,7 @@ private struct CommandHUDRootView: View {
                     .font(.system(size: 13, weight: .bold))
                     .foregroundStyle(palette.secondary)
 
-                Text(approval.requiresConfirmation ? "Safety Hold · Approval Required" : "Plovik Pointing · Approve AXPress?")
+                Text(approval.requiresConfirmation ? "Safety Hold · Approval Required" : "Bib Pointing · Approve AXPress?")
                     .font(.system(size: 13, weight: .semibold, design: .rounded))
                     .foregroundStyle(.white)
 

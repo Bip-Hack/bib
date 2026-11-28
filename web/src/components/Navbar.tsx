@@ -29,7 +29,7 @@ export function Navbar() {
               <ellipse cx="60" cy="46" rx="5.6" ry="8.2" fill="#1E1A33" />
             </svg>
           </span>
-          <span className="font-display text-base font-semibold tracking-tight">Plov</span>
+          <span className="font-display text-base font-semibold tracking-tight">Bib</span>
           <span className="hidden rounded-md bg-white/[0.06] px-1.5 py-0.5 font-mono-tech text-[11px] text-[#9aa3b8] sm:inline-block">
             macOS 14.2+
           </span>
@@ -60,7 +60,7 @@ export function Navbar() {
           </div>
 
           <a
-            href="https://github.com/Plov-hack/plov"
+            href="https://github.com/Plov-hack/bib"
             target="_blank"
             rel="noopener noreferrer"
             className="pressable inline-flex items-center gap-2 rounded-xl bg-white/[0.08] px-3 py-1.5 text-[13px] font-medium text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.1)] hover:bg-white/[0.13]"

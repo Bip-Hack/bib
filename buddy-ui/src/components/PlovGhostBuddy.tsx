@@ -282,7 +282,7 @@ export function PlovGhostBuddy({
             interactive={!reducedMotion}
             theme="dark"
             size={size}
-            aria-label={ariaLabel ?? `Plovik Ghost buddy (${posture})`}
+            aria-label={ariaLabel ?? `Bib (${posture})`}
           />
         </div>
       </div>

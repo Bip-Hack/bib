@@ -1,4 +1,4 @@
-# Plov build plan (final)
+# Bib build plan (final)
 
 This is the single source of truth for the build until the deadline, **Sun 29 Nov 2026, 14:00**.
 
@@ -13,11 +13,11 @@ Gemini 4 Neon reviewed the plan at high thinking effort; its fixes are folded in
 
 ## Product
 
-**Plovik** is a pet in the MacBook notch. It is an assistant that works with Wi-Fi off. Press the hotkey and ask something:
+**Bib** is a pet in the MacBook notch. It is an assistant that works with Wi-Fi off. Press the hotkey and ask something:
 
-1. Plovik reads the screen as text through Accessibility.
+1. Bib reads the screen as text through Accessibility.
 2. A Distil-tuned small model decides locally what to do.
-3. Plovik then either flies to the right control and points at it, does the step after approval, answers, or fetches a web answer.
+3. Bib then either flies to the right control and points at it, does the step after approval, answers, or fetches a web answer.
 
 For the web answer, a nearby device that has signal relays a sealed query of about 0.9 KB. The relaying device cannot read it. The screen never leaves the Mac.
 
@@ -29,8 +29,8 @@ Pitch line: *"Cloud assistants upload your screen. Ours uploads 8 words, and you
 
 | Tier | Items |
 |---|---|
-| **Never cut** | Distil-tuned model served locally plus an honest held-out eval table · Mac loop: hotkey → AX capture → Plovik points → approval card → `AXPress` · sealed relay through laptop B to the answer server, with a byte counter · phone approval page synced with the Mac · Gradium voice, chDB traces, Aikido scan |
-| **Build** | Plovik states (network × activity) · offline queue · `web_search` personal-data scrub · minimal A2A agent card + zeroconf discovery with a static IP fallback · Vonage Verify when pairing a device (done online, before the demo) |
+| **Never cut** | Distil-tuned model served locally plus an honest held-out eval table · Mac loop: hotkey → AX capture → Bib points → approval card → `AXPress` · sealed relay through laptop B to the answer server, with a byte counter · phone approval page synced with the Mac · Gradium voice, chDB traces, Aikido scan |
+| **Build** | Bib states (network × activity) · offline queue · `web_search` personal-data scrub · minimal A2A agent card + zeroconf discovery with a static IP fallback · Vonage Verify when pairing a device (done online, before the demo) |
 | **Stretch** (decided at the 07:00 check) | Windows client through `agent-desktop` · phone mic (needs HTTPS) · OCR fallback for sparse AX trees · Vonage SMS fallback · shared answer cache · 0.8B comparison run |
 | **Cut** | Auto-acting without approval · screen history · vision model as primary input · training on screenshots · always-on watching |
 
@@ -148,7 +148,7 @@ Target **450–650 ms** end to end. Faster is a bonus; don't spend hours chasing
 6. The byte counter shows about 0.9 KB against 2.5 MB for one web page.
 7. With no gateway online, the request waits in a SQLite outbox: "Queued, will send automatically when any device gets signal."
 
-The Gemini call takes about 4–5 s, so show Plovik's "borrowing signal" animation and a live timer during the wait.
+The Gemini call takes about 4–5 s, so show Bib's "borrowing signal" animation and a live timer during the wait.
 
 ## Phone
 
@@ -194,7 +194,7 @@ The Gemini call takes about 4–5 s, so show Plovik's "borrowing signal" animati
 | until 18:15 | **All 5 together:** freeze the pruner and output schema; confirm the travel router, Distil credits, and the organizers' answer on reusing earlier code | | | | |
 | 18:15–18:45 | 10-row Distil smoke job: model IDs, parallel job quota, credit cost | Capture real AX trees, write 25–35 test rows | Frozen pruner/serializer in `engine/` | Write 25–35 test rows (personal-data and web pairs) | Write 25–35 test rows |
 | 18:45–19:30 | Apply the `distil/` changes, validate, **launch Qwen3.5-2B + Qwen3-1.7B** | Hotkey → AX → engine WS | `llama-server` JSON-schema client (base model) + action dispatcher | Answer server: SealedBox → Tavily → Gemini → Ed25519 | Phone page: QR, WS, approval cards |
-| 19:30–20:45 | LoRA load test on both architectures; `llama-bench` on base models | Plovik fly-and-point overlay + approval card + `AXPress` | End-to-end local loop with P2; chDB traces | Travel router; laptop B headless relay | Byte counter; pet state sync on a real phone |
+| 19:30–20:45 | LoRA load test on both architectures; `llama-bench` on base models | Bib fly-and-point overlay + approval card + `AXPress` | End-to-end local loop with P2; chDB traces | Travel router; laptop B headless relay | Byte counter; pet state sync on a real phone |
 
 Later checkpoints:
 - 22:00: pointing loop demo-ready.
@@ -214,7 +214,7 @@ Later checkpoints:
 | Flat eval gains | Frozen serializer; separate test authors; hard traps; raw outputs committed |
 | Venue network blocks discovery | Own router; static IP flag; backup video by 12:00 |
 | Chromium/Electron trees empty | Set the AX flags; demo on clean-tree apps; open apps early |
-| Gemini 429 or slow | Fallback chain; Plovik waiting animation; tell a human on 429 |
+| Gemini 429 or slow | Fallback chain; Bib waiting animation; tell a human on 429 |
 | Key leak | `.env` only; secret scan before every push; Aikido |
 | Gradium echo loop | Half-duplex push-to-talk, and mute the mic while text-to-speech plays |
 

@@ -444,7 +444,7 @@ struct BuddyContentSurfaceView: View {
             .padding(.top, 2)
 
             VStack(spacing: 4) {
-                Text("Plovik Ghost Buddy")
+                Text("Bib")
                     .font(.system(size: 14, weight: .semibold, design: .rounded))
                     .foregroundStyle(.white)
 
@@ -504,6 +504,13 @@ struct BuddyContentSurfaceView: View {
                     )
                 )
                 .help(state.isVoiceEnabled ? "Mute Bib Voice Output (⌥⌘V)" : "Unmute Bib Voice Output (⌥⌘V)")
+            }
+
+            HStack(spacing: 8) {
+                Button("Retry UI") {
+                    bridge.reload()
+                }
+                .buttonStyle(CompactGlassButtonStyle(tint: palette.primary))
 
                 Button(state.beamMode.isVisible ? "Next Beam" : "Demo Beam") {
                     onToggleDemo()
