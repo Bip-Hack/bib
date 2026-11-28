@@ -199,7 +199,7 @@ The browser buddy-ui also has a text field that calls `POST /api/command` (with 
 5. Submit.
    The final transcript goes to `PlovEngineHTTPClient.streamVoiceTurn`, which posts to `/api/voice/stream-turn` with `speech_end_epoch_ms` so the engine can compute end-of-speech to first-audio latency.
 6. Stream.
-   `_iter_voice_stream_turn` streams tokens from the fast tier (`iter_local_voice_tokens`, `stream: true`, system prompt `VOICE_CONVERSATION_SYSTEM_PROMPT`), splits them with `SentenceChunker`, and hands each sentence to a `StreamingSpeechSession`.
+   `_iter_voice_stream_turn` streams tokens from the fast tier (`iter_local_voice_tokens`, `stream: true`, Bib's persona prompt and few-shot turns from `persona_chat_messages`), splits them with `SentenceChunker`, and hands each sentence to a `StreamingSpeechSession`.
    The first sentence is synthesized and played while later tokens are still arriving.
 7. Events.
    The engine yields SSE events (`start`, `delta`, `sentence`, `audio_started`, `done`) to the app and mirrors state to every WebSocket client.
@@ -795,6 +795,9 @@ Use of the match:
 - Persona prompts are used by `generate_local_answer` (the `/api/command` answer path, trimmed to two sentences in host code) and by the streaming voice path (`iter_local_voice_tokens`), so both speak in the same voice and length.
 
 #### Spoken lines (`speech_lines.py`) and TTS text (`speech_text.py`)
+
+The full voice design is in [`VOICE.md`](VOICE.md).
+
 
 - [`../engine/speech_lines.py`](../engine/speech_lines.py) holds every line Bib speaks from host code (action confirmations, pointing, Teach Mode narration, errors, notices, safety holds, 2FA and memory answers) as static Spicy, Clean and Safety templates.
   `say(key, spicy=..., **fields)` picks a random variant but never the one used last for that key.
