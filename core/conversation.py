@@ -456,7 +456,8 @@ _KEY_GRAMMAR: tuple[tuple[str, str, str], ...] = (
     (r"zoom\s+in(?:\s+(?:on\s+)?(?:the\s+page|it|this))?|make\s+(?:the\s+)?(?:text|page|font)\s+bigger", "cmd+=", "front"),
     (r"zoom\s+out(?:\s+(?:of\s+)?(?:the\s+page|it|this))?|make\s+(?:the\s+)?(?:text|page|font)\s+smaller", "cmd+-", "front"),
     (r"(?:reset\s+(?:the\s+)?zoom|actual\s+size)", "cmd+0", "front"),
-    (r"(?:make\s+(?:it|this|that)\s+|go\s+|enter\s+|toggle\s+)?full\s*screen(?:\s+mode)?|(?:exit|leave)\s+full\s*screen", "ctrl+cmd+f", "front"),
+    # Bare "fullscreen" stays on the legacy path (YouTube video full screen key, desktop_control).
+    (r"(?:make\s+(?:it|this|that|the\s+window)|go|enter|toggle)\s+full\s*screen(?:\s+mode)?|(?:exit|leave)\s+full\s*screen", "ctrl+cmd+f", "front"),
     (r"minimi[sz]e(?:\s+(?:it|that|this|the\s+window|this\s+window))?", "cmd+m", "front"),
     (r"hide(?:\s+(?:it|that|this|the\s+app|this\s+app))?", "cmd+h", "front"),
 )

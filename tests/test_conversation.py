@@ -851,7 +851,7 @@ def test_go_back_to_app_runs_in_the_lane_not_the_model() -> None:
 
 @pytest.mark.parametrize(
     ("text", "keys"),
-    [("zoom in", "cmd+="), ("zoom out", "cmd+-"), ("full screen", "ctrl+cmd+f"), ("make it full screen", "ctrl+cmd+f")],
+    [("zoom in", "cmd+="), ("zoom out", "cmd+-"), ("go full screen", "ctrl+cmd+f"), ("make it full screen", "ctrl+cmd+f")],
 )
 def test_g58_zoom_and_full_screen_are_not_window_maximize(text: str, keys: str) -> None:
     mac = FakeMac()
@@ -860,3 +860,9 @@ def test_g58_zoom_and_full_screen_are_not_window_maximize(text: str, keys: str) 
     assert out is not None and out["segments"][0]["kind"] == "keys"
     assert [a["keys"] for n, a in mac.calls if n == "press_keys"] == [keys]
     assert not [c for c in mac.calls if c[0] == "arrange_window"]
+
+
+def test_bare_fullscreen_keeps_the_legacy_video_route() -> None:
+    lane, *_ = make_lane(FakeMac())
+    lane.begin_turn("fullscreen")
+    assert run(lane.handle("fullscreen")) is None
