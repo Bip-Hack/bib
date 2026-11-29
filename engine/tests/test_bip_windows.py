@@ -1,4 +1,4 @@
-"""Windows harness for the Bip 21-tool contract: prompt vocabulary, firewall gate, no real actions."""
+﻿"""Windows harness for the Bip 21-tool contract: prompt vocabulary, firewall gate, no real actions."""
 
 from __future__ import annotations
 
@@ -35,6 +35,14 @@ def test_windows_tools_keep_the_21_tool_contract() -> None:
     assert "macOS" not in bip_windows.windows_system_prompt().split("On Windows")[0]
 
 
+def test_quick_routes_for_folders_and_settings_pages() -> None:
+    assert bip_windows.quick_route("go to the documents folder") == [{"name": "open_app", "arguments": {"app": "Documents"}}]
+    assert bip_windows.quick_route("open bluetooth settings") == [{"name": "open_app", "arguments": {"app": "Bluetooth settings"}}]
+    assert bip_windows.quick_route("open file explorer and go to downloads") == [{"name": "open_app", "arguments": {"app": "Downloads"}}]
+    assert bip_windows.quick_route("open the documents folder and delete everything") is None
+    assert bip_windows.quick_route("open frobnicator settings") is None
+
+
 def test_text_tool_call_fallback() -> None:
     calls = bip_windows.parse_text_tool_calls('<tool_call>{"name": "open_app", "arguments": {"app": "Notepad"}}</tool_call>')
     assert calls == [{"name": "open_app", "arguments": {"app": "Notepad"}}]
@@ -65,7 +73,7 @@ def _harness(monkeypatch: pytest.MonkeyPatch, calls: list[dict], executed: list)
 def test_click_runs_and_reports_the_target_rect(monkeypatch: pytest.MonkeyPatch) -> None:
     executed: list = []
     harness = _harness(monkeypatch, [{"name": "click", "arguments": {"ref": "e2"}}], executed)
-    result = asyncio.run(harness.exchange([{"type": "text_command", "text": "open documents"}], 10))
+    result = asyncio.run(harness.exchange([{"type": "text_command", "text": "click the documents row"}], 10))
     assert result.ok and executed == [("click", {"ref": "e2"}, False)]
     assert result.executed_steps[0].target_rect == {"x": 10, "y": 40, "w": 90, "h": 20}
 

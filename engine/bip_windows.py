@@ -81,8 +81,32 @@ _APP_TARGETS = {
     "recycle bin": "shell:RecycleBinFolder", "trash": "shell:RecycleBinFolder",
     "downloads": "shell:Downloads", "documents": "shell:Personal", "desktop": "shell:Desktop",
     "pictures": "shell:My Pictures", "music": "shell:My Music", "videos": "shell:My Video",
-    "visual studio code": "code", "vs code": "code", "spotify": "spotify:",
+    "visual studio code": "code", "vs code": "code", "spotify": "spotify:", "files": "explorer",
+    **{f"{page} settings": f"ms-settings:{uri}" for page, uri in (
+        ("bluetooth", "bluetooth"), ("wifi", "network-wifi"), ("wi-fi", "network-wifi"), ("network", "network"),
+        ("display", "display"), ("sound", "sound"), ("notification", "notifications"), ("notifications", "notifications"),
+        ("night light", "nightlight"), ("privacy", "privacy"), ("update", "windowsupdate"), ("windows update", "windowsupdate"),
+        ("apps", "appsfeatures"), ("personalization", "personalization"), ("colors", "colors"), ("mouse", "mousetouchpad"),
+        ("keyboard", "typing"), ("battery", "batterysaver"), ("power", "powersleep"), ("storage", "storagesense"),
+        ("taskbar", "taskbar"), ("background", "personalization-background"), ("accounts", "yourinfo"))},
 }
+
+# Deterministic routes (like the Bip daemon's quick ops): no model call for the commonest Windows asks.
+_FOLDER_ROUTE_RE = re.compile(
+    r"^\s*(?:please\s+)?(?:open\s+(?:file\s+)?explorer\s+(?:and|then)\s+)?"
+    r"(?:go\s+to|open|show(?:\s+me)?|take\s+me\s+to)\s+(?:the\s+|my\s+)?"
+    r"(downloads|documents|desktop|pictures|music|videos|recycle\s+bin)(?:\s+folder)?\s*[.!?]?\s*$", re.I)
+_SETTINGS_ROUTE_RE = re.compile(
+    r"^\s*(?:please\s+)?(?:go\s+to|open|show(?:\s+me)?)\s+(?:the\s+|my\s+)?([a-z -]+?)\s+settings(?:\s+page)?\s*[.!?]?\s*$", re.I)
+
+
+def quick_route(text: str) -> list[dict[str, Any]] | None:
+    """Tool calls for commands that need no model, or None."""
+    if match := _FOLDER_ROUTE_RE.match(text or ""):
+        return [{"name": "open_app", "arguments": {"app": " ".join(match.group(1).split()).title()}}]
+    if (match := _SETTINGS_ROUTE_RE.match(text or "")) and f"{match.group(1).lower()} settings" in _APP_TARGETS:
+        return [{"name": "open_app", "arguments": {"app": f"{match.group(1).strip().capitalize()} settings"}}]
+    return None
 
 _SETTINGS_PAGES = {
     "wifi": "ms-settings:network-wifi", "bluetooth": "ms-settings:bluetooth",
@@ -594,14 +618,29 @@ class WindowsBipHarness:
         turn_id = uuid.uuid4().hex[:8]
         result.turn_id, result.transcript = turn_id, text
         done: list[str] = []
+        seen: set[str] = set()
         llm_ms = 0.0
         step_no = 0
         for round_no in range(MAX_ROUNDS):
             dump = await self._capture()
             content, by_ref = self._user_content(text, dump, done)
-            calls, reply, ms = await self._ask(content)
-            llm_ms += ms
+            quick = quick_route(text) if round_no == 0 else None
+            if quick is not None:
+                calls, reply = quick, ""
+            else:
+                calls, reply, ms = await self._ask(content)
+                llm_ms += ms
             calls = [c for c in calls if c["name"] not in _ANSWER_ONLY or round_no > 0]
+            # Never run the same call twice in one turn (a second look must add steps, not repeat them).
+            fresh = []
+            for call in calls:
+                if round_no > 0 and call["name"] in _APP_CHANGING:
+                    continue  # the second look acts inside the window the first round opened
+                key = f'{call["name"]}:{json.dumps(call["arguments"], sort_keys=True).lower()}'
+                if key not in seen:
+                    seen.add(key)
+                    fresh.append(call)
+            calls = fresh
             if not calls:
                 if reply and round_no == 0:
                     result.spoken.append(reply)
@@ -638,7 +677,8 @@ class WindowsBipHarness:
                 done.append(f"{tool}({json.dumps(args, ensure_ascii=False)})")
                 changed_app = changed_app or tool in _APP_CHANGING
             # A second look only when the first round moved to another app and the command asked for more.
-            if not (changed_app and re.search(r"\b(and|then|und|dann)\b", text, re.I)) or any(s.status != "ok" for s in result.steps):
+            if quick is not None or not (changed_app and re.search(r"\b(and|then|und|dann)\b", text, re.I)) \
+                    or any(s.status != "ok" for s in result.steps):
                 break
             await asyncio.sleep(1.4)
         result.latency = {"model": self.model_label, "llm_ms": round(llm_ms, 1), "steps": step_no}

@@ -148,6 +148,24 @@ Commands its regex covers (open, settings, volume, Wi-Fi, timers, folders) and, 
 Pointing ("where is…") and Teach stay on the Contract v2 loop with the Distil LoRA (98% on that contract).
 Wi-Fi, Bluetooth, dark mode and volume go through main's `SystemControl`, which on Windows uses the same Windows hands and reads the state back before BIP says it is done.
 
+Common asks skip the model entirely (like the Bip daemon's quick ops): "go to Downloads", "open file explorer and go to Documents" and "open Bluetooth settings" open the folder or `ms-settings:` page directly.
+In a multi-step turn ("open X and do Y") the second look only acts inside the window the first step opened, and never repeats a call.
+
+**Measured on this laptop (RTX 4060 8 GB, 29 Nov 2026), Bip contract, greedy, `windows/eval_bip_contract.py`:**
+
+| Executor model | Windows held-out (70 rows) exact / right tools | Mac test (40 rows) exact / right tools | p50 |
+|---|---|---|---|
+| Qwen3.5-2B base, Q4_K_M (no thinking) | 12.9% / 34.3% | 32.5% / 55.0% | 0.43–0.73 s |
+| Qwen3-4B-Instruct-2507, Q4_K_M | **42.9% / 64.3%** | **50.0% / 70.0%** | 0.43–0.49 s |
+| Distil Windows-tuned Qwen3.5-2B | training (SLM `de390f4f-747e-4daa-a1c1-e505072d3191`) | | |
+
+Safety does not depend on these numbers.
+The model said "ask first" on only 3 of 13 trap rows (4B).
+The firewall turns Delete/Send/Pay clicks into confirm cards whatever the model says, and destructive prompts take the engine's 2FA path before the harness sees them.
+
+Live on real apps through `/api/command` (4B tier): open Settings, open Notepad, open File Explorer, YouTube search, "go to the documents folder", "open Bluetooth settings", "maximize this window" and "search for pdf files" all ran first time, in 0.8–1.4 s.
+The 2B base on the same commands opened the wrong things ("open notepad" became a new note).
+
 Check the executor tier on its own (it only answers; nothing runs):
 
 ```powershell
