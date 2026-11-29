@@ -39,7 +39,7 @@ Phase 2 / stretch only: iPhone `MultipeerConnectivity` remote. Keep Desktop rock
 - **Do NOT run `xcodebuild` casually on signed TCC-trusted bundles** without checking whether it invalidates macOS Accessibility / Screen Recording permissions; prefer running from Xcode when testing TCC flows.
 - **Keep disk usage lean**: avoid downloading multi-GB models (>1.5 GB) or duplicate Python venvs. Share one Python 3.12 venv.
 - **Engine request guard (`engine/local_guard.py`)**: every engine request must carry a loopback `Host` (`127.0.0.1`, `localhost`, `[::1]`). Writes (`POST`/`PUT`/`PATCH`/`DELETE`) and `/ws` upgrades must send no `Origin` (native clients) or a loopback origin; `Origin: null` passes only on Windows (pywebview panel). New clients must follow these rules or they get HTTP 403.
-- **2FA-guarded settings**: `POST /api/settings` ignores a change that re-points an already-set `vonage_phone` (after a 60 s edit window) or moves `approval_policy` from `always` to `risky_only`, unless the body carries a verified, single-use `twofa_request_id` from `/api/2fa/start` + `/api/2fa/verify`. The first sync after engine start is trusted. Ignored fields are listed in the response's `requires_2fa`.
+- **2FA-guarded settings**: `POST /api/settings` ignores a change that re-points an already-set `vonage_phone` (after a 60 s edit window) or moves `approval_policy` from `always` to `risky_only`, unless the body carries a verified, single-use `twofa_request_id` from `/api/2fa/start` (with `action_id: "settings_change"`) + `/api/2fa/verify`. The phone check uses the effective number, so the `VONAGE_TEST_NUMBER` fallback counts as set. The first sync after engine start is trusted. Ignored fields are listed in the response's `requires_2fa`.
 
 ---
 

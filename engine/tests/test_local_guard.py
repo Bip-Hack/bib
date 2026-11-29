@@ -159,6 +159,16 @@ def test_phone_stays_editable_while_typing_then_locks() -> None:
     assert store.changes_needing_2fa({"vonage_phone": " +12025550101 "}, now=later) == []
 
 
+def test_env_fallback_number_counts_as_already_set() -> None:
+    store = server.EngineSettingsStore()
+    store.update({"vonage_phone": ""})  # first sync: the app has no phone, the env number is in use
+    later = store._phone_changed_at + settings_module.PHONE_EDIT_GRACE_SEC + 1
+    env_phone = "+12025550150"
+    assert store.changes_needing_2fa({"vonage_phone": "+12025550199"}, env_phone=env_phone, now=later) == ["vonage_phone"]
+    assert store.changes_needing_2fa({"vonage_phone": ""}, env_phone=env_phone, now=later) == []
+    assert store.changes_needing_2fa({"vonage_phone": env_phone}, env_phone=env_phone, now=later) == []
+
+
 def test_first_sync_is_trusted_and_strengthening_never_needs_2fa() -> None:
     store = server.EngineSettingsStore()
     assert store.changes_needing_2fa({"approval_policy": "risky_only"}) == []
@@ -191,7 +201,13 @@ def test_settings_guard_needs_fresh_verified_2fa(client: TestClient, monkeypatch
     assert client.post("/api/settings", json={"vonage_phone": phone_a, "approval_policy": "always"}).json()["requires_2fa"] == []
 
     # An unverified request id does not unlock anything.
-    start = client.post("/api/2fa/start", json={"action_id": "settings", "reason": "change 2FA phone", "channel": "silent_demo"}).json()
+    # A code verified for another purpose (an approval, whose id is broadcast on /ws) does not count.
+    approval = client.post("/api/2fa/start", json={"action_id": "act-trash", "reason": "empty trash", "channel": "silent_demo"}).json()
+    assert client.post("/api/2fa/verify", json={"request_id": approval["request_id"], "code": approval["sandbox_hint"]}).json()["verified"]
+    cross_purpose = client.post("/api/settings", json={"vonage_phone": phone_b, "twofa_request_id": approval["request_id"]}).json()
+    assert cross_purpose["requires_2fa"] == ["vonage_phone"]
+
+    start = client.post("/api/2fa/start", json={"action_id": "settings_change", "reason": "change 2FA phone", "channel": "silent_demo"}).json()
     unverified = client.post("/api/settings", json={"vonage_phone": phone_b, "twofa_request_id": start["request_id"]}).json()
     assert unverified["requires_2fa"] == ["vonage_phone"]
 

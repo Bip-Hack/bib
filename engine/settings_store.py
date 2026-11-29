@@ -219,23 +219,24 @@ class EngineSettingsStore:
     _synced_once: bool = field(default=False, repr=False)
     _phone_changed_at: float = field(default=0.0, repr=False)
 
-    def changes_needing_2fa(self, patch: dict[str, Any], *, now: float | None = None) -> list[str]:
+    def changes_needing_2fa(self, patch: dict[str, Any], *, env_phone: str = "", now: float | None = None) -> list[str]:
         """Fields in `patch` that would weaken 2FA safety, so they need a fresh verified 2FA.
 
-        Re-pointing an already-set `vonage_phone` would redirect 2FA codes, and moving
-        `approval_policy` from "always" to "risky_only" lets actions run unapproved. The first
-        sync is trusted: settings live in memory only and the app pushes its saved values the
-        moment it connects to a freshly started engine.
+        Re-pointing the effective 2FA number (this phone, else `env_phone` from the environment)
+        would redirect 2FA codes, and moving `approval_policy` from "always" to "risky_only" lets
+        actions run unapproved. The first sync is trusted: settings live in memory only and the
+        app pushes its saved values the moment it connects to a freshly started engine.
         """
         if not self._synced_once:
             return []
         now = time.monotonic() if now is None else now
         guarded: list[str] = []
         new_phone = patch.get("vonage_phone")
+        current_target = self.vonage_phone or env_phone
         if (
             isinstance(new_phone, str)
-            and self.vonage_phone
-            and new_phone.strip() != self.vonage_phone
+            and current_target
+            and (new_phone.strip() or env_phone) != current_target
             and now - self._phone_changed_at > PHONE_EDIT_GRACE_SEC
         ):
             guarded.append("vonage_phone")

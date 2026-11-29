@@ -94,7 +94,7 @@ try:
     )
     from .telemetry import TelemetryStore
     from .voice import HybridVoiceDaemon, SentenceChunker, VoiceMode
-    from .vonage_2fa import TwoFAChannel, Vonage2FAGate
+    from .vonage_2fa import SETTINGS_CHANGE_ACTION_ID, TwoFAChannel, Vonage2FAGate
     from .local_guard import ALLOW_NULL_ORIGIN, LoopbackGuardMiddleware
 except ImportError:
     from agent_desktop import AgentDesktopAdapter
@@ -163,7 +163,7 @@ except ImportError:
     )
     from telemetry import TelemetryStore
     from voice import HybridVoiceDaemon, SentenceChunker, VoiceMode
-    from vonage_2fa import TwoFAChannel, Vonage2FAGate
+    from vonage_2fa import SETTINGS_CHANGE_ACTION_ID, TwoFAChannel, Vonage2FAGate
     from local_guard import ALLOW_NULL_ORIGIN, LoopbackGuardMiddleware
 
 # ---------------------------------------------------------------------------
@@ -5955,7 +5955,8 @@ class SettingsUpdateRequest(BaseModel):
     browser_mode_enabled: bool | None = None
     browser_profile_name: str | None = Field(default=None, max_length=120)
     browser_profile_email: str | None = Field(default=None, max_length=254)
-    # A verified /api/2fa request id; unlocks re-pointing vonage_phone or loosening approval_policy.
+    # Verified /api/2fa request id (started with action_id "settings_change"); unlocks re-pointing
+    # vonage_phone or loosening approval_policy.
     twofa_request_id: str | None = None
 
 
@@ -5984,8 +5985,8 @@ async def update_settings(req: SettingsUpdateRequest) -> dict[str, Any]:
     twofa_request_id = patch.pop("twofa_request_id", None)
     # Re-pointing the 2FA phone or loosening approvals needs a fresh code from the current phone.
     # Other fields still apply, because the app always pushes its whole settings payload.
-    requires_2fa = settings_store.changes_needing_2fa(patch)
-    if requires_2fa and twofa_gate.consume_verified_request(twofa_request_id):
+    requires_2fa = settings_store.changes_needing_2fa(patch, env_phone=twofa_gate.env_target_number)
+    if requires_2fa and twofa_gate.consume_verified_request(twofa_request_id, action_id=SETTINGS_CHANGE_ACTION_ID):
         requires_2fa = []
     for field_name in requires_2fa:
         patch.pop(field_name, None)
