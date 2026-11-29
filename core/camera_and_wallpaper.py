@@ -4,10 +4,12 @@ Provides a deterministic, Aikido-SAST-clean macOS workflow covering:
   1. Natural-language intent detection (`CameraWallpaperIntent`,
      `detect_camera_wallpaper_intent`) across six actions:
        - `open_camera`       -> launches Photo Booth
-       - `take_photo`        -> activates Photo Booth, triggers shutter, watches for new photo
+       - `take_photo`        -> fronts Photo Booth, presses its cmd+t (File > Take Photo), succeeds only
+                                when a NEW file appears in its library (one CGEvent shutter click retry)
        - `open_photo`        -> resolves latest/last photo and opens it cleanly in Preview
-       - `edit_photo`        -> universal Preview/image manipulation (zoom, rotate, crop, save,
-                                fit to screen, actual size) with strict window/app guards
+       - `edit_photo`        -> Preview keystroke edits (zoom, rotate, save, fit to screen, actual
+                                size) only while Preview is front; crop writes a sips-cropped COPY
+                                (`<name> cropped.<ext>` in ~/Pictures/Bip), verified by pixel size
        - `set_wallpaper`     -> validates photo, backs up current desktop wallpaper(s) once
                                 (`~/.config/bip/previous_wallpaper.json`, 0o600), sets desktop
        - `restore_wallpaper` -> validates and restores saved original desktop wallpaper(s)
@@ -24,6 +26,7 @@ Provides a deterministic, Aikido-SAST-clean macOS workflow covering:
 from __future__ import annotations
 
 import asyncio
+import ctypes
 import inspect
 import json
 import os
@@ -142,7 +145,6 @@ MAX_UTTERANCE_CHARS = 512
 MAX_SCAN_ENTRIES_PER_DIR = 2000
 MAX_SCAN_DEPTH = 2
 MAX_POLL_ITERATIONS = 30
-PHOTO_BOOTH_COUNTDOWN_EPERM_CAP_SEC = 3.4
 
 _SKIP_SCAN_DIR_NAMES: frozenset[str] = frozenset(
     {
@@ -330,11 +332,20 @@ _SET_WALLPAPER_CHANGE_RE = re.compile(
 )
 
 # Take photo
+_PHOTO_NOUN = (
+    r"(?:pictures?|pics?|pitcures?|picutres?|pictuers?|pictur|photos?|fotos?|phots?|photoo|"
+    r"photograph|selfies?|selfy|snapshot|shot)"
+)
 _TAKE_PHOTO_RE = re.compile(
     r"(?:"
-    r"\b(?:take|snap|capture|shoot|click)\s+(?:a\s+|an\s+|the\s+|another\s+|one\s+)?"
-    r"(?:picture|photo|photograph|selfie|pic|shot)\b"
-    r"|\bmake\s+(?:a\s+|an\s+|another\s+|one\s+)(?:picture|photo|photograph|selfie|pic|shot)\b"
+    r"\b(?:take|takes|snap|capture|shoot|click)\s+(?:me\s+|us\s+)?"
+    r"(?:a\s+|an\s+|the\s+|another\s+|one\s+|new\s+)?(?:quick\s+|new\s+|nice\s+|little\s+)?"
+    + _PHOTO_NOUN
+    + r"\b"
+    r"|\bmake\s+(?:me\s+|us\s+)?(?:a\s+|an\s+|another\s+|one\s+|new\s+)?"
+    r"(?:quick\s+|new\s+|nice\s+|little\s+)?"
+    + _PHOTO_NOUN
+    + r"\b"
     r"(?!\s+(?:a\s+(?:bit|little)\s+)?(?:bigger|larger|smaller)\b)"
     r"|\bsay\s+cheese\b"
     r")",
@@ -361,6 +372,11 @@ _OPEN_PHOTO_RE = re.compile(
     r"(?:picture|photo|photograph|pic|image|selfie|screenshot)\b"
     r"|\bopen\s+(?:it|this|that)\s+in\s+preview\b"
     r")",
+    re.IGNORECASE,
+)
+
+_OPEN_IT_RE = re.compile(
+    r"^(?:(?:can|could)\s+you\s+|please\s+|now\s+|and\s+)*(?:open|show(?:\s+me)?)\s+(?:it|this|that)$",
     re.IGNORECASE,
 )
 
@@ -447,6 +463,8 @@ _EDIT_ROTATE_RIGHT_RE = re.compile(
 _EDIT_CROP_RE = re.compile(
     r"(?:"
     r"\bcrop\s+(?:it|this|that|the\s+(?:photo|picture|image)|this\s+(?:photo|picture|image)|that\s+(?:photo|picture|image))\b"
+    r"|\bcrop\s+(?:(?:it|this|that|the\s+(?:photo|picture|image))\s+)?"
+    r"(?:a\s+(?:bit|little)|tighter|slightly|to\s+|into\s+|(?:the\s+)?(?:left|right|top|bottom|upper|lower)\s+half|square)"
     r"|^crop$"
     r")",
     re.IGNORECASE,
@@ -627,8 +645,11 @@ def detect_camera_wallpaper_intent(
             normalized_utterance=normalized,
         )
 
-    # 5. Open last / captured photo in Preview
-    if _OPEN_PHOTO_RE.search(normalized):
+    # 5. Open last / captured photo in Preview ("open it" only while the photo apps are front)
+    if _OPEN_PHOTO_RE.search(normalized) or (
+        _OPEN_IT_RE.search(normalized)
+        and (_is_photo_booth_front(front_app) or _is_preview_front(front_app))
+    ):
         return CameraWallpaperIntent(
             action="open_photo",
             spoken_ack=ACK_OPEN_PHOTO,
@@ -2137,6 +2158,566 @@ async def extract_photo_from_photo_booth(
     return None
 
 
+# ---------------------------------------------------------------------------
+# take_photo: shutter via Photo Booth's own shortcut, verified by a NEW file
+# ---------------------------------------------------------------------------
+
+PhotoDirSnapshot = dict[str, set[str]]
+
+
+def default_photo_booth_pictures_dir() -> pathlib.Path:
+    """Return Photo Booth's own capture folder."""
+    return pathlib.Path.home() / "Pictures" / "Photo Booth Library" / "Pictures"
+
+
+def _snapshot_photo_dirs(dirs: Sequence[pathlib.Path]) -> tuple[PhotoDirSnapshot, bool]:
+    """Return {dir: image names} and whether at least one directory was readable."""
+    snap: PhotoDirSnapshot = {}
+    readable = False
+    for directory in dirs:
+        root = pathlib.Path(directory).expanduser()
+        names: set[str] = set()
+        try:
+            with os.scandir(root) as it:
+                for entry in it:
+                    if entry.name.startswith("."):
+                        continue
+                    if pathlib.Path(entry.name).suffix.lower() in ALLOWED_IMAGE_EXTENSIONS:
+                        names.add(entry.name)
+            readable = True
+        except FileNotFoundError:
+            # Photo Booth creates its library on the first capture: empty but watchable.
+            readable = True
+        except OSError:
+            continue
+        snap[str(root)] = names
+    return snap, readable
+
+
+def _find_new_photo(
+    baseline: PhotoDirSnapshot,
+    dirs: Sequence[pathlib.Path],
+    allowed_roots: Sequence[pathlib.Path],
+) -> pathlib.Path | None:
+    """Return the newest complete image that was not present in `baseline`."""
+    best: pathlib.Path | None = None
+    best_mtime = -1.0
+    current, _ = _snapshot_photo_dirs(dirs)
+    for root, names in current.items():
+        for name in names - baseline.get(root, set()):
+            cand = pathlib.Path(root) / name
+            try:
+                safe = validate_image_path(cand, allowed_roots=allowed_roots)
+                st = safe.stat()
+            except (ValueError, OSError):
+                continue
+            if st.st_size <= 0:
+                continue
+            if st.st_mtime > best_mtime:
+                best, best_mtime = safe, st.st_mtime
+    return best
+
+
+def find_shutter_button_center(snapshot: Any) -> tuple[float, float] | None:
+    """Return the global (x, y) centre of the Photo Booth shutter button, if its rect is known."""
+    ref = find_shutter_button_ref(snapshot)
+    if ref is None:
+        return None
+    _front, elements = _extract_elements_and_app(snapshot)
+    for el in elements:
+        if str(getattr(el, "ref", "") or "") != ref:
+            continue
+        rect = getattr(el, "rect", None)
+        if not isinstance(rect, Mapping):
+            return None
+        try:
+            x = float(rect.get("x", 0.0))
+            y = float(rect.get("y", 0.0))
+            w = float(rect.get("w", rect.get("width", 0.0)))
+            h = float(rect.get("h", rect.get("height", 0.0)))
+        except (TypeError, ValueError):
+            return None
+        if w <= 0.0 or h <= 0.0:
+            return None
+        return (x + w / 2.0, y + h / 2.0)
+    return None
+
+
+class _CGPointC(ctypes.Structure):
+    _fields_ = [("x", ctypes.c_double), ("y", ctypes.c_double)]
+
+
+def post_cgevent_click(x: float, y: float) -> bool:
+    """Post one real left-button mouse click at global (x, y) through CoreGraphics."""
+    try:
+        cg = ctypes.CDLL(
+            "/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices"
+        )
+        cf = ctypes.CDLL("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
+    except OSError:
+        return False
+    cg.CGEventCreateMouseEvent.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_uint32,
+        _CGPointC,
+        ctypes.c_uint32,
+    ]
+    cg.CGEventCreateMouseEvent.restype = ctypes.c_void_p
+    cg.CGEventPost.argtypes = [ctypes.c_uint32, ctypes.c_void_p]
+    cg.CGEventPost.restype = None
+    cf.CFRelease.argtypes = [ctypes.c_void_p]
+    cf.CFRelease.restype = None
+    pt = _CGPointC(float(x), float(y))
+    left_down, left_up, button_left, hid_tap = 1, 2, 0, 0
+    down = cg.CGEventCreateMouseEvent(None, left_down, pt, button_left)
+    up = cg.CGEventCreateMouseEvent(None, left_up, pt, button_left)
+    try:
+        if not down or not up:
+            return False
+        cg.CGEventPost(hid_tap, down)
+        time.sleep(0.03)
+        cg.CGEventPost(hid_tap, up)
+        return True
+    finally:
+        if down:
+            cf.CFRelease(down)
+        if up:
+            cf.CFRelease(up)
+
+
+async def _wait_for_new_photo(
+    baseline: PhotoDirSnapshot,
+    dirs: Sequence[pathlib.Path],
+    wm: WallpaperManager,
+    *,
+    sleep_fn: SleepFn,
+    max_wait: float,
+    poll_interval: float,
+) -> pathlib.Path | None:
+    elapsed = 0.0
+    polls = 0
+    while True:
+        found = _find_new_photo(baseline, dirs, wm.allowed_roots)
+        if found is not None:
+            return found
+        if elapsed >= max_wait or polls >= MAX_POLL_ITERATIONS * 4:
+            return None
+        step = min(poll_interval, max_wait - elapsed)
+        if step <= 0.0:
+            return None
+        await sleep_fn(step)
+        elapsed += step
+        polls += 1
+
+
+async def _wait_photo_booth_front(
+    refresh_screen_fn: RefreshScreenFn | None,
+    sleep_fn: SleepFn,
+    *,
+    max_wait: float = 1.5,
+    step: float = 0.1,
+) -> tuple[bool, Any]:
+    """Poll until Photo Booth is the frontmost app. Without a screen source, assume it is."""
+    if refresh_screen_fn is None:
+        await sleep_fn(0.3)
+        return True, None
+    waited = 0.0
+    snapshot: Any = None
+    while True:
+        snapshot = await _call_refresh(refresh_screen_fn)
+        front_app, _ = _extract_elements_and_app(snapshot)
+        if _is_photo_booth_front(front_app):
+            return True, snapshot
+        if waited + 1e-9 >= max_wait:
+            return False, snapshot
+        await sleep_fn(step)
+        waited += step
+
+
+async def _execute_take_photo(
+    intent: CameraWallpaperIntent,
+    *,
+    execute_tool_fn: ExecuteToolFn,
+    wm: WallpaperManager,
+    tools: list[dict[str, Any]],
+    refresh_screen_fn: RefreshScreenFn | None,
+    sleep_fn: SleepFn,
+    photo_search_dirs: Sequence[pathlib.Path] | None,
+    photo_wait_timeout_sec: float,
+    photo_poll_interval_sec: float,
+    pointer_click_fn: Callable[[float, float], bool] | None,
+) -> dict[str, Any]:
+    """Take a Photo Booth photo and succeed only when a NEW image file appears.
+
+    1. Activate Photo Booth and wait until it is frontmost (its window is then key).
+    2. Press Photo Booth's own shortcut cmd+t (File > Take Photo); menu fallback if the
+       chord cannot be sent.
+    3. Watch the capture folder for a new file (3 s countdown + margin, ~6 s cap).
+    4. No new file: one real CGEvent click at the shutter button's centre, watch again.
+    5. Still nothing: honest failure (`ok: False`) with a raw `detail`.
+    """
+    action = "take_photo"
+    watch_dirs = (
+        tuple(pathlib.Path(d) for d in photo_search_dirs)
+        if photo_search_dirs is not None
+        else (default_photo_booth_pictures_dir(),)
+    )
+    baseline, readable = _snapshot_photo_dirs(watch_dirs)
+
+    def _fail(spoken: str, detail: str) -> dict[str, Any]:
+        return {
+            "ok": False,
+            "verified": False,
+            "action": action,
+            "spoken_ack": spoken,
+            "photo_path": None,
+            "detail": detail,
+            "tools": tools,
+        }
+
+    open_ok, open_detail, _ = await _call_tool(
+        execute_tool_fn, "open_app", {"app": "Photo Booth"}, tools
+    )
+    if not open_ok:
+        return _fail(
+            "Photo Booth is playing hard to get, couldn't open it.",
+            open_detail or "open_app Photo Booth failed",
+        )
+
+    front_ok, snapshot = await _wait_photo_booth_front(refresh_screen_fn, sleep_fn)
+    if not front_ok:
+        await _call_tool(execute_tool_fn, "open_app", {"app": "Photo Booth"}, tools)
+        front_ok, snapshot = await _wait_photo_booth_front(refresh_screen_fn, sleep_fn)
+    if not front_ok:
+        front_app, _ = _extract_elements_and_app(snapshot)
+        return _fail(
+            "Photo Booth wouldn't come to the front, so no photo.",
+            f"Photo Booth not frontmost before shutter (front app: {front_app or 'unknown'})",
+        )
+
+    shutter_ok, shutter_detail, _ = await _call_tool(
+        execute_tool_fn, "press_keys", {"keys": "cmd+t"}, tools
+    )
+    if not shutter_ok:
+        shutter_ok, shutter_detail, _ = await _call_tool(
+            execute_tool_fn, "invoke_menu", {"path": ["File", "Take Photo"]}, tools
+        )
+    if not shutter_ok:
+        return _fail(
+            "The shutter button ignored me, no photo this time.",
+            shutter_detail or "cmd+t and File > Take Photo both failed",
+        )
+
+    if not readable:
+        return _fail(
+            "I pressed the shutter but can't see the photo folder.",
+            "Photo Booth Library/Pictures is not readable (permission denied); "
+            "a new photo cannot be verified",
+        )
+
+    max_wait = max(0.0, float(photo_wait_timeout_sec))
+    poll = max(0.05, float(photo_poll_interval_sec))
+    captured = await _wait_for_new_photo(
+        baseline, watch_dirs, wm, sleep_fn=sleep_fn, max_wait=max_wait, poll_interval=poll
+    )
+    attempts = ["cmd+t"]
+
+    if captured is None:
+        snap = await _call_refresh(refresh_screen_fn) if refresh_screen_fn is not None else snapshot
+        center = find_shutter_button_center(snap)
+        clicker = pointer_click_fn if pointer_click_fn is not None else post_cgevent_click
+        if center is not None:
+            try:
+                clicked = bool(clicker(center[0], center[1]))
+            except (OSError, RuntimeError, TypeError, ValueError):
+                clicked = False
+            tools.append(
+                {
+                    "tool": "cgevent_click",
+                    "args": {"x": round(center[0], 1), "y": round(center[1], 1)},
+                    "ok": clicked,
+                    "detail": "Clicked shutter centre" if clicked else "CGEvent click failed",
+                }
+            )
+            attempts.append("cgevent_click")
+            if clicked:
+                captured = await _wait_for_new_photo(
+                    baseline,
+                    watch_dirs,
+                    wm,
+                    sleep_fn=sleep_fn,
+                    max_wait=max_wait,
+                    poll_interval=poll,
+                )
+        else:
+            attempts.append("no shutter rect for click retry")
+
+    if captured is None:
+        return _fail(
+            "Photo Booth didn't snap, the camera seems shy today.",
+            f"No new photo in {', '.join(str(d) for d in watch_dirs)} after "
+            f"{' + '.join(attempts)} (waited {max_wait:.1f}s each)",
+        )
+
+    saved_path = wm.save_last_photo(captured)
+    return {
+        "ok": True,
+        "verified": True,
+        "action": action,
+        "spoken_ack": intent.spoken_ack or ACK_TAKE_PHOTO,
+        "photo_path": str(saved_path),
+        "detail": f"Captured photo: {saved_path.name}",
+        "tools": tools,
+    }
+
+
+# ---------------------------------------------------------------------------
+# edit_photo crop: crop a COPY of the file with sips, verified by its pixel size
+# ---------------------------------------------------------------------------
+
+_CROP_HALF_RE = re.compile(r"\b(left|right|top|bottom|upper|lower)\s+half\b", re.IGNORECASE)
+_CROP_TIGHTER_RE = re.compile(
+    r"\b(?:a\s+(?:bit|little)|slightly|tighter|tight|closer|a\s+touch)\b", re.IGNORECASE
+)
+_CROP_WIDE_RE = re.compile(
+    r"\b(?:16\s*[:x/ by]+\s*9|widescreen|wide\s*screen|landscape|cinematic)\b", re.IGNORECASE
+)
+_CROP_PORTRAIT_RE = re.compile(
+    r"\b(?:portrait|vertical|3\s*[:x/ by]+\s*4|4\s*[:x/ by]+\s*5|9\s*[:x/ by]+\s*16)\b",
+    re.IGNORECASE,
+)
+
+
+def detect_crop_mode(normalized: str) -> str:
+    """Map a crop utterance to a mode: square (default), tighter, half_<side>, wide, portrait."""
+    text = str(normalized or "").lower()
+    half = _CROP_HALF_RE.search(text)
+    if half:
+        side = {"upper": "top", "lower": "bottom"}.get(half.group(1).lower(), half.group(1).lower())
+        return f"half_{side}"
+    if _CROP_WIDE_RE.search(text):
+        return "wide"
+    if _CROP_PORTRAIT_RE.search(text):
+        return "portrait"
+    if re.search(r"\bsquare\b", text):
+        return "square"
+    if _CROP_TIGHTER_RE.search(text):
+        return "tighter"
+    return "square"
+
+
+def compute_crop_box(width: int, height: int, mode: str) -> tuple[int, int, int, int]:
+    """Return (crop_w, crop_h, offset_x, offset_y) for `mode`, centred unless a half is asked."""
+    w, h = int(width), int(height)
+    if w <= 1 or h <= 1:
+        raise ValueError(f"image too small to crop: {w}x{h}")
+
+    def _ratio(rw: int, rh: int) -> tuple[int, int]:
+        cw, ch = w, (w * rh) // rw
+        if ch > h:
+            ch, cw = h, (h * rw) // rh
+        return max(1, cw), max(1, ch)
+
+    if mode == "tighter":
+        cw, ch = max(1, round(w * 0.8)), max(1, round(h * 0.8))
+    elif mode == "half_left":
+        return w // 2, h, 0, 0
+    elif mode == "half_right":
+        return w - w // 2, h, w // 2, 0
+    elif mode == "half_top":
+        return w, h // 2, 0, 0
+    elif mode == "half_bottom":
+        return w, h - h // 2, 0, h // 2
+    elif mode == "wide":
+        cw, ch = _ratio(16, 9)
+    elif mode == "portrait":
+        cw, ch = _ratio(3, 4)
+    else:
+        side = min(w, h)
+        cw, ch = side, side
+    if (cw, ch) == (w, h):
+        # Already that shape: tighten instead so the change is always visible.
+        cw, ch = max(1, round(w * 0.8)), max(1, round(h * 0.8))
+    return cw, ch, (w - cw) // 2, (h - ch) // 2
+
+
+_SIPS_DIM_RE = re.compile(r"pixel(Width|Height):\s*(\d+)")
+
+
+def _sips_run(argv: Sequence[str], timeout: float = DEFAULT_SIPS_TIMEOUT_SEC) -> SubprocessResult:
+    try:
+        proc = subprocess.run(
+            list(argv), capture_output=True, text=True, timeout=timeout, check=False
+        )
+        return (int(proc.returncode), str(proc.stdout or ""), str(proc.stderr or "").strip())
+    except subprocess.TimeoutExpired:
+        return (124, "", "sips timed out")
+    except OSError as exc:
+        return (1, "", str(exc))
+
+
+def read_image_size(path: pathlib.Path) -> tuple[int, int] | None:
+    """Return (width, height) of an image via `/usr/bin/sips -g` (zero shell)."""
+    rc, out, _err = _sips_run(
+        ["/usr/bin/sips", "-g", "pixelWidth", "-g", "pixelHeight", str(path)]
+    )
+    if rc != 0:
+        return None
+    dims = {k.lower(): int(v) for k, v in _SIPS_DIM_RE.findall(out)}
+    if "width" not in dims or "height" not in dims:
+        return None
+    return dims["width"], dims["height"]
+
+
+def _cropped_copy_path(src: pathlib.Path, dest_dir: pathlib.Path) -> pathlib.Path:
+    stem = re.sub(r"(?: cropped(?: \d+)?)+$", "", src.stem)
+    ext = src.suffix.lower() or ".png"
+    cand = dest_dir / f"{stem} cropped{ext}"
+    n = 2
+    while cand.exists() and n < 1000:
+        cand = dest_dir / f"{stem} cropped {n}{ext}"
+        n += 1
+    return cand
+
+
+def crop_image_copy(
+    src: pathlib.Path,
+    dest_dir: pathlib.Path,
+    mode: str,
+) -> tuple[pathlib.Path, tuple[int, int], tuple[int, int]]:
+    """Crop a COPY of `src` into `dest_dir`; return (copy, input size, output size).
+
+    The original is never written. Raises ValueError with a raw reason on any failure,
+    including an output whose pixel size is not the expected crop box.
+    """
+    in_size = read_image_size(src)
+    if in_size is None:
+        raise ValueError(f"cannot read pixel size of {src.name}")
+    cw, ch, ox, oy = compute_crop_box(in_size[0], in_size[1], mode)
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    out = _cropped_copy_path(src, dest_dir)
+    if out.resolve() == src.resolve():
+        raise ValueError("refusing to overwrite the original photo")
+    rc, _out, err = _sips_run(
+        [
+            "/usr/bin/sips",
+            "-c",
+            str(ch),
+            str(cw),
+            "--cropOffset",
+            str(oy),
+            str(ox),
+            str(src),
+            "--out",
+            str(out),
+        ]
+    )
+    if rc != 0 or not out.is_file():
+        raise ValueError(f"sips crop failed (rc={rc}): {err or 'no output file'}")
+    out_size = read_image_size(out)
+    if out_size is None:
+        raise ValueError(f"cropped file {out.name} is unreadable")
+    if out_size == in_size or abs(out_size[0] - cw) > 1 or abs(out_size[1] - ch) > 1:
+        raise ValueError(
+            f"crop not applied: {in_size[0]}x{in_size[1]} -> {out_size[0]}x{out_size[1]}, "
+            f"expected {cw}x{ch}"
+        )
+    return out, in_size, out_size
+
+
+async def _execute_crop(
+    intent: CameraWallpaperIntent,
+    *,
+    execute_tool_fn: ExecuteToolFn,
+    wm: WallpaperManager,
+    tools: list[dict[str, Any]],
+    refresh_screen_fn: RefreshScreenFn | None,
+    sleep_fn: SleepFn,
+    photo_search_dirs: Sequence[pathlib.Path] | None,
+) -> dict[str, Any]:
+    action = "edit_photo"
+    mode = detect_crop_mode(intent.normalized_utterance or intent.raw_utterance)
+
+    def _fail(spoken: str, detail: str) -> dict[str, Any]:
+        return {
+            "ok": False,
+            "verified": False,
+            "action": action,
+            "sub_action": "crop",
+            "spoken_ack": spoken,
+            "photo_path": None,
+            "detail": detail,
+            "tools": tools,
+        }
+
+    src = wm.load_last_photo()
+    if src is None:
+        found = wm.find_newest_photo(search_dirs=photo_search_dirs, prefer_non_screenshots=True)
+        if found is not None:
+            src = found
+    if src is None:
+        return _fail("I don't have a photo to crop yet.", "No current photo to crop")
+
+    dest_dir = _resolve_bip_dest_dir(wm, photo_search_dirs) or src.parent
+    try:
+        out, in_size, out_size = await asyncio.to_thread(crop_image_copy, src, dest_dir, mode)
+    except (ValueError, OSError) as exc:
+        tools.append({"tool": "sips_crop", "args": {"mode": mode}, "ok": False, "detail": str(exc)})
+        return _fail("The crop didn't take, the photo stayed as it was.", str(exc))
+    tools.append(
+        {
+            "tool": "sips_crop",
+            "args": {"mode": mode, "src": src.name, "out": str(out)},
+            "ok": True,
+            "detail": f"{in_size[0]}x{in_size[1]} -> {out_size[0]}x{out_size[1]}",
+        }
+    )
+    saved = wm.save_last_photo(out)
+
+    # Replace the original's Preview window with the cropped copy when it is the front one.
+    if refresh_screen_fn is not None:
+        snap = await _call_refresh(refresh_screen_fn)
+        front_app = ""
+        title = ""
+        if isinstance(snap, Mapping):
+            front_app = str(snap.get("front_app") or "")
+            title = str(snap.get("window_title") or "")
+        if _is_preview_front(front_app) and src.stem and src.stem in title and "edited" not in title.lower():
+            await _call_tool(execute_tool_fn, "press_keys", {"keys": "cmd+w"}, tools)
+            await sleep_fn(0.15)
+
+    open_res = await _run_manager_call(wm, wm.open_in_preview, saved)
+    opened = bool(open_res.get("ok")) if isinstance(open_res, Mapping) else False
+    tools.append(
+        {
+            "tool": "open_in_preview",
+            "args": {"path": str(saved)},
+            "ok": opened,
+            "detail": str(open_res.get("error") or "") if isinstance(open_res, Mapping) else "",
+        }
+    )
+    label = {
+        "square": "a square",
+        "tighter": "a tighter frame",
+        "wide": "16:9",
+        "portrait": "portrait",
+    }.get(mode, mode.replace("half_", "the ") + " half")
+    return {
+        "ok": True,
+        "verified": True,
+        "action": action,
+        "sub_action": "crop",
+        "crop_mode": mode,
+        "spoken_ack": f"Cropped to {label}!",
+        "photo_path": str(saved),
+        "detail": (
+            f"Cropped copy {saved.name}: {in_size[0]}x{in_size[1]} -> "
+            f"{out_size[0]}x{out_size[1]}" + ("" if opened else " (Preview did not open it)")
+        ),
+        "tools": tools,
+    }
+
+
 async def execute_camera_wallpaper_intent(
     intent: CameraWallpaperIntent,
     *,
@@ -2146,9 +2727,10 @@ async def execute_camera_wallpaper_intent(
     sleep_fn: SleepFn = asyncio.sleep,
     photo_search_dirs: Sequence[pathlib.Path] | None = None,
     system_wallpaper_dirs: Sequence[pathlib.Path] | None = None,
-    photo_wait_timeout_sec: float = 4.5,
+    photo_wait_timeout_sec: float = 6.0,
     photo_poll_interval_sec: float = 0.25,
     capture_window_fn: CaptureWindowFn | None = None,
+    pointer_click_fn: Callable[[float, float], bool] | None = None,
 ) -> dict[str, Any]:
     """Execute a `CameraWallpaperIntent` end-to-end using Bip tools and `WallpaperManager`."""
     wm = wallpaper_manager if wallpaper_manager is not None else WallpaperManager()
@@ -2172,152 +2754,18 @@ async def execute_camera_wallpaper_intent(
         }
 
     if action == "take_photo":
-        existing_before = wm.find_newest_photo(
-            search_dirs=photo_search_dirs,
-            use_spotlight=False,
+        return await _execute_take_photo(
+            intent,
+            execute_tool_fn=execute_tool_fn,
+            wm=wm,
+            tools=tools,
+            refresh_screen_fn=refresh_screen_fn,
+            sleep_fn=sleep_fn,
+            photo_search_dirs=photo_search_dirs,
+            photo_wait_timeout_sec=photo_wait_timeout_sec,
+            photo_poll_interval_sec=photo_poll_interval_sec,
+            pointer_click_fn=pointer_click_fn,
         )
-        before_mtime = 0.0
-        if existing_before is not None:
-            try:
-                before_mtime = existing_before.stat().st_mtime
-            except OSError:
-                before_mtime = 0.0
-        since_mtime = max(time.time() - 0.005, before_mtime)
-
-        open_ok, open_detail, _ = await _call_tool(
-            execute_tool_fn,
-            "open_app",
-            {"app": "Photo Booth"},
-            tools,
-        )
-        if not open_ok:
-            return {
-                "ok": False,
-                "action": action,
-                "spoken_ack": "I couldn't open Photo Booth.",
-                "photo_path": None,
-                "detail": open_detail or "Failed to open Photo Booth",
-                "tools": tools,
-            }
-
-        snapshot: Any = None
-        shutter_ref: str | None = None
-        if refresh_screen_fn is not None:
-            waited = 0.0
-            poll_step = 0.07
-            max_ready_wait = 0.35
-            while True:
-                snapshot = await _call_refresh(refresh_screen_fn)
-                front_app, _ = _extract_elements_and_app(snapshot)
-                shutter_ref = find_shutter_button_ref(snapshot)
-                if _is_photo_booth_front(front_app) or shutter_ref is not None:
-                    break
-                if waited + 1e-9 >= max_ready_wait:
-                    break
-                step_sleep = min(poll_step, max_ready_wait - waited)
-                await sleep_fn(step_sleep)
-                waited += step_sleep
-        else:
-            await sleep_fn(0.15)
-
-        shutter_ok = False
-        shutter_detail = ""
-        if shutter_ref is not None:
-            shutter_ok, shutter_detail, _ = await _call_tool(
-                execute_tool_fn,
-                "click",
-                {"ref": shutter_ref},
-                tools,
-            )
-
-        if not shutter_ok:
-            shutter_ok, shutter_detail, _ = await _call_tool(
-                execute_tool_fn,
-                "press_keys",
-                {"keys": "return"},
-                tools,
-            )
-
-        if not shutter_ok:
-            shutter_ok, shutter_detail, _ = await _call_tool(
-                execute_tool_fn,
-                "press_keys",
-                {"keys": "cmd+t"},
-                tools,
-            )
-
-        if not shutter_ok:
-            return {
-                "ok": False,
-                "action": action,
-                "spoken_ack": "I couldn't trigger the camera shutter.",
-                "photo_path": None,
-                "detail": shutter_detail or "Failed to trigger shutter",
-                "tools": tools,
-            }
-
-        effective_dirs = (
-            tuple(photo_search_dirs)
-            if photo_search_dirs is not None
-            else default_photo_search_dirs()
-        )
-        pb_dir_eperm = any(
-            _is_dir_eperm(pathlib.Path(d).expanduser()) for d in effective_dirs
-        )
-
-        captured: pathlib.Path | None = None
-        poll_interval = max(0.05, float(photo_poll_interval_sec))
-        max_wait = max(0.0, float(photo_wait_timeout_sec))
-        if pb_dir_eperm:
-            max_wait = min(max_wait, PHOTO_BOOTH_COUNTDOWN_EPERM_CAP_SEC)
-
-        elapsed = 0.0
-        polls = 0
-        while polls < MAX_POLL_ITERATIONS:
-            captured = wm.find_newest_photo(
-                search_dirs=photo_search_dirs,
-                since_mtime=since_mtime,
-                use_spotlight=False,
-            )
-            if captured is not None:
-                break
-            if elapsed >= max_wait:
-                break
-            step_wait = min(poll_interval, max_wait - elapsed)
-            if step_wait <= 0.0:
-                break
-            await sleep_fn(step_wait)
-            elapsed += step_wait
-            polls += 1
-
-        if captured is None:
-            bip_dest_dir = _resolve_bip_dest_dir(wm, photo_search_dirs)
-            captured = await extract_photo_from_photo_booth(
-                execute_tool_fn=execute_tool_fn,
-                wallpaper_manager=wm,
-                tools=tools,
-                sleep_fn=sleep_fn,
-                dest_dir=bip_dest_dir,
-                capture_window_fn=capture_window_fn,
-                activate_photo_booth=False,
-            )
-
-        saved_path_str: str | None = None
-        if captured is not None:
-            saved_path = wm.save_last_photo(captured)
-            saved_path_str = str(saved_path)
-            detail_msg = f"Captured photo: {saved_path.name}"
-        else:
-            detail_msg = "Triggered shutter in Photo Booth (no new photo file detected yet)"
-
-        return {
-            "ok": True,
-            "action": action,
-            "spoken_ack": intent.spoken_ack or ACK_TAKE_PHOTO,
-            "photo_path": saved_path_str,
-            "detail": detail_msg,
-            "tools": tools,
-        }
 
     if action == "open_photo":
         asked_screenshot = "screenshot" in intent.normalized_utterance
@@ -2443,6 +2891,16 @@ async def execute_camera_wallpaper_intent(
         }
 
     if action == "edit_photo":
+        if intent.sub_action == "crop":
+            return await _execute_crop(
+                intent,
+                execute_tool_fn=execute_tool_fn,
+                wm=wm,
+                tools=tools,
+                refresh_screen_fn=refresh_screen_fn,
+                sleep_fn=sleep_fn,
+                photo_search_dirs=photo_search_dirs,
+            )
         keys = intent.keys
         if not keys and intent.sub_action in _EDIT_SPECS:
             keys = _EDIT_SPECS[intent.sub_action][0]
@@ -2456,6 +2914,25 @@ async def execute_camera_wallpaper_intent(
                 "detail": f"Unknown edit_photo sub_action: {intent.sub_action!r}",
                 "tools": tools,
             }
+
+        # Keystroke edits only act on Preview: check it is front before and after, so the
+        # ack is never sent for chords that landed in another app.
+        if refresh_screen_fn is not None:
+            pre = await _call_refresh(refresh_screen_fn)
+            pre_front, _ = _extract_elements_and_app(pre)
+            if not _is_preview_front(pre_front):
+                return {
+                    "ok": False,
+                    "verified": False,
+                    "action": action,
+                    "spoken_ack": "Open the photo first, then I can tweak it.",
+                    "photo_path": None,
+                    "detail": (
+                        f"edit_photo {intent.sub_action}: Preview is not frontmost "
+                        f"(front app: {pre_front or 'unknown'}); no keys sent"
+                    ),
+                    "tools": tools,
+                }
 
         all_ok = True
         last_detail = ""
@@ -2474,9 +2951,17 @@ async def execute_camera_wallpaper_intent(
                 break
             last_detail = detail or f"Sent {chord}"
 
+        verified = all_ok
+        if all_ok and refresh_screen_fn is not None:
+            post = await _call_refresh(refresh_screen_fn)
+            post_front, _ = _extract_elements_and_app(post)
+            if not _is_preview_front(post_front):
+                verified = False
+                last_detail = f"Preview lost focus during {intent.sub_action}"
         last_photo = wm.load_last_photo()
         return {
             "ok": all_ok,
+            "verified": verified,
             "action": action,
             "spoken_ack": intent.spoken_ack
             if all_ok
