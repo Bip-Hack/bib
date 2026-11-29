@@ -101,10 +101,10 @@ def test_open_file_refuses_programs_and_scripts(monkeypatch: pytest.MonkeyPatch,
     monkeypatch.setattr(bip_windows.Path, "home", staticmethod(lambda: tmp_path))
     monkeypatch.setattr(bip_windows.os, "startfile", lambda path: opened.append(path))
     (tmp_path / "Downloads").mkdir()
-    for name in ("setup.exe", "invoice.pdf.lnk", "run.ps1", "update.BAT", "report.pdf"):
+    for name in ("setup.exe", "invoice.pdf.lnk", "run.ps1", "update.BAT", "tool.jar", "help.chm", "report.pdf"):
         (tmp_path / "Downloads" / name).write_bytes(b"x")
 
-    for name in ("setup.exe", "invoice.pdf.lnk", "run.ps1", "update.BAT"):
+    for name in ("setup.exe", "invoice.pdf.lnk", "run.ps1", "update.BAT", "tool.jar", "help.chm"):
         result = bip_windows.execute_windows_tool("open_file", {"path": f"Downloads/{name}"})
         assert result["ok"] is False, name
     assert opened == []

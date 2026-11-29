@@ -57,11 +57,13 @@ MAX_ROUNDS = 3
 # Tools that only answer: when the model picks one of these, the engine's own brain answers instead.
 _ANSWER_ONLY = {"web_answer", "escalate"}
 _APP_CHANGING = {"open_app", "open_url", "web_search", "open_file", "quit_app"}
-# open_file opens documents only: anything Windows would run (PATHEXT) or that runs script/installer
-# code is refused, so a prompt injection cannot launch Downloads\setup.exe or a .lnk through it.
-_NEVER_OPEN_SUFFIXES = {e.lower() for e in os.environ.get("PATHEXT", "").split(";") if e} | {
-    ".exe", ".com", ".bat", ".cmd", ".lnk", ".url", ".hta", ".js", ".jse", ".vbs", ".vbe", ".wsf", ".wsh",
-    ".ps1", ".psm1", ".msi", ".msp", ".msc", ".scr", ".cpl", ".reg", ".application", ".appref-ms", ".pif",
+# open_file opens documents, media and folders only (allowlist): anything else could run code
+# (.exe, .lnk, .ps1, .jar, .chm, .iso, macro documents...), and a prompt injection must not launch it.
+_OPENABLE_SUFFIXES = {
+    ".pdf", ".txt", ".md", ".rtf", ".csv", ".log", ".json",
+    ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx", ".odt", ".ods", ".odp", ".pages", ".numbers", ".key",
+    ".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp", ".heic", ".tif", ".tiff",
+    ".mp3", ".wav", ".m4a", ".flac", ".ogg", ".mp4", ".mov", ".mkv", ".avi", ".webm", ".zip",
 }
 
 _WEB_SEARCH = {
@@ -315,8 +317,8 @@ def _execute(tool: str, args: dict[str, Any], element: dict[str, Any] | None, co
         path = _resolve_path(str(args.get("path") or ""))
         if path is None or not path.exists():
             return {"ok": False, "detail": f"Can't find {args.get('path')}"}
-        if path.is_file() and path.suffix.lower() in _NEVER_OPEN_SUFFIXES:
-            return {"ok": False, "detail": f"I won't run programs or scripts like {path.name}; open it yourself if you trust it."}
+        if path.is_file() and path.suffix.lower() not in _OPENABLE_SUFFIXES:
+            return {"ok": False, "detail": f"I only open documents, media and folders; open {path.name} yourself if you trust it."}
         os.startfile(str(path))  # noqa: S606 - document or folder inside the user's home folder
         return {"ok": True, "detail": f"Opened {path.name}"}
     if tool in {"create_event", "create_reminder"}:
