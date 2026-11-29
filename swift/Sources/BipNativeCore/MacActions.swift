@@ -1898,7 +1898,7 @@ public final class MacActions: @unchecked Sendable {
             return click(ref: ref, snapshotId: snapshotId, start: start)
 
         case "type_text":
-            activateUserAppIfRemoteChromeFront()
+            if let refused = refuseIfUserAppStaysBehindRemoteChrome(tool, start) { return refused }
             guard let ref = args["ref"]?.stringValue,
                   let text = args["text"]?.stringValue else {
                 return fail(tool, start, "Missing required arguments: ref, text")
@@ -1908,7 +1908,7 @@ public final class MacActions: @unchecked Sendable {
             return typeText(ref: ref, text: text, submit: submit, snapshotId: snapshotId, allowSecure: allowSecure, start: start)
 
         case "press_keys":
-            activateUserAppIfRemoteChromeFront()
+            if let refused = refuseIfUserAppStaysBehindRemoteChrome(tool, start) { return refused }
             guard let keys = args["keys"]?.stringValue, !keys.isEmpty else {
                 return fail(tool, start, "Missing required argument: keys")
             }
@@ -1975,7 +1975,7 @@ public final class MacActions: @unchecked Sendable {
             return clickPoint(x: x, y: y, button: button, start: start)
 
         case "type_raw":
-            activateUserAppIfRemoteChromeFront()
+            if let refused = refuseIfUserAppStaysBehindRemoteChrome(tool, start) { return refused }
             guard let text = args["text"]?.stringValue else {
                 return fail(tool, start, "Missing required argument: text")
             }
@@ -2041,17 +2041,25 @@ public final class MacActions: @unchecked Sendable {
     /// 29.11 live: the T3 remote window (a --user-data-dir Chrome) can hold keyboard focus while the user's real
     /// app is right behind it; keys and text then landed in T3. Before any keyboard tool, bring the user's app
     /// (the same one the snapshot reports) to the front. No-op in every other case.
-    private func activateUserAppIfRemoteChromeFront() {
+    /// 29.11 13:00: `activate` alone was ignored on macOS 26 (cooperative activation) and the keys still went to
+    /// T3; now the move is verified (FrontActivation: activate + AXFrontmost, focus polled) and the keyboard tool
+    /// is refused when the user's app does not come forward.
+    private func refuseIfUserAppStaysBehindRemoteChrome(_ tool: String, _ start: CFAbsoluteTime) -> ToolExecutionResult? {
         let focusedPid = AXReader.systemWideFocusedAppPid() ?? NSWorkspace.shared.frontmostApplication?.processIdentifier
         guard let focusedPid, let focused = NSRunningApplication(processIdentifier: focusedPid),
-              focused.bundleIdentifier == ChromeProfile.bundleId else { return }
+              focused.bundleIdentifier == ChromeProfile.bundleId else { return nil }
         let ps = chromePsOutput()
-        guard ChromeProfile.mainPid(psOutput: ps) != nil,
-              !ChromeProfile.isMainChrome(pid: focusedPid, psOutput: ps),
-              let target = axReader.resolveFrontmostUserApp()?.app,
-              target.processIdentifier != focusedPid else { return }
-        target.activate(options: [.activateAllWindows])
-        for _ in 0..<25 where AXReader.systemWideFocusedAppPid() != target.processIdentifier { usleep(20_000) }
+        let isRemote = ChromeProfile.mainPid(psOutput: ps) != nil && !ChromeProfile.isMainChrome(pid: focusedPid, psOutput: ps)
+        let decision = RemoteChromeKeyGuard.decide(
+            focusedIsRemoteChrome: isRemote,
+            userAppPid: isRemote ? axReader.resolveFrontmostUserApp()?.app.processIdentifier : nil,
+            focusedPid: focusedPid,
+            activation: .live
+        )
+        if case .refuse = decision {
+            return fail(tool, start, "The user's app did not come to the front; keys not sent")
+        }
+        return nil
     }
 
     private func chromePsOutput() -> String {
@@ -2087,11 +2095,15 @@ public final class MacActions: @unchecked Sendable {
                 win = waitForVisibleWindow(for: appEl, maxWaitMs: 800, pollIntervalMs: 40)
             }
             if let win { raiseWindow(win) }
+            // 29.11: 'open Chrome' reported ok while Chrome stayed behind the T3 window; verify it holds focus.
+            let front = FrontActivation.live.bringToFront(pid)
             return ToolExecutionResult(
-                ok: true, tool: "open_app", ms: elapsedMs(since: start),
-                detail: opened ? "Opened a Google Chrome window (\(profile))" : "Activated Google Chrome (window brought forward)",
+                ok: front, tool: "open_app", ms: elapsedMs(since: start),
+                detail: !front ? "Google Chrome did not come to the front"
+                    : opened ? "Opened a Google Chrome window (\(profile))" : "Activated Google Chrome (window brought forward)",
                 data: ["app": .string(ChromeProfile.appName), "pid": .int(Int(pid)), "profile": .string(profile),
-                       "window_brought_forward": .bool(win != nil)]
+                       "window_brought_forward": .bool(win != nil), "frontmost": .bool(front)],
+                error: front ? nil : "not_frontmost"
             )
         }
         let ok = launchProfileChrome(url: nil)
@@ -2114,10 +2126,9 @@ public final class MacActions: @unchecked Sendable {
               front.bundleIdentifier == ChromeProfile.bundleId else { return nil }
         let ps = chromePsOutput()
         if ChromeProfile.isMainChrome(pid: front.processIdentifier, psOutput: ps) { return nil }
-        if let pid = ChromeProfile.mainPid(psOutput: ps), let main = NSRunningApplication(processIdentifier: pid) {
-            main.activate(options: [.activateAllWindows])
-            for _ in 0..<20 where NSWorkspace.shared.frontmostApplication?.processIdentifier != pid { usleep(20_000) }
-            return nil
+        if let pid = ChromeProfile.mainPid(psOutput: ps), NSRunningApplication(processIdentifier: pid) != nil {
+            if FrontActivation.live.bringToFront(pid) { return nil }
+            return fail("press_keys", start, "Google Chrome did not come to the front; keys not sent")
         }
         let c = chord.lowercased()
         if c.hasSuffix("+w") {

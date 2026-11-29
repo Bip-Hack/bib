@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import base64
+import contextlib
 import datetime as dt
 import inspect
 import io
@@ -134,6 +135,8 @@ CaptureWindowFn = Callable[[int], Awaitable[dict[str, Any]]]
 
 HOLD_TO_TALK_ONLY = os.environ.get("BIP_HOLD_TO_TALK", "1").strip().lower() not in {"0", "false", "no", "off"}
 DEFAULT_NATIVE_SOCKET_PATH = pathlib.Path.home() / "Library" / "Caches" / "Bip" / "native.sock"
+# A quick op (Notes, folders, browser route) that failed without a line of its own says this (29.11: silent turns).
+QUICK_OP_FAILED_LINE = "Hmm, that didn't quite work this time."
 DEFAULT_TRACE_LOG_PATH = REPO_ROOT / "runs" / "live_traces.jsonl"
 _NATIVE_STREAM_LIMIT = 16 * 1024 * 1024  # 16 MiB for base64 1280px PNG captures
 _DAEMON_INCOMING_TYPES: frozenset[str] = VALID_INCOMING_TYPES | frozenset(
@@ -495,9 +498,9 @@ def _format_unverified_ack(
         return clean_detail if clean_detail.endswith(".") else f"{clean_detail}."
     app_label = str((args or {}).get("app") or front_app or "").strip()
     tool_low = str(tool or "").strip().lower()
-    if tool_low in {"type_text", "type_raw"}:
-        target = f" into {app_label}" if app_label else ""
-        return f"Couldn't confirm text was typed{target}."
+    if tool_low in {"type_text", "type_raw", "direct_type"}:
+        target = f" in {app_label}" if app_label else ""
+        return f"I typed it, but I can't see it{target}."
     if tool_low in {"scroll", "smart_scroll"}:
         return "Scroll didn't move the view."
     if tool_low == "open_app":
@@ -2912,7 +2915,7 @@ class BipDaemon:
                 self._log(f"[quick_ops] failed: {exc!r}")
                 quick_res = None
             if quick_res is not None:
-                return quick_res
+                return await self._finish_quick_op(quick_res)
 
         # Deterministic Everyday Desktop Control (folders, screenshots, trash recovery,
         # app reopen, YouTube/Google result & video controls, smooth scroll, browser nav,
@@ -4395,6 +4398,20 @@ class BipDaemon:
             "redacted_pii_boxes": 0,
             "latency": latency_event,
         }
+
+    async def _finish_quick_op(self, res: dict[str, Any]) -> dict[str, Any]:
+        """29.11 live: quick_ops / browser_route turns left no [exec] line, and a failed one with no line of its own
+        ('create a new note' -> unverified) stayed silent. Log every one; say a plain line when it didn't work."""
+        status = str(res.get("status") or "")
+        tools = [str(t) for t in (res.get("tools") or [])]
+        self._log(f"[exec] quick_op {res.get('sub_action') or '-'}: {', '.join(tools) or 'no tools'} -> {status or '?'}")
+        if status in {"error", "unverified", "failed"} and not str(res.get("spoken_ack") or "").strip():
+            line = QUICK_OP_FAILED_LINE
+            res["spoken_ack"] = line
+            res["speech_reason"] = "failure"
+            with contextlib.suppress(Exception):
+                await self._speak_line(line)
+        return res
 
     async def _run_desktop_control_turn(
         self,
