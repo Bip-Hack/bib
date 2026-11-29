@@ -162,8 +162,8 @@ enum BibNotchScene {
     static func hintCardSize(edge: NotchEdge) -> NotchLayout.BodySize {
         let tail = NotchLayout.cardTailLength
         return edge.isVertical
-            ? NotchLayout.BodySize(length: 82, depth: 170 + tail)
-            : NotchLayout.BodySize(length: 318, depth: 58 + tail)
+            ? NotchLayout.BodySize(length: 98, depth: 170 + tail)
+            : NotchLayout.BodySize(length: 318, depth: 74 + tail)
     }
 
     static func captionCardSize(edge: NotchEdge, withClear: Bool) -> NotchLayout.BodySize {
@@ -1770,6 +1770,11 @@ private struct NotchHintCard: View {
                     .lineSpacing(2)
                     .lineLimit(isVertical ? 3 : 1)
                     .fixedSize(horizontal: false, vertical: true)
+                // Settings live behind a right-click, so the hint says so.
+                Text(isVertical ? "Right-click for Settings" : "Right-click for Brain, Settings and Quit")
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(BipInk.faint)
+                    .lineLimit(1)
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 8)

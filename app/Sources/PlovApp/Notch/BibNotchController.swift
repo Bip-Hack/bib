@@ -1345,9 +1345,7 @@ final class BibNotchController {
         menu.autoenablesItems = false
 
         let activeBrain = callbacks.currentBrainMode()
-        let header = NSMenuItem(title: "Brain · \(callbacks.currentBrainStatusSummary())", action: nil, keyEquivalent: "")
-        header.isEnabled = false
-        menu.addItem(header)
+        menu.addItem(.sectionHeader(title: "Brain · \(callbacks.currentBrainStatusSummary())"))
 
         for mode in BibBrainMode.allCases {
             let item = NSMenuItem(
@@ -1358,17 +1356,20 @@ final class BibNotchController {
             item.target = target
             item.representedObject = mode.rawValue
             item.state = (mode == activeBrain) ? .on : .off
+            item.image = Self.menuSymbol(mode.symbolName)
             menu.addItem(item)
         }
 
         menu.addItem(.separator())
 
+        // Key equivalents here are hints: ⌘, and ⌘Q work whenever BIP is focused.
         let settingsItem = NSMenuItem(
-            title: "Open Settings…",
+            title: "Settings…",
             action: #selector(NotchContextMenuTarget.openSettings),
-            keyEquivalent: ""
+            keyEquivalent: ","
         )
         settingsItem.target = target
+        settingsItem.image = Self.menuSymbol("gearshape")
         menu.addItem(settingsItem)
 
         let askItem = NSMenuItem(
@@ -1377,6 +1378,7 @@ final class BibNotchController {
             keyEquivalent: ""
         )
         askItem.target = target
+        askItem.image = Self.menuSymbol("text.bubble")
         menu.addItem(askItem)
 
         let voiceItem = NSMenuItem(
@@ -1386,6 +1388,7 @@ final class BibNotchController {
         )
         voiceItem.target = target
         voiceItem.state = state.isVoiceEnabled ? .on : .off
+        voiceItem.image = Self.menuSymbol("speaker.wave.2")
         menu.addItem(voiceItem)
 
         let spicyItem = NSMenuItem(
@@ -1395,6 +1398,7 @@ final class BibNotchController {
         )
         spicyItem.target = target
         spicyItem.state = state.isSpicyMode ? .on : .off
+        spicyItem.image = Self.menuSymbol("flame")
         menu.addItem(spicyItem)
 
         menu.addItem(.separator())
@@ -1405,9 +1409,24 @@ final class BibNotchController {
             keyEquivalent: ""
         )
         placementItem.target = target
+        placementItem.image = Self.menuSymbol(model.isFloating ? "rectangle.topthird.inset.filled" : "macwindow.on.rectangle")
         menu.addItem(placementItem)
 
+        menu.addItem(.separator())
+
+        let quitItem = NSMenuItem(
+            title: "Quit BIP",
+            action: #selector(NSApplication.terminate(_:)),
+            keyEquivalent: "q"
+        )
+        quitItem.target = NSApp
+        menu.addItem(quitItem)
+
         return menu
+    }
+
+    private static func menuSymbol(_ name: String) -> NSImage? {
+        NSImage(systemSymbolName: name, accessibilityDescription: nil)
     }
 
     private func showNotchContextMenu(for event: NSEvent, atLocal local: CGPoint) -> Bool {
