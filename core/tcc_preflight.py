@@ -17,6 +17,9 @@ whole BipNative life while every capture was "declined"). So when the preflight 
 real capture in this same TCC context: `screencapture -x` of a 1x1 pixel region into a private temp file that is
 deleted at once (no pixels kept, never a prompt: it only runs after the grant is confirmed). Result:
 "screencapture_ok" true / false, null when skipped. BIP_TCC_CAPTURE_PROBE=0 skips it (tests).
+
+G42: with BIP_TCC_WARMUP=1 (set only by `deploy_mbp.sh --warmup`, run while Andrii is at the Mac) it also spawns
+`core.tcc_warmup` detached, still a descendant of Bip.app, at most once per BipNative life.
 """
 
 from __future__ import annotations
@@ -117,6 +120,28 @@ def screencapture_probe(trusted: bool | None, runner: Runner = _run_quiet) -> bo
             os.unlink(path)
 
 
+WARMUP_MARKER = "~/Library/Caches/Bip/tcc_warmup.spawned"
+
+
+def spawn_warmup(popen: Callable[..., object] = subprocess.Popen, marker: str = WARMUP_MARKER) -> str:
+    """Start core.tcc_warmup detached unless it already ran for this BipNative (our parent)."""
+    path = os.path.expanduser(marker)
+    parent = str(os.getppid())
+    try:
+        with open(path, encoding="utf-8") as fh:
+            if fh.read().strip() == parent:
+                return "already_ran"
+    except OSError:
+        pass
+    env = {k: v for k, v in os.environ.items() if k != "BIP_TCC_WARMUP"}
+    popen([sys.executable, "-m", "core.tcc_warmup"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+          stderr=subprocess.DEVNULL, start_new_session=True, cwd=os.getcwd(), env=env)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(parent)
+    return "spawned"
+
+
 def format_line(result: dict[str, bool | str | None]) -> str:
     return "[tcc] " + json.dumps({"pid": os.getpid(), "ppid": os.getppid(), **result}, sort_keys=True)
 
@@ -125,6 +150,8 @@ def main() -> int:
     res: dict[str, bool | str | None] = {**preflight(), **media_status()}
     if os.environ.get("BIP_TCC_CAPTURE_PROBE", "1") != "0":
         res["screencapture_ok"] = screencapture_probe(res.get("screen_capture_trusted"))  # type: ignore[arg-type]
+    if os.environ.get("BIP_TCC_WARMUP") == "1":
+        res["warmup"] = spawn_warmup()
     print(format_line(res), flush=True)
     return 0
 

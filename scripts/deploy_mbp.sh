@@ -39,7 +39,7 @@
 #      DEPLOYED.json and prints the running commit, PIDs, start times and signature.
 #
 # Usage: scripts/deploy_mbp.sh [--ref <git-ref>] [--host mbp] [--model <path>] [--stage | --daemon-flags "<flags>"]
-#                              [--lock-wait <s>] [--force] [--force-ungated] [--dry-run]
+#                              [--lock-wait <s>] [--force] [--force-ungated] [--warmup] [--dry-run]
 #   --model      path on mbp, absolute or relative to ~/Projects/bip (default models/distil_iter5_qwen35_2b/mlx/q8-g64;
 #                if missing there, the model of the running daemon is kept)
 #   --lock-wait  seconds to wait for gui.lock held by a live sweep before restarting anyway is refused (default 300)
@@ -47,6 +47,9 @@
 #   --daemon-flags  any of --no-mic --no-tts --offline --online (default "--no-mic --no-tts")
 #   --force      redeploy (rebuild, re-sign, restart) even when mbp already runs this sha with the same flags/model
 #   --force-ungated deploy without a gate PASS (logged)
+#   --warmup     ONLY while Andrii is at the Mac (G42): relaunch with BIP_TCC_WARMUP=1 so core.tcc_warmup sends one
+#                harmless Apple Event per app as Bip.app and every "Bip wants access to control X" prompt comes in one
+#                batch; waits up to 10 min and prints the per-app result (implies --force)
 #   --dry-run    resolve, export and show what would sync; no change on mbp
 # Exit codes: 0 deployed and verified, 1 failed (details printed), 2 bad arguments.
 set -euo pipefail
@@ -58,6 +61,7 @@ LOCK_WAIT=300
 DRY_RUN=0
 FORCE_UNGATED=0
 FORCE=0
+WARMUP=0
 DFLAGS_SET=0
 DFLAGS=""
 
@@ -72,6 +76,7 @@ while [[ $# -gt 0 ]]; do
     --dry-run) DRY_RUN=1; shift ;;
     --force-ungated) FORCE_UNGATED=1; shift ;;
     --force) FORCE=1; shift ;;
+    --warmup) WARMUP=1; FORCE=1; shift ;;
     --stage) DFLAGS=""; DFLAGS_SET=1; shift ;;
     --daemon-flags) DFLAGS="${2-}"; DFLAGS_SET=1; [[ $# -ge 2 ]] || { echo "deploy: --daemon-flags needs a value" >&2; exit 2; }; shift 2 ;;
     -h|--help) usage; exit 0 ;;
@@ -202,9 +207,10 @@ done
 SAFE_SUBJECT="${SUBJECT//[^A-Za-z0-9 _:+-]/}"
 # ssh joins argv into one remote command line: quote each argument for the remote shell
 "${SSH[@]}" bash -s -- "${SHA}" "$(printf '%q' "${MODEL_REL}")" "${LOCK_WAIT}" "$(printf '%q' "${SAFE_SUBJECT}")" \
-  "${GATED}" "${DFLAGS_SET}" "$(printf '%q' "${DFLAGS}")" <<'REMOTE'
+  "${GATED}" "${DFLAGS_SET}" "$(printf '%q' "${DFLAGS}")" "${WARMUP}" <<'REMOTE'
 set -euo pipefail
-SHA="$1"; MODEL_REL="$2"; LOCK_WAIT="$3"; SUBJECT="$4"; GATED="$5"; DFLAGS_SET="$6"; DFLAGS="${7-}"; SHORT="${SHA:0:7}"
+SHA="$1"; MODEL_REL="$2"; LOCK_WAIT="$3"; SUBJECT="$4"; GATED="$5"; DFLAGS_SET="$6"; DFLAGS="${7-}"; WARMUP="${8:-0}"
+SHORT="${SHA:0:7}"
 export PATH="/opt/homebrew/bin:$HOME/.local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 ROOT="$HOME/Projects/bip"; C="$HOME/Library/Caches/Bip"; UIDN="$(id -u)"
 NATIVE_SOCK="$C/native.sock"; UI_SOCK="$C/ui.sock"
@@ -292,6 +298,7 @@ echo "owner=deploy ts=$(date +%s)" > "$G/owner"
 trap 'rm -rf "$G"' EXIT
 
 DLOG="$C/daemon.log"; OLOG="$C/overlay.log"
+WLOG="$C/tcc_warmup.log"; touch "$WLOG"; WMARK=$(( $(wc -l < "$WLOG") + 1 ))  # G42: only this run's lines count
 NPAT='Bip.app/Contents/MacOS/BipNative'; OPAT='overlay/.build/[a-z]*/BipOverlay'
 stop() { # pattern
   local pids; pids="$(pgrep -u "$UIDN" -f "$1" || true)"; [ -z "$pids" ] && return 0
@@ -301,6 +308,7 @@ stop() { # pattern
 }
 launch_app() { # model flags-string: Bip.app in app mode spawns daemon + overlay as ITS children (TCC = Bip.app)
   local envs=(--env "BIP_DAEMON_FLAGS=$2"); [ -n "$1" ] && envs+=(--env "BIP_MODEL_DIR=$1")
+  [ "$WARMUP" = 1 ] && envs+=(--env "BIP_TCC_WARMUP=1")   # G42 only: one batch of Automation prompts
   echo "=== deploy $SHORT $(date '+%F %T') app-mode flags='$2' ===" >> "$DLOG"
   open -g -n -a /Applications/Bip.app "${envs[@]}" --args --app </dev/null
 }
@@ -498,6 +506,11 @@ echo "$(date '+%F %T') $SHORT gate=$GATED $PARENTAGE capture=$CAPTURE model=$MOD
 
 log "[8/8] RUNNING ON MBP: $SHORT \"$SUBJECT\""
 ps -o pid=,lstart=,command= -p "${DPID:-1}","${NPID:-1}","${OPID:-1}" | cut -c1-200 | sed 's/^/  /'
+if [ "$WARMUP" = 1 ]; then  # G42: show the per-app results as Andrii answers the prompts (at most 10 min)
+  log "WARMUP: answer every \"Bip wants access to control ...\" prompt on mbp now"
+  for _ in $(seq 1 600); do tail -n +"$WMARK" "$WLOG" | grep -q '\[tcc-warmup\] summary' && break; sleep 1; done
+  tail -n +"$WMARK" "$WLOG" | grep '\[tcc-warmup\]' | tail -n 12 | sed 's/^/  /' || true
+fi
 if [ "$MIC_ON" = 1 ] && [ "$MIC_STATUS" != "authorized" ]; then
   echo "################################################################################" >&2
   echo "deploy: MIC NOT AUTHORIZED for Bip.app (mic_status=$MIC_STATUS): push-to-talk will hear silence." >&2
