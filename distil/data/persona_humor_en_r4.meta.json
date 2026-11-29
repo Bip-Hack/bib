@@ -1,0 +1,41 @@
+{
+  "file": "distil/data/persona_humor_en_r4.jsonl",
+  "language": "en",
+  "purpose": "Curated best-rated English BIP persona rows for Distil R4 handoff to bib-distil-data",
+  "total_rows": 363,
+  "candidates_generated": 548,
+  "candidates_validated": 539,
+  "mode_counts": {
+    "spicy": 262,
+    "clean": 58,
+    "safety": 43
+  },
+  "category_counts": {
+    "broken_build": 56,
+    "compliments": 22,
+    "deleting_stuff": 43,
+    "export_pdf": 36,
+    "insults_to_bip": 27,
+    "open_spotify": 36,
+    "overslept": 41,
+    "small_talk": 59,
+    "teach_me": 43
+  },
+  "avg_scores": {
+    "funny": 4.01,
+    "fresh": 4.07,
+    "short": 5.0,
+    "not_cringe": 4.51,
+    "accurate": 4.98,
+    "composite": 4.56
+  },
+  "profanity_rates_pct": {
+    "spicy": 35.1,
+    "clean": 0.0,
+    "safety": 0.0
+  },
+  "avg_reply_words": 23.4,
+  "heldout_overlap_count": 0,
+  "hard_limit_pass_pct": 100.0,
+  "created_utc": "2026-11-29T08:15:11Z"
+}
