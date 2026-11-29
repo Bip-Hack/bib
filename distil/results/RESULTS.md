@@ -68,7 +68,7 @@ Remaining misses of the trained 2B model (2 of 100): a "turn on Do Not Disturb" 
 
 - The held-out test set was written by Gemini (a separate pass before any training seed). Gemini-family teachers therefore score close to 100% on it; `zai.glm-5.3-low-thinking` is the fairer teacher reference, and it is the model Distil distilled from.
 - Training seeds were also Gemini-generated and verified, then expanded by Distil's synthetic generation and filtered by `clean_synthetic.py`. Train and test share no goals, windows or prompts, but they share the generator's style.
-- Latency is single-request, `-np 1`, on a laptop GPU; the Apple Silicon numbers in [`BENCHMARK_TABLE.md`](BENCHMARK_TABLE.md) come from an earlier Mac Studio run of the base model (PR #6) and are not comparable one to one.
+- Latency is single-request, `-np 1`, on a laptop GPU. The Apple Silicon numbers in [`BENCHMARK_TABLE.md`](BENCHMARK_TABLE.md) come from Batu's separate Distil run (0.8B, 2B, 4B and 8B students, Mac Studio M1 Max, PR #6) on the same test file; its base 2B scores 57% there against 62% here, so compare each trained row with the base row from the same run. The combined table is in the [main README](../../README.md#results).
 
 ## Hardware and software
 

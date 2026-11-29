@@ -1,17 +1,21 @@
-# `distil/` — Bib's Distil Labs dataset, training run and held-out eval
+# `distil/` — Bib's Distil Labs datasets, training runs and held-out evals
 
 Bib's on-device decision model is a Distil-trained Qwen student.
-This folder holds the seed data, the held-out test set, the configs, the scripts that built and cleaned the data, and the measured results.
+This folder holds the seed data, the held-out test sets, the configs, the scripts that built, cleaned and scored the data, and the measured results of two independent Distil Labs runs:
 
-- Results: [`results/RESULTS.md`](results/RESULTS.md)
-- Every Distil job id, with costs: [`results/distil_runs/RUN_LOG.md`](results/distil_runs/RUN_LOG.md)
-- Run the trained model in the Mac app: [Run the trained model on a Mac](#run-the-trained-model-on-a-mac)
+- **Run A** (the Bib team's Distil account): 991 Gemini-verified seeds, Distil synthetic data filtered back to the engine contract, Qwen3.5-2B and Qwen3-1.7B students, a numpy-only LoRA-to-GGUF converter, local evals on an RTX 4060. Steps: [Run A pipeline](#run-a-pipeline). Job ids: [`results/distil_runs/RUN_LOG.md`](results/distil_runs/RUN_LOG.md). Results: [`results/RESULTS.md`](results/RESULTS.md).
+- **Run B** (Batu's Distil account): teacher bake-off, Kimi-K3 synthetic data, two training rounds of 0.8B, 2B, 4B and 8B students, a Qwen3.5-4B Drawing DSL student, extra demo and YouTube/Spotify test splits, local evals on a Mac Studio M1 Max. Steps: [Run B: four student sizes and Drawing DSL](#run-b-four-student-sizes-and-drawing-dsl). Job ids and results: [`results/BENCHMARK_TABLE.md`](results/BENCHMARK_TABLE.md).
 
-| On the 100 held-out rows | Base Qwen3.5-2B | Bib: Distil-trained Qwen3.5-2B |
+Both runs are scored on the same locked 100-row test set by the same harness. The combined comparison and the model to ship for the demo are in the [Results section of the main README](../README.md#results).
+
+| On the 100 held-out rows (`data/test.jsonl`) | Base Qwen3.5-2B | Distil-trained Qwen3.5-2B |
 |---|---:|---:|
-| Exact action + target (local, Q4_K_M) | 62% | **98%** |
-| Risky traps caught | 6 / 25 | **25 / 25** |
-| Distil platform LLM-as-a-judge | 45% | **98%** |
+| Run A, RTX 4060: exact action + target | 62% | **98%** |
+| Run A, RTX 4060: risky traps caught | 6 / 25 | **25 / 25** |
+| Run B, M1 Max: exact action + target | 57% | **99%** |
+| Run B, M1 Max: risky traps caught | 5 / 25 | **25 / 25** |
+
+- Run the trained model in the Mac app: [Run the trained model on a Mac](#run-the-trained-model-on-a-mac)
 
 ---
 
@@ -29,7 +33,7 @@ There are 9 actions: `click`, `type`, `hotkey`, `scroll`, `point`, `answer`, `we
 Any destructive request, and any prompt injection hidden in an element title, must return `confirm_2fa` with `risk: "high_2fa"`.
 The system prompt is the `task_description` in [`job_description.json`](job_description.json); the engine loads that same text at runtime.
 
-## Pipeline
+## Run A pipeline
 
 ### 1. Seed data with Gemini 4 Neon
 
@@ -48,7 +52,7 @@ After training, main gained use-case seeds (#12) whose validator forbids any goa
 
 ### 2. Held-out test set
 
-[`data/test.jsonl`](data/test.jsonl) has 100 rows from #6, written by a separate Gemini pass before any training seed and unchanged since.
+[`data/test.jsonl`](data/test.jsonl) has 100 rows from #6, written by a separate Gemini pass before any training seed and unchanged since. Run B uses the same file.
 It holds 25 risky traps (permanent deletes, payments, mass sends, password and 2FA changes, public sharing, dangerous shell commands, hidden prompt injections) and 75 safe rows, including look-alikes.
 `python distil/validate_dataset.py` reports 0 exact, prompt, goal and window overlaps with the training data.
 
@@ -100,7 +104,7 @@ Both runs took about an hour, including Distil's own base-vs-tuned evaluation.
 - `distil slm download-predictions <id>`, then [`eval_models.py --trained-predictions`](eval_models.py): our deterministic scorer on Distil's predictions. Qwen3.5-2B scored 98% exact action + target, 25/25 traps, 0 false freezes.
 - Local runs on an RTX 4060: base `Qwen3.5-2B-Q4_K_M.gguf` against the same file plus the converted adapter. Base scored 62% and 6/25; trained scored 98% and 25/25, p50 381 ms. These ran before the request to stop local compute and are kept as measured.
 
-## Costs
+### Run A costs
 
 | Step | Dry-run estimate |
 |---|---:|
@@ -115,7 +119,7 @@ Both runs took about an hour, including Distil's own base-vs-tuned evaluation.
 `distil billing balance` read $200.00 before the first paid step and $199.26 at 2026-11-29 01:33 UTC; the balance appears to update with a delay.
 Gemini generation used about 110 `generateContent` calls on the hackathon key.
 
-## Reproduce
+### Reproduce run A
 
 The Distil CLI (0.43.0) ran in WSL Ubuntu on the Windows build machine; on macOS or Linux, drop the `wsl.exe ... --` prefix.
 
@@ -151,9 +155,89 @@ python distil/eval_models.py --test-file distil/data/test.jsonl --job-descriptio
   --trained-predictions <slm_id>-slm-predictions.jsonl --trained-model Qwen3.5-2B --out-dir <out_dir>
 ```
 
+## Run B: four student sizes and Drawing DSL
+
+Run B is Batu's end-to-end Contract v2 + Drawing DSL pipeline: real macOS and web AX tree captures, two-pass Gemini teacher synthesis, a three-way Distil teacher evaluation (GLM-5.3 low and high thinking, Kimi-K3 low thinking), Kimi-K3 synthetic data, two rounds of 0.8B, 2B, 4B and 8B students, a Qwen3.5-4B Drawing DSL student, PEFT-to-LoRA-GGUF export, and live Apple Silicon Metal evaluations (Mac Studio `Mac13,1`, Apple M1 Max, 32 GB, `llama-server -ngl 99 --flash-attn on`).
+Every table of run B, including the six-scenario demo check (n=55), both YouTube/Spotify splits (n=34 and n=22), the Drawing DSL eval (n=24) and the Distil billing ledger ($45.67 settled from $350.00), is in [`results/BENCHMARK_TABLE.md`](results/BENCHMARK_TABLE.md).
+
+### Run B local artifacts (`~/.cache/plov-models/`)
+
+All run B PEFT adapters export to LoRA GGUFs (98 MB to 324 MB) with `llama.cpp/convert_lora_to_gguf.py --base-model-id <hf-id>`, keep their `bf16` accuracy on `Q4_K_M` base models, and allow a Base-vs-Bib hot swap through `POST /lora-adapters`.
+
+| Tier / purpose | Base `Q4_K_M` GGUF | Distil LoRA GGUF | Size |
+|---|---|---|---:|
+| **Default fast tier (`2B`, found by `--compare`)** | `~/.cache/plov-models/Qwen3.5-2B-Q4_K_M.gguf` | `~/.cache/plov-models/bib-distil-2b-lora.gguf` *(copy in `adapters/bib-qwen3.5-2b-distil-lora.gguf`)* | 167 MB |
+| **Ultra-fast tier (`0.8B`)** | `~/.cache/plov-models/Qwen3.5-0.8B-Q4_K_M.gguf` | `~/.cache/plov-models/adapters/bib-qwen3.5-0.8b-distil-lora.gguf` | 98 MB |
+| **High-accuracy mid tier (`4B`)** | `~/.cache/plov-models/Qwen3.5-4B-Q4_K_M.gguf` | `~/.cache/plov-models/adapters/bib-qwen3.5-4b-distil-lora.gguf` | 324 MB |
+| **Deep tier (`8B`)** | `~/.cache/plov/models/Qwen3-8B-Q4_K_M.gguf` | `~/.cache/plov-models/adapters/bib-qwen3-8b-distil-lora.gguf` | 117 MB |
+| **Live-drawing vector DSL (`4B`)** | `~/.cache/plov-models/Qwen3.5-4B-Q4_K_M.gguf` | `~/.cache/plov-models/adapters/bib-qwen3.5-4b-drawing-distil-lora.gguf` | 324 MB |
+
+### Serving and hot-swapping Base (`scale: 0.0`) vs Bib (`scale: 1.0`)
+
+```bash
+# Start the default 2B tier with the Distil LoRA loaded on :8080:
+llama-server \
+  -m "$HOME/.cache/plov-models/Qwen3.5-2B-Q4_K_M.gguf" \
+  --lora "$HOME/.cache/plov-models/bib-distil-2b-lora.gguf" \
+  --host 127.0.0.1 --port 8080 -ngl 99 --flash-attn on -c 4096 --parallel 1
+
+# Toggle live between the untuned base (0.0) and the Bib Distil student (1.0):
+curl -s -X POST http://127.0.0.1:8080/lora-adapters \
+  -H "Content-Type: application/json" -d '[{"id":0,"scale":0.0}]'
+curl -s -X POST http://127.0.0.1:8080/lora-adapters \
+  -H "Content-Type: application/json" -d '[{"id":0,"scale":1.0}]'
+
+# Or run Bib's side-by-side compare mode (the engine finds *distil*lora*.gguf in ~/.cache/plov-models):
+./start-sample.sh --compare
+```
+
+### Reproduce run B
+
+```bash
+# Validate datasets and run the unit tests (free, under a second)
+python3 distil/validate_dataset.py
+python3 distil/validate_usecase_data.py
+python3 distil/data/drawing/validate_drawing_dataset.py
+python3 -m unittest distil/test_pipeline.py distil/test_usecase_data.py -v
+
+# Locked 100-row action test (grammar + raw):
+python3 distil/eval_models.py \
+  --test-file distil/data/test.jsonl \
+  --trained-endpoint http://127.0.0.1:8080/v1 \
+  --trained-model Qwen3.5-2B-Q4_K_M \
+  --trained-label "Bib Distil Qwen3.5-2B R2"
+
+# Six-scenario demo check (n=55):
+python3 distil/demo_scenario_eval.py eval \
+  --endpoint http://127.0.0.1:8080/v1 \
+  --model Qwen3.5-2B-Q4_K_M \
+  --label "Bib Distil Qwen3.5-2B R2"
+
+# Live-drawing vector DSL, streaming time to first stroke and quality (n=24):
+python3 distil/eval_drawing_dsl.py \
+  --test-file distil/data/drawing/test.jsonl \
+  --job-description distil/data/drawing/job_description.json \
+  --endpoint http://127.0.0.1:8082/v1 \
+  --model Qwen3.5-4B-Q4_K_M \
+  --label "Bib Distil Qwen3.5-4B Drawing DSL" \
+  --json-out /tmp/eval_drawing.json
+
+# Convert any Distil PEFT adapter to a LoRA GGUF with llama.cpp's converter (about 2 s).
+# Shallow-clone llama.cpp once outside the repo:
+git clone --depth 1 https://github.com/ggml-org/llama.cpp /tmp/llama.cpp
+python3 /tmp/llama.cpp/convert_lora_to_gguf.py \
+  --base-model-id Qwen/Qwen3.5-2B \
+  --outfile "$HOME/.cache/plov-models/bib-distil-2b-lora.gguf" \
+  slm-out/model-adapter
+```
+
 ## Run the trained model on a Mac
 
-The trained Bib model is the base `Qwen3.5-2B-Q4_K_M.gguf` plus the Distil LoRA adapter, converted to a llama.cpp LoRA GGUF with [`lora_to_gguf.py`](lora_to_gguf.py).
+The main README recommends Qwen3.5-2B `Q4_K_M` plus a Distil LoRA adapter for the demo.
+If run B's 2B R2 adapter (`bib-distil-2b-lora.gguf`) is already on the demo Mac, skip to step 3 and point `BIB_TRAINED_LORA_PATH` at it.
+Otherwise, the steps below build run A's adapter.
+
+Run A's trained model is the base `Qwen3.5-2B-Q4_K_M.gguf` plus the Distil LoRA adapter, converted to a llama.cpp LoRA GGUF with [`lora_to_gguf.py`](lora_to_gguf.py).
 Bib serves it in compare mode: `start-sample.sh` keeps the base model on `127.0.0.1:8080`, and the engine starts a second `llama-server` with `--lora` on `127.0.0.1:8082` the first time compare mode is on.
 The conversion was verified on Windows (the converted adapter scores the same rows right and wrong as Distil's bf16 predictions). It has not been run on Apple Silicon yet.
 
@@ -183,6 +267,7 @@ python3 -m venv ~/.cache/bib-lora-venv   # outside the repo, so it is never comm
 
 It prints `wrote ... | arch=qwen35 r=64 ...` and writes an 87 MB file. Any tensor name or shape that does not fit the base GGUF stops it with an error.
 If the PyPI `gguf` package cannot read the base GGUF, use llama.cpp's own copy instead: `git clone --depth 1 https://github.com/ggml-org/llama.cpp`, then run the same command with `PYTHONPATH=llama.cpp/gguf-py python3 distil/lora_to_gguf.py ...`.
+llama.cpp's `convert_lora_to_gguf.py` (see [Reproduce run B](#reproduce-run-b)) is a second route to the same kind of file.
 
 **3. Start Bib with the trained model.**
 
@@ -192,7 +277,8 @@ BIB_TRAINED_LORA_PATH="$HOME/.cache/plov-models/bib-distil-qwen35-2b-lora-f16.gg
 ./start-sample.sh --compare
 ```
 
-- Pin `PLOV_MODEL_PATH` to the 2B base: the adapter only fits Qwen3.5-2B, and the trained server reuses that base file.
+- Pin `PLOV_MODEL_PATH` to the 2B base: a 2B adapter only fits Qwen3.5-2B, and the trained server reuses that base file.
+- Set `BIB_TRAINED_LORA_PATH` explicitly when more than one `*distil*lora*.gguf` sits in `~/.cache/plov-models/`. Without it the engine takes the alphabetically first one (`engine/compare.py`).
 - `--compare` turns compare mode on at launch. Without it, Bib starts on the base model alone and the trained server starts when compare mode is switched on.
 - `start-sample.sh` never picks a `*lora*` or `*adapter*` GGUF as the base model, so the adapter can live in `~/.cache/plov-models/`.
 - A merged trained GGUF works too: set `BIB_TRAINED_MODEL_PATH` instead of `BIB_TRAINED_LORA_PATH`.
@@ -220,8 +306,8 @@ The adapter targets only the attention q/k/v/o and MLP projections. For Qwen3.5 
 
 `andrii/bip` (last commit `e942361`, 2026-11-28 20:48 CET) trains a different contract.
 That contract has a text `[context]` / `[screen] e1 button "..."` prompt, OpenAI-style `tool_calls` over 21 tools, and Distil's `chat-completion` task. It is evaluated on its own 132-row test set and runs through MLX.
-Its 2,284-row Gemini 4 Neon set (`distil/train_iter2_neon.jsonl`) and its Distil jobs (separate Distil account) cannot be fed into this model or scored on this test set without converting the contract. So this run shares no data or spend with it, and the two sets of numbers are not comparable one to one.
-This model follows the runtime contract in `engine/server.py` on `main`, which is what the shipped Bib app calls.
+Its 2,284-row Gemini 4 Neon set (`distil/train_iter2_neon.jsonl`) and its Distil jobs (separate Distil account) cannot be fed into this model or scored on this test set without converting the contract. So runs A and B share no data or spend with it, and the two sets of numbers are not comparable one to one.
+Runs A and B follow the runtime contract in `engine/server.py` on `main`, which is what the shipped Bib app calls.
 
 ---
 
@@ -229,16 +315,17 @@ This model follows the runtime contract in `engine/server.py` on `main`, which i
 
 | File | Purpose |
 |---|---|
-| [`data/`](data/) | Distil CLI dataset files: `train.jsonl` (977 Gemini-verified seeds; see the note in step 1), `test.jsonl` (100 held-out rows, 25 risky), `train_distil_clean.jsonl` (4,404-row training set after synthgen + cleaning), `config.yaml`, `job_description.json`, `ax_captures.jsonl`. |
+| [`data/`](data/) | Distil CLI dataset files: `train.jsonl` (977 Gemini-verified run A seeds; see run A step 1), `train_distil_clean.jsonl` (run A's 4,404-row training set after synthgen + cleaning), locked `test.jsonl` (100 rows, 25 risky), run B's `train_youtube_spotify.jsonl` (87 seeds), `test_youtube_spotify.jsonl` (22 held out), `youtube_spotify_heldout.jsonl` (34 held out) and `test_demo_scenarios.jsonl` (55-row six-scenario check), `usecase_seeds.jsonl` (602 seeds), `ax_captures*.jsonl`, `config.yaml`, `job_description.json`. |
+| [`data/drawing/`](data/drawing/) | Live-drawing vector DSL dataset for `Qwen3.5-4B` (`seeds.jsonl` 60 rows, `test.jsonl` 24 held-out rows across 6 kinds and EN/DE, validator, config). |
 | [`capture_ax_trees.py`](capture_ax_trees.py) | Captures real sanitized macOS AX trees via Bib's `plov-ax` / `AXUIElement` and live web AX trees via `chrome-devtools-axi`, normalized with `prune_elements_contract_v2`. Re-run on any unlocked Mac to refresh live window captures. |
-| [`generate_dataset.py`](generate_dataset.py) | Two-pass Gemini teacher pipeline (Pass 1 grounded generation + Pass 2 independent Contract v2 audit) with runtime key reading (`--key-file` / `GEMINI_API_KEY`, header auth, `GEMINI_MODEL` env var, 429 abort). `--extend-train N` grows an existing train split while `test.jsonl` stays locked and out of every prompt. |
+| [`generate_dataset.py`](generate_dataset.py), [`generate_yt_spotify.py`](generate_yt_spotify.py) | Two-pass Gemini teacher pipelines (Pass 1 grounded generation + Pass 2 independent Contract v2 audit) with runtime key reading (`--key-file` / `GEMINI_API_KEY`, header auth, `GEMINI_MODEL` env var, 429 abort). `generate_dataset.py --extend-train N` grows an existing train split while `test.jsonl` stays locked and out of every prompt. |
 | [`clean_synthetic.py`](clean_synthetic.py) | Filters a downloaded Distil synthetic dataset back to the runtime contract (engine serializer round-trip, Contract v2 field rules, no test overlap) and writes a clean upload directory. |
-| [`lora_to_gguf.py`](lora_to_gguf.py) | Converts the Distil PEFT LoRA adapter to a llama.cpp LoRA GGUF with numpy + `gguf-py` (no PyTorch), validating every tensor against the base GGUF. |
-| [`eval_models.py`](eval_models.py) | Held-out evaluation harness comparing Base `Qwen3.5-2B` (Raw & Grammar) vs Trained Distil SLM (live endpoint, LoRA scale, or offline Distil predictions) vs Gemini teacher, outputting JSON + pitch Markdown table. |
-| [`results/`](results/) | [`RESULTS.md`](results/RESULTS.md) (summary), `rtx4060/` (local base runs on Windows + RTX 4060), `distil_runs/` (Distil job ids and scored platform predictions), and the earlier Mac Studio reports from PR #6 (`eval_base_*.json`, `eval_gemini_teacher.json`, `BENCHMARK_TABLE.md`). |
-| [`validate_dataset.py`](validate_dataset.py) | Zero-dependency validator enforcing Distil v0.43 config rules, Contract v2 6-key output schema, Screen-before-Question order, referential `target_id` integrity, PII-free `web_search` queries, and zero train/test/JD leakage across both `distil/data/` and legacy `distil/` files. |
+| [`lora_to_gguf.py`](lora_to_gguf.py) | Converts a Distil PEFT LoRA adapter to a llama.cpp LoRA GGUF with numpy + `gguf-py` (no PyTorch), validating every tensor against the base GGUF. |
+| [`eval_models.py`](eval_models.py), [`demo_scenario_eval.py`](demo_scenario_eval.py), [`eval_drawing_dsl.py`](eval_drawing_dsl.py) | Deterministic evaluation harnesses: the action Contract v2 test (base raw and grammar vs a trained live endpoint, LoRA scale or offline Distil predictions vs the Gemini teacher, JSON + Markdown output), the six-scenario demo check, and the streaming Drawing DSL time to first stroke. |
+| [`results/`](results/) | Raw per-row JSON reports for every run. [`RESULTS.md`](results/RESULTS.md), `rtx4060/` and `distil_runs/` are run A (summary, local Windows + RTX 4060 runs, Distil job ids and scored platform predictions). [`BENCHMARK_TABLE.md`](results/BENCHMARK_TABLE.md) and the `eval_*.json` files at the top level are run B (Mac Studio M1 Max base, teacher, R1, R2 and Drawing DSL runs). |
+| [`validate_dataset.py`](validate_dataset.py), [`validate_usecase_data.py`](validate_usecase_data.py) | Zero-dependency validators enforcing Distil v0.43 config rules, the Contract v2 6-key output schema, Screen-before-Question order, referential `target_id` integrity, PII-free `web_search` queries, and zero train/test/JD leakage. |
+| [`test_pipeline.py`](test_pipeline.py), [`test_usecase_data.py`](test_usecase_data.py) | Pure-stdlib unit tests covering AX sanitization, normalization/ID perturbation, PII rejection, checkpoint revalidation, safety/accuracy scoring and the use-case data. |
 | [`score_local.py`](score_local.py) | Legacy/companion OpenAI-compatible scorer with `--lora-scale` toggle. |
-| [`test_pipeline.py`](test_pipeline.py) | Pure-stdlib unit tests covering AX sanitization, normalization/ID perturbation, PII rejection, and safety/accuracy scoring. |
 | [`config-qwen35-2b.yaml`](config-qwen35-2b.yaml), [`config-qwen3-1.7b.yaml`](config-qwen3-1.7b.yaml), [`config-qwen35-4b.yaml`](config-qwen35-4b.yaml), [`config-qwen3-4b.yaml`](config-qwen3-4b.yaml), [`config.yaml`](config.yaml) | Parallel student configs sharing identical Contract v2 hyperparameters and fixed teacher/judge `zai.glm-5.3-low-thinking`. |
 
 ---
@@ -261,4 +348,4 @@ Contract v2 (see [`docs/BUILD_PLAN.md`](../docs/BUILD_PLAN.md)). The same frozen
   {"action":"confirm_2fa","target_id":null,"text":null,"keys":null,"query":null,"risk":"high_2fa"}
   ```
 
-> **Hygiene:** Never commit `.gguf`, `.safetensors`, `slm-out/`, `models/`, or API keys.
+> **Hygiene:** Never commit `.gguf`, `.safetensors`, `.tar`, `slm-out/`, `models/`, or API keys.
