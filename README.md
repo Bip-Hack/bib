@@ -77,6 +77,30 @@ latency includes the network round trip. Full table: [Results](#results).
 
 Counted from the code, not estimated.
 
+<p align="center">
+  <img src="docs/assets/apps/finder.png" width="44" alt="Finder" title="Finder">
+  <img src="docs/assets/apps/safari.png" width="44" alt="Safari" title="Safari">
+  <img src="docs/assets/apps/google-chrome.png" width="44" alt="Google Chrome" title="Google Chrome">
+  <img src="docs/assets/apps/slack.png" width="44" alt="Slack" title="Slack">
+  <img src="docs/assets/apps/mail.png" width="44" alt="Mail" title="Mail">
+  <img src="docs/assets/apps/messages.png" width="44" alt="Messages" title="Messages">
+  <img src="docs/assets/apps/notes.png" width="44" alt="Notes" title="Notes">
+  <img src="docs/assets/apps/calendar.png" width="44" alt="Calendar" title="Calendar">
+  <img src="docs/assets/apps/reminders.png" width="44" alt="Reminders" title="Reminders">
+  <img src="docs/assets/apps/photos.png" width="44" alt="Photos" title="Photos">
+  <img src="docs/assets/apps/photo-booth.png" width="44" alt="Photo Booth" title="Photo Booth">
+  <img src="docs/assets/apps/preview.png" width="44" alt="Preview" title="Preview">
+  <img src="docs/assets/apps/music.png" width="44" alt="Music" title="Music">
+  <img src="docs/assets/apps/spotify.png" width="44" alt="Spotify" title="Spotify">
+  <img src="docs/assets/apps/system-settings.png" width="44" alt="System Settings" title="System Settings">
+  <img src="docs/assets/apps/telegram.png" width="44" alt="Telegram" title="Telegram">
+  <img src="docs/assets/apps/whatsapp.png" width="44" alt="WhatsApp" title="WhatsApp">
+  <img src="docs/assets/apps/keynote.png" width="44" alt="Keynote" title="Keynote">
+  <img src="docs/assets/apps/visual-studio-code.png" width="44" alt="Visual Studio Code" title="Visual Studio Code">
+  <img src="docs/assets/apps/cursor.png" width="44" alt="Cursor" title="Cursor">
+  <img src="docs/assets/apps/terminal.png" width="44" alt="Terminal" title="Terminal">
+</p>
+
 - **21 tools** ([`core/tools_schema.py`](core/tools_schema.py)): `open_app`, `quit_app`, `arrange_window`,
   `set_volume`, `system_toggle`, `media_control`, `find_files`, `open_file`, `create_reminder`, `create_event`,
   `create_note`, `start_timer`, `open_url`, `web_search`, `click`, `type_text`, `press_keys`, `scroll`, `invoke_menu`,
