@@ -798,3 +798,16 @@ def test_rapid_wallpaper_turns_stay_in_the_lane_when_it_knows_the_picture() -> N
     lane2, *_ = make_lane(FakeMac())
     lane2.begin_turn("put it as wallpaper")
     assert run(lane2.handle("put it as wallpaper")) is None
+
+
+def test_test_daemons_never_touch_the_real_desktop_picture(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Regression (08:17): a test daemon's lane set the REAL wallpaper of the Mac running pytest."""
+    built: list[bool] = []
+    monkeypatch.setattr(conv, "_ObjC", lambda: built.append(True))
+    fx = conv.DaemonEffects(_FakeDaemon())
+    assert fx.live is False
+    assert run(fx.set_wallpaper("/tmp/x.png"))["ok"] is False
+    assert run(fx.restore_wallpaper())["ok"] is False
+    fx.live = True  # even a "live" flag cannot act while pytest runs
+    assert run(fx.set_wallpaper("/tmp/x.png"))["ok"] is False
+    assert built == []
