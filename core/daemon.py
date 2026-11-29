@@ -2936,6 +2936,8 @@ class BipDaemon:
                 elements=self._context.screen_elements,
                 resnapshot=self._ui_resnapshot,
                 last_site=_ui_intents.recent_site(time.monotonic()),
+                home=getattr(self, "_ui_home", None) or pathlib.Path.home(),
+                now=time.monotonic(),
             )
             if ui_plan is not None:
                 self._log(f"[ui_intent] {ui_plan.kind}: {[c.name for c in ui_plan.tool_calls]} say={ui_plan.say!r}")
@@ -3005,7 +3007,14 @@ class BipDaemon:
             cache_hit = bool(gen_result.cache_hit)
             if gen_result.prefill_hidden_ms > 0:
                 prefill_hidden_ms = gen_result.prefill_hidden_ms
-            guard = _ui_intents.guard_tool_calls(clean_command, tool_calls, self._context.screen_elements)
+            guard = _ui_intents.guard_tool_calls(
+                clean_command,
+                tool_calls,
+                self._context.screen_elements,
+                front_app=self._context.front_app,
+                home=getattr(self, "_ui_home", None) or pathlib.Path.home(),
+                now=time.monotonic(),
+            )
             if guard.blocked:
                 self._log(f"[ui_guard] blocked {guard.blocked}")
                 tool_calls = guard.calls
@@ -3480,8 +3489,11 @@ class BipDaemon:
                 )
 
         # Iteration 1
+        _ui_ref_titles = {el.ref: el.title for el in self._context.screen_elements}
         await _run_batch(tool_calls, iteration=1)
         for _ok_name, _ok_args, _ok_res, _ok_ms in ok_calls:
+            if _ok_name == "click" and _ui_ref_titles.get(str(_ok_args.get("ref", ""))):
+                _ui_intents.note_clicked_label(_ui_ref_titles[str(_ok_args.get("ref", ""))], time.monotonic())
             if _ok_name in {"open_url", "web_search", "open_app"}:
                 _site_url = str(_ok_res.get("url") or _ok_args.get("url") or "")
                 if not _site_url and _ok_name == "web_search":

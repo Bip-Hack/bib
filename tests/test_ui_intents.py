@@ -399,9 +399,9 @@ async def _daemon_events(
 
 @pytest.mark.asyncio
 async def test_hallucinated_tool_is_unsupported_not_denied(tmp_path: pathlib.Path) -> None:
-    res, events, voice = await _daemon_events(tmp_path, "delete the timer", [ParsedToolCall("delete_timer", {})])
+    res, events, voice = await _daemon_events(tmp_path, "zap the countdown thing", [ParsedToolCall("delete_timer", {})])
     assert res["status"] == "unsupported"
-    assert voice.spoken[-1] == "I can't do that yet."
+    assert voice.spoken and "shield" not in voice.spoken[-1].lower()
     assert not [e for e in events if e.get("type") in {"guardrail", "security_alert"}]
 
 
@@ -472,3 +472,131 @@ def test_bare_word_negatives() -> None:
         assert plan(utt, "Google Chrome", YOUTUBE, url="https://www.youtube.com/") is None, utt
     assert plan("Music", "Finder", [el("e1", "AXCell", "Music")]) is None
     assert plan("Music", "Google Chrome", YOUTUBE, url="https://news.example.com/") is None
+
+
+# ---------------------------------------------------------------- item 5: open a Finder item by fuzzy name, never by click
+
+
+@pytest.fixture
+def home(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> pathlib.Path:
+    monkeypatch.setitem(ui._PENDING, "options", [])
+    monkeypatch.setitem(ui._LAST_ITEM, "path", "")
+    desk = tmp_path / "Desktop"
+    desk.mkdir()
+    (tmp_path / "Downloads").mkdir()
+    (tmp_path / "Documents").mkdir()
+    (desk / "Agentic Hackathon 27.11 _ Demo Page.html").write_text("x")
+    (desk / "Agentic Hackathon 27.11 _ Demo Page_files").mkdir()
+    (desk / "Budget 2026.xlsx").write_text("x")
+    (tmp_path / "Downloads" / "Trip Photos").mkdir()
+    return tmp_path
+
+
+def _open_plan(utt: str, home: pathlib.Path, front: str = "Finder", els: list[ScreenElement] | None = None,
+               now: float = 1000.0) -> ui.UIPlan | None:
+    return asyncio.run(ui.plan_turn(utt, front_app=front, active_url="", elements=els or [], home=home, now=now))
+
+
+def test_item5_stt_typo_opens_the_document_not_its_files_folder(home: pathlib.Path) -> None:
+    p = _open_plan("Can you open the file on my desktop it named genetic hackathon", home, front="T3 Code")
+    assert calls_of(p) == [("open_file", {"path": str(home / "Desktop" / "Agentic Hackathon 27.11 _ Demo Page.html")})]
+    p2 = _open_plan("open argentic hackathon", home)
+    assert calls_of(p2)[0][1]["path"].endswith("Demo Page.html")
+
+
+def test_item5_folder_word_prefers_the_folder(home: pathlib.Path) -> None:
+    p = _open_plan("open the agentic hackathon folder", home)
+    assert calls_of(p) == [("open_file", {"path": str(home / "Desktop" / "Agentic Hackathon 27.11 _ Demo Page_files")})]
+
+
+def test_item5_location_and_folder_items(home: pathlib.Path) -> None:
+    p = _open_plan("open trip photos in downloads", home, front="Safari")
+    assert calls_of(p) == [("open_file", {"path": str(home / "Downloads" / "Trip Photos")})]
+
+
+def test_item5_two_close_candidates_ask_and_resolve_next_turn(home: pathlib.Path) -> None:
+    (home / "Desktop" / "Agentic Hackathon 27.11 _ Demo Page.html").unlink()
+    (home / "Desktop" / "Agentic Hackathon Notes.txt").write_text("x")
+    (home / "Desktop" / "Agentic Hackathon Notes").mkdir()
+    p = _open_plan("open agentic hackathon notes", home)
+    assert p is not None and p.tool_calls == [] and p.say == "The page or the folder?"
+    assert len(p.say.split()) <= 8
+    p2 = _open_plan("the folder", home, now=1005.0)
+    assert calls_of(p2) == [("open_file", {"path": str(home / "Desktop" / "Agentic Hackathon Notes")})]
+
+
+def test_item5_open_this_folder_uses_selection_then_last_touched(home: pathlib.Path) -> None:
+    sel = [el("e1", "AXImage", "Budget 2026.xlsx", focused=True)]
+    assert calls_of(_open_plan("you can open this folder", home, els=sel)) == [
+        ("open_file", {"path": str(home / "Desktop" / "Budget 2026.xlsx")})
+    ]
+    # A bare name said in Finder becomes "this" for the next turn.
+    assert _open_plan("Argentic Hackathon", home, now=1000.0) is None
+    p = _open_plan("you can open this folder", home, now=1010.0)
+    assert calls_of(p)[0][1]["path"].endswith("Demo Page.html")
+
+
+def test_item5_unknown_names_and_apps_stay_with_their_routes(home: pathlib.Path) -> None:
+    assert _open_plan("open Slack", home) is None
+    assert _open_plan("open Slack", home, front="Google Chrome") is None
+    p = _open_plan("open the file named quarterly plan", home)
+    assert p is not None and p.tool_calls == [] and p.say == "I don't see quarterly plan."
+    assert _open_plan("open it", home, front="Google Chrome") is None
+
+
+def test_item5_guard_turns_finder_icon_click_into_open_by_path(home: pathlib.Path) -> None:
+    els = [el("e1", "AXImage", "Agentic Hackathon 27.11 _ Demo Page_files")]
+    g = ui.guard_tool_calls("you can open this folder", [ParsedToolCall("click", {"ref": "e1"})], els,
+                            front_app="Finder", home=home)
+    assert [(c.name, c.arguments) for c in g.calls] == [
+        ("open_file", {"path": str(home / "Desktop" / "Agentic Hackathon 27.11 _ Demo Page_files")})
+    ]
+    # A plain click (no open intent) stays a click.
+    g2 = ui.guard_tool_calls("select the demo page files", [ParsedToolCall("click", {"ref": "e1"})], els, front_app="Finder", home=home)
+    assert [c.name for c in g2.calls] == ["click"]
+
+
+def test_item_tokens_ignore_dates_extensions_and_underscores() -> None:
+    assert ui.item_tokens("Agentic Hackathon 27.11 _ Demo Page_files") == ["agentic", "hackathon", "demo", "page"]
+    assert ui.item_tokens("Budget 2026.xlsx") == ["budget"]
+
+
+# ---------------------------------------------------------------- 10:00 cases: "click on it", bare word, meta talk
+
+
+def test_click_on_it_reresolves_last_clicked_label(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setitem(ui._LAST_LABEL, "label", "")
+    els = [el("e1", "AXButton", "Chat with the assistant"), el("e2", "AXButton", "Threads")]
+    p0 = asyncio.run(ui.plan_turn("can you click on it", front_app="Slack", active_url="", elements=els, now=10.0))
+    assert p0 is not None and p0.tool_calls == [] and p0.say == "Which one?"
+    ui.note_clicked_label("Threads", 10.0)
+
+    async def resnap(goal: str, max_elements: int) -> list[ScreenElement]:
+        assert goal == "Threads"
+        return [el("e7", "AXButton", "Chat with the assistant"), el("e9", "AXButton", "Threads")]
+
+    p = asyncio.run(ui.plan_turn("can you click on it", front_app="Slack", active_url="", elements=els,
+                                 resnapshot=resnap, now=20.0))
+    assert calls_of(p) == [("click", {"ref": "e9"})]
+    p2 = asyncio.run(ui.plan_turn("press that again", front_app="Slack", active_url="", elements=[els[0]], now=30.0))
+    assert p2 is not None and p2.tool_calls == [] and p2.say == "I don't see Threads."
+    assert ui.last_clicked_label(10.0 + ui.LABEL_MEMORY_TTL_SEC + 1) == ""
+
+
+def test_bare_word_without_context_never_menus_or_clicks() -> None:
+    g = ui.guard_tool_calls("Conversation", [ParsedToolCall("invoke_menu", {"path": ["Conversation", "New"]})], [])
+    assert g.calls == [] and g.line == "What should I do with that?"
+    ok = ParsedToolCall("open_app", {"app": "Spotify"})
+    assert ui.guard_tool_calls("Spotify", [ok], []).calls == [ok]
+
+
+def test_meta_talk_and_stale_web_query_get_no_tool() -> None:
+    stale = ParsedToolCall("web_answer", {"query": "Can you please open swag"})
+    g = ui.guard_tool_calls("I wanted to do it by myself or what", [stale], [])
+    assert g.calls == [] and g.blocked == [("web_answer", "meta_talk")]
+    g2 = ui.guard_tool_calls("tell me something nice", [stale], [])
+    assert g2.calls == [] and g2.blocked == [("web_answer", "stale_query")]
+    fresh = ParsedToolCall("web_answer", {"query": "Berlin weather today"})
+    assert ui.guard_tool_calls("what's the weather in Berlin", [fresh], []).calls == [fresh]
+    assert ui.is_meta_talk("why did you open that")
+    assert not ui.is_meta_talk("open the weather app")

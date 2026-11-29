@@ -448,13 +448,64 @@ def parse_calendar_date(utterance: str) -> bool:
     return bool(_DATE_RE.search(str(utterance or "")))
 
 
+# ---------------------------------------------------------------- "click on it": the element Bip touched last
+
+_LAST_LABEL: dict[str, Any] = {"label": "", "ts": 0.0}
+LABEL_MEMORY_TTL_SEC = 300.0
+_DEICTIC_CLICK_RE = re.compile(
+    rf"\b(?:{_HARD_CLICK}|choose|select|pick)\s+(?:on\s+)?(?P<det>it|that|this|that\s+one|this\s+one|the\s+same(?:\s+one)?)"
+    r"(?:\s+again)?\s*(?:please)?\s*[.!?]*$",
+    re.IGNORECASE,
+)
+
+
+def note_clicked_label(label: str, now: float) -> None:
+    """Remember the label of the element Bip found or clicked last (re-resolved by label later)."""
+    lab = " ".join(str(label or "").split())
+    if lab:
+        _LAST_LABEL["label"], _LAST_LABEL["ts"] = lab, float(now)
+
+
+def last_clicked_label(now: float) -> str:
+    lab = str(_LAST_LABEL.get("label") or "")
+    if lab and (float(now) - float(_LAST_LABEL.get("ts", 0.0))) <= LABEL_MEMORY_TTL_SEC:
+        return lab
+    return ""
+
+
+# ---------------------------------------------------------------- meta talk and stale queries
+
+_META_RE = re.compile(
+    r"\bor\s+what\b|^\s*(?:i|we)\s+(?:wanted|want(?:ed)?\s+to\s+do|meant|said|was\s+(?:going|trying)|didn'?t|did\s+not|"
+    r"don'?t\s+want)\b|\bwhy\s+did\s+you\b|\byou\s+(?:didn'?t|did\s+not|never|keep|always)\b|"
+    r"\bthat'?s\s+not\s+(?:what|it|right)\b|\bnot\s+what\s+i\b|\bby\s+myself\b|\bstop\s+doing\b",
+    re.IGNORECASE,
+)
+
+
+def is_meta_talk(utterance: str) -> bool:
+    """Complaints and talk about Bip ("I wanted to do it by myself or what") get no tool."""
+    return bool(_META_RE.search(str(utterance or "")))
+
+
+def query_from_utterance(query: str, utterance: str) -> bool:
+    """A web query must come from the current utterance: at least one of its words appears in it."""
+    q = _tokens(query)
+    if not q:
+        return False
+    u = _tokens(utterance)
+    return any(any(_tok_match(w, t) for t in u) for w in q)
+
+
 # ---------------------------------------------------------------- quick_ops (Worker F) hook
 
 
 async def try_quick_op(utterance: str, context: Any, daemon: Any) -> dict[str, Any] | None:
     """Run core.quick_ops.try_quick_op first when that module exists; a missing module is a no-op."""
+    import importlib
+
     try:
-        from core import quick_ops  # type: ignore[attr-defined]
+        quick_ops = importlib.import_module("core.quick_ops")
     except ImportError:
         return None
     fn = getattr(quick_ops, "try_quick_op", None)
@@ -511,6 +562,265 @@ def parse_bare_query(utterance: str) -> str | None:
     return text
 
 
+# ---------------------------------------------------------------- open a file or folder by name (item 5)
+
+_LOCATIONS = {"desktop": "Desktop", "downloads": "Downloads", "download": "Downloads", "documents": "Documents"}
+_LOC_ALT = r"desktop|downloads|download|documents"
+_OPEN_ITEM_RE = re.compile(
+    r"\bopen\s+(?:up\s+)?(?:the\s+|a\s+|my\s+)?(?:(?P<kind>file|folder|document|page|directory)\s+)?"
+    rf"(?:(?:on|in|from)\s+(?:my\s+|the\s+)?(?P<loc1>{_LOC_ALT})(?:\s+folder)?\s+)?"
+    r"(?:(?:it\s+|that\s+|which\s+(?:is\s+)?|that\s+is\s+|it\s+is\s+|it's\s+)?(?:named|called)\s+)?"
+    r"(?P<name>.+?)"
+    rf"(?:\s+(?:on|in|from)\s+(?:my\s+|the\s+)?(?P<loc2>{_LOC_ALT})(?:\s+folder)?)?\s*[.!?]*$",
+    re.IGNORECASE,
+)
+_DEICTIC_RE = re.compile(
+    r"\bopen\s+(?:up\s+)?(?P<det>this|that|it|the\s+selected)(?:\s+(?P<kind>file|folder|document|page|one|item))?\s*"
+    r"(?:please|for\s+me|again|now)?\s*[.!?]*$",
+    re.IGNORECASE,
+)
+_DATE_TOKEN_RE = re.compile(r"\b\d{1,4}(?:[./-]\d{1,4}){1,2}\b")
+_COMPANION_SUFFIX = "_files"
+_PENDING: dict[str, Any] = {"options": [], "ts": 0.0}
+_LAST_ITEM: dict[str, Any] = {"path": "", "ts": 0.0}
+ITEM_MEMORY_TTL_SEC = 300.0
+ITEM_MIN_SCORE = 0.72
+ITEM_MARGIN = 0.06
+
+
+@dataclass(slots=True)
+class OpenItemIntent:
+    name: str  # "" for "open this / that / it"
+    kind: str  # "file" | "folder" | ""
+    location: str  # "Desktop" | "Downloads" | "Documents" | ""
+    deictic: bool = False
+
+
+def parse_open_item(utterance: str) -> OpenItemIntent | None:
+    text = " ".join(str(utterance or "").split())
+    d = _DEICTIC_RE.search(text)
+    if d is not None:
+        k = (d.group("kind") or "").lower()
+        return OpenItemIntent(name="", kind=_kind_word(k), location="", deictic=True)
+    m = _OPEN_ITEM_RE.search(text)
+    if m is None:
+        return None
+    name = m.group("name").strip(" .,!?\"'")
+    name = re.sub(r"^(?:the|a|my)\s+", "", name, flags=re.IGNORECASE)
+    kind = (m.group("kind") or "").lower()
+    tail = re.search(r"\s+(file|folder|document|page|directory)$", name, flags=re.IGNORECASE)
+    if tail is not None:
+        kind = kind or tail.group(1).lower()
+        name = name[: tail.start()].strip()
+    loc = (m.group("loc1") or m.group("loc2") or "").lower()
+    if not _norm(name):
+        return None
+    return OpenItemIntent(name=name, kind=_kind_word(kind), location=_LOCATIONS.get(loc, ""))
+
+
+def _kind_word(k: str) -> str:
+    if k in {"folder", "directory"}:
+        return "folder"
+    if k in {"file", "document", "page"}:
+        return "file"
+    return ""
+
+
+def item_tokens(name: str) -> list[str]:
+    """Item name -> comparable tokens: no extension, dates, numbers, underscores or "_files"."""
+    raw = str(name or "")
+    raw = raw.removesuffix(_COMPANION_SUFFIX)
+    raw = re.sub(r"\.[A-Za-z0-9]{1,5}$", "", raw)
+    raw = _DATE_TOKEN_RE.sub(" ", raw)
+    return [t for t in _WORD_RE.findall(raw.lower().replace("_", " ")) if not t.isdigit() and t not in STOP_WORDS]
+
+
+def score_item(query: str, name: str) -> float:
+    """Token overlap with per-token edit distance ("genetic" ~ "agentic"); every query token must match."""
+    q = item_tokens(query)
+    c = item_tokens(name)
+    if not q or not c:
+        return 0.0
+    total = 0.0
+    for qt in q:
+        best = max(
+            (1.0 if qt == ct else (0.9 if len(qt) >= 3 and ct.startswith(qt) else SequenceMatcher(None, qt, ct).ratio()))
+            for ct in c
+        )
+        if best < 0.75:
+            return 0.0
+        total += best
+    coverage = total / len(q)
+    # Items whose name is mostly the query rank higher than long names that merely contain it.
+    used = min(1.0, len(q) / len(c))
+    return 0.85 * coverage + 0.15 * used
+
+
+def _is_companion(path: Any) -> bool:
+    return bool(path.is_dir() and path.name.endswith(_COMPANION_SUFFIX))
+
+
+def list_items(home: Any, location: str, extra_dirs: Sequence[Any] = ()) -> list[Any]:
+    import pathlib
+
+    base = pathlib.Path(home)
+    dirs = [base / location] if location else [base / "Desktop", base / "Downloads", base / "Documents"]
+    out: list[Any] = []
+    seen: set[str] = set()
+    for d in [*extra_dirs, *dirs]:
+        try:
+            children = sorted(pathlib.Path(d).iterdir())
+        except OSError:
+            continue
+        for child in children:
+            if child.name.startswith(".") or str(child) in seen:
+                continue
+            seen.add(str(child))
+            out.append(child)
+    return out
+
+
+def match_items(query: str, kind: str, items: Sequence[Any]) -> list[tuple[float, Any]]:
+    scored = [(score_item(query, it.name), it) for it in items]
+    scored = [(sc, it) for sc, it in scored if sc >= ITEM_MIN_SCORE]
+    if kind == "folder" and any(it.is_dir() for _, it in scored):
+        scored = [(sc, it) for sc, it in scored if it.is_dir()]
+    elif kind == "folder":
+        pass
+    else:
+        stems = {item_tokens(it.name).__repr__() for _, it in scored if not it.is_dir()}
+        scored = [
+            (sc, it) for sc, it in scored
+            if not (_is_companion(it) and item_tokens(it.name).__repr__() in stems)
+        ]
+        if kind == "file" and any(not it.is_dir() for _, it in scored):
+            scored = [(sc, it) for sc, it in scored if not it.is_dir()]
+    scored.sort(key=lambda p: p[0], reverse=True)
+    return scored
+
+
+def remember_item(path: str, now: float) -> None:
+    _LAST_ITEM["path"], _LAST_ITEM["ts"] = str(path), float(now)
+
+
+def _choice_question(a: Any, b: Any) -> str:
+    if a.is_dir() != b.is_dir():
+        return "The page or the folder?"
+    return "The first or the second one?"
+
+
+def _resolve_pending(text: str, now: float) -> Any | None:
+    opts = list(_PENDING.get("options") or [])
+    if not opts or (now - float(_PENDING.get("ts", 0.0))) > ITEM_MEMORY_TTL_SEC:
+        return None
+    low = _norm(text)
+    words = set(low.split())
+    pick = None
+    if words & {"folder", "directory"}:
+        pick = next((o for o in opts if o.is_dir()), None)
+    elif words & {"page", "file", "document", "html"}:
+        pick = next((o for o in opts if not o.is_dir()), None)
+    elif words & {"first", "1st", "one"} and not words & {"second"}:
+        pick = opts[0]
+    elif words & {"second", "2nd", "two", "other"}:
+        pick = opts[1] if len(opts) > 1 else None
+    _PENDING["options"] = []  # the answer must come in the very next turn
+    return pick
+
+
+def plan_open_item(
+    utterance: str,
+    *,
+    front_app: str | None,
+    home: Any,
+    elements: Sequence[Any] = (),
+    now: float = 0.0,
+    finder_dirs: Sequence[Any] = (),
+) -> UIPlan | None:
+    """Open a Finder item by fuzzy name, by "this/that", or by the answer to "The page or the folder?"."""
+    import pathlib
+
+    text = " ".join(str(utterance or "").split())
+    picked = _resolve_pending(text, now)
+    if picked is not None:
+        remember_item(str(picked), now)
+        return UIPlan(kind="open_item", tool_calls=[_call("open_file", path=str(picked))])
+    intent = parse_open_item(text)
+    if intent is None:
+        return None
+    finder_front = _front(front_app) == "finder"
+    if intent.deictic:
+        if not finder_front:
+            return None
+        sel = next((el for el in elements if bool(getattr(el, "focused", False)) and _el_title(el)), None)
+        items = list_items(home, "", finder_dirs)
+        if sel is not None:
+            hits = [it for it in items if it.name == _el_title(sel) or score_item(_el_title(sel), it.name) >= 0.95]
+            if hits:
+                remember_item(str(hits[0]), now)
+                return UIPlan(kind="open_item", tool_calls=[_call("open_file", path=str(hits[0]))])
+        last = str(_LAST_ITEM.get("path") or "")
+        if last and (now - float(_LAST_ITEM.get("ts", 0.0))) <= ITEM_MEMORY_TTL_SEC and pathlib.Path(last).exists():
+            return UIPlan(kind="open_item", tool_calls=[_call("open_file", path=last)])
+        return UIPlan(kind="open_item", say="Which one should I open?")
+    # A named item: only in Finder, or when the utterance says file / folder / a location.
+    if not (finder_front or intent.kind or intent.location):
+        return None
+    items = list_items(home, intent.location, finder_dirs if finder_front else ())
+    ranked = match_items(intent.name, intent.kind, items)
+    if not ranked:
+        if finder_front and not (intent.kind or intent.location):
+            return None  # "open Slack" from Finder: the app routes decide
+        return UIPlan(kind="open_item", say=f"I don't see {_speakable(intent.name)}.")
+    if len(ranked) > 1 and ranked[0][0] - ranked[1][0] < ITEM_MARGIN:
+        a, b = ranked[0][1], ranked[1][1]
+        _PENDING["options"], _PENDING["ts"] = [a, b], float(now)
+        return UIPlan(kind="open_item", say=_choice_question(a, b))
+    best = ranked[0][1]
+    remember_item(str(best), now)
+    return UIPlan(kind="open_item", tool_calls=[_call("open_file", path=str(best))])
+
+
+def note_item_mention(utterance: str, *, front_app: str | None, home: Any, now: float) -> None:
+    """A bare item name said in Finder ("Agentic Hackathon") becomes "this" for the next turn."""
+    if _front(front_app) != "finder":
+        return
+    words = _WORD_RE.findall(str(utterance or "").lower())
+    if not 1 <= len(words) <= 5:
+        return
+    ranked = match_items(str(utterance), "", list_items(home, ""))
+    if ranked and (len(ranked) == 1 or ranked[0][0] - ranked[1][0] >= ITEM_MARGIN):
+        remember_item(str(ranked[0][1]), now)
+
+
+def finder_click_to_open(
+    utterance: str, calls: Sequence[ParsedToolCall], elements: Sequence[Any], *, front_app: str | None, home: Any,
+    now: float = 0.0,
+) -> list[ParsedToolCall]:
+    """Rule 3: a model click on a Finder AXImage / AXCell under an "open" intent opens the item by path."""
+    if _front(front_app) != "finder" or not re.search(r"\bopen\b", str(utterance or ""), re.IGNORECASE):
+        return list(calls)
+    by_ref = {str(getattr(el, "ref", "")): el for el in elements or ()}
+    items: list[Any] | None = None
+    out: list[ParsedToolCall] = []
+    for call in calls:
+        el = by_ref.get(str(call.arguments.get("ref", ""))) if call.name == "click" else None
+        if el is not None and _el_role(el) in {"aximage", "axcell", "axrow", "axstatictext", "axtextfield"} and _el_title(el):
+            if items is None:
+                items = list_items(home, "")
+            title = _el_title(el)
+            hit = next((it for it in items if it.name == title), None)
+            if hit is None:
+                ranked = match_items(title, "", items)
+                hit = ranked[0][1] if ranked and ranked[0][0] >= 0.95 else None
+            if hit is not None:
+                remember_item(str(hit), now)
+                out.append(_call("open_file", path=str(hit)))
+                continue
+        out.append(call)
+    return out
+
+
 # ---------------------------------------------------------------- plan
 
 ResnapshotFn = Callable[[str, int], Awaitable[Sequence[Any] | None]]
@@ -551,6 +861,8 @@ async def plan_turn(
     elements: Sequence[Any],
     resnapshot: ResnapshotFn | None = None,
     last_site: str | None = None,
+    home: Any = None,
+    now: float = 0.0,
 ) -> UIPlan | None:
     """Return a deterministic plan for the utterance, or None to let the model decide.
 
@@ -565,6 +877,12 @@ async def plan_turn(
     # M7: dates in Calendar never become clicks on "Day" / "Month".
     if front == "calendar" and parse_calendar_date(text):
         return UIPlan(kind="calendar", say="I can't pick dates yet.")
+
+    # 0. item 5: open a file or folder by fuzzy name / "this folder" / the answer to "The page or the folder?"
+    if home is not None:
+        item_plan = plan_open_item(text, front_app=front_app, home=home, elements=elements, now=now)
+        if item_plan is not None:
+            return item_plan
 
     # 1. search
     search = parse_search(text)
@@ -640,9 +958,23 @@ async def plan_turn(
                 return UIPlan(kind="type", say="I don't see a text field.")
             return UIPlan(kind="type", tool_calls=[_call("type_text", ref=fld.ref, text=body, submit=False)])
 
+    # 3a. "click on it": re-resolve the element Bip found or clicked last, by label, in a fresh snapshot
+    if _DEICTIC_CLICK_RE.search(text):
+        last = last_clicked_label(now)
+        if not last:
+            return UIPlan(kind="click", say="Which one?")
+        fresh = await _resnap(resnapshot, last)
+        pool = list(fresh) if fresh else elements
+        el, _score, unique = best_label_match(last, pool)
+        if el is not None and unique:
+            return UIPlan(kind="click", tool_calls=[_call("click", ref=el.ref)])
+        return UIPlan(kind="click", say=f"I don't see {_speakable(last)}.")
+
     # 3. click by label
     click = parse_click(text)
     if click is None:
+        if home is not None:
+            note_item_mention(text, front_app=front_app, home=home, now=now)
         return None
     if is_system_settings(front_app) and not click.hard:
         return None  # panes ("go to VPN", "open Bluetooth") belong to the desktop_control route
@@ -705,9 +1037,15 @@ def guard_tool_calls(
     utterance: str,
     calls: Sequence[ParsedToolCall],
     elements: Sequence[Any],
+    *,
+    front_app: str | None = None,
+    home: Any = None,
+    now: float = 0.0,
 ) -> GuardResult:
     """Drop unsafe model tool calls; when anything is dropped and nothing is left, say one line."""
     text = " ".join(str(utterance or "").split())
+    if home is not None:  # item 5 rule 3: a Finder item is opened by path, never by a click
+        calls = finder_click_to_open(text, calls, elements, front_app=front_app, home=home, now=now)
     by_ref = {str(getattr(el, "ref", "")): el for el in elements or ()}
     question = is_question(text)
     typing = has_typing_intent(text)
@@ -715,13 +1053,25 @@ def guard_tool_calls(
         re.match(r"^\s*(?:(?:cool|ok|okay|so|now|please)[,\s]+)*(?:write|type|message|note|say|ask|reply)\b", text, re.IGNORECASE)
     )
     click_intent = parse_click(text)
+    meta = is_meta_talk(text)
+    bare = parse_bare_query(text) is not None and len(_WORD_RE.findall(text)) <= 2
     kept: list[ParsedToolCall] = []
     blocked: list[tuple[str, str]] = []
     for call in calls:
         name = call.name
         args = dict(call.arguments or {})
         reason = ""
-        if question and name in {"click", "press_keys", "type_text", "scroll"}:
+        if meta:
+            reason = "meta_talk"
+        elif (
+            name in {"web_answer", "web_search"}
+            and len(calls) <= 2
+            and not query_from_utterance(str(args.get("query", "")), text)
+        ):
+            reason = "stale_query"
+        elif bare and name in {"click", "invoke_menu", "press_keys", "type_text", "scroll"}:
+            reason = "bare_word"
+        elif question and name in {"click", "press_keys", "type_text", "scroll"}:
             reason = "question"
         elif name == "click":
             el = by_ref.get(str(args.get("ref", "")))
@@ -750,7 +1100,13 @@ def guard_tool_calls(
     line = ""
     if blocked and not kept:
         reasons = {r for _, r in blocked}
-        if "question" in reasons:
+        if "meta_talk" in reasons:
+            line = "Got it."
+        elif "bare_word" in reasons:
+            line = "What should I do with that?"
+        elif "stale_query" in reasons:
+            line = "What should I look up?"
+        elif "question" in reasons:
             line = "I'm not sure."
         elif reasons & {"no_typing_intent", "meta_utterance"}:
             line = "What should I type?"
