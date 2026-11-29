@@ -3832,7 +3832,8 @@ def install(daemon: Any) -> ConversationLane:
 
     def _resolve_app(name: str) -> str | None:
         try:
-            m = daemon.entity_resolver.match_entity(name, categories=("app",))
+            by_name = getattr(daemon.entity_resolver, "resolve_app_name", None)  # v1.0.4: live mishearings ('swag')
+            m = by_name(name) if by_name is not None else daemon.entity_resolver.match_entity(name, categories=("app",))
         except Exception:
             return None
         if m is None:
@@ -3841,7 +3842,8 @@ def install(daemon: Any) -> ConversationLane:
 
     def _fuzzy_app(name: str) -> str | None:
         try:
-            m = daemon.entity_resolver.match_entity(name, categories=("app",))
+            by_name = getattr(daemon.entity_resolver, "resolve_app_name", None)
+            m = by_name(name) if by_name is not None else daemon.entity_resolver.match_entity(name, categories=("app",))
         except Exception:  # noqa: BLE001
             return None
         return str(m.resolved) if m is not None else None

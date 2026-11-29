@@ -376,6 +376,24 @@ _APP_PHONETIC_ALIASES: dict[str, str] = {
     "mails": "Mail",
     "vs code": "Visual Studio Code",
     "vscode": "Visual Studio Code",
+    # v1.0.4: Whisper mishearings seen live on mbp (29.11: "Can you open swag" x4, "Can you open quote code").
+    "swag": "Slack",
+    "swagg": "Slack",
+    "swack": "Slack",
+    "swak": "Slack",
+    "slag": "Slack",
+    "flack": "Slack",
+    "flak": "Slack",
+    "telegraph": "Telegram",
+    "tele gram": "Telegram",
+    "tell a gram": "Telegram",
+    "quote code": "Visual Studio Code",
+    "vs cold": "Visual Studio Code",
+    "bs code": "Visual Studio Code",
+    "be s code": "Visual Studio Code",
+    "cloud": "Claude",  # only after an app verb ("open cloud") and only when Claude is installed
+    "clod": "Claude",
+    "claud": "Claude",
 }
 
 _STOP_SLOTS: frozenset[str] = frozenset(
@@ -643,6 +661,15 @@ class EntityResolver:
         if installed_target is None:
             return None
         return EntityMatch(original=raw, resolved=installed_target, category="app", score=95.0)
+
+    def resolve_app_name(self, name: str) -> EntityMatch | None:
+        """An app name heard after an app verb: the literal installed app, a live mishearing ('swag' -> Slack, only
+        when Slack is installed and no app is literally called 'Swag'), else the fuzzy + Double Metaphone match."""
+        raw = re.sub(r"^(?:the|my)\s+", "", " ".join(str(name or "").strip().split()), flags=re.IGNORECASE)
+        raw = re.sub(r"\s+(?:app|application)$", "", raw, flags=re.IGNORECASE)
+        if not raw:
+            return None
+        return self._resolve_app_alias(raw) or self.match_entity(raw, categories=("app",))
 
     def resolve_command(self, text: str) -> ResolutionResult:
         t0 = time.perf_counter()
@@ -1451,6 +1478,12 @@ def create_silero_vad() -> tuple[
 
 
 MAX_STT_INITIAL_PROMPT_TOKENS = 120
+# v1.0.4: the apps Bip opens most, always first in the prompt (Whisper heard "Slack" as "swag" live). 22 words;
+# about 35 BPE tokens. The live hints (front app, installed apps, screen labels) follow it, deduped.
+STT_VOCABULARY: tuple[str, ...] = (
+    "Slack", "Telegram", "Chrome", "Notes", "Finder", "Spotify", "Photo Booth", "Keynote", "Preview",
+    "System Settings", "Calendar", "Safari", "WhatsApp", "VS Code", "Claude",
+)
 
 
 def build_initial_prompt(
@@ -1463,11 +1496,15 @@ def build_initial_prompt(
     """Build a strictly <=120-token initial_prompt biasing Whisper toward active names."""
     limit = min(MAX_STT_INITIAL_PROMPT_TOKENS, max(1, max_tokens))
     tokens: list[str] = ["Bip", "macOS", "commands:"]
+    seen = {v.lower() for v in STT_VOCABULARY} | {"google chrome", "visual studio code"}
+    vocab = ", ".join(STT_VOCABULARY).split()
+    tokens.extend(vocab[: max(0, limit - len(tokens))])
     for group in (apps, screen_labels, contacts):
         for item in group:
             clean = " ".join(str(item).strip().split())
-            if not clean:
+            if not clean or clean.lower() in seen:
                 continue
+            seen.add(clean.lower())
             words = clean.split()
             if len(tokens) + len(words) > limit:
                 return " ".join(tokens[:limit])
@@ -1476,6 +1513,13 @@ def build_initial_prompt(
 
 
 _PROMPT_ECHO_RE = re.compile(r"^(?:bip\s+macos\s+commands[:.,\s]*)+$", re.I)
+_VOCAB_WORDS = frozenset(w.lower() for v in STT_VOCABULARY for w in v.split()) | {"bip", "macos", "commands"}
+
+
+def _is_vocab_echo(text: str) -> bool:
+    """Whisper on near-silence can echo the prompt ('Slack, Telegram, Chrome, Notes...'): >= 3 words, all vocabulary."""
+    words = re.findall(r"[a-z]+", text.lower())
+    return len(words) >= 3 and all(w in _VOCAB_WORDS for w in words)
 
 
 @dataclass(slots=True)
@@ -1652,7 +1696,7 @@ class OfflineSTT:
         else:
             text = str(getattr(raw, "text", "")).strip()
 
-        if text and _PROMPT_ECHO_RE.match(text):
+        if text and (_PROMPT_ECHO_RE.match(text) or _is_vocab_echo(text)):
             text = ""
 
         return STTResult(
