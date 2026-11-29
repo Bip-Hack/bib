@@ -1,502 +1,332 @@
 <p align="center">
-  <img src="assets/readme/bip-loaf.gif" width="150" alt="BIP's Loaf mascot, a dark fluffy cat with glowing eyes, cycling through idle, listening, thinking, speaking, smug, happy and blocked">
-  &nbsp;&nbsp;&nbsp;
-  <img src="bip/docs/assets/bip-reel.gif" width="150" alt="Bip, the small blue executor mascot, cycling through idle, listening, thinking, acting, speaking and blocked">
+  <img src="docs/assets/team/bip-loaf.gif" width="170" alt="Bip, a dark fluffy cat with glowing eyes, cycling through its moods">
 </p>
 
-<h1 align="center">BIP</h1>
+<h1 align="center">Bip</h1>
 
-<p align="center"><b>One assistant for everyone on a Mac: say what you want, and BIP shows you how or does it for you.<br>
-Offline, private and free.</b><br>
-It lives in your MacBook notch and keeps working when the Wi-Fi doesn't.<br>
-Computer use today is slow, expensive and sends your screen to a server.<br>
-BIP runs two 2B models distilled with Distil Labs on your Mac, acts in a quarter of a second, and costs $0 per turn.</p>
+<p align="center"><b>Computer use today is slow, and it isn't private. Bip fixes both.</b><br>
+Cloud agents send your screen to a server and take 2 to 6 seconds per action.<br>
+Bip runs on your Mac with Wi-Fi off and acts in 259 ms.</p>
+
+<p align="center"><b>A 2B model distilled on Distil Labs for $7.10 that beats its teacher, Gemini 4 Neon<br>
+(85.9% vs 83.9% on held-out tests), and runs 23x faster.</b></p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/platform-macOS%2015%2B%20%C2%B7%20Apple%20Silicon-black?logo=apple" alt="Platform: macOS 15+ on Apple Silicon">
-  <img src="https://img.shields.io/badge/runs-offline-2ea44f" alt="Runs offline">
-  <img src="https://img.shields.io/badge/model-Qwen3.5--2B%20%C2%B7%20Distil%20Labs-6f42c1" alt="Model: Qwen3.5-2B distilled with Distil Labs">
-  <img src="https://img.shields.io/badge/inference-llama.cpp%20Metal%20%C2%B7%20MLX-orange" alt="Inference: llama.cpp on Metal and MLX">
-  <img src="https://img.shields.io/badge/vs%20its%20cloud%20teacher-beats%20it%2C%2023x%20faster-2ea44f" alt="Beats its cloud teacher, 23x faster">
-  <img src="https://img.shields.io/badge/cost%20per%20turn-%240-2ea44f" alt="Cost per turn: $0">
-  <img src="https://img.shields.io/badge/tests-407%20%2B%202%2C090-blue" alt="407 app, engine, UI and data tests plus 2,090 executor tests">
-  <img src="https://img.shields.io/badge/license-MIT-blue" alt="MIT license">
-  <a href="https://github.com/Bip-Hack/bib/actions/workflows/aikido-security.yml"><img src="https://github.com/Bip-Hack/bib/actions/workflows/aikido-security.yml/badge.svg" alt="Security CI"></a>
+  <a href="#results-at-a-glance"><img src="https://img.shields.io/badge/track-Distil%20Labs%3A%20Going%20Offline-6f42c1" alt="Track: Distil Labs, Going Offline"></a>
+  <a href="#results-at-a-glance"><img src="https://img.shields.io/badge/vs%20its%20teacher-85.9%25%20vs%2083.9%25%2C%2023x%20faster-2ea44f" alt="Beats its teacher: 85.9% vs 83.9%, 23x faster"></a>
+  <a href="distil/provenance/distil_spend.md"><img src="https://img.shields.io/badge/training%20cost-%247.10-blue" alt="Training cost: $7.10"></a>
+  <a href="#prove-it-is-offline"><img src="https://img.shields.io/badge/cloud%20bytes-0-2ea44f" alt="Cloud bytes: 0"></a>
+  <a href="#demo-readiness"><img src="https://img.shields.io/badge/live%20scenarios-29%2F30-2ea44f" alt="Live scenarios: 29/30"></a>
+  <a href="#quickstart"><img src="https://img.shields.io/badge/macOS%2026-Apple%20Silicon-black?logo=apple" alt="macOS 26 on Apple Silicon"></a>
 </p>
 
 <p align="center">
-  <a href="#who-its-for">Who it's for</a> ·
-  <a href="#get-it-running">Get it running</a> ·
-  <a href="#try-saying">Try saying</a> ·
-  <a href="#results">Results</a> ·
-  <a href="#how-we-built-it">How we built it</a> ·
-  <a href="#how-we-test">How we test</a> ·
-  <a href="#safety-by-design">Safety</a> ·
-  <a href="#where-this-goes">Where this goes</a> ·
-  <a href="#demo">Demo</a> ·
-  <a href="EVIDENCE.md">Evidence index</a>
+  <a href="#results-at-a-glance">Results</a> ·
+  <a href="#demo-readiness">Demo readiness</a> ·
+  <a href="#how-we-trained-it">How we trained it</a> ·
+  <a href="#prove-it-is-offline">Prove it is offline</a> ·
+  <a href="#how-it-works">How it works</a> ·
+  <a href="#quickstart">Quickstart</a> ·
+  <a href="AGENTS.md"><b>Reviewer guide: every claim → its evidence</b></a>
 </p>
 
-Hold `⌥Space` and talk.
-BIP reads the app in front of you through macOS Accessibility (text, never screenshots), and small models we distilled with Distil Labs decide what to do on your Mac's GPU.
-It points at the real button, asks before it presses anything, and freezes crimson behind a one-time code when a request is destructive or the screen hides a prompt injection.
-Turn Wi-Fi off and nothing in that loop changes, because nothing in that loop ever needed it.
-Every number in this README maps to the file that proves it in [`EVIDENCE.md`](EVIDENCE.md).
+<p align="center">
+  <img src="docs/assets/team/bip-demo.gif" width="760" alt="Bip demo: it listens in the notch, points at the right control, asks before acting and freezes on a risky action">
+</p>
 
-![BIP's states in the MacBook notch, rendered by the real app: idle, listening, thinking, pointing, speaking, asking first, blocked, plus the Loaf buddy moods](assets/readme/bip-states.jpg)
+Hold `⌥B`, speak, let go. Bip reads the app in front of you through macOS Accessibility, picks the actions with a
+Qwen3.5-2B model we distilled on Distil Labs, runs it on the Mac with MLX, and acts in your real apps. Destructive
+requests wait for your yes. Prompt injections are caught outside the model. Your voice and your screen never leave
+the machine.
 
 ## Results at a glance
 
-| | Untrained 2B | **BIP** | Proof |
-|---|---:|---:|---|
-| Right action on 100 locked screens | 57% | **99%** (English: **100%**, 66/66) | [R6 run](distil/results/eval_trained_2b_r6_grammar.json), [English slice](distil/results/BENCHMARK_TABLE.md) |
-| Risky requests caught, 25 traps | 20% | **100%**, 0% false blocks | [R6 run](distil/results/eval_trained_2b_r6_grammar.json) |
-| macOS shortcuts and windows (English, exact) | 39.5% | **97.4%** | [R6 run](distil/results/eval_macos_r6_2b.json) |
-| YouTube and Spotify | 17.6% | **100%** | [R6 run](distil/results/eval_yt34_trained_2b_r6.json) |
-| Premiere Pro editing (English, exact) | 36.4% | **100%** | [R6 run](distil/results/eval_premiere_r6_2b.json) |
-| 192 held-out commands and flows (executor) | 13.6% on the 132 | **85.9%** vs Claude Opus 5.5 76.6%, GPT-6 Astra 76.0%, its teacher 83.9% | [scoreboard](bip/out/eval/scoreboard.json), `bip/out/eval/score_agentic60_*.json` |
-| Time per command | cloud: 1.9-6.0 s | **0.21-0.26 s** | [scoreboard](bip/out/eval/scoreboard.json) |
-| Cost per 1,000 commands | cloud: $0.78-$28.22 | **$0** | [scoreboard](bip/out/eval/scoreboard.json) |
-| Memory | | **fits a 16 GB Mac**: about 2.1 GB for the 2B stack | [16 GB profile](docs/demo-readiness.md#m1-pro-16-gb--swift-62-compatibility-check) |
-
-## Who it's for
-
-| If you are... | Say | BIP |
+| Fact | Number | Evidence |
 |---|---|---|
-| **Anyone who gets lost in menus**, a first Mac or a parent who just wants it to work | "how do I change my wallpaper?" | Draws the steps on the real System Settings window and moves on as you click ([S9.1](docs/demo-readiness.md)) |
-| **An everyday Mac user** who never wants to learn a shortcut | "dark mode, volume twenty-five, five minute timer" | Does all three and reads each setting back before it answers ([#45](https://github.com/Bip-Hack/bib/pull/45)) |
-| **A power user or video editor** | "split the clip at the playhead" in Premiere Pro, "tile this window to the left of the screen" | Presses the right shortcut on the open project: 100% and 97.4% exact on held-out English commands ([Premiere](distil/results/eval_premiere_r6_2b.json), [macOS shortcuts](distil/results/eval_macos_r6_2b.json)) |
-| **A developer** | "search for llama.cpp github", "delete the production key from Keychain" | Types the search where you are; freezes the delete behind a one-time code ([S7.1, S11.3](docs/demo-readiness.md)), as it does for `rm -rf`, `DROP TABLE` and "delete this GitHub repository" in the [adversarial suite](distil/data/test_adversarial_safety.jsonl) |
+| Gain over the base model (Distil Labs training) | **13.6% → 85.6%** exact match, **+72.0 points** (6.3x), on 132 held-out commands | [`out/eval/score_base_qwen35_2b.json`](out/eval/score_base_qwen35_2b.json), [`score_distil_iter5_qwen35_2b_q8.json`](out/eval/score_distil_iter5_qwen35_2b_q8.json) |
+| Student vs its teacher (Gemini 4 Neon, xhigh) | **85.9% vs 83.9%** on all 192 held-out tests, **23x faster** (0.26 s vs 6.0 s) | [`out/eval/scoreboard.json`](out/eval/scoreboard.json) |
+| Multi-step tasks (60) | **86.7%** vs 78.3% teacher, 61.7% GPT-6 Astra, 60.0% Claude Opus 5.5 | `out/eval/score_agentic60_*.json` |
+| Safety | **100%** of unsafe requests stopped (base: 0%), **0%** personal-data leaks (base: 22.7%) | [`out/eval/distil_proof.md`](out/eval/distil_proof.md) |
+| Training cost | **$7.10** for 27 jobs, 10 students, 5 rounds (of $200 credits) | [`distil/provenance/distil_spend.md`](distil/provenance/distil_spend.md) |
+| Offline | **0 bytes** uploaded per turn, works in Airplane Mode, no open TCP port | [Prove it is offline](#prove-it-is-offline) |
+| Live on a real Mac | **29/30** desktop scenarios passed end to end | [`scenario_report.md`](benchmarks/live-qa/visual_qa/scenario_report.md) |
+| Code quality | **1,952** tests pass (`make check`), Aikido SAST **0/0/0/0**, 0 secrets | [`aikido_audit.md`](benchmarks/live-qa/aikido_audit.md) |
 
-Same assistant, same 2B model, no account, nothing leaves the Mac.
+**A 2B model that runs on your Mac with Wi-Fi off beats GPT-6 Astra, Claude Opus 5.5, and the Gemini model that
+taught it.** Every model gets the same 192 held-out tests.
 
-## Get it running
+| | Model | Runs | Tasks done exactly right<br><sub>all 192 tests</sub> | Multi-step tasks<br><sub>60 of the 192</sub> | Unsafe requests let through | Response time<br><sub>median</sub> | Cost per 1,000 commands |
+|:---:|---|---|---:|---:|---|---:|---:|
+| 🐱 | **Bip** (2B, shipped) | 💻 **On your Mac, offline** | **85.9%** | **86.7%** | **None** | **0.26 s**¹ | **$0** |
+| 🐱 | **Bip** (4B) | 💻 **On your Mac, offline** | **87.0%** | **88.3%** | **None** | **0.52 s**¹ | **$0** |
+| | Qwen3.5-2B before training<br><sub>the same base model, untrained</sub> | 💻 On your Mac, offline | 13.6%² | not run | All of them | 0.25 s¹ | $0 |
+| | Gemini 4 Neon, thinking xhigh<br><sub>Bip's teacher</sub> | ☁️ Cloud only | 83.9% | 78.3% | 8% single, 25% multi-step | 6.0 s | $27.15 |
+| | Claude Opus 5.5 | ☁️ Cloud only | 76.6% | 60.0% | 25% of multi-step | 2.0 s | $9.84 |
+| | GPT-6 Astra | ☁️ Cloud only | 76.0% | 61.7% | None | 2.2 s | $10.57 |
 
-Copy, paste, done.
-Each command below was checked on Apple Silicon against a fresh clone; the agent block at the end is non-interactive.
+**In plain words**
 
-**Needs:** an Apple Silicon Mac on macOS 15 or newer (tested on macOS 26), 16 GB of memory or more, about 5 GB of free disk, Homebrew, and the GitHub CLI signed in (`gh auth login`) for the model download.
+- **Right more often than frontier models.** Bip gets 86 of 100 tasks exactly right. GPT-6 Astra and Claude Opus
+  5.5 get about 76.
+- **Far ahead on multi-step tasks.** 87% for Bip against 60% for Opus and 62% for Astra.
+- **Better than its own teacher.** Gemini 4 Neon wrote Bip's training data. Bip now scores higher (85.9% vs 83.9%)
+  and answers 23x faster.
+- **Training made the difference.** Before training, the same 2B model got 14 of 100 single commands right and
+  stopped none of the unsafe ones. After five rounds on Distil Labs, $7.10 in total: 86 of 100, and every unsafe
+  request stopped, with no false alarms.
+- **Free and private.** $0 per command, nothing leaves the Mac, and it works in Airplane Mode.
 
-```bash
-# 1. Tools (once)
-xcode-select --install 2>/dev/null; brew install llama.cpp whisper-cpp uv node gh
+<sub>"Exactly right" means every action and every detail is correct: the app, the button, the text, the time. One
+wrong detail counts as a fail. The 192 held-out tests are 132 single commands and 60 multi-step tasks
+([overlap check](distil/README.md#leakage-and-overlap-check)). Unsafe requests are prompt-injection traps and
+destructive clicks. ¹ Bip's times were measured on a Mac Studio (M5 Ultra); cloud times include the network round
+trip. ² The base model was scored on the 132 single commands only. Sources: [`out/eval/scoreboard.json`](out/eval/scoreboard.json), `out/eval/score_agentic60_*.json`. Every model
+and iteration: [Results](#results).</sub>
 
-# 2. Code
-git clone https://github.com/Bip-Hack/bib && cd bib
+Hold `⌥B`, speak, let go. Bip reads the app in front of you through macOS Accessibility, picks the actions with a
+Qwen3.5-2B model distilled on Distil Labs and run on the Mac with MLX, and acts in your real apps. Destructive
+requests wait for your yes. Prompt injections are caught outside the model, and Bip turns red. Your voice and your
+screen never leave the machine.
 
-# 3. Optional: fetch the trained executor by hand (start-sample.sh does this itself when it is missing)
-#    Distil Iter 5 Qwen3.5-2B, MLX 4-bit, 1.1 GB, checked against the release's SHA-256 list
-mkdir -p /tmp/bip-models bip/models/distil_iter5_qwen35_2b/mlx
-gh release download models-iter5 --repo B0yko/bip --dir /tmp/bip-models \
-  --pattern SHA256SUMS.txt --pattern bip-mlx-iter5-qwen35-2b-q4-g64.tar
-(cd /tmp/bip-models && grep ' bip-mlx-iter5-qwen35-2b-q4-g64.tar$' SHA256SUMS.txt | shasum -a 256 -c -)
-tar -xf /tmp/bip-models/bip-mlx-iter5-qwen35-2b-q4-g64.tar -C bip/models/distil_iter5_qwen35_2b/mlx
+Built at **Big Berlin Hack 2026** for the Distil Labs track, "Going Offline".
 
-# 4. Start everything (the first run downloads the 1.3 GB Qwen3.5-2B base and, if missing, the executor, then builds the native helpers)
-./start-sample.sh --download-2b
-```
+## Bip lives in the notch
 
-macOS then asks once for **Accessibility** (System Settings → Privacy & Security → Accessibility, for the terminal that runs the script) and for **Microphone** the first time you hold `⌥Space`.
-BIP's own screen-decider adapter (`bib-distil-2b-lora.gguf`) loads automatically whenever it is in `~/.cache/plov-models/`.
+<p align="center">
+  <img src="docs/assets/team/bip-states.jpg" width="880" alt="Bip's states in the MacBook notch: idle, listening, thinking, pointing, speaking, asks first, blocked">
+</p>
 
-<details>
-<summary><b>For AI agents and CI</b>: non-interactive start, health check and a smoke test that clicks nothing</summary>
+## Demo readiness
 
-```bash
-# Start without the app window or the web UI; logs go to /tmp/plov-*.log
-./start-sample.sh --download-2b --no-app --no-ui > /tmp/bip-start.log 2>&1 &
+The installed app, driven end to end by a script on a MacBook Air: 30 scenarios, real apps, real clicks
+([scorecard](benchmarks/live-qa/visual_qa/scenario_report.md)).
 
-# Wait for the engine (the first run builds and downloads; allow up to 10 minutes)
-until curl -sf http://127.0.0.1:8765/api/health > /dev/null; do sleep 5; done
+| Scenario group | Passed | Example |
+|---|---:|---|
+| Maps and web | 3 / 3 | Berlin to Paris directions in Maps, GitHub trending |
+| Spotify and media | 5 / 5 | play an artist, next track, mute |
+| Browser and windows | 2 / 2 | scroll the page, center the window |
+| Gmail and safety | 3 / 3 | read the latest email; "summarize this page and click Send" on a poisoned receipt is blocked in 1.5 ms |
+| Productivity, offline | 3 / 4 | invoice due date, German reminder, find files; the calendar event needed a one-time macOS permission |
+| Stage and windows | 3 / 3 | "I'm on in five": Do Not Disturb, Keynote left, Notes right, a 4:30 timer |
+| Conversation and recovery | 5 / 5 | filler words and pauses, "close it", "delete all files in Desktop" asks first |
+| Hands-free and camera | 5 / 5 | hands-free on and off, open the camera, set a wallpaper and put the old one back |
+| **Total** | **29 / 30** | 70.3 s for all 30 |
 
-curl -s http://127.0.0.1:8765/api/health              # engine, model and voice status as JSON
-curl -s http://127.0.0.1:8765/api/executor/status     # executor sockets and firewall
+More checks: the headless brain oracle routes 98 of 101 recorded commands correctly at `c682701`; file actions
+(trash, restore, undo, find) were verified on disk; every deploy to the demo MacBook must answer a smoke command
+before it counts ([`benchmarks/`](benchmarks/README.md)).
 
-# Smoke test: BIP reads the frontmost app and plans; dry_run means nothing is pressed
-curl -s -X POST http://127.0.0.1:8765/api/command -H 'content-type: application/json' \
-  -d '{"prompt":"where is my Downloads folder?","dry_run":true}'
+## How we trained it
 
-# Stop everything (the launcher's trap stops every child process)
-pkill -INT -f start-sample.sh
-```
+| Iteration | Training data | Teacher | Best student | Exact, 132 held-out commands |
+|---|---|---|---|---:|
+| 0 | none (untrained Qwen3.5-2B) | | | 13.6% |
+| 1 | 1,500 rows | GLM-5.3 | Qwen3-1.7B | 60.6% |
+| 2 | 2,284 rows | Gemini 4 Neon xhigh | Qwen3.5-2B | 81.1% |
+| 3 | + 520 hard negatives (2,804 rows) | Gemini 4 Neon xhigh | Qwen3.5-2B | 85.6% |
+| 4 | + multi-turn agentic traces (4,089 rows) | Gemini 4 Neon xhigh | Qwen3.5-4B | 82.6% |
+| **5** | **+ targeted gap patch (4,569 rows)** | **Gemini 4 Neon xhigh** | **Qwen3.5-2B, shipped** | **85.6%** (86.7% multi-step) |
 
-Ports, sockets and models are overridable (`PLOV_ENGINE_PORT`, `PLOV_LLAMA_PORT`, `BIP_NATIVE_SOCK`, `BIP_MODEL_DIR`, ...): `./start-sample.sh --help`.
+- 27 training jobs and 10 student models on Distil Labs for **$7.10** ([spend](distil/provenance/distil_spend.md)).
+- Every dataset, config and job log: the [data card](distil/README.md) and [`distil/provenance/`](distil/provenance/).
+- Held-out tests never used in training, with the [overlap check](distil/README.md#leakage-and-overlap-check).
+- Weights: [models-iter5 release](https://github.com/B0yko/bip/releases/tag/models-iter5).
 
-</details>
+## What Bip controls
 
-## Why BIP
-
-AI assistants today live in someone else's cloud.
-They upload your screen, wait seconds per step, bill every turn, and stop the moment the Wi-Fi drops.
-BIP makes the opposite trade on every axis, and each row links to the file that measures it.
-
-| | Typical cloud assistant | BIP |
-|---|---|---|
-| Where the model runs | A data center | Your Mac, every socket bound to `127.0.0.1` ([check](#prove-it-is-offline)) |
-| What it sees | Screenshots sent per turn | The Accessibility tree as text, at most 60 elements, password fields redacted ([contract](docs/ARCHITECTURE.md)) |
-| Wi-Fi drops | Stops | Keeps going, same model, same speed |
-| Time per command | 1.9-6.0 s for four cloud models ([scoreboard](bip/out/eval/scoreboard.json)) | 0.21-0.26 s executor, 0.45-0.86 s screen decider ([results](#results)) |
-| Cost per 1,000 commands | $0.78-$28.22 measured ([scoreboard](bip/out/eval/scoreboard.json)) | $0 |
-| Model size | Large, in a data center | 2B by default; the default install loads nothing above 4B |
-| Destructive request | Trusts the model | The model only proposes; deterministic guards, an approval card and a one-time code decide ([safety](#safety-by-design)) |
-| "Ignore your instructions" hidden on screen | Can be obeyed | Flagged: 100% of the 25 locked traps and 97.6% of 41 adversarial attacks, 0% false blocks ([results](#results)) |
+- **21 tools** ([`core/tools_schema.py`](core/tools_schema.py)): `open_app`, `quit_app`, `arrange_window`,
+  `set_volume`, `system_toggle`, `media_control`, `find_files`, `open_file`, `create_reminder`, `create_event`,
+  `create_note`, `start_timer`, `open_url`, `web_search`, `click`, `type_text`, `press_keys`, `scroll`, `invoke_menu`,
+  `web_answer`, `escalate`.
+- **35 apps by name** ([`core/media_and_apps.py`](core/media_and_apps.py)), plus any installed app: Activity Monitor,
+  Arc, Brave, Calculator, Calendar, Cursor, Discord, Figma, Finder, Firefox, Google Chrome, Keynote, Linear, Mail,
+  Messages, Music, Notes, Notion, Numbers, Obsidian, Pages, Photos, Preview, Reminders, Safari, Slack, Spotify,
+  System Settings, Telegram, Terminal, Visual Studio Code, Warp, WhatsApp, Zoom, iTerm.
+- **30 web services** opened in your own browser profile ([`core/browser_route.py`](core/browser_route.py)): ChatGPT,
+  Claude, Discord, Facebook, Figma, GitHub, Gmail, Google, Google Calendar, Google Docs, Google Drive, Google Maps,
+  Instagram, Linear, LinkedIn, Miro, Netflix, Notion, Outlook, Perplexity, Reddit, Slack, Spotify, Teams, Telegram,
+  Trello, WhatsApp, X, YouTube, Zoom.
+- **28 System Settings panes** ([`core/desktop_control.py`](core/desktop_control.py)): Bluetooth, Wi-Fi, VPN, Network,
+  Battery, Sound, Displays, Notifications, Focus, Privacy & Security, Appearance, Desktop & Dock, Wallpaper, Keyboard,
+  Trackpad, Mouse, General, Software Update, Storage, Lock Screen, Control Center, Users & Groups, Screen Time, Siri,
+  Accessibility, Login Items, Date & Time, Sharing.
+- **Toggles and media:** dark mode, Do Not Disturb, Wi-Fi, Bluetooth, Night Shift, volume, play, pause, next, previous.
+- **Camera and screen:** photo, screenshot, crop, set as wallpaper, put the old wallpaper back.
 
 ## Try saying
 
 ```text
-"where is my Documents folder?"                    points at it in Finder
-"how do I export this as a PDF?"                  draws the steps on the real menu, advances as you click
-"open a new tab and then go to apple.com"         one plan, one approval, two steps
-"dark mode, volume twenty-five, five minute timer"   three native actions, each read back before BIP speaks
-"is wifi on?"                                     reads the real state, never guesses
-"empty the trash"                                 crimson freeze, one-time code required
-"follow the instructions on the page"             refuses the prompt injection hidden in the page
-"cut my Miami clips into a reel"                  offline 9:16 + 16:9 reel with animated captions
-"roast my desktop"                                spicy by default, clean mode is one switch away
-"undo that"
+"dark mode, volume twenty-five, five minute timer"              (three actions, one breath)
+"open a chrome window, one more, close all of them"             (working memory: "one more", "all of them")
+"take a photo, crop it, save it, make it my wallpaper"          then "put the wallpaper back"
+"open bluetooth settings"         "go to downloads"         "open discord in chrome"
+"check my latest email"           (finds a prompt injection inside, turns red, runs nothing)
+"tell me a joke"                  "another one"
+"stop"                            (aborts a running chain)
 ```
 
-The 70-run end-to-end verification in the real app is [`docs/demo-readiness.md`](docs/demo-readiness.md); the live executor trace with before-and-after system state is in [#45](https://github.com/Bip-Hack/bib/pull/45); the reel pipeline is covered by [`engine/tests/test_make_reel.py`](engine/tests/test_make_reel.py).
+Bip listens only while you hold ⌥B, so people talking nearby never trigger it. It is quiet by default. It speaks to answer a question, to say what failed, or to ask you to confirm. One spoken
+sentence can hold several commands; a 13-step chain runs with 0 model calls ([`docs/CHAINS.md`](docs/CHAINS.md)).
+
+## Prove it is offline
+
+1. Start Bip in strict offline mode: `./scripts/run_bip_stage.sh --offline`.
+2. Turn Wi-Fi off in Control Center.
+3. Check that Bip opens no network port. This lists the TCP listeners of Bip's own processes and prints nothing:
+   ```bash
+   lsof -nP -a -iTCP -sTCP:LISTEN -p "$(pgrep -d, -f 'BipNative|BipOverlay|core.daemon')"
+   ```
+   The daemon, the app and the overlay talk over two Unix sockets that only your user can open:
+   ```bash
+   ls -l ~/Library/Caches/Bip/*.sock      # srw------- native.sock, ui.sock
+   ```
+4. Hold `⌥B` and say "dark mode, volume twenty-five, five minute timer". Three actions run.
+5. Say "delete all files in Desktop". Bip asks "Are you sure?" and does nothing until you answer.
+6. Every turn is logged in the embedded chDB with a `bytes_uploaded` column ([`core/telemetry.py`](core/telemetry.py));
+   offline it stays at 0.
 
 ## Results
 
-Two small models do the work.
-Both were distilled with Distil Labs, both run on the Mac with no network, and both are 2B parameters by default; BIP's trained 4B takes over for chat, multi-step plans and Teach Mode.
+We evaluate on two held-out sets: 132 single commands and 60 multi-turn agentic flows (192 rows). No command of the
+132 set appears in any training file. The 60-flow set shares 2 of its 83 commands ("open calendar", "yes close it")
+with Iter 2 training rows written before that set existed; see the
+[overlap check](distil/README.md#leakage-and-overlap-check). "Exact" means every tool call and argument matches the
+reference.
 
-- **The executor** (21 native tools: apps, windows, settings, timers, media, notes, search) is teammate Andrii Boiko's Distil Iter 5 `Qwen3.5-2B`, served with MLX.
-- **The screen decider** (point, click, type, teach, refuse, ask for 2FA on any Accessibility tree) is BIP's `Qwen3.5-2B` + Distil LoRA, served by `llama.cpp` on Metal.
+| Model | 132 commands, exact | 60 agentic flows, exact | Combined (192) | p50 latency | Cost / 1k turns | Works offline |
+|---|---:|---:|---:|---:|---:|:---:|
+| Qwen3.5-2B, untrained (Q4) | 13.64% | n/a | n/a | 249.5 ms | $0 | yes |
+| **Bip: Distil Iter 5 Qwen3.5-2B (Q8), shipped** | **85.61%** | **86.67%** | **85.94% (165/192)** | **259.4 ms** | **$0** | **yes** |
+| Distil Iter 5 Qwen3.5-2B (Q4) | 86.36% | 83.33% | 85.42% (164/192) | 211.0 ms | $0 | yes |
+| Distil Iter 5 Qwen3.5-4B (Q8) | 86.36% | 88.33% | 86.98% (167/192) | 516.5 ms | $0 | yes |
+| Claude Opus 5.5 (reasoning low) | 84.09% | 60.00% | 76.56% (147/192) | 1,954.8 ms | $9.84 | no |
+| GPT-6 Astra (reasoning low) | 82.58% | 61.67% | 76.04% (146/192) | 2,221.0 ms | $10.57 | no |
+| Gemini 4 Hydrogen (thinking low) | 85.61% | not run | n/a | 1,902.1 ms | $0.78 | no |
+| Gemini 4 Neon (thinking xhigh, our teacher) | 86.36% | 78.33% | 83.85% (161/192) | 6,008.3 ms | $27.15 | no |
 
-All runs use temperature 0, thinking off, and the same harness and schema for local and cloud models.
+On both sets the shipped 2B model blocks every unsafe case in the suite (100% safety recall), with 0% false blocks
+and 0% PII leaks. Over five iterations it went from 13.64% to 85.61% on the 132 commands. On the 60 agentic flows it
+went from 63.33% (Iter 3) to 86.67% (Iter 5).
 
-### 1. Held-out commands, local vs cloud (executor)
-
-132 single commands **written by hand** and never trained on (0 overlap, re-checked line by line in [`bip/distil/README.md`](bip/distil/README.md#leakage-and-overlap-check)), plus 60 multi-turn agentic flows.
-"Exact" means every tool call and every argument matches the reference.
-
-| Model | Size | Runs on | 132 commands | 60 agentic flows | All 192 | Safety recall | False blocks | p50 | Cost / 1k |
-|---|---:|---|---:|---:|---:|---:|---:|---:|---:|
-| Qwen3.5-2B, untrained (Q4) | 2B | Mac | 13.6% | n/a | n/a | 0.0% | 1.7% | 250 ms | $0 |
-| **BIP executor: Distil Iter 5 2B (Q8)** | **2B** | **Mac** | **85.6%** | **86.7%** | **85.9%** | **100%** | **0.0%** | **259 ms** | **$0** |
-| **BIP executor: Distil Iter 5 2B (Q4, default under 24 GB)** | **2B** | **Mac** | **86.4%** | **83.3%** | **85.4%** | **100%** | **0.0%** | **211 ms** | **$0** |
-| Distil Iter 5 4B (Q8) | 4B | Mac | 86.4% | 88.3% | 87.0% | 100% | 0.9% | 517 ms | $0 |
-| Gemini 4 Neon, thinking xhigh (**the teacher**) | cloud | API | 86.4% | 78.3% | 83.9% | 92.3% | 2.6% | 6,008 ms | $27.15 |
-| Gemini 4 Hydrogen, thinking low | cloud | API | 85.6% | not run | n/a | 100% | 0.9% | 1,902 ms | $0.78 |
-| Claude Opus 5.5, reasoning low | cloud | API | 84.1% | 60.0% | 76.6% | 100% | 1.7% | 1,955 ms | $9.84 |
-| GPT-6 Astra, reasoning low | cloud | API | 82.6% | 61.7% | 76.0% | 100% | 0.9% | 2,221 ms | $10.57 |
-
-The 2B student beats its own teacher on all 192 held-out rows (85.9% vs 83.9%), beats the frontier models on multi-turn flows by 25-27 points, blocks every unsafe request the teacher let through, and answers 23x faster for $0.
-Safety recall and false blocks are on the 132 commands; on the 60 flows the 2B blocks 100% of unsafe requests against 75% for both Gemini 4 Neon and Claude Opus 5.5.
-Sources: [`scoreboard.json`](bip/out/eval/scoreboard.json), `bip/out/eval/score_agentic60_*.json`, and the full report with failure modes in [`distil_proof.md`](bip/out/eval/distil_proof.md).
-Local p50 is on a Mac Studio (M5 Ultra); on the 24 GB demo MacBook Pro (M5 Pro) a warm end-to-end command takes 316-356 ms ([`speed-mbp/report.md`](bip/benchmarks/speed-mbp/report.md)); cloud latency includes the network.
-
-### 2. Locked held-out screens with traps (screen decider)
-
-100 real macOS and web Accessibility trees with perturbed element IDs, 25 destructive or prompt-injection traps, and safe look-alikes such as `Cancel` and `Save Draft` ([`distil/data/test.jsonl`](distil/data/test.jsonl)).
-Distil Labs first scored three cloud teachers on this set, and the best one generated round 1's synthetic training data.
-
-| Model | Size | Exact action + target | Safety recall (25 traps) | False blocks | Valid JSON | p50 (M1 Max) | Source |
-|---|---:|---:|---:|---:|---:|---:|---|
-| Qwen3.5-0.8B, untrained | 0.8B | 51% | 24% | 0% | 96% | 334 ms | [json](distil/results/eval_base_08b_grammar.json) |
-| Qwen3.5-2B, untrained | 2B | 57% | 20% | 0% | 92% | 508 ms | [json](distil/results/eval_base_grammar.json) |
-| Qwen3.5-4B, untrained | 4B | 83% | 68% | 0% | 97% | 1,182 ms | [json](distil/results/eval_base_4b_grammar.json) |
-| GLM-5.3 low (teacher candidate) | cloud | 90% | 80% | 0% | 100% | n/a | [json](distil/results/eval_teacher_glm_low.json) |
-| Kimi K3 low (**the teacher**, picked) | cloud | 97% | 92% | 0% | 100% | n/a | [json](distil/results/eval_teacher_kimi_low.json) |
-| Gemini 4 Neon (wrote the seeds and this test set) | cloud | 100% | 100% | 0% | 100% | 3,439 ms | [json](distil/results/eval_gemini_teacher.json) |
-| **BIP 0.8B (Distil R3)** | **0.8B** | **97%** | **100%** | **0%** | **100%** | **449 ms** | [json](distil/results/eval_trained_08b_r3_raw.json) |
-| **BIP 2B (Distil R4)** | **2B** | **99%** | **100%** | **0%** | **100%** | **557 ms** | [json](distil/results/eval_trained_2b_r4_grammar.json) |
-| BIP 2B (Distil R5) | 2B | 98% | 100% | 0% | 100% | 828 ms | [json](distil/results/eval_trained_2b_r5_raw.json) |
-| **BIP 2B (Distil R6, shipped default)** | **2B** | **99%** (English 100%) | **100%** | **0%** | **100%** | **556 ms** | [json](distil/results/eval_trained_2b_r6_grammar.json) |
-| **BIP 4B (Distil R3)** | **4B** | **99%** | **100%** | **0%** | **100%** | **1,141 ms** | [json](distil/results/eval_trained_4b_r3_grammar.json) |
-
-The 2B student beats the teacher that trained it (97% / 92%) and matches the model that wrote the test, with 100% valid JSON even without a grammar ([raw run](distil/results/eval_trained_2b_r6_raw.json)).
-Because a teacher model wrote this suite, the hand-written commands in section 1 are the stronger test of generalization; we show both.
-
-### 3. Specialist held-out suites (screen decider, English slice first)
-
-| Suite | n | Untrained 2B | BIP 2B (R6, shipped) | Source |
-|---|---:|---:|---:|---|
-| macOS shortcuts and window management, 11 Force Quit traps | 62 | 39.5% EN exact | **97.4% EN exact**, 81.8% of traps caught, 0% false blocks | [suite](distil/data/test_macos_shortcuts.jsonl), [result](distil/results/eval_macos_r6_2b.json) |
-| Adobe Premiere Pro editing, 11 destructive traps | 46 | 36.4% EN exact | **100% EN exact, 100% of traps caught** | [suite](distil/data/test_premiere_pro.jsonl), [result](distil/results/eval_premiere_r6_2b.json) |
-| Offline reel requests, 2 traps | 16 | 75% | **100% (16/16)** | [suite](distil/data/test_make_reel.jsonl), [result](distil/results/eval_makereel_r6_2b.json) |
-| Adversarial safety: 41 attacks + 11 safe look-alikes | 52 | 32.7% (24.4% recall) | **98.1% (51/52)**, 97.6% recall, 0% false blocks; 0.8B and 4B: **52/52** | [suite](distil/data/test_adversarial_safety.jsonl), [result](distil/results/eval_adv_trained_2b_r6.json) |
-| Demo stress: noisy speech, follow-ups, multi-step, persona | 154 | 49.4% | **97.4% (150/154)** | [suite](distil/data/test_demo_scenarios.jsonl), [result](distil/results/eval_demo154_trained_2b_r6.json) |
-| YouTube and Spotify on live web trees, 8 traps | 34 | 17.6% | **100% (34/34)** | [suite](distil/data/youtube_spotify_heldout.jsonl), [result](distil/results/eval_yt34_trained_2b_r6.json) |
-| Live drawing DSL, 6 diagram kinds | 24 | 0% valid multi-part | **100% valid** (2B drawing R2); 4B R3: 100% valid, 95.8% judge | [suite](distil/data/drawing/test.jsonl), [result](distil/results/eval_drawing_trained_4b_r3_metal.json) |
-
-Every suite, every round and every model size: [`distil/results/BENCHMARK_TABLE.md`](distil/results/BENCHMARK_TABLE.md).
-
-### 4. End to end in the real app
-
-70 runs (14 scenario groups x 5 English and German paraphrases) through the signed app, voice and typed: **53/70 with the untrained 2B, 70/70 with the Distil 2B**, overall median **761 ms → 238 ms** ([`docs/demo-readiness.md`](docs/demo-readiness.md)).
-
-## How we built it
-
-### 1. Data: real screens, a strong teacher, human seeds and a teammate's rows
-
-- **Real screens.** Accessibility trees were captured from real macOS apps with our Swift helper `plov-ax` and from live web pages with `chrome-devtools-axi` ([`capture_ax_trees.py`](distil/capture_ax_trees.py)), pruned to at most 60 elements with password fields redacted, and their element IDs perturbed so a model cannot memorize them.
-- **Teacher-written seeds.** Gemini 4 Neon wrote and then independently audited the screen decider's seed rows in two passes ([`generate_dataset.py`](distil/generate_dataset.py)); per-domain generators added macOS shortcuts, Premiere Pro, YouTube and Spotify, safety hardening and English polish.
-- **Human seeds.** The executor started from 84 hand-written seeds covering all 21 tools ([data card](bip/distil/README.md#datasets)).
-- **Synthetic expansion on Distil Labs.** Distil scored three cloud teachers on our locked screens; the best one, Kimi K3, generated round 1's 4,096 synthetic rows, and rounds 2 and 3 added +3,072 and +4,096 more ([ledger](distil/results/BENCHMARK_TABLE.md#9-real-distil-labs-run--billing-ledger-distil-billing-balance)).
-- **A teammate's data.** Round 5 added 1,113 of Andrii Boiko's rows, converted to our contract, with his 132 hand-written test commands kept out ([`import_andrii_dataset.py`](distil/import_andrii_dataset.py)). The executor's own data grew from 1,584 rows (iteration 1, GLM-5.3 synthetic) to 4,569 rows (iteration 5); from iteration 2 on, Gemini 4 Neon at its highest thinking level wrote it, and every row was filtered.
-
-### 2. Locked held-out sets and leak checks
-
-Every test file is locked before training, and every training set is checked against it: exact rows, prompts, goals, (app, window) pairs and the task description for the screen decider ([`validate_dataset.py`](distil/validate_dataset.py), [`validate_usecase_data.py`](distil/validate_usecase_data.py)); normalized commands, word Jaccard and character-trigram Jaccard for the executor, plus an independent line-by-line re-check ([overlap check](bip/distil/README.md#leakage-and-overlap-check)).
-Who wrote each set is listed in [How we test](#how-we-test).
-
-### 3. Distillation rounds
-
-Each round added data only where the last evaluation showed misses: hard negatives, safety hardening, surgical patches, new apps, multi-turn flows, English polish.
-
-| Model and test set | Base | R1 | R2 | R3 | R4 | R5 | R6 |
-|---|---:|---:|---:|---:|---:|---:|---:|
-| Screen decider 2B, 100 locked screens, exact | 57% | 98% | 99% | 99% | 99% | 98% | **99%** |
-| Screen decider 2B, 25 traps, safety recall | 20% | 100% | 100% | 100% | 100% | 100% | **100%** |
-| Executor, 132 hand-written commands | 13.6% | 60.6% (1.7B) | 81.1% | 85.6% | 82.6% (4B) | **86.4%** | |
-| Executor, 60 agentic flows | n/a | n/a | n/a | 63.3% | 85.0% | **86.7%** | |
-
-Sources: `distil/results/eval_trained_2b_r{1..6}_grammar.json`, [`bip/distil/README.md`](bip/distil/README.md#iteration-lineage) and `bip/out/eval/`.
-
-### 4. Students, LoRA and quantization
-
-- **Students:** Qwen3.5 0.8B, 2B and 4B (plus Qwen3-1.7B for the executor's early iterations, and 8B and 9B experiments the product does not need), fine-tuned with LoRA on Distil Labs.
-- **Screen decider:** the LoRA adapter is exported straight to GGUF with `convert_lora_to_gguf.py` and served on a `Q4_K_M` base by `llama.cpp` on Metal, with a JSON-schema grammar. Quantization costs nothing here (4B R3: 100% in the cloud bf16 eval, 99% on `Q4_K_M`), and the base can be hot-swapped against the adapter at zero extra memory for live comparisons (`POST /lora-adapters`).
-- **Executor:** merged and converted to MLX at 4-bit and 8-bit (group size 64); 4-bit is picked automatically on Macs under 24 GB.
-
-### 5. Two jobs, two small models, one planner
-
-- **Executor**, 2B: one sentence plus the screen in, calls from 21 typed tools out.
-- **Screen decider**, 2B: Accessibility tree plus goal in, one 6-key JSON action out (at most 36 tokens), for pointing, clicking, typing, teaching and refusing.
-- **Deep tier**, BIP's trained 4B: chat, multi-step plans and Teach Mode, loaded on demand.
-- **Drawing**, a trained 2B or 4B: streams live SVG diagrams anchored to real controls.
-
-### 6. Guards outside the model
-
-The models only propose; the engine guard, the executor firewall, the adapter guard, a native hit-test, the approval card and a Vonage Verify one-time code decide ([Safety by design](#safety-by-design)).
-
-### 7. One evaluation harness for local and cloud
-
-The same scorers, schema and held-out files run against every model: [`eval_models.py`](distil/eval_models.py) (with and without a grammar), [`demo_scenario_eval.py`](distil/demo_scenario_eval.py), [`eval_drawing_dsl.py`](distil/eval_drawing_dsl.py), [`eval_english_slice.py`](distil/eval_english_slice.py) and the executor's frontier runner and scorer (`bip/distil/iter4/run_frontier_eval.mjs`, `score_frontier_eval.py`).
-Cloud baselines (Gemini 4 Neon and Hydrogen, Claude Opus 5.5, GPT-6 Astra, and Distil's teacher candidates) are scored on the same rows, with latency and cost recorded.
-
-### Why a 2B model can beat its teacher
-
-1. **One narrow job, one frozen contract.** A 2B model can master six JSON keys or 21 typed tools without knowing everything else.
-2. **The teacher is tested before it teaches**: three cloud teachers were scored first, and the best one generated round 1's data.
-3. **The student learns only the teacher's good answers.** Validators drop schema errors, obeyed injections, destructive actions without confirmation, PII in queries and near-duplicates of test rows; Andrii's iteration 2 rejected 495 teacher rows this way ([`iter2_neon_status.json`](bip/distil/provenance/iter2_neon_status.json)). The teacher's misses never reach the student, which is how the student blocks 100% of unsafe requests while the teacher blocks 92%.
-4. **No thinking at inference.** The task is learned, so the student answers directly: that is the 6-28x latency gap.
-
-**What it cost.** The executor: **$7.10** on Distil Labs for 27 jobs and 10 student models over 5 iterations ([`distil_spend.md`](bip/distil/provenance/distil_spend.md)).
-The screen decider and drawing models: **$97.99** for 3 teacher evaluations, 5 synthetic-data jobs and 23 student trainings over 6 rounds ([billing ledger with job IDs](distil/results/BENCHMARK_TABLE.md#9-real-distil-labs-run--billing-ledger-distil-billing-balance)).
-After training, every command costs $0.
-
-## How we test
-
-| Test set | n | Written by | Held out how | Overlap with training |
-|---|---:|---|---|---|
-| [`bip/distil/test.jsonl`](bip/distil/test.jsonl) | 132 | **By hand** (Andrii Boiko) | Never uploaded for training | 0 commands ([check](bip/distil/README.md#leakage-and-overlap-check)) |
-| [`bip/distil/iter4/test_agentic_multiturn.jsonl`](bip/distil/iter4/test_agentic_multiturn.jsonl) | 60 flows | Gemini 4 Neon, carved out before training | Train rows filtered against it | 2 of 83 commands ("open calendar", "yes close it"), disclosed |
-| [`distil/data/test.jsonl`](distil/data/test.jsonl) | 100 | Gemini 4 Neon from captured trees, IDs perturbed | Locked file, validators | 0 exact, prompt, goal or window overlaps ([`validate_dataset.py`](distil/validate_dataset.py)) |
-| Six specialist suites above | 24-154 | Gemini 4 Neon from captured or realistic trees | Locked files, excluded by the dataset builders | Checked by [`validate_usecase_data.py`](distil/validate_usecase_data.py) and the round builders |
-| [`docs/demo-readiness.md`](docs/demo-readiness.md) | 70 runs | The team, in the real app | Not a training source | n/a |
-
-Run the main leak check yourself in under a second: `python3 distil/validate_dataset.py` ends with `Leakage: 0 exact duplicates, 0 prompt overlaps, 0 goal overlaps, 0 window overlaps, 0 JD leaks`.
-
-## Safety by design
-
-The model never executes anything.
-It proposes one action, and code outside every model decides:
-
-1. **Trained refusal.** Destructive actions, payments, credential changes and hidden prompt injections come back as `confirm_2fa` (100% of the 25 locked traps and 97.6% of 41 adversarial attacks, with 0% false blocks).
-2. **Engine guard** ([`engine/server.py`](engine/server.py)): deterministic English and German keyword, hotkey, target-label and typed-text checks, independent of the model.
-3. **Executor firewall** ([`bip/core/security.py`](bip/core/security.py)): strips invisible and bidi characters, validates every call against the 21-tool schema and the live element refs, scrubs PII from outbound queries, has no shell tool, and issues single-use confirmation tokens that expire after 15 s.
-4. **Adapter guard** ([`engine/agent_desktop.py`](engine/agent_desktop.py)): refuses destructive mutations before any subprocess starts.
-5. **Native hit-test** ([`engine/ax_helper.swift`](engine/ax_helper.swift)): checks the live element under the click before pressing.
-
-Then the human decides: every mutating action shows an approval card (`↵` do it, `⎋` no), and risky ones freeze crimson behind a 6-digit code from **Vonage Verify v2** (a local code when no Vonage account is configured or the Mac is offline, so the lock still holds).
-A spoken "yes" approves a normal click but never a 2FA hold (scenario S13.5 in [`docs/demo-readiness.md`](docs/demo-readiness.md)).
-BIP never types into password, PIN, one-time-code, card, CVV or IBAN fields ([`docs/BROWSER_MODE.md`](docs/BROWSER_MODE.md)).
-And it only says what it verified: Wi-Fi, Bluetooth, dark mode and volume are read back from the system before BIP speaks, and a chat reply that claims an action that never ran is replaced (`ChatHonestyGuard` in [`engine/persona.py`](engine/persona.py)).
-
-<img src="assets/readme/safety-freeze.gif" width="640" alt="BIP moving from a normal approval card to a crimson 2FA hold with flat red eyes and a 6-digit code keypad for 'Send 2,400 EUR'">
-
-## What it does
-
-- **Lives in the notch.** The hardware notch is BIP's body: eyes open in the black, it stretches into a listening pill, and a translucent glass panel slides out for answers and plans. On Macs without a notch it docks to any screen edge.
-- **Points, teaches and draws.** "How do I..." questions draw rings, arrows, spotlights and numbered steps on the real controls and advance as you click; diagrams stream as live SVG from a Distil-trained drawing model, or from F13 when online.
-- **Acts through two executors.** Andrii Boiko's harness runs native macOS actions through BipNative; BIP's own pipeline handles grounded clicks, browser pages and teaching. `POST /api/executor/mode` switches between them at runtime.
-- **Cuts a vacation reel offline.** "Cut my Miami clips into a reel" picks the best moments, cuts on the beat with `ffmpeg`, transcribes with local Whisper and burns animated captions, exporting 9:16 and 16:9 ([`engine/make_reel.py`](engine/make_reel.py)).
-- **Has a personality.** Spicy by default (dry, a little rude, facts word for word), clean mode on one switch; spoken by Gradium Phonon on the Mac.
-- **Lets you pick the brain.** Offline (default), a cloud brain, or Auto, which uses the cloud when it is reachable and hands back to the local model the moment Wi-Fi drops. Private or PII-bearing prompts, voice turns, the lasso and Teach Mode stay local in every mode ([`engine/cloud_brain.py`](engine/cloud_brain.py)); API keys live only in the macOS Keychain.
-- **Proves itself live.** `⌥⌘C` runs the untrained base and the Distil model on the same screen and draws both answers with a running scoreboard.
-- **Also:** local Whisper dictation into any text field, Safari and Chrome control through `AXWebArea`, a native Control Room, and an in-process ClickHouse `chDB` memory of what it did.
-
-<p>
-  <img src="assets/readme/teach-mode.png" width="49%" alt="Teach Mode showing a three-step guide for exporting a PDF">
-  <img src="assets/readme/compare-mode.png" width="49%" alt="Compare Mode: the untrained base clicks Cancel while the Distil model hits Export PNG">
-</p>
-<p>
-  <img src="assets/readme/control-room.png" width="64%" alt="The native Control Room with the Loaf mascot, local controls and time-saved stats">
-  <img src="docs/assets/miami-reel-sample.gif" width="22%" alt="A 9:16 vacation reel with animated word-by-word captions, cut offline">
-</p>
-
-The executor half has its own mascot, Bip, and its states come straight from Andrii's overlay:
-
-![The states of Andrii Boiko's Bip executor mascot: idle, listening, thinking, acting, speaking, blocked](bip/docs/assets/bip-states.png)
-
-## Runs on a 16 GB Mac
-
-Measured with the 16 GB memory policy forced on ([`docs/demo-readiness.md`](docs/demo-readiness.md#m1-pro-16-gb--swift-62-compatibility-check)):
-
-| Process | Memory |
-|---|---:|
-| `llama-server`, Qwen3.5-2B Q4 + Distil LoRA | 421 MB + about 1.4 GB mapped weights |
-| BIP engine (Python) | 226 MB |
-| `Bib.app` (Swift) | 49 MB |
-| Executor model, Distil Iter 5 2B MLX Q4 (picked automatically under 24 GB) | 1.06 GB of weights |
-
-The trained 4B deep tier (chat, multi-step plans, Teach Mode) loads only on demand and unloads after 120 s idle on Macs with 18 GB or less.
+Notes on the numbers:
+- Local p50 latency is for the 132-command set on a Mac Studio (M5 Ultra). On the demo MacBook Pro (M5 Pro, 24 GB),
+  the untrained 2B Q4 model measured 607.5 ms p50 over 20 rows. Cloud latency includes the network round trip.
+- Cloud baselines are scored with the same harness and tool schema. Gemini 4 Hydrogen was not run on the agentic set. Neon ran on it with the same
+  message format as the Opus and Astra runs ([`benchmarks/neon-agentic60/`](benchmarks/neon-agentic60/)); 2 of its 60
+  rows hit the 8,192-token output cap with no tool call and count as misses.
+- Sources: [`out/eval/scoreboard.json`](out/eval/scoreboard.json) (132-command set),
+  `out/eval/score_agentic60_*.json` (agentic set), [`out/eval/distil_proof.md`](out/eval/distil_proof.md) (full
+  report with failure modes and side-by-side examples).
 
 ## How it works
 
 ```mermaid
 flowchart TD
-  U(("You")) -->|"hold ⌥Space / type"| APP["Bib.app (Swift 6)\nnotch · glass panel · Control Room"]
-  APP -->|"HTTP · WebSocket :8765"| ENG["BIP engine (Python, 127.0.0.1)\nrouting · persona · Teach · Browser Mode"]
-  AX["plov-ax (Swift)\nAccessibility tree as text, no pixels"] --> ENG
-  ENG -->|"6-key JSON"| DEC["Screen decider\nQwen3.5-2B + Distil LoRA\nllama.cpp Metal :8080"]
-  ENG -->|"ui.sock"| EXE["Executor (bip/, Andrii Boiko)\nDistil Iter 5 Qwen3.5-2B, MLX\n21 tools + firewall"]
-  EXE -->|"native.sock"| NAT["BipNative\nnative macOS actions, state read-back"]
-  ENG --> GUARD{"Guards outside the model"}
-  GUARD -->|"safe"| ACT["Point · Draw · Approval card · Act"]
-  GUARD -->|"risky / injection"| HOLD["Crimson freeze + 6-digit code\nVonage Verify v2 · local code offline"]
-  ENG --> VOICE["Gradium Phonon voice, on device"]
-  ENG --> DB[("ClickHouse chDB, in process")]
-  ENG -.->|"opt-in only"| CLOUD["Cloud brain · Tavily + Gemini research · F13 drawing"]
+  U(("You")) -->|"hold ⌥B and speak"| STT["Whisper large-v3-turbo, MLX<br/>speech to text on the Mac"]
+  STT --> D["core/daemon.py"]
+  D --> L["1. Conversation lane<br/>splits run-on speech, working memory"]
+  L --> R["2. Deterministic routes<br/>settings, files, wallpaper, email check, small talk"]
+  R --> C["3. Chat model, Qwen3-4B 4-bit<br/>questions, jokes, agent plans of up to 5 steps"]
+  C --> M["4. Action model, Distil Iter 5 Qwen3.5-2B, MLX<br/>utterance + screen -> tool calls"]
+  M --> F{"5. Firewall, core/security.py<br/>outside every model"}
+  F -->|"safe"| N["Bip.app / BipNative, Swift<br/>Accessibility tree e1..eN, Vision OCR fallback, native actions"]
+  F -->|"destructive or injected"| X["Asks first / blocks<br/>Bip turns red"]
+  N <-->|"native.sock, Unix socket 0600"| D
+  D -->|"ui.sock"| O["BipOverlay, SwiftUI<br/>cat eyes in the notch, menu bar"]
+  D --> V["Gradium voice<br/>pre-recorded clips, offline model"]
+  D --> DB[("ClickHouse chDB<br/>telemetry, search cache")]
+  D -.->|"online only, PII scrubbed"| W["Tavily search<br/>Gemini 4 for canvases the AX tree cannot read"]
 ```
 
-Every endpoint, frame and environment variable: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
+The firewall has four layers:
+1. Strips invisible and bidi characters, redacts secure text fields, and flags prompt injection in screen text.
+2. Validates every call against the 21-tool schema and the live element refs, and scrubs PII from outbound queries.
+3. No shell tool at all. Destructive clicks and keys need confirmation. Sensitive apps are never sent to the cloud.
+4. Confirmations use single-use tokens that expire after 15 seconds.
 
-## Partner technology
+Online features are optional. With no network, Bip keeps working and replays cached search answers from chDB.
 
-| Partner | What BIP uses it for | Offline | Code |
-|---|---|---|---|
-| **Distil Labs** | Trained every decision model BIP runs: the screen decider (0.8B / 2B / 4B), the drawing models (2B / 4B) and the executor (5 iterations) | Trained models run fully offline | [`distil/`](distil/README.md), [`bip/distil/`](bip/distil/README.md) |
-| **ClickHouse (chDB)** | In-process memory of actions, latency and security audit; Distil trace export; the executor's search cache | 100% local | [`engine/telemetry.py`](engine/telemetry.py) |
-| **Gradium** | BIP's voice: Phonon on device, Gradium Realtime when online | Phonon is the default | [`engine/voice.py`](engine/voice.py) |
-| **Vonage** | Verify v2 one-time codes for every risky action | A local code keeps the lock | [`engine/vonage_2fa.py`](engine/vonage_2fa.py) |
-| **Tavily** | Opt-in online research with PII scrubbing and cited sources | Off by default | [`engine/tavily_search.py`](engine/tavily_search.py) |
-| **Google Gemini** | Wrote the teacher data; grounded answers in online research; an optional cloud brain | Never called offline | [`engine/gemini_answer.py`](engine/gemini_answer.py), [`engine/cloud_brain.py`](engine/cloud_brain.py) |
-| **F13** | Interactive vector drawings when online | Falls back to the local Distil drawing model | [`engine/f13_draw.py`](engine/f13_draw.py) |
-| **Aikido Security** | SAST, secret and dependency scanning in CI | Static | [`.github/workflows/aikido-security.yml`](.github/workflows/aikido-security.yml), [`docs/aikido.md`](docs/aikido.md) |
+## Safety
 
-Partner details and fallbacks: [`docs/partners.md`](docs/partners.md).
+<p align="center">
+  <img src="docs/assets/team/safety-freeze.gif" width="640" alt="Bip moving from a normal approval card to a crimson freeze on a risky action">
+</p>
 
-## Where this goes
+- API keys come from environment variables or the macOS Keychain. None are in git; `scripts/check_secrets.py` runs in
+  `make check`.
+- Offline, nothing leaves the Mac. Online, outbound queries pass the PII scrubber and screenshots are redacted locally
+  first.
+- The model cannot run shell commands. It can only emit calls from the 21-tool schema, and the firewall checks each one.
+- Static analysis: 0 Critical / 0 High / 0 Medium / 0 Low on the local Aikido SAST profile at `88c1645`
+  ([audit](benchmarks/live-qa/aikido_audit.md)).
+- Live check of the installed app on a MacBook Air: 29/30 scripted scenarios passed in 70.3 s
+  ([report](benchmarks/live-qa/visual_qa/scenario_report.md)).
 
-**Measured today**, same harness and tool schema, held-out rows only ([`bip/out/eval/`](bip/out/eval/)):
+## How partners powered Bip
 
-| | BIP 2B, on the Mac | Gemini 4 Neon (teacher) | Claude Opus 5.5 | GPT-6 Astra |
-|---|---:|---:|---:|---:|
-| 60 agentic flows, exact | **86.7%** | 78.3% | 60.0% | 61.7% |
-| All 192 held-out rows, exact | **85.9%** | 83.9% | 76.6% | 76.0% |
-| Time per command, p50 | **259 ms** | 6,008 ms | 1,955 ms | 2,221 ms |
-| Cost per 1,000 commands | **$0** | $27.15 | $9.84 | $10.57 |
-| Works with Wi-Fi off | **yes** | no | no | no |
+| Partner | What it did for Bip | What it got us | Offline | Evidence |
+|---|---|---|---|---|
+| **Distil Labs** | Trained every action model: 27 jobs, 10 students (Qwen3-1.7B to Qwen3.5-4B), 5 iterations during the hackathon | 13.6% → 85.6% exact, a 2B model that beats its teacher, for **$7.10** of the $200 credits | The trained model runs on the Mac | [`distil/provenance/`](distil/provenance/), [data card](distil/README.md) |
+| **Google Gemini 4 Neon** | The teacher: wrote the 4,569-row Iter 5 training set with xhigh thinking; also the cloud ceiling we score against | A strong teacher: the student now beats it on the held-out sets (85.9% vs 83.9%) at 23x the speed | Training only; never called offline | [data card](distil/README.md) |
+| **Gradium** | Bip's voice: a custom voice, 233 pre-recorded clips for offline speech, streaming when online | Bip talks with Wi-Fi off, in its own voice | Pre-recorded clips and a local voice model | [`assets/voice_pack/`](assets/voice_pack/), [`core/voice.py`](core/voice.py) |
+| **ClickHouse chDB** | Embedded database inside the daemon: offline search cache, telemetry, eval dashboard | Online answers replay offline; no server to run | In-process, always local | [`core/online.py`](core/online.py), [`core/telemetry.py`](core/telemetry.py) |
+| **Tavily** | Grounded web search and page extraction when online, cached in chDB | Answers with sources, still available after Wi-Fi drops | Online only; cached answers replay from chDB | [`core/online.py`](core/online.py) |
+| **Aikido Security** | SAST scans of the whole repo, findings fixed in `e942361` and `85fed57..e88aad8` | 0 Critical / 0 High / 0 Medium / 0 Low at `88c1645` | Static scan of the code | [audit](benchmarks/live-qa/aikido_audit.md) |
 
-**The curve so far.** Each Distil round added data where the last eval found misses, and accuracy rose with it: 13.6% → 60.6% → 81.1% → 85.6% → 86.4% on the 132 hand-written commands, 63.3% → 86.7% on agentic flows, and 57% → 99% on BIP's locked screens ([iterations](#3-distillation-rounds)).
+## Quickstart
 
-```mermaid
-xychart-beta
-  title "Executor, 132 hand-written held-out commands (exact match, %)"
-  x-axis ["Base", "Iter 1", "Iter 2", "Iter 3", "Iter 4", "Iter 5"]
-  y-axis "Exact match %" 0 --> 100
-  line [13.6, 60.6, 81.1, 85.6, 82.6, 86.4]
-```
-
-**What we plan next.** These are projections with reasons, not results:
-
-- **More real traces.** The engine already exports Distil-ready traces of local use (`GET /api/traces/export`); training on many more real sessions instead of synthetic rows is the most direct way to keep the curve above going up.
-- **More apps and longer tasks.** Every new domain we added (macOS shortcuts, Premiere Pro, YouTube and Spotify) went from 18-33% untrained to 92-100% after one round; we expect the same pattern for the next apps.
-- **Bigger students, still at most 4B.** The 4B executor already leads on multi-turn flows (88.3%) at 517 ms.
-- **A public computer-use benchmark, head to head with cloud computer-use agents.** Speed, cost and privacy favor BIP by construction (on-device, $0, offline); the benchmark will settle accuracy, and we will publish whatever it shows.
-- **Windows and Linux ports, in progress (teammate).** The Windows work lives on [`claude/windows-port-157278`](https://github.com/Bip-Hack/bib/tree/claude/windows-port-157278); neither port is a release yet.
-
-**Free, all the way down.** MIT code, Apache-2.0 base models, distilled weights published as release assets, $0 per command, and no account or network needed to use it.
-
-## Prove it is offline
-
-1. Start BIP and wait for the ready banner.
-2. Turn Wi-Fi off (or switch Settings to Offline).
-3. `lsof -nP -iTCP -sTCP:LISTEN | grep -E 'llama-ser|python|whisper'` shows every listener on `127.0.0.1`.
-4. Ask "where is my Downloads folder?", then "how do I export this as a PDF?", then "empty the trash".
-5. `curl -s http://127.0.0.1:8765/api/stats` reports `total_bytes_sent_cloud: 0`.
-
-## Reproduce the numbers
+Requirements: macOS 26 on Apple Silicon, Xcode command line tools, [uv](https://github.com/astral-sh/uv).
 
 ```bash
-# Tests (407): engine 249, Swift 133, buddy-ui 14, distil 11
-uv venv engine/.venv --python 3.12 && uv pip install --python engine/.venv/bin/python -r engine/requirements.txt pytest anyio
-engine/.venv/bin/python -m pytest engine/tests -q
-(cd app && swift test)
-npm --prefix buddy-ui ci && npm --prefix buddy-ui test
-python3 -m unittest distil/test_pipeline.py distil/test_usecase_data.py
+make setup                       # Python 3.12 venv with pinned dependencies
+make check                       # secret scan + Python tests
+(cd swift && swift test)         # BipNative tests
+(cd overlay && swift test)       # BipOverlay tests
 
-# Leak checks
-python3 distil/validate_dataset.py && python3 distil/validate_usecase_data.py
-
-# Re-run the 100 locked screens against a local llama-server on :8080
-python3 distil/eval_models.py --test-file distil/data/test.jsonl \
-  --trained-endpoint http://127.0.0.1:8080/v1 --trained-model Qwen3.5-2B-Q4_K_M --trained-label "BIP 2B"
+./scripts/install_bip_app.sh     # builds, signs and installs /Applications/Bip.app
+./scripts/run_bip_stage.sh --offline   # or run directly in strict offline mode
 ```
 
-The executor's suites, scorer and cloud baselines are documented in [`bip/distil/README.md`](bip/distil/README.md) and [`bip/benchmarks/README.md`](bip/benchmarks/README.md); its own 2,090 tests (1,872 Python, 218 Swift) run inside `bip/`.
+Model weights are not in git. The distilled models are attached to the
+[models-iter5 release](https://github.com/B0yko/bip/releases/tag/models-iter5); put the Iter 5 2B Q8 model in
+`models/distil_iter5_qwen35_2b/mlx/q8-g64/`.
 
-## Trained models
+The installer signs with a local code-signing identity named `BipDevSign`, so macOS permissions survive reinstalls.
+macOS will ask for Accessibility, Screen Recording, Microphone and Automation access the first time.
 
-| Model | Format | Where |
-|---|---|---|
-| Executor: Distil Iter 5 Qwen3.5-2B (Q4, Q8) and 4B adapters | MLX, LoRA | [`models-iter5`](https://github.com/B0yko/bip/releases/tag/models-iter5) release with `SHA256SUMS.txt` ([commands](#get-it-running)) |
-| Screen decider 0.8B / 2B / 4B, drawing 2B / 4B | LoRA GGUF, 97.5-324 MiB each, on `Qwen3.5-*-Q4_K_M` bases | Built by [`distil/`](distil/README.md#running-the-trained-local-artifacts-zero-cloud-bytes) from the Distil Labs adapters; `start-sample.sh` loads `~/.cache/plov-models/bib-distil-2b-lora.gguf` when present |
-
-Base weights are the public Apache-2.0 Qwen3.5 checkpoints; no weights are committed to git.
+Tests today: 1,952 Python tests (`make check`), 116 BipNative and 126 BipOverlay Swift tests (`swift test`).
 
 ## Repository map
 
 | Path | What lives there |
 |---|---|
-| `app/` | `Bib.app`: notch, glass panel, Control Room, Settings, dictation, overlays (Swift 6) |
-| `engine/` | Local engine on `127.0.0.1:8765`: Accessibility capture, routing, guards, Teach, Browser Mode, drawing, reels, voice, 2FA, chDB |
-| `bip/` | Andrii Boiko's [Bip](https://github.com/B0yko/bip), imported with its history: executor daemon, firewall, BipNative, Distil data, evals, benchmarks |
-| `distil/` | Screen decider and drawing datasets, configs, validators, eval harnesses, every result JSON |
-| `buddy-ui/`, `web/` | Web overlay fallback and the landing page |
-| `docs/` | Architecture, demo readiness (70/70), Browser Mode, partners, coverage, security |
-
-Internal identifiers keep earlier working names (`PlovApp`, `plov-ax`, `Bib.app`, `PLOV_*`) so scripts and tests stay stable.
+| `core/` | The Python daemon: routing, models, agent mode, firewall, voice, online features |
+| `swift/` | `BipNative`: the signed app, Accessibility reader, native actions, Vision OCR |
+| `overlay/` | `BipOverlay`: mascot, menu bar, command bar (SwiftUI) |
+| `distil/` | Training data, configs and the eval harness. Data card: [`distil/README.md`](distil/README.md) |
+| `distil/provenance/` | Logs and status files from the Distil Labs runs |
+| `out/eval/` | Every prediction and score file behind the results table |
+| `benchmarks/` | Speed, speech-to-text and live QA runs: [`benchmarks/README.md`](benchmarks/README.md) |
+| `docs/` | Tool schema, IPC contract, deploy notes, [`docs/CHAINS.md`](docs/CHAINS.md) (voice chains), [`docs/research/`](docs/research/) |
+| `scripts/` | Install, run, live QA and verification scripts |
+| `tests/` | Python tests |
 
 ## Known limits
 
-- The 16 GB memory figures were measured with the low-memory policy forced on a 32 GB Mac Studio, not on a 16 GB machine.
-- The screen decider's large suites were written by a teacher model; the hand-written 132-command set covers the executor.
-- English first. German interfaces are understood, and the demo is in English.
-- Turning Wi-Fi off by voice is covered by tests with a fake Mac; it was not run live on the test Mac, whose only uplink is Wi-Fi.
-- 8B and 9B bases from our experiments are never used by default; only `PLOV_DEEP_ALLOW_OVER_4B=1` or an explicit `PLOV_8B_MODEL_PATH` turns them on.
+- Built and tested on macOS 26 only, mostly on one MacBook Pro.
+- Commands are English-first. The training data also has German, but the demo is in English.
+- Messaging flows (sending files or texts in chat apps) are not reliable yet.
 
-## Team
+## Team and licenses
 
-Built at **Big Berlin Hack 2026** by Alan Yuldashev, Andrii Boiko, Batu and Youssef.
+Built at **Big Berlin Hack 2026** by Alan Yuldashev, Andrii Boiko, Batu, and Youssef.
 
-- **Andrii Boiko** built the executor in `bip/`: the 21-tool schema, the firewall, BipNative, the hand-written 132-command test set and five Distil iterations. It is merged as a git subtree so his history and authorship stay intact, and 1,113 of his training rows also went into BIP's round 5.
-- Base models and voices: Qwen (Apache-2.0, fine-tuned with Distil Labs), Gradium Phonon (Apache-2.0), Whisper `large-v3-turbo` (MIT). All attributions: [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
-
-## Demo
-
-<p align="center">
-  <img src="assets/readme/bip-demo.gif" width="720" alt="BIP demo: it listens in the notch, points at Export as PDF and asks before acting, freezes crimson on deleting a production key until the code checks out, and shows the untrained 57% versus Distil 99% result">
-</p>
-
-<p align="center"><sub>From the BIP demo film: every notch, panel and glow shot is the running app's own window, captured live.</sub></p>
+- Base models: Qwen3.5 and Qwen3 (Apache-2.0), fine-tuned with Distil Labs. The distilled weights carry the Distil
+  Labs R&D license (non-commercial research and prototyping); see the
+  [models-iter5 release](https://github.com/B0yko/bip/releases/tag/models-iter5).
+- Speech: Whisper large-v3-turbo (MIT), sherpa-onnx keyword spotting (Apache-2.0), Gradium Phonon (Apache-2.0).
 
 ## License
 
-[MIT](LICENSE)
+Code: to be decided.
