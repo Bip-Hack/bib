@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/assets/bip-reel.gif" width="160" alt="Bip, a small blue mascot, cycling through idle, listening, thinking, acting, speaking and blocked">
+  <img src="docs/assets/bip-cat-eyes.gif" width="240" alt="Bip's cat eyes cycling through idle, listening, thinking, acting, speaking, and blocked, when the fur turns red and bristles">
 </p>
 
 <h1 align="center">Bip</h1>
