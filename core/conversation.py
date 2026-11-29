@@ -525,6 +525,7 @@ def _group_size(text: str) -> int | None:
 @dataclass(slots=True)
 class ParseContext:
     resolve_app: Callable[[str], str | None]
+    looks_like_app: Callable[[str], bool] = lambda _name: False
 
 
 def _resolve_app_name(raw: str, ctx: ParseContext) -> str | None:
@@ -780,9 +781,16 @@ def parse_segment(segment: str, mem: WorkingMemory, ctx: ParseContext) -> Action
         if app:
             return Action("open_app", {"app": app})
         # "open my report" / "open the invoice pdf": a file by name (Spotlight), never a folder or a web service.
-        f = re.fullmatch(r"(?:open|show)\s+(?:my|the)\s+(?:last\s+|latest\s+)?([a-z0-9][a-z0-9 _.-]{1,40}?)(?:\s+(?:file|document|doc|pdf))?", s)
-        if f and f.group(1).split()[0] not in _NOT_FILE_WORDS:
-            return Action("open_named_file", {"name": f.group(1).strip()})
+        f = re.fullmatch(
+            r"(?:open|show)\s+(?:(my)|the)\s+(?:last\s+|latest\s+)?([a-z0-9][a-z0-9 _.-]{1,40}?)(\s+(?:file|document|doc|pdf)|\.[a-z0-9]{2,4})?", s
+        )
+        if (
+            f
+            and (f.group(1) or f.group(3))  # "my X" or "the X file/pdf/.ext"; a bare "the X" stays legacy (typo recovery)
+            and f.group(2).split()[0] not in _NOT_FILE_WORDS
+            and not ctx.looks_like_app(f.group(2))
+        ):
+            return Action("open_named_file", {"name": f.group(2).strip()})
         return None
     m = re.fullmatch(r"(?:quit|close|kill|exit)\s+(.+)", s)
     if m:
@@ -1485,6 +1493,7 @@ class ConversationLane:
         record_trace: Callable[[str, Mapping[str, Any]], None] | None = None,
         context_fn: Callable[[], dict[str, Any]] | None = None,
         resolve_app: Callable[[str], str | None] | None = None,
+        looks_like_app: Callable[[str], bool] | None = None,
         voice_mode: str | None = None,
         clock: Callable[[], float] = time.monotonic,
         log: Callable[[str], None] | None = None,
@@ -1499,6 +1508,7 @@ class ConversationLane:
         self._speak = speak
         self._record = record_trace
         self._resolve_app = resolve_app or (lambda _name: None)
+        self._looks_like_app = looks_like_app or (lambda _name: False)
         self.voice_mode = voice_mode or default_voice_mode()
         self._log = log or (lambda _m: None)
         self.running = False
@@ -1584,7 +1594,7 @@ class ConversationLane:
     # ---- planning
     def plan(self, utterance: str) -> list[PlannedSegment]:
         self.mem.expire()
-        ctx = ParseContext(resolve_app=self._resolve_app)
+        ctx = ParseContext(resolve_app=self._resolve_app, looks_like_app=self._looks_like_app)
         segments = segment_utterance(utterance)
         planned: list[PlannedSegment] = []
         # Plan against a shadow memory so repeats and pronouns in later segments see the earlier segments'
@@ -1678,7 +1688,7 @@ class ConversationLane:
             except Exception as exc:  # noqa: BLE001 - a UI cue must never break the chain
                 self._log(f"[conversation] status cue failed: {exc}")
         self.executor.abort.clear()
-        ctx = ParseContext(resolve_app=self._resolve_app)
+        ctx = ParseContext(resolve_app=self._resolve_app, looks_like_app=self._looks_like_app)
         try:
             for idx, seg in enumerate(planned):
                 # Re-parse against live memory: earlier segments change what "it" / "one more" mean.
@@ -2307,6 +2317,13 @@ def install(daemon: Any) -> ConversationLane:
             return None
         return str(m.resolved) if float(getattr(m, "score", 0.0)) >= 90.0 else None
 
+    def _looks_like_app(name: str) -> bool:
+        """Any fuzzy app match at the resolver's own threshold ('nodes' ~ Notes): leave it to typo recovery."""
+        try:
+            return daemon.entity_resolver.match_entity(name, categories=("app",)) is not None
+        except Exception:  # noqa: BLE001
+            return False
+
     async def _fallback(text: str) -> dict[str, Any]:
         if daemon.native_client is not None:
             try:
@@ -2322,6 +2339,7 @@ def install(daemon: Any) -> ConversationLane:
         speak=orig_speak,
         record_trace=daemon.trace.record,
         resolve_app=_resolve_app,
+        looks_like_app=_looks_like_app,
         log=getattr(daemon, "_log", None),
         on_start=lambda: daemon._emit_status("acting"),
         context_fn=getattr(daemon, "_build_trace_context", None),

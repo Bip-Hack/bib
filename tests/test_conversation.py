@@ -898,6 +898,12 @@ def test_open_named_file_single_hit_opens_and_ordinal_choice() -> None:
     # folders stay on the legacy desktop_control path
     lane.begin_turn("open my downloads")
     assert run(lane.handle("open my downloads")) is None
+    # "open the nodes" (typo of Notes) stays on the legacy fuzzy recovery path
+    lane.begin_turn("open the nodes")
+    assert run(lane.handle("open the nodes")) is None
+    lane._looks_like_app = lambda name: name == "nodes"
+    lane.begin_turn("open my nodes")
+    assert run(lane.handle("open my nodes")) is None
 
 
 def test_distinguishing_words() -> None:
