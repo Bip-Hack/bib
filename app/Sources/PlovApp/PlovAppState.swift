@@ -73,6 +73,9 @@ final class PlovAppState {
     var lassoSession = SpatialLassoSession()
     var flightNonce: Int = 0
 
+    // Interactive F13 SVG / Local Drawing DSL overlay state
+    var drawingOverlay = DrawingOverlayState()
+
     // Glass answer panel (type-to-Bib bar, conversation, approval) state
     /// The glass panel is on screen. While it owns the conversation, the screen-edge glow
     /// flows into it instead of lingering as a perimeter beam.
@@ -444,7 +447,52 @@ final class PlovAppState {
             scoreboard: event.compareScoreboard,
             cleared: event.cleared ?? false
         )
-        if event.eventType == "voice" || event.eventType == "persona" || event.eventType == "compare_mode" {
+        if event.eventType == "voice" || event.eventType == "persona" || event.eventType == "compare_mode" || event.eventType == "draw_mode" {
+            syncNotchActivity()
+            return
+        }
+
+        // Interactive F13 / Local Drawing DSL streaming & part spotlight events
+        if event.eventType == "draw_start" {
+            drawingOverlay.beginStream()
+            beamMode = .active
+            buddyState = .working
+            actionLabel = "Drawing"
+            syncNotchActivity()
+            return
+        }
+        if event.eventType == "draw_stroke" {
+            drawingOverlay.recordStroke(index: event.strokeIndex)
+            return
+        }
+        if event.eventType == "draw_complete", let payload = event.drawing {
+            drawingOverlay.complete(with: payload)
+            beamMode = .done
+            buddyState = .default
+            actionLabel = payload.title
+            speech = event.speech ?? payload.summary
+            latencyMs = event.latencyMs ?? payload.totalMs
+            if let target = event.targetRect ?? payload.parts.first?.anchorRect {
+                targetRect = target
+                flightNonce &+= 1
+            }
+            syncNotchActivity()
+            return
+        }
+        if event.eventType == "draw_highlight" {
+            drawingOverlay.highlight(partId: event.partId)
+            if let narr = event.partNarration, !narr.isEmpty {
+                speech = narr
+            }
+            if let target = event.targetRect {
+                targetRect = target
+                flightNonce &+= 1
+            }
+            return
+        }
+        if event.eventType == "draw_clear" {
+            drawingOverlay.clear()
+            beamMode = .idle
             syncNotchActivity()
             return
         }

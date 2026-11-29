@@ -1,5 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { parseTeachSession } from './teach';
+import {
+  matchOfflinePreviewDrawing,
+  type DrawStatusInfo,
+  type InteractiveDrawing,
+} from './f13/interactiveDrawing';
 import type {
   BuddyActivityState,
   AppUsageStat,
@@ -167,6 +172,15 @@ export interface PlovEngineSnapshot {
   trainedFallbackToBase: boolean;
   lastComparison: CompareResult | null;
   compareScoreboard: CompareScoreboard;
+  activeDrawing: InteractiveDrawing | null;
+  drawingStreaming: boolean;
+  drawingStrokeCount: number;
+  highlightedPartId: string | null;
+  drawStatus: DrawStatusInfo | null;
+  requestDrawing: (prompt: string, options?: { mode?: 'auto' | 'f13' | 'local'; walkthrough?: boolean }) => Promise<void>;
+  highlightDrawingPart: (partId: string | null, speak?: boolean) => Promise<void>;
+  clearDrawing: () => Promise<void>;
+  setDrawMode: (mode: 'auto' | 'f13' | 'local') => Promise<void>;
   setCompareMode: (mode: ModelCompareMode) => void;
   toggleCompareEnabled: (explicit?: boolean) => Promise<void>;
   resetCompareScoreboard: () => Promise<void>;
@@ -636,6 +650,11 @@ export function usePlovEngine(): PlovEngineSnapshot {
   const [compareScoreboard, setCompareScoreboard] = useState<CompareScoreboard>(() => ({
     ...EMPTY_COMPARE_SCOREBOARD,
   }));
+  const [activeDrawing, setActiveDrawing] = useState<InteractiveDrawing | null>(null);
+  const [drawingStreaming, setDrawingStreaming] = useState<boolean>(false);
+  const [drawingStrokeCount, setDrawingStrokeCount] = useState<number>(0);
+  const [highlightedPartId, setHighlightedPartId] = useState<string | null>(null);
+  const [drawStatus, setDrawStatus] = useState<DrawStatusInfo | null>(null);
   const localCompareRoundsRef = useRef<CompareResult[]>([]);
   const compareEnabledRef = useRef<boolean>(compareEnabled);
   compareEnabledRef.current = compareEnabled;
@@ -972,6 +991,71 @@ export function usePlovEngine(): PlovEngineSnapshot {
       if (nextTeach !== undefined) {
         setTeach(nextTeach);
       }
+      if (event.type === 'draw_mode') {
+        if (event.draw_mode) {
+          setDrawStatus((prev) => ({
+            draw_mode: event.draw_mode ?? prev?.draw_mode ?? 'auto',
+            f13_base_url: prev?.f13_base_url ?? 'https://api.f13.com',
+            f13_configured: event.f13_configured ?? prev?.f13_configured ?? false,
+            f13_live_ready: event.f13_live_ready ?? prev?.f13_live_ready ?? false,
+            f13_key_status: event.f13_key_status ?? prev?.f13_key_status ?? 'missing',
+            f13_detail: event.f13_detail ?? prev?.f13_detail ?? '',
+            avg_f13_ttfs_ms: prev?.avg_f13_ttfs_ms ?? null,
+            avg_local_ttfs_ms: prev?.avg_local_ttfs_ms ?? null,
+          }));
+        }
+        return;
+      }
+      if (event.type === 'draw_start') {
+        setDrawingStreaming(true);
+        setDrawingStrokeCount(0);
+        setBusy(true);
+        setBeamMode(compareModeRef.current);
+        setAction('DRAWING');
+        if (event.prompt) {
+          lastPromptRef.current = event.prompt;
+          setLastPrompt(event.prompt);
+        }
+        return;
+      }
+      if (event.type === 'draw_stroke') {
+        setDrawingStreaming(true);
+        setDrawingStrokeCount((prev) =>
+          typeof event.stroke_index === 'number' ? Math.max(prev, event.stroke_index + 1) : prev + 1,
+        );
+        return;
+      }
+      if (event.type === 'draw_complete' && event.drawing) {
+        setDrawingStreaming(false);
+        setActiveDrawing(event.drawing);
+        setHighlightedPartId(event.drawing.parts?.[0]?.id ?? null);
+        setBusy(false);
+        setBeamMode('done');
+        setAction('DRAW');
+        if (event.speech) setSpeech(event.speech);
+        if (typeof event.latency_ms === 'number') setLatencyMs(Math.round(event.latency_ms));
+        setSourceMode(event.drawing.source_mode === 'online' ? 'online' : 'offline');
+        setSourceLabel(event.drawing.source_label || 'Offline · Local DSL');
+        setLastCloudBytes(event.drawing.bytes_sent_cloud ?? 0);
+        scheduleIdleSettle(2400);
+        return;
+      }
+      if (event.type === 'draw_highlight') {
+        setHighlightedPartId(event.part_id ?? null);
+        if (event.part_narration) {
+          setSpeech(event.part_narration);
+        }
+        if (event.target_rect !== undefined) {
+          setTargetRect(event.target_rect);
+        }
+        return;
+      }
+      if (event.type === 'draw_clear') {
+        setActiveDrawing(null);
+        setDrawingStreaming(false);
+        setHighlightedPartId(null);
+        return;
+      }
       if (event.type === 'voice_listening') {
         const isListening = Boolean(event.listening);
         listeningRef.current = isListening;
@@ -1175,6 +1259,7 @@ export function usePlovEngine(): PlovEngineSnapshot {
             trained_fallback_to_base?: boolean;
             compare_scoreboard?: CompareScoreboard | null;
             compare_status?: CompareStatus | null;
+            f13_draw?: DrawStatusInfo | null;
           };
           const resolvedModel = data.model ?? data.llama_model;
           if (resolvedModel) setModelName(resolvedModel);
@@ -1185,6 +1270,7 @@ export function usePlovEngine(): PlovEngineSnapshot {
             tavily_configured: data.tavily_configured,
           });
           applyCompareFields(data);
+          if (data.f13_draw) setDrawStatus(data.f13_draw);
         }
       } catch {
         // Local engine offline — interactive preview fallback remains active.
@@ -2028,6 +2114,12 @@ export function usePlovEngine(): PlovEngineSnapshot {
           return;
         }
 
+        if (data.drawing) {
+          setActiveDrawing(data.drawing);
+          setDrawingStreaming(false);
+          setHighlightedPartId(data.drawing.parts?.[0]?.id ?? null);
+        }
+
         setBusy(false);
         setAction((data.action ?? (dryRun ? 'DRY_RUN' : 'DONE')).toUpperCase());
         setSpeech(resolvedSpeech);
@@ -2248,6 +2340,127 @@ export function usePlovEngine(): PlovEngineSnapshot {
     setSpeech('Left it alone. Nothing changed.');
   }, []);
 
+  const requestDrawing = useCallback(
+    async (
+      rawPrompt: string,
+      options?: { mode?: 'auto' | 'f13' | 'local'; walkthrough?: boolean },
+    ) => {
+      const prompt = rawPrompt.trim();
+      if (!prompt) return;
+      lastPromptRef.current = prompt;
+      setLastPrompt(prompt);
+      setDrawingStreaming(true);
+      setDrawingStrokeCount(0);
+      setBusy(true);
+      setBeamMode(compareModeRef.current);
+      setAction('DRAWING');
+      setSpeech('Sketching an interactive diagram…');
+      try {
+        const res = await fetch(`${ENGINE_HTTP_BASE}/api/draw`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            prompt,
+            mode: options?.mode,
+            walkthrough: Boolean(options?.walkthrough),
+          }),
+        });
+        if (res.ok) {
+          const data = (await res.json()) as PlovCommandResponse;
+          if (data.drawing) {
+            setActiveDrawing(data.drawing);
+            setHighlightedPartId(data.drawing.parts?.[0]?.id ?? null);
+            setLatencyMs(Math.round(data.drawing.total_ms));
+            setSourceMode(data.drawing.source_mode === 'online' ? 'online' : 'offline');
+            setSourceLabel(data.drawing.source_label);
+            setLastCloudBytes(data.drawing.bytes_sent_cloud ?? 0);
+          }
+          setDrawingStreaming(false);
+          setBusy(false);
+          setAction('DRAW');
+          setSpeech(data.speech || data.drawing?.summary || 'Interactive drawing ready.');
+          setBeamMode('done');
+          scheduleIdleSettle(2400);
+          return;
+        }
+      } catch {
+        // Offline standalone preview fallback
+      }
+      const preview = matchOfflinePreviewDrawing(prompt);
+      setActiveDrawing(preview);
+      setHighlightedPartId(preview.parts[0]?.id ?? null);
+      setDrawingStreaming(false);
+      setBusy(false);
+      setAction('DRAW');
+      setLatencyMs(preview.total_ms);
+      setSpeech(preview.summary);
+      setBeamMode('done');
+      scheduleIdleSettle(2400);
+    },
+    [scheduleIdleSettle],
+  );
+
+  const highlightDrawingPart = useCallback(
+    async (partId: string | null, speak = false) => {
+      setHighlightedPartId(partId);
+      const localPart = activeDrawing?.parts?.find((p) => p.id === partId);
+      if (localPart?.narration) {
+        setSpeech(localPart.narration);
+      }
+      try {
+        await fetch(`${ENGINE_HTTP_BASE}/api/draw/highlight`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ part_id: partId, speak }),
+        });
+      } catch {
+        // Offline standalone preview keeps local highlight active.
+      }
+    },
+    [activeDrawing?.parts],
+  );
+
+  const clearDrawing = useCallback(async () => {
+    setActiveDrawing(null);
+    setDrawingStreaming(false);
+    setHighlightedPartId(null);
+    try {
+      await fetch(`${ENGINE_HTTP_BASE}/api/draw/clear`, { method: 'POST' });
+    } catch {
+      // Ignore offline clear error.
+    }
+  }, []);
+
+  const setDrawMode = useCallback(async (mode: 'auto' | 'f13' | 'local') => {
+    setDrawStatus((prev) =>
+      prev
+        ? { ...prev, draw_mode: mode }
+        : {
+            draw_mode: mode,
+            f13_base_url: 'https://api.f13.com',
+            f13_configured: false,
+            f13_live_ready: false,
+            f13_key_status: 'missing',
+            f13_detail: '',
+            avg_f13_ttfs_ms: null,
+            avg_local_ttfs_ms: null,
+          },
+    );
+    try {
+      const res = await fetch(`${ENGINE_HTTP_BASE}/api/draw/mode`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ mode }),
+      });
+      if (res.ok) {
+        const status = (await res.json()) as DrawStatusInfo;
+        setDrawStatus(status);
+      }
+    } catch {
+      // Keep local selection responsive offline.
+    }
+  }, []);
+
   const avatarState: BuddyActivityState =
     submitting || busy ? 'working' : sleeping ? 'sleeping' : 'default';
 
@@ -2292,6 +2505,15 @@ export function usePlovEngine(): PlovEngineSnapshot {
     trainedFallbackToBase,
     lastComparison,
     compareScoreboard,
+    activeDrawing,
+    drawingStreaming,
+    drawingStrokeCount,
+    highlightedPartId,
+    drawStatus,
+    requestDrawing,
+    highlightDrawingPart,
+    clearDrawing,
+    setDrawMode,
     setCompareMode,
     toggleCompareEnabled,
     resetCompareScoreboard,

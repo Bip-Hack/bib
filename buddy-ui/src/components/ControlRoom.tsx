@@ -10,6 +10,7 @@ import { RevealingText, SourceLine, Waveform } from './Answer';
 import { Approval } from './Approval';
 import { BipMascot } from './BipMascot';
 import { Compare } from './Compare';
+import { InteractiveDrawingCanvas } from './InteractiveDrawingCanvas';
 import { Morph } from './Morph';
 import { Rail } from './Rail';
 import { SafetyHold } from './SafetyHold';
@@ -221,6 +222,19 @@ export function ControlRoom({ engine, theme, eye, reducedMotion, onTheme }: Cont
         </section>
 
         <section className="thread" aria-label="Conversation">
+          {(engine.activeDrawing || engine.drawingStreaming) && !held && (
+            <InteractiveDrawingCanvas
+              drawing={engine.activeDrawing}
+              streaming={engine.drawingStreaming}
+              streamingStrokeCount={engine.drawingStrokeCount}
+              highlightedPartId={engine.highlightedPartId}
+              drawStatus={engine.drawStatus}
+              reducedMotion={reducedMotion}
+              onHighlightPart={(pid, speak) => void engine.highlightDrawingPart(pid, speak)}
+              onClear={() => void engine.clearDrawing()}
+              onChangeMode={(mode) => void engine.setDrawMode(mode)}
+            />
+          )}
           {engine.compareEnabled && !held && (
             <Compare
               trainedAvailable={engine.trainedAvailable}
