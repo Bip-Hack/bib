@@ -1127,7 +1127,7 @@ public struct MascotPositionStore {
         } else if let overlapping = validFrames
             .map({ entry -> (entry: (offset: Int, element: CGRect), area: CGFloat) in
                 let intersection = entry.element.intersection(savedRect)
-                let area = intersection.isNull ? 0 : intersection.width * intersection.height
+                let area: CGFloat = intersection.isNull ? 0 : intersection.width * intersection.height
                 return (entry, area)
             })
             .filter({ $0.area > 0 })
