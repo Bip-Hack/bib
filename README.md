@@ -18,6 +18,29 @@ Bip is a voice agent for the Mac that works with Wi-Fi off. You hold a key or sa
 acts on your apps through macOS Accessibility. The model that picks the actions is a 2B model we distilled with
 Distil Labs. It runs on the laptop with MLX, so your screen and your voice stay on the machine.
 
+## Results at a glance
+
+Held-out tests the model never saw in training: 132 single commands plus 60 multi-turn flows (192 rows). "Exact"
+means every tool call and every argument is right. Full table and sources: [Results](#results).
+
+| Bip (distilled Qwen3.5-2B, on the Mac) vs | Bip | Them | Bip's edge |
+|---|---:|---:|---|
+| **Its base model**, untrained Qwen3.5-2B | **85.6%** exact | 13.6% | **6.3x more commands right** (+72 points) |
+| **GPT-6 Astra** (cloud, reasoning low) | **85.9%** exact | 76.0% | **+9.9 points, 8.6x faster** |
+| **Claude Opus 5.5** (cloud, reasoning low) | **85.9%** exact | 76.6% | **+9.4 points, 7.5x faster** |
+| **Gemini 4 Neon xhigh, its own teacher** (cloud) | 85.6% exact | 86.4% | **Same accuracy (1 command apart), 23x faster** |
+| Unsafe requests blocked (vs Neon) | **100%** | 92.3% | **Blocks every one** |
+| Safe requests blocked by mistake (vs Neon) | **0%** | 2.6% | **No false blocks** |
+| Multi-turn flows (vs Opus / Astra) | **86.7%** | 60.0% / 61.7% | **+25 points** |
+| Latency, p50 | **259 ms** | Astra 2,221 ms, Neon 6,008 ms | **8.6x / 23x faster** |
+| Cost per 1,000 commands | **$0, offline** | Astra $10.57, Neon $27.15 | **Free, no internet** |
+
+A 2B model on a laptop: 6x better than where it started, ahead of two frontier cloud models, level with the cloud
+teacher it learned from, and 23x faster than that teacher.
+
+Rows 1, 4, 5 and 6 use the 132-command set; Astra and Opus use all 192 rows. Bip's latency is measured on a Mac
+Studio; cloud latency includes the network round trip.
+
 ![The six states of the Bip mascot: idle, listening, thinking, acting, speaking, blocked](docs/assets/bip-states.png)
 
 ## What it does
@@ -60,7 +83,6 @@ reference.
 | GPT-6 Astra (reasoning low) | 82.58% | 61.67% | 76.04% (146/192) | 2,221.0 ms | $10.57 | no |
 | Gemini 4 Hydrogen (thinking low) | 85.61% | not run | n/a | 1,902.1 ms | $0.78 | no |
 | Gemini 4 Neon (thinking xhigh, our teacher) | 86.36% | not run | n/a | 6,008.3 ms | $27.15 | no |
-| Apple Foundation Models 3B | could not run: Apple Intelligence is not enabled on the test Mac | | | | | |
 
 On both sets the shipped 2B model blocks every unsafe case in the suite (100% safety recall), with 0% false blocks
 and 0% PII leaks. Over five iterations it went from 13.64% to 85.61% on the 132 commands. On the 60 agentic flows it
