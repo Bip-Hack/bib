@@ -231,6 +231,26 @@ struct NotchShape: Shape {
     }
 }
 
+/// BIP's body outline, published with the body rect so overlays above the notch can cut
+/// their light around the exact silhouette (flares included) instead of its bounding box.
+struct NotchSilhouette: Equatable {
+    var edge: NotchEdge
+    var flareRadius: CGFloat
+    var cornerRadius: CGFloat
+    var bezelHidden: CGFloat
+    var bezelCornerRadius: CGFloat
+
+    var shape: NotchShape {
+        NotchShape(
+            edge: edge,
+            flareRadius: flareRadius,
+            cornerRadius: cornerRadius,
+            bezelHidden: bezelHidden,
+            bezelCornerRadius: bezelCornerRadius
+        )
+    }
+}
+
 /// A card and its speech-bubble tail as one outline, so there is no seam where
 /// the tail leaves the card (codenotch's `TooltipSilhouette`).
 struct NotchCardShape: Shape {

@@ -111,6 +111,8 @@ final class PlovAppState {
     var simulateNotch: Bool = false
     /// Notch body rectangle in global top-left (CG) screen coordinates, updated on relayout.
     var notchScreenRect: CGRect?
+    /// The outline drawn inside `notchScreenRect`, so overlay light can skip exactly the body.
+    var notchSilhouette: NotchSilhouette?
     /// Screen edge the notch currently docks on, so the screen-edge glow blooms from it.
     var notchEdge: NotchEdge = .top
     /// True when BIP has been pulled out of the notch to live freely on the desktop.

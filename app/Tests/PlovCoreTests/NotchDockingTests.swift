@@ -670,3 +670,61 @@ struct FreeFloatingNotchMorphTests {
         #expect(hypot(k.shownCenter.x - 494, k.shownCenter.y - 424) < 1.0)
     }
 }
+
+@Suite("Black band at hardware-notch height")
+struct NotchSolidBandTests {
+    private let menuBar: CGFloat = 30
+
+    @Test("Compact states joined to a hardware notch are solid black end to end", arguments: [
+        NotchPresentation.folded, .peek, .stage
+    ])
+    func compactJoinedIsSolid(presentation: NotchPresentation) {
+        let cutout = HardwareCutout(width: 185, height: 37)
+        let body = NotchLayout.bodySize(edge: .top, presentation: presentation, cutout: cutout)
+        let band = NotchLayout.solidBandDepth(edge: .top, cutout: cutout, menuBarHeight: 37, bodyDepth: body.depth)
+        #expect(band == body.depth)
+    }
+
+    @Test("Open deck keeps exactly the cutout height black and glass below it")
+    func openDeckBandIsCutoutHeight() {
+        let cutout = HardwareCutout(width: 185, height: 37)
+        let body = NotchLayout.bodySize(edge: .top, presentation: .open, cutout: cutout)
+        let band = NotchLayout.solidBandDepth(edge: .top, cutout: cutout, menuBarHeight: 37, bodyDepth: body.depth)
+        #expect(band == 37)
+        #expect(body.depth - 37 >= NotchLayout.minimumGlassDepth)
+    }
+
+    @Test("Without a hardware notch the band matches the menu bar")
+    func nonNotchUsesMenuBar() {
+        let body = NotchLayout.bodySize(edge: .top, presentation: .open, cutout: nil)
+        #expect(NotchLayout.solidBandDepth(edge: .top, cutout: nil, menuBarHeight: menuBar, bodyDepth: body.depth) == menuBar)
+    }
+
+    @Test("A sliver of glass under the band collapses into solid black")
+    func sliverCollapses() {
+        let peek = NotchLayout.bodySize(edge: .top, presentation: .peek, cutout: nil)
+        #expect(peek.depth - menuBar < NotchLayout.minimumGlassDepth)
+        #expect(NotchLayout.solidBandDepth(edge: .top, cutout: nil, menuBarHeight: menuBar, bodyDepth: peek.depth) == peek.depth)
+    }
+
+    @Test("Auto-hidden menu bar falls back to a standard menu bar height")
+    func autoHiddenMenuBar() {
+        #expect(NotchLayout.solidBandDepth(edge: .top, cutout: nil, menuBarHeight: 0, bodyDepth: 142)
+            == NotchLayout.fallbackMenuBarHeight)
+    }
+
+    @Test("The rim stays out of the band and only lines the lower edge of an all-black body")
+    func rimFadeStaysBelowBand() {
+        let open = NotchLayout.rimFadeRange(bandDepth: 37, bodyDepth: 143)
+        #expect(open.lowerBound * 143 == 37)
+        #expect(abs(open.upperBound * 143 - 47) < 0.001)
+        let compact = NotchLayout.rimFadeRange(bandDepth: 32, bodyDepth: 32)
+        #expect(abs(compact.lowerBound * 32 - 27) < 0.001)
+        #expect(compact.upperBound == 1)
+    }
+
+    @Test("Side and bottom edges have no menu bar band", arguments: [NotchEdge.left, .right, .bottom])
+    func otherEdgesHaveNoBand(edge: NotchEdge) {
+        #expect(NotchLayout.solidBandDepth(edge: edge, cutout: nil, menuBarHeight: menuBar, bodyDepth: 300) == nil)
+    }
+}

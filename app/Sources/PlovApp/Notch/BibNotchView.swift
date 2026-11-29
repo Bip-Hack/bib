@@ -12,6 +12,8 @@ final class BibNotchModel {
     var joinedCutout: HardwareCutout?
     /// Active display's hardware (or simulated) cutout used during smooth 0...1 drag morphs.
     var targetCutout: HardwareCutout?
+    /// Menu bar height of the display the notch is on (`0` while it is auto-hidden).
+    var menuBarDepth: CGFloat = NotchLayout.fallbackMenuBarHeight
     /// True while the pointer is actively dragging BIP.
     var isDragging = false
     /// True while `CADisplayLink` is stepping 60/120 fps drag or settle springs.
@@ -512,13 +514,11 @@ struct BibNotchView: View {
             } else if presentation == .open {
                 // Short answer or open notch deck: solid black at the hardware notch melting
                 // smoothly into translucent frosted glass refracting the live desktop behind it.
-                let cutoutDepth = model.joinedCutout?.height ?? (model.edge.isVertical ? 14 : 26)
-                let solidFrac = min(0.36, cutoutDepth / max(1, regions.bodySize.depth))
                 BipNotchToGlassBackground(
                     edge: shapeEdge,
                     isWeldedToBezel: weld > 0.5,
                     weldAmount: weld,
-                    solidNotchFraction: solidFrac,
+                    solidNotchFraction: solidNotchFraction(presentation: presentation, bodyDepth: regions.bodySize.depth),
                     backdropLuminance: state.backdropLuminance,
                     backdropTint: state.backdropTint,
                     reduceTransparency: reduceTransparency,
@@ -544,7 +544,8 @@ struct BibNotchView: View {
                     isFlowing: activity.isLive || state.panelSession.isStreamingBibTurn || hasNotchAnswer,
                     isDanger: isDanger,
                     lineWidth: 1.25,
-                    innerGlowWidth: 6.5
+                    innerGlowWidth: 6.5,
+                    bandFade: rimBandFade(bodyDepth: regions.bodySize.depth)
                 )
             } else {
                 // Folded, peek, stage, or floating buddy: adaptive smoked glass anchored black at the bezel
@@ -553,7 +554,7 @@ struct BibNotchView: View {
                     edge: shapeEdge,
                     isWeldedToBezel: weld > 0.5,
                     weldAmount: weld,
-                    solidNotchFraction: (model.joinedCutout != nil || model.targetCutout != nil) ? 0.56 : 0.30,
+                    solidNotchFraction: solidNotchFraction(presentation: presentation, bodyDepth: regions.bodySize.depth),
                     backdropLuminance: state.backdropLuminance,
                     backdropTint: state.backdropTint,
                     reduceTransparency: reduceTransparency,
@@ -602,11 +603,12 @@ struct BibNotchView: View {
                         isFlowing: activity.isLive || isMagneticFlow,
                         isDanger: isDanger,
                         lineWidth: (activity.isLive || isMagneticFlow) ? 1.15 : 0.92,
-                        innerGlowWidth: (activity.isLive || isMagneticFlow) ? 5.2 : 3.4
+                        innerGlowWidth: (activity.isLive || isMagneticFlow) ? 5.2 : 3.4,
+                        bandFade: rimBandFade(bodyDepth: regions.bodySize.depth)
                     )
                 } else {
                     shape
-                        .stroke(rimGradient, lineWidth: 0.85)
+                        .stroke(rimGradient(bandFade: rimBandFade(bodyDepth: regions.bodySize.depth)), lineWidth: 0.85)
                         .opacity(model.joinedCutout != nil ? 0.45 : rimOpacity(for: presentation))
                 }
             }
@@ -621,7 +623,37 @@ struct BibNotchView: View {
         }
     }
 
-    private var rimGradient: LinearGradient {
+    /// Points from the bezel a top-welded body keeps pure `#000`: the band at hardware-notch
+    /// (menu bar) height, so the body and the camera housing read as one piece of black and the
+    /// glass starts only below the menu bar. `nil` off the top edge.
+    private func solidBandDepth(bodyDepth: CGFloat) -> CGFloat? {
+        NotchLayout.solidBandDepth(
+            edge: model.edge,
+            cutout: model.joinedCutout,
+            menuBarHeight: model.menuBarDepth,
+            bodyDepth: max(1, bodyDepth)
+        )
+    }
+
+    private func solidNotchFraction(presentation: NotchPresentation, bodyDepth: CGFloat) -> CGFloat {
+        let depth = max(1, bodyDepth)
+        if let band = solidBandDepth(bodyDepth: depth) {
+            return min(1, band / depth)
+        }
+        if presentation == .open {
+            return min(0.36, (model.edge.isVertical ? 14 : 26) / depth)
+        }
+        return (model.joinedCutout != nil || model.targetCutout != nil) ? 0.55 : 0.30
+    }
+
+    /// Where the rim fades in, below the black band, so the band never glows.
+    private func rimBandFade(bodyDepth: CGFloat) -> ClosedRange<CGFloat>? {
+        solidBandDepth(bodyDepth: bodyDepth).map {
+            NotchLayout.rimFadeRange(bandDepth: $0, bodyDepth: bodyDepth)
+        }
+    }
+
+    private func rimGradient(bandFade: ClosedRange<CGFloat>?) -> LinearGradient {
         let tint = NotchStageIndicator.tint(for: activity, theme: state.eyeTheme)
         let start: UnitPoint
         let end: UnitPoint
@@ -631,8 +663,13 @@ struct BibNotchView: View {
         case .left: (start, end) = (.leading, .trailing)
         case .right: (start, end) = (.trailing, .leading)
         }
+        let lit = activity.isLive ? tint.opacity(0.45) : .white.opacity(0.13)
         return LinearGradient(
-            colors: [.white.opacity(0.0), activity.isLive ? tint.opacity(0.45) : .white.opacity(0.13)],
+            stops: [
+                .init(color: .white.opacity(0.0), location: 0),
+                .init(color: .white.opacity(0.0), location: bandFade?.lowerBound ?? 0),
+                .init(color: lit, location: 1)
+            ],
             startPoint: start,
             endPoint: end
         )

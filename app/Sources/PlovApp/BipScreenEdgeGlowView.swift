@@ -25,6 +25,7 @@ struct BipScreenEdgeGlowView: View {
     let hasAnswerOrPanel: Bool
     let isSafetyFreeze: Bool
     let notchLocalRect: CGRect?
+    var notchSilhouette: NotchSilhouette? = nil
     let panelLocalRect: CGRect?
     let edge: NotchEdge
     var isFloatingFreely: Bool = false
@@ -48,6 +49,7 @@ struct BipScreenEdgeGlowView: View {
                     hasAnswerOrPanel: hasAnswerOrPanel,
                     isSafetyFreeze: isSafetyFreeze,
                     notchLocalRect: notchLocalRect,
+                    notchSilhouette: notchSilhouette,
                     panelLocalRect: panelLocalRect,
                     edge: edge,
                     isFloatingFreely: isFloatingFreely,
@@ -112,6 +114,7 @@ private struct BipMetalEdgeGlowRepresentable: NSViewRepresentable {
     let hasAnswerOrPanel: Bool
     let isSafetyFreeze: Bool
     let notchLocalRect: CGRect?
+    let notchSilhouette: NotchSilhouette?
     let panelLocalRect: CGRect?
     let edge: NotchEdge
     let isFloatingFreely: Bool
@@ -146,6 +149,7 @@ private struct BipMetalEdgeGlowRepresentable: NSViewRepresentable {
                 hasAnswerOrPanel: hasAnswerOrPanel,
                 isSafetyFreeze: isSafetyFreeze,
                 notchLocalRect: notchLocalRect,
+                notchSilhouette: notchSilhouette,
                 panelLocalRect: panelLocalRect,
                 edge: edge,
                 isFloatingFreely: isFloatingFreely,
@@ -156,13 +160,15 @@ private struct BipMetalEdgeGlowRepresentable: NSViewRepresentable {
     }
 }
 
-/// 80-byte 16-byte-aligned uniform block shared identically with the Metal shader.
+/// 112-byte 16-byte-aligned uniform block shared identically with the Metal shader.
 private struct BipMetalGlowUniforms {
     var geom0: SIMD4<Float>          // (screenW, screenH, cornerRadius, expansion)
     var ringRect: SIMD4<Float>       // (minX, minY, width, height) in top-left points
     var anchorAndMotion: SIMD4<Float> // (anchorNormX, anchorNormY, visibility, flowTime)
     var style: SIMD4<Float>          // (voiceLevel, styleMix, isCollapsing, reduceMotion)
     var themeAccent: SIMD4<Float>    // (r, g, b, 1)
+    var bodyMask: SIMD4<Float>       // BIP's body (minX, minY, width, height) in top-left points
+    var bodyMaskStyle: SIMD4<Float>  // (unused, isEnabled, 0, 0); coverage comes from texture(0)
 }
 
 /// Shared compiled Metal pipeline state across screens so shader compilation happens once (~6 ms).
@@ -173,6 +179,8 @@ private final class BipMetalGlowPipeline {
     let device: (any MTLDevice)?
     let commandQueue: (any MTLCommandQueue)?
     let pipelineState: (any MTLRenderPipelineState)?
+    /// 1x1 zero coverage bound while no body is on this screen, so texture(0) is never unbound.
+    let emptyCoverage: (any MTLTexture)?
 
     private init() {
         guard let dev = MTLCreateSystemDefaultDevice(),
@@ -181,10 +189,22 @@ private final class BipMetalGlowPipeline {
             self.device = nil
             self.commandQueue = nil
             self.pipelineState = nil
+            self.emptyCoverage = nil
             return
         }
         self.device = dev
         self.commandQueue = queue
+        let emptyDescriptor = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat: .r8Unorm,
+            width: 1,
+            height: 1,
+            mipmapped: false
+        )
+        emptyDescriptor.usage = .shaderRead
+        let empty = dev.makeTexture(descriptor: emptyDescriptor)
+        var zero: UInt8 = 0
+        empty?.replace(region: MTLRegionMake2D(0, 0, 1, 1), mipmapLevel: 0, withBytes: &zero, bytesPerRow: 1)
+        self.emptyCoverage = empty
 
         do {
             let library = try dev.makeLibrary(source: Self.shaderSource, options: nil)
@@ -217,6 +237,8 @@ private final class BipMetalGlowPipeline {
         float4 anchorAndMotion;
         float4 style;
         float4 themeAccent;
+        float4 bodyMask;
+        float4 bodyMaskStyle;
     };
 
     struct VertexOut {
@@ -267,7 +289,8 @@ private final class BipMetalGlowPipeline {
 
     fragment float4 bipEdgeGlowFragment(
         VertexOut in [[stage_in]],
-        constant BipMetalGlowUniforms &u [[buffer(0)]]
+        constant BipMetalGlowUniforms &u [[buffer(0)]],
+        texture2d<float> bodyCoverage [[texture(0)]]
     ) {
         float2 screenSize = u.geom0.xy;
         float cornerRadius = u.geom0.z;
@@ -353,6 +376,19 @@ private final class BipMetalGlowPipeline {
         // light backgrounds cleanly while keeping menu bar glyphs legible at peak voice energy.
         float3 premulRGB = prismCol * (wInward + wMid) + pearlCore * wCore;
         float premulAlpha = clamp(wInward * 0.42 + wMid * 0.58 + wCore * 0.76, 0.0, 0.90);
+
+        // Never paint over BIP's own body: this window sits above the notch, and glow across
+        // the black band would grey it out next to the camera housing. Coverage is the body's
+        // own outline rasterized at drawable scale, so the cut follows its flares exactly.
+        if (u.bodyMaskStyle.y > 0.5) {
+            float2 local = (p - u.bodyMask.xy) / max(u.bodyMask.zw, float2(1.0));
+            if (all(local >= 0.0) && all(local <= 1.0)) {
+                constexpr sampler coverageSampler(filter::linear, address::clamp_to_zero);
+                float outside = 1.0 - bodyCoverage.sample(coverageSampler, local).r;
+                premulRGB *= outside;
+                premulAlpha *= outside;
+            }
+        }
         return float4(min(premulRGB, float3(0.92)), premulAlpha);
     }
     """
@@ -369,6 +405,7 @@ private final class BipMetalEdgeGlowNSView: NSView {
         var hasAnswerOrPanel: Bool
         var isSafetyFreeze: Bool
         var notchLocalRect: CGRect?
+        var notchSilhouette: NotchSilhouette?
         var panelLocalRect: CGRect?
         var edge: NotchEdge
         var isFloatingFreely: Bool
@@ -383,6 +420,7 @@ private final class BipMetalEdgeGlowNSView: NSView {
     private var displayLink: CADisplayLink?
     private var displayTick: NotchDisplayTick?
     private var lastTimestamp: CFTimeInterval?
+    private var bodyCoverage: (any MTLTexture)?
 
     init(frame frameRect: NSRect, voiceLevel: VoiceInputLevel) {
         self.voiceLevel = voiceLevel
@@ -420,9 +458,12 @@ private final class BipMetalEdgeGlowNSView: NSView {
 
     func updateInputs(_ next: Inputs) {
         let changed = inputs != next
+        let bodyChanged = inputs?.notchLocalRect != next.notchLocalRect
+            || inputs?.notchSilhouette != next.notchSilhouette
         inputs = next
         if changed {
             syncDrawableSize()
+            if bodyChanged { rebuildBodyCoverage() }
             evaluateLoopNecessity()
         }
     }
@@ -431,6 +472,7 @@ private final class BipMetalEdgeGlowNSView: NSView {
         let scale = min(window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0, 2.0)
         if metalLayer.contentsScale != scale {
             metalLayer.contentsScale = scale
+            rebuildBodyCoverage()
         }
         let targetDrawable = CGSize(
             width: max(1, (bounds.width * scale).rounded()),
@@ -565,10 +607,69 @@ private final class BipMetalEdgeGlowNSView: NSView {
                 resolvedPhase == .collapsing ? 1.0 : 0.0,
                 inputs.reduceMotion ? 1.0 : 0.0
             ),
-            themeAccent: SIMD4<Float>(Float(rgb.red), Float(rgb.green), Float(rgb.blue), 1.0)
+            themeAccent: SIMD4<Float>(Float(rgb.red), Float(rgb.green), Float(rgb.blue), 1.0),
+            bodyMask: SIMD4<Float>(
+                Float(inputs.notchLocalRect?.minX ?? 0),
+                Float(inputs.notchLocalRect?.minY ?? 0),
+                Float(inputs.notchLocalRect?.width ?? 0),
+                Float(inputs.notchLocalRect?.height ?? 0)
+            ),
+            bodyMaskStyle: SIMD4<Float>(0, bodyCoverage == nil ? 0 : 1, 0, 0)
         )
 
         encodeFrame(uniforms: &uniforms)
+    }
+
+    /// Rasterizes BIP's outline into a single-channel coverage texture the size of its rect,
+    /// at drawable scale. Rebuilt only when the body's rect or shape changes, never per frame.
+    private func rebuildBodyCoverage() {
+        guard let inputs, let rect = inputs.notchLocalRect, let silhouette = inputs.notchSilhouette,
+              let device = BipMetalGlowPipeline.shared.device,
+              rect.width >= 1, rect.height >= 1
+        else {
+            bodyCoverage = nil
+            return
+        }
+        let scale = metalLayer.contentsScale
+        let width = Int((rect.width * scale).rounded(.up))
+        let height = Int((rect.height * scale).rounded(.up))
+        guard let context = CGContext(
+            data: nil,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: width,
+            space: CGColorSpaceCreateDeviceGray(),
+            bitmapInfo: CGImageAlphaInfo.none.rawValue
+        ) else {
+            bodyCoverage = nil
+            return
+        }
+        // Row 0 of the bitmap is the body's top edge, matching the shader's top-left points.
+        context.translateBy(x: 0, y: CGFloat(height))
+        context.scaleBy(x: scale, y: -scale)
+        context.setFillColor(gray: 1, alpha: 1)
+        context.addPath(silhouette.shape.path(in: CGRect(origin: .zero, size: rect.size)).cgPath)
+        context.fillPath()
+
+        let descriptor = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat: .r8Unorm,
+            width: width,
+            height: height,
+            mipmapped: false
+        )
+        descriptor.usage = .shaderRead
+        guard let texture = device.makeTexture(descriptor: descriptor), let bytes = context.data else {
+            bodyCoverage = nil
+            return
+        }
+        texture.replace(
+            region: MTLRegionMake2D(0, 0, width, height),
+            mipmapLevel: 0,
+            withBytes: bytes,
+            bytesPerRow: context.bytesPerRow
+        )
+        bodyCoverage = texture
     }
 
     private func encodeFrame(uniforms: inout BipMetalGlowUniforms) {
@@ -588,6 +689,7 @@ private final class BipMetalEdgeGlowNSView: NSView {
         if let enc = cmd.makeRenderCommandEncoder(descriptor: pass) {
             enc.setRenderPipelineState(pso)
             enc.setFragmentBytes(&uniforms, length: MemoryLayout<BipMetalGlowUniforms>.stride, index: 0)
+            enc.setFragmentTexture(bodyCoverage ?? BipMetalGlowPipeline.shared.emptyCoverage, index: 0)
             enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
             enc.endEncoding()
         }
