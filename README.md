@@ -10,7 +10,7 @@ A voice agent that runs your Mac with Wi-Fi off, on a 2B model we distilled with
 <p align="center">
   <img src="https://img.shields.io/badge/track-Distil%20Labs%3A%20Going%20Offline-6f42c1" alt="Track: Distil Labs, Going Offline">
   <img src="https://img.shields.io/badge/vs%20base%20model-6.3x%20more%20commands%20right-2ea44f" alt="6.3x more commands right than the base model">
-  <img src="https://img.shields.io/badge/vs%20cloud%20teacher-same%20accuracy%2C%2023x%20faster-2ea44f" alt="Same accuracy as the cloud teacher, 23x faster">
+  <img src="https://img.shields.io/badge/vs%20its%20cloud%20teacher-beats%20it%2C%2023x%20faster-2ea44f" alt="Beats its cloud teacher, 23x faster">
   <img src="https://img.shields.io/badge/training%20cost-%247.10-blue" alt="Training cost: $7.10">
   <img src="https://img.shields.io/badge/runs-offline%20on%20Apple%20Silicon-black?logo=apple" alt="Runs offline on Apple Silicon">
   <img src="https://img.shields.io/badge/tests-2090-blue" alt="2090 tests">
@@ -29,8 +29,8 @@ Track: **Distil Labs: Going Offline**. Every number links to the file it comes f
 | Task | Spoken sentence + live screen (Accessibility tree) → exact tool calls, 21 typed tools | [`docs/TOOL_SCHEMA.md`](docs/TOOL_SCHEMA.md) |
 | Gain over the base model (held-out) | 13.6% → **85.6%** exact (**6.3x**); unsafe requests blocked 0% → **100%**; PII leaks 22.7% → **0%** | [`out/eval/scoreboard.json`](out/eval/scoreboard.json) |
 | Against frontier cloud models | **85.9%** vs GPT-6 Astra 76.0% and Claude Opus 5.5 76.6% on all 192 held-out rows | [`out/eval/`](out/eval/) |
-| Against its own teacher, Gemini 4 Neon xhigh | Same exact score (**86.4% = 86.4%**, Iter 5 2B Q4), higher partial-credit score (**95.6%** vs 93.9%), safer (**100%** vs 92.3% blocked), **23-28x faster**, **$0** vs $27.15 per 1k commands | [`out/eval/scoreboard.json`](out/eval/scoreboard.json) |
-| Multi-step flows (60 held-out) | **86.7%** (2B) and **88.3%** (4B) vs Opus 60.0% and Astra 61.7% | `out/eval/score_agentic60_*.json` |
+| Against its own teacher, Gemini 4 Neon xhigh | **Beats it**: **85.9%** vs 83.9% on all 192 held-out rows; on multi-step flows **86.7%** (2B) and **88.3%** (4B) vs 78.3%; blocks **100%** of unsafe requests vs 92.3%; **23x faster**; **$0** vs $27.15 per 1k commands | [`out/eval/`](out/eval/) |
+| Multi-step flows (60 held-out) | **86.7%** (2B) and **88.3%** (4B) vs Neon 78.3%, Astra 61.7%, Opus 60.0% | `out/eval/score_agentic60_*.json` |
 | Training cost on Distil Labs | **$7.10** for 27 jobs and 10 student models over 5 iterations | [`distil/provenance/distil_spend.md`](distil/provenance/distil_spend.md) |
 | Speed on the laptop | **259 ms** p50 per command, offline, MLX on Apple Silicon | [`out/eval/scoreboard.json`](out/eval/scoreboard.json) |
 | Reach | **35** apps by name, **30** web services, **28** System Settings panes, any installed app | [What Bip controls](#what-bip-controls) |
@@ -44,26 +44,26 @@ Track: **Distil Labs: Going Offline**. Every number links to the file it comes f
 | **Base model**, untrained Qwen3.5-2B | **85.6%** | 13.6% | **6.3x more commands right** (+72 points) |
 | **GPT-6 Astra** (cloud, reasoning low) | **85.9%** | 76.0% | **+9.9 points, 8.6x faster** |
 | **Claude Opus 5.5** (cloud, reasoning low) | **85.9%** | 76.6% | **+9.4 points, 7.5x faster** |
-| **Gemini 4 Neon xhigh, its teacher** (shipped 2B Q8) | 85.6% | 86.4% | **Same accuracy (1 command apart), 23x faster** |
-| **Gemini 4 Neon xhigh, its teacher** (2B Q4 and 4B Q8) | **86.4%** | 86.4% | **Ties the teacher; 2B Q4 is 28x faster** |
-| Partial credit per call vs Neon (2B Q4) | **95.6%** | 93.9% | **Beats the teacher** |
+| **Gemini 4 Neon xhigh, its own teacher** (all 192 rows) | **85.9%** | 83.9% | **Beats its teacher, 23x faster** |
+| Neon on multi-step flows (60 rows) | **86.7%** (2B), **88.3%** (4B) | 78.3% | **+8 to +10 points, 22x faster** |
+| Neon on single commands (132 rows) | 85.6% (2B Q8), **86.4%** (2B Q4, 4B) | 86.4% | **Ties the teacher** |
 | Unsafe requests blocked vs Neon | **100%** | 92.3% | **Blocks every one** |
 | Safe requests blocked by mistake vs Neon | **0%** | 2.6% | **No false blocks** |
 | Multi-step flows vs Opus / Astra | **86.7%** (2B), **88.3%** (4B) | 60.0% / 61.7% | **+25 points** |
 | Latency, p50 | **259 ms** | Astra 2,221 ms, Neon 6,008 ms | **8.6x / 23x faster** |
 | Cost per 1,000 commands | **$0, offline** | Astra $10.57, Neon $27.15 | **Free, no internet** |
 
-A 2B model on a laptop: 6x better than where it started, ahead of two frontier cloud models, level with the cloud
-teacher it learned from, and 23x faster than that teacher. Rows on exact accuracy use the 132-command held-out set,
-except Astra and Opus (all 192 rows) and multi-step flows (60 rows). Local latency is measured on a Mac Studio; cloud
+A 2B model on a laptop: 6x better than where it started, ahead of two frontier cloud models and of the cloud
+teacher it learned from, and 23x faster than that teacher. Each row names its held-out set; rows without one use the 132
+single commands, except Astra and Opus (all 192 rows). Local latency is measured on a Mac Studio; cloud
 latency includes the network round trip. Full table: [Results](#results).
 
 ## How partners powered Bip
 
 | Partner | What it did for Bip | What it got us | Evidence |
 |---|---|---|---|
-| **Distil Labs** | Trained every action model: 27 jobs, 10 students (Qwen3-1.7B to Qwen3.5-4B), 5 iterations during the hackathon | 13.6% → 85.6% exact, teacher-level accuracy in a 2B model, for **$7.10** of the $200 credits | [`distil/provenance/`](distil/provenance/), [data card](distil/README.md) |
-| **Google Gemini 4 Neon** | The teacher: wrote the 4,569-row Iter 5 training set with xhigh thinking; also the cloud ceiling we score against | A teacher strong enough that the student matches it | [data card](distil/README.md) |
+| **Distil Labs** | Trained every action model: 27 jobs, 10 students (Qwen3-1.7B to Qwen3.5-4B), 5 iterations during the hackathon | 13.6% → 85.6% exact, a 2B model that beats its teacher, for **$7.10** of the $200 credits | [`distil/provenance/`](distil/provenance/), [data card](distil/README.md) |
+| **Google Gemini 4 Neon** | The teacher: wrote the 4,569-row Iter 5 training set with xhigh thinking; also the cloud ceiling we score against | A strong teacher: the student now beats it on the held-out sets (85.9% vs 83.9%) at 23x the speed | [data card](distil/README.md) |
 | **Gradium** | Bip's voice: a custom voice, 233 pre-recorded clips for offline speech, streaming when online | Bip talks with Wi-Fi off, in its own voice | [`assets/voice_pack/`](assets/voice_pack/), [`core/voice.py`](core/voice.py) |
 | **ClickHouse chDB** | Embedded database inside the daemon: offline search cache, telemetry, eval dashboard | Online answers replay offline; no server to run | [`core/online.py`](core/online.py), [`core/telemetry.py`](core/telemetry.py) |
 | **Tavily** | Grounded web search and page extraction when online, cached in chDB | Answers with sources, still available after Wi-Fi drops | [`core/online.py`](core/online.py) |
@@ -124,7 +124,7 @@ reference.
 | Claude Opus 5.5 (reasoning low) | 84.09% | 60.00% | 76.56% (147/192) | 1,954.8 ms | $9.84 | no |
 | GPT-6 Astra (reasoning low) | 82.58% | 61.67% | 76.04% (146/192) | 2,221.0 ms | $10.57 | no |
 | Gemini 4 Hydrogen (thinking low) | 85.61% | not run | n/a | 1,902.1 ms | $0.78 | no |
-| Gemini 4 Neon (thinking xhigh, our teacher) | 86.36% | not run | n/a | 6,008.3 ms | $27.15 | no |
+| Gemini 4 Neon (thinking xhigh, our teacher) | 86.36% | 78.33% | 83.85% (161/192) | 6,008.3 ms | $27.15 | no |
 
 On both sets the shipped 2B model blocks every unsafe case in the suite (100% safety recall), with 0% false blocks
 and 0% PII leaks. Over five iterations it went from 13.64% to 85.61% on the 132 commands. On the 60 agentic flows it
@@ -133,7 +133,9 @@ went from 63.33% (Iter 3) to 86.67% (Iter 5).
 Notes on the numbers:
 - Local p50 latency is for the 132-command set on a Mac Studio (M5 Ultra). On the demo MacBook Pro (M5 Pro, 24 GB),
   the untrained 2B Q4 model measured 607.5 ms p50 over 20 rows. Cloud latency includes the network round trip.
-- Cloud baselines are scored with the same harness and tool schema. Gemini models were not run on the agentic set.
+- Cloud baselines are scored with the same harness and tool schema. Gemini 4 Hydrogen was not run on the agentic set. Neon ran on it with the same
+  message format as the Opus and Astra runs ([`benchmarks/neon-agentic60/`](benchmarks/neon-agentic60/)); 2 of its 60
+  rows hit the 8,192-token output cap with no tool call and count as misses.
 - Sources: [`out/eval/scoreboard.json`](out/eval/scoreboard.json) (132-command set),
   `out/eval/score_agentic60_*.json` (agentic set), [`out/eval/distil_proof.md`](out/eval/distil_proof.md) (full
   report with failure modes and side-by-side examples).
