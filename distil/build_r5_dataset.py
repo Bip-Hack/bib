@@ -22,6 +22,7 @@ import json
 import random
 import shutil
 import sys
+import tempfile
 from collections import Counter
 from pathlib import Path
 from typing import Any
@@ -101,7 +102,7 @@ def main() -> int:
                 ["git", "show", "origin/main:distil/data/batch_05_make_reel_captions.jsonl"],
                 text=True,
             )
-            make_reel_path = Path("/tmp/batch_05_make_reel_captions.jsonl")
+            make_reel_path = Path(tempfile.gettempdir()) / "batch_05_make_reel_captions.jsonl"
             make_reel_path.write_text(raw_mr, encoding="utf-8")
         sources.append(("make_reel_pr37", make_reel_path, 5, False))
         sources.append(("r6_english_polish", DATA_DIR / "train_r6_english_polish.jsonl", 5, False))

@@ -18,8 +18,8 @@ try:
             if not chunk: raise RuntimeError(log[-2000:])
             log += chunk
     body = {'messages':[{'role':'user','content':'Reply with one word: ready.'}], 'max_tokens':8, 'temperature':0}
-    req = urllib.request.Request(url+'/v1/chat/completions', data=json.dumps(body).encode(), headers={'Content-Type':'application/json'})
-    with urllib.request.urlopen(req, timeout=45) as resp:
+    req = urllib.request.Request(url+'/v1/chat/completions', data=json.dumps(body).encode(), headers={'Content-Type':'application/json'})  # nosemgrep: python.lang.security.audit.insecure-transport.urllib.insecure-request-object.insecure-request-object - loopback llama-server URL
+    with urllib.request.urlopen(req, timeout=45) as resp:  # nosec B310 nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected - fixed https or loopback URL
         data = json.load(resp); choice=data['choices'][0]
         assert resp.status == 200 and choice['message']['content'].strip() and data['usage']['completion_tokens'] > 0
         result = {'url':url+'/v1/chat/completions','http':resp.status,'response':choice['message']['content'],'tokens':data['usage']['completion_tokens'],'pid':p.pid}

@@ -18,6 +18,7 @@ import argparse
 import json
 import random
 import sys
+import tempfile
 import time
 from collections import Counter
 from pathlib import Path
@@ -32,7 +33,7 @@ import generate_yt_spotify as gys  # noqa: E402
 
 DATA_DIR = DISTIL_DIR / "data"
 DRAW_DIR = DATA_DIR / "drawing"
-CHECKPOINT_DIR = Path("/tmp/bip-r3-ckpts")
+CHECKPOINT_DIR = Path(tempfile.gettempdir()) / "bip-r3-ckpts"
 
 
 # ---------------------------------------------------------------------------

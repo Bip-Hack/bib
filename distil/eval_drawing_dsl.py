@@ -211,7 +211,9 @@ def stream_completion(
     first_tok_ts: float | None = None
     chunks: list[str] = []
 
-    with urllib.request.urlopen(req, timeout=120) as resp:
+    if not url.startswith(("http://", "https://")):
+        raise ValueError(f"Unsupported endpoint URL: {url!r}")
+    with urllib.request.urlopen(req, timeout=120) as resp:  # nosec B310 # nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected
         for raw_line in resp:
             line = raw_line.decode("utf-8", errors="replace").strip()
             if not line.startswith("data:"):

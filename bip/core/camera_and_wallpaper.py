@@ -1109,7 +1109,7 @@ class WallpaperManager:
         if self._state_dir.is_symlink():
             raise ValueError(f"Refusing symlinked state_dir: {self._state_dir}")
         self._state_dir.mkdir(parents=True, exist_ok=True)
-        os.chmod(self._state_dir, 0o700)
+        os.chmod(self._state_dir, 0o700)  # nosemgrep: python.lang.security.audit.insecure-file-permissions.insecure-file-permissions - 0o700 owner-only private dir
         return self._state_dir
 
     def _write_json_atomic(self, target: pathlib.Path, payload: Mapping[str, Any]) -> None:

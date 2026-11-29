@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import os
 import re
+import tempfile
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -625,7 +626,7 @@ class CompareManager:
     async def _default_spawn_trained(
         self, model_path: Path, port: int, lora_path: Path | None
     ) -> asyncio.subprocess.Process:
-        log_path = Path("/tmp/bib-llama-trained.log")
+        log_path = Path(tempfile.gettempdir()) / "bib-llama-trained.log"
         cmd = [
             str(self.llama_bin),
             "-m",

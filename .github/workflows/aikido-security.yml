@@ -16,7 +16,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           fetch-depth: 0
 
@@ -67,20 +67,26 @@ jobs:
 
       - name: Checkout repository
         if: ${{ env.AIKIDO_API_KEY != '' }}
-        uses: actions/checkout@v4
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           fetch-depth: 0
 
       - name: Run Aikido Local Scanner
         if: ${{ env.AIKIDO_API_KEY != '' }}
+        # GitHub context goes through env, not ${{ }} inside the script: branch names are attacker-controlled.
+        env:
+          REPO_NAME: ${{ github.repository }}
+          BRANCH_NAME: ${{ github.ref_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD_SHA: ${{ github.sha }}
         run: |
           docker run --rm \
-            -v "${{ github.workspace }}:/workspace" \
+            -v "$GITHUB_WORKSPACE:/workspace" \
             -e AIKIDO_API_KEY \
             aikidosecurity/local-scanner:latest \
             scan /workspace \
             --apikey "$AIKIDO_API_KEY" \
-            --repositoryname "${{ github.repository }}" \
-            --branchname "${{ github.ref_name }}" \
-            --basecommitid "${{ github.event.pull_request.base.sha || github.event.before }}" \
-            --headcommitid "${{ github.sha }}"
+            --repositoryname "$REPO_NAME" \
+            --branchname "$BRANCH_NAME" \
+            --basecommitid "$BASE_SHA" \
+            --headcommitid "$HEAD_SHA"

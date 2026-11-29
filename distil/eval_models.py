@@ -116,7 +116,8 @@ def _http_post_json(
         method="POST",
     )
     t0 = time.perf_counter()
-    with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310
+    # Scheme checked by _validate_http_url above.
+    with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310 # nosec B310 # nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected
         raw = resp.read().decode("utf-8", errors="replace")
     elapsed_ms = (time.perf_counter() - t0) * 1000.0
     return json.loads(raw) if raw.strip() else {}, elapsed_ms

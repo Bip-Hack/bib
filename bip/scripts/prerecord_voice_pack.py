@@ -231,7 +231,7 @@ def download_ptts_voice_embedding(
         raise ValueError(f"Refusing non-Gradium HTTPS URL: {full_url}")
 
     req = urllib.request.Request(full_url, headers={"x-api-key": api_key}, method="GET")
-    with urllib.request.urlopen(req, timeout=60) as resp:  # noqa: S310
+    with urllib.request.urlopen(req, timeout=60) as resp:  # noqa: S310  # nosec B310 nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected - fixed https or loopback URL
         data = resp.read()
 
     if len(data) < 64:

@@ -21,6 +21,7 @@ import argparse
 import json
 import random
 import sys
+import tempfile
 from collections import Counter
 from pathlib import Path
 from typing import Any
@@ -33,7 +34,7 @@ import generate_dataset as gd  # noqa: E402
 import validate_dataset as vd  # noqa: E402
 
 DATA_DIR = DISTIL_DIR / "data"
-CHECKPOINT_DIR = Path("/tmp/bip-macos-shortcuts-ckpts")
+CHECKPOINT_DIR = Path(tempfile.gettempdir()) / "bip-macos-shortcuts-ckpts"
 
 MACOS_SHORTCUT_RULES = """\
 EXACT MACOS SYSTEM SHORTCUTS & WINDOW MANAGEMENT CONTRACT (MUST FOLLOW 100%):

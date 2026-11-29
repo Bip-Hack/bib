@@ -843,7 +843,7 @@ class HybridVoiceDaemon:
             except Exception:
                 pass
 
-            log_path = Path("/tmp/plov-whisper-server.log")
+            log_path = Path(tempfile.gettempdir()) / "plov-whisper-server.log"
             log_file = log_path.open("ab")
             try:
                 proc = await asyncio.create_subprocess_exec(

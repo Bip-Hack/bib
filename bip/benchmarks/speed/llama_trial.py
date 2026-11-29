@@ -16,7 +16,7 @@ def reader():
     ready.set()
 th=threading.Thread(target=reader,daemon=True);th.start()
 def post(path,data):
-    return urllib.request.urlopen(urllib.request.Request(url+path,json.dumps(data).encode(),{'Content-Type':'application/json'}),timeout=90)
+    return urllib.request.urlopen(urllib.request.Request(url+path,json.dumps(data).encode(),{'Content-Type':'application/json'}),timeout=90)  # nosec B310 nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected - fixed https or loopback URL
 def run(phase):
     prime=phase=='prime';ids=p['tokens'][:N] if prime else p['tokens']; data=dict(prompt=ids,n_predict=1 if prime else LIMIT,temperature=0,seed=1,cache_prompt=not prime,id_slot=0,stream=not prime,return_tokens=True)
     start=time.perf_counter();text='';first=None

@@ -14,6 +14,7 @@ import argparse
 import json
 import random
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -25,7 +26,7 @@ import generate_dataset as gd  # noqa: E402
 import generate_yt_spotify as gys  # noqa: E402
 
 DATA_DIR = DISTIL_DIR / "data"
-CHECKPOINT_DIR = Path("/tmp/bip-r4-ckpts")
+CHECKPOINT_DIR = Path(tempfile.gettempdir()) / "bip-r4-ckpts"
 
 R4_SURGICAL_BATCHES: list[dict[str, Any]] = [
     {

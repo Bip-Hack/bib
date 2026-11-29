@@ -93,6 +93,12 @@ def _chdb_seconds_saved_expr() -> str:
 _ACTIVE_CHDB_DIR: Path | None = None
 _ACTIVE_CHDB_LOCK = threading.Lock()
 _SAFE_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+# Literal export queries keyed by table name, so no table name is ever formatted into SQL.
+_SQLITE_EXPORT_QUERIES = {
+    "agent_actions": "SELECT * FROM agent_actions ORDER BY ts DESC LIMIT ?",
+    "security_events": "SELECT * FROM security_events ORDER BY ts DESC LIMIT ?",
+    "distil_traces": "SELECT * FROM distil_traces ORDER BY ts DESC LIMIT ?",
+}
 
 
 def _utc_ts_chdb(ts: datetime | str | None = None) -> str:
@@ -978,15 +984,16 @@ class TelemetryStore:
                     """
                 )
             assert self._sqlite is not None
+            # approved is NOT NULL 0/1, so `approved >= 0` keeps every row; constant SQL, values bound.
             rows = self._sqlite.execute(
-                f"""
+                """
                 SELECT ts, skill, prompt, ax_json, action_json, approved
                 FROM distil_traces
-                {where_clause}
+                WHERE approved >= ?
                 ORDER BY ts ASC
                 LIMIT ?
                 """,
-                (bounded,),
+                (1 if approved_only else 0, bounded),
             ).fetchall()
             return [dict(r) for r in rows]
 
@@ -1020,14 +1027,14 @@ class TelemetryStore:
     # ------------------------------------------------------------------
 
     def _export_table_rows(self, table: str, limit: int) -> list[dict[str, Any]]:
+        if table not in _SQLITE_EXPORT_QUERIES:
+            raise ValueError(f"Unknown telemetry table: {table!r}")
         bounded = max(1, min(int(limit), 5000))
         with self._lock:
             if self._backend == "chdb":
                 return self._chdb_rows(f"SELECT * FROM {self._db}.{table} ORDER BY ts DESC LIMIT {bounded}")
             assert self._sqlite is not None
-            rows = self._sqlite.execute(
-                f"SELECT * FROM {table} ORDER BY ts DESC LIMIT ?", (bounded,)
-            ).fetchall()
+            rows = self._sqlite.execute(_SQLITE_EXPORT_QUERIES[table], (bounded,)).fetchall()
             return [dict(r) for r in rows]
 
     async def sync_to_clickhouse_cloud(
