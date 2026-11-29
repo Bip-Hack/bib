@@ -295,9 +295,10 @@ final class MascotStateMachineTests: XCTestCase {
         XCTAssertEqual(rig.mascot.bubble?.text, "Done · 2 actions · Volume 25%")
         XCTAssertEqual(rig.mascot.bubble?.tone, .speaking)
 
-        // A denied step says so.
+        // A step the guardrail denied says so, in the crimson defense tone (v1.0.4).
         rig.send(.toolEvent(ToolEvent(turnId: "t1", step: 3, tool: "quit_app", args: ["app": .string("Slack")], status: "denied")), at: at(1.0))
-        XCTAssertEqual(rig.mascot.bubble?.text, "Couldn't finish: Quitting Slack")
+        XCTAssertEqual(rig.mascot.bubble?.text, "Blocked: Quitting Slack")
+        XCTAssertEqual(rig.mascot.bubble?.tone, .blocked)
         XCTAssertNil(rig.mascot.bubble?.caption)
 
         // Answer cards land in the bubble with their source; the speaking status that follows keeps them.

@@ -366,7 +366,7 @@ public struct MenuBarViewModel: Sendable, Equatable {
             handsFreeEnabled = state.enabled
             followupListening = state.followupActive
 
-        case .transcript, .confirmRequest, .timerUpdate, .answerCard:
+        case .transcript, .confirmRequest, .timerUpdate, .answerCard, .guardrail:
             break
         }
     }

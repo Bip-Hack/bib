@@ -62,6 +62,8 @@ public struct NDJSONParser: Sendable {
                 return .success(.telemetrySnapshot(try decoder.decode(TelemetrySnapshotEvent.self, from: data)))
             case "always_listen_state":
                 return .success(.alwaysListenState(try decoder.decode(AlwaysListenStateEvent.self, from: data)))
+            case "guardrail":
+                return .success(.guardrail(try decoder.decode(GuardrailEvent.self, from: data)))
             default:
                 return .failure(.unknownEventType(eventType))
             }

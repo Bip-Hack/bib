@@ -341,6 +341,8 @@ public struct ChoreographyEngine: Sendable, Equatable {
         case let .alwaysListenState(state):
             alwaysListenEnabled = state.enabled
             followupListening = state.followupActive
+        case .guardrail:
+            break // the mascot reacts (MascotStateMachine); no Crimson Lock, the turn goes on
         }
     }
 

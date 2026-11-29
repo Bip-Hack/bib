@@ -343,6 +343,8 @@ public struct MascotStateMachine: Sendable, Equatable {
         public var localListeningTimeout: TimeInterval = 4.0
         /// Duration of the G38 silent action-success micro-cue (strictly under 300 ms).
         public var silentAckDuration: TimeInterval = 0.24
+        /// How long a guardrail block holds the red, stern `blocked` face before easing back.
+        public var guardrailHold: TimeInterval = 1.8
 
         public init() {}
     }
@@ -373,6 +375,10 @@ public struct MascotStateMachine: Sendable, Equatable {
     public private(set) var silentAckStartedAt: Date?
     /// Instantaneous `0...1` envelope of the G38 silent micro-cue, settling to `0.0` in `< 0.30 s`.
     public private(set) var silentAckPulse: Double
+    /// End of the red `blocked` hold started by a real guardrail block (`nil` when none is up).
+    public private(set) var guardrailUntil: Date?
+    /// True once this turn hit a guardrail; the shield line spoken later re-arms the red face.
+    public private(set) var turnHadGuardrail: Bool
 
     private var speakingDwell: TimeInterval
     private var turnActionLabels: [String]
@@ -400,6 +406,43 @@ public struct MascotStateMachine: Sendable, Equatable {
         self.turnActionLabels = []
         self.lastAgentState = .idle
         self.actingHadFailure = false
+        self.guardrailUntil = nil
+        self.turnHadGuardrail = false
+    }
+
+    /// True while the guardrail hold keeps the mascot red and stern.
+    public func isGuardrailActive(at now: Date) -> Bool {
+        guardrailUntil.map { now < $0 } ?? false
+    }
+
+    /// The step-level signal of a real guardrail block: the `guardrail` event, or a `tool_event` the
+    /// safety policy refused (`status: "denied"`). Ordinary failures (`error`, `unsupported`, "couldn't
+    /// find") never count.
+    public static func isGuardrailStep(_ event: IPCEvent) -> Bool {
+        switch event {
+        case let .guardrail(guardrail):
+            return guardrail.blocked
+        case let .toolEvent(toolEvent):
+            return isDenied(toolEvent.status)
+        default:
+            return false
+        }
+    }
+
+    /// The turn-level signal: a `status` or `latency` event whose turn outcome is `denied`.
+    public static func isGuardrailTurnOutcome(_ event: IPCEvent) -> Bool {
+        switch event {
+        case let .status(status):
+            return isDenied(status.turnStatus)
+        case let .latency(latency):
+            return isDenied(latency.status)
+        default:
+            return false
+        }
+    }
+
+    private static func isDenied(_ status: String?) -> Bool {
+        status?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "denied"
     }
 
     /// True while a queued mood is waiting out a dwell timer (callers may tick faster to stay crisp).
@@ -444,6 +487,11 @@ public struct MascotStateMachine: Sendable, Equatable {
         if case .status = event {
             localListeningUntil = nil // the core has spoken: its state is the truth from here on
         }
+        if case let .status(status) = event, [.listening, .prefilling].contains(status.state) {
+            turnHadGuardrail = false // a fresh turn
+            guardrailUntil = nil
+        }
+        applyGuardrail(event, now: now)
 
         let completedSilently: Bool
         if case let .status(status) = event {
@@ -481,7 +529,7 @@ public struct MascotStateMachine: Sendable, Equatable {
                 if status.state == .acting || status.state == .listening || status.state == .prefilling || status.state == .thinking {
                     actingHadFailure = false
                 }
-            case .securityAlert, .confirmRequest, .toolEvent:
+            case .securityAlert, .confirmRequest, .toolEvent, .guardrail:
                 clearSilentAck()
             case .transcript, .answerCard, .latency, .timerUpdate, .telemetrySnapshot, .alwaysListenState:
                 break
@@ -490,6 +538,7 @@ public struct MascotStateMachine: Sendable, Equatable {
 
         if case let .status(status) = event, (status.state == .idle || status.state == .wakeArmed) {
             actingHadFailure = false
+            turnHadGuardrail = false // the hold itself still runs out on its own timer
         }
 
         reconcile(engine: engine, now: now)
@@ -502,7 +551,7 @@ public struct MascotStateMachine: Sendable, Equatable {
     /// Never overrides a busy or blocked mascot.
     public mutating func beginLocalListening(engine: ChoreographyEngine, now: Date) {
         localListeningUntil = now.addingTimeInterval(timing.localListeningTimeout)
-        if effectiveRawMood(for: engine) == .listening {
+        if effectiveRawMood(for: engine, now: now) == .listening {
             clearSilentAck()
             turnActionLabels.removeAll()
             showBubble("I'm listening…", tone: .hearing, ttl: nil, now: now)
@@ -516,6 +565,27 @@ public struct MascotStateMachine: Sendable, Equatable {
         expireBubble(engine: engine, now: now)
         refreshSilentAck(now: now)
         lastAgentState = engine.agentState
+    }
+
+    /// Starts or extends the guardrail hold. A repeat signal while the hold is up only extends it (the shake
+    /// plays once); the turn-level `denied` starts one only when no step signal came first; the shield line
+    /// spoken after a block re-arms it so the red face matches the words.
+    private mutating func applyGuardrail(_ event: IPCEvent, now: Date) {
+        let arm: Bool
+        if Self.isGuardrailStep(event) {
+            arm = true
+        } else if Self.isGuardrailTurnOutcome(event) {
+            arm = !turnHadGuardrail || isGuardrailActive(at: now)
+        } else if case let .status(status) = event, status.state == .speaking, turnHadGuardrail,
+                  !(status.say?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true) {
+            arm = true
+        } else {
+            arm = false
+        }
+        guard arm else { return }
+        turnHadGuardrail = true
+        guardrailUntil = now.addingTimeInterval(timing.guardrailHold)
+        clearSilentAck()
     }
 
     private mutating func triggerSilentAck(now: Date) {
@@ -585,7 +655,10 @@ public struct MascotStateMachine: Sendable, Equatable {
     }
 
     /// The engine's mood, with the optimistic `⌥B` listening pose filling in while the engine is idle.
-    private func effectiveRawMood(for engine: ChoreographyEngine) -> MascotMood {
+    private func effectiveRawMood(for engine: ChoreographyEngine, now: Date? = nil) -> MascotMood {
+        if let until = guardrailUntil, now.map({ $0 < until }) ?? true {
+            return .blocked
+        }
         let raw = Self.rawMood(for: engine)
         return raw == .idle && localListeningUntil != nil ? .listening : raw
     }
@@ -594,7 +667,10 @@ public struct MascotStateMachine: Sendable, Equatable {
         if let deadline = localListeningUntil, now >= deadline {
             localListeningUntil = nil
         }
-        let raw = effectiveRawMood(for: engine)
+        if let until = guardrailUntil, now >= until {
+            guardrailUntil = nil
+        }
+        let raw = effectiveRawMood(for: engine, now: now)
 
         if raw == .blocked || raw == .listening {
             // The defense stance and a fresh "Hey Bip" are never queued behind leftovers of the last turn.
@@ -678,15 +754,16 @@ public struct MascotStateMachine: Sendable, Equatable {
 
         case let .toolEvent(toolEvent):
             let label = badgeFormatter.badge(for: toolEvent)
-            let failed = ["denied", "error"].contains(toolEvent.status.lowercased())
+            let denied = Self.isDenied(toolEvent.status)
+            let failed = denied || toolEvent.status.lowercased() == "error"
             if failed {
                 actingHadFailure = true
             } else if turnActionLabels.last != label {
                 turnActionLabels.append(label)
             }
             showBubble(
-                failed ? "Couldn't finish: \(label)" : label,
-                tone: .acting,
+                denied ? "Blocked: \(label)" : (failed ? "Couldn't finish: \(label)" : label),
+                tone: denied ? .blocked : .acting,
                 caption: toolEvent.ms.flatMap { $0 > 0 ? "\($0) ms" : nil },
                 ttl: timing.actingBubbleTTL,
                 now: now
@@ -715,7 +792,7 @@ public struct MascotStateMachine: Sendable, Equatable {
             guard !answer.isEmpty else { return }
             showSpeech(answer, caption: badgeFormatter.answerSourceBadge(for: card), engine: engine, now: now)
 
-        case .latency, .timerUpdate, .telemetrySnapshot, .alwaysListenState:
+        case .latency, .timerUpdate, .telemetrySnapshot, .alwaysListenState, .guardrail:
             break
         }
     }
@@ -776,7 +853,7 @@ public struct MascotStateMachine: Sendable, Equatable {
             timing.speakingMaxDwell,
             max(timing.speakingMinDwell, Double(clipped.count) * timing.speakingSecondsPerCharacter)
         )
-        // Whatever Bip says during a lock is part of the defense stance and keeps the crimson border.
+        // Whatever Bip says during a lock or a guardrail hold is part of the defense stance: crimson border.
         if engine.activeEffect.isCrimsonLock {
             showBubble(clipped, tone: .blocked, caption: caption, ttl: nil, now: now)
         } else {
@@ -787,6 +864,12 @@ public struct MascotStateMachine: Sendable, Equatable {
                 ttl: max(timing.speakingBubbleTTL, speakingDwell + 1.0),
                 now: now
             )
+            if isGuardrailActive(at: now), let shown = bubble {
+                bubble = MascotBubble(
+                    text: shown.text, tone: .blocked, caption: shown.caption,
+                    shownAt: shown.shownAt, expiresAt: shown.expiresAt
+                )
+            }
         }
     }
 
@@ -822,7 +905,7 @@ public struct MascotStateMachine: Sendable, Equatable {
             return
         }
         // A sticky bubble lives as long as the mood that owns it, then fades after a short grace.
-        let raw = effectiveRawMood(for: engine)
+        let raw = effectiveRawMood(for: engine, now: now)
         let ownerActive: Bool
         switch current.tone {
         case .blocked: ownerActive = raw == .blocked

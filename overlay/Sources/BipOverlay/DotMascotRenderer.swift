@@ -1,4 +1,5 @@
 import BipOverlayCore
+import AppKit
 import SwiftUI
 
 // MARK: - Bip, the funny dot
@@ -46,7 +47,8 @@ private final class DotMotionBox {
             velocity: velocity,
             shakeIntensity: context.shakeIntensity,
             bonkImpulse: context.bonkImpulse,
-            silentAckPulse: context.silentAckPulse
+            silentAckPulse: context.silentAckPulse,
+            reduceMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         )
         let pose = model.advance(to: date.timeIntervalSinceReferenceDate, input: input)
         return (pose, model.isAtRest)

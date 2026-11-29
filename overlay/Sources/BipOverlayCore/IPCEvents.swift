@@ -295,13 +295,17 @@ public struct StatusEvent: Sendable, Equatable, Codable {
     /// Additive, optional: reflects whether Hands-Free Mode (`always_listen`) is currently active.
     public let alwaysListen: Bool?
 
+    /// Additive, optional: the turn's outcome (`ok`, `denied`, `incomplete`...). `denied` = a guardrail blocked it.
+    public let turnStatus: String?
+
     public init(
         state: AgentState,
         offline: Bool = true,
         wakeWordEnabled: Bool = true,
         audioRMS: Double = 0.0,
         say: String? = nil,
-        alwaysListen: Bool? = nil
+        alwaysListen: Bool? = nil,
+        turnStatus: String? = nil
     ) {
         self.state = state
         self.offline = offline
@@ -309,6 +313,7 @@ public struct StatusEvent: Sendable, Equatable, Codable {
         self.audioRMS = audioRMS
         self.say = say
         self.alwaysListen = alwaysListen
+        self.turnStatus = turnStatus
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -318,6 +323,7 @@ public struct StatusEvent: Sendable, Equatable, Codable {
         case audioRMS = "audio_rms"
         case say
         case alwaysListen = "always_listen"
+        case turnStatus = "status"
     }
 
     public init(from decoder: Decoder) throws {
@@ -329,6 +335,7 @@ public struct StatusEvent: Sendable, Equatable, Codable {
         self.audioRMS = try container.decodeIfPresent(Double.self, forKey: .audioRMS) ?? 0.0
         self.say = try? container.decodeIfPresent(String.self, forKey: .say)
         self.alwaysListen = try? container.decodeIfPresent(Bool.self, forKey: .alwaysListen)
+        self.turnStatus = try? container.decodeIfPresent(String.self, forKey: .turnStatus)
     }
 }
 
@@ -455,6 +462,8 @@ public struct LatencyEvent: Sendable, Equatable, Codable {
     public let totalPostReleaseMs: Int
     public let redactedPIIBoxes: Int?
     public let bytesUploaded: Int?
+    /// Additive, optional: the turn's outcome; `denied` = a guardrail blocked it.
+    public let status: String?
 
     public init(
         turnId: String = "",
@@ -468,8 +477,10 @@ public struct LatencyEvent: Sendable, Equatable, Codable {
         ttsTtfbMs: Int = 0,
         totalPostReleaseMs: Int,
         redactedPIIBoxes: Int? = nil,
-        bytesUploaded: Int? = nil
+        bytesUploaded: Int? = nil,
+        status: String? = nil
     ) {
+        self.status = status
         self.turnId = turnId
         self.model = model
         self.offline = offline
@@ -497,6 +508,7 @@ public struct LatencyEvent: Sendable, Equatable, Codable {
         case totalPostReleaseMs = "total_post_release_ms"
         case redactedPIIBoxes = "redacted_pii_boxes"
         case bytesUploaded = "bytes_uploaded"
+        case status
     }
 
     public init(from decoder: Decoder) throws {
@@ -513,6 +525,7 @@ public struct LatencyEvent: Sendable, Equatable, Codable {
         self.totalPostReleaseMs = decodeFlexInt(from: container, forKey: .totalPostReleaseMs) ?? 0
         self.redactedPIIBoxes = decodeFlexInt(from: container, forKey: .redactedPIIBoxes)
         self.bytesUploaded = decodeFlexInt(from: container, forKey: .bytesUploaded)
+        self.status = try? container.decodeIfPresent(String.self, forKey: .status)
     }
 }
 
@@ -616,6 +629,53 @@ public struct SecurityAlertEvent: Sendable, Equatable, Codable {
         self.targetRect = try container.decodeIfPresent(RectPayload.self, forKey: .targetRect)
         self.expiresMs = decodeFlexInt(from: container, forKey: .expiresMs)
         self.redactedPIIBoxes = decodeFlexInt(from: container, forKey: .redactedPIIBoxes)
+    }
+}
+
+/// `{"type":"guardrail", ...}`: emitted once per real guardrail block (the safety policy refused an action).
+/// Every field is optional on the wire; the mascot only needs the fact that it happened.
+public struct GuardrailEvent: Sendable, Equatable, Codable {
+    public let turnId: String
+    public let rule: String
+    public let tool: String
+    public let summary: String
+    public let blocked: Bool
+
+    public init(turnId: String = "", rule: String = "", tool: String = "", summary: String = "", blocked: Bool = true) {
+        self.turnId = turnId
+        self.rule = rule
+        self.tool = tool
+        self.summary = summary
+        self.blocked = blocked
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case turnId = "turn_id"
+        case rule
+        case tool
+        case summary
+        case reason
+        case blocked
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.turnId = (try? container.decodeIfPresent(String.self, forKey: .turnId)) ?? ""
+        self.rule = (try? container.decodeIfPresent(String.self, forKey: .rule)) ?? ""
+        self.tool = (try? container.decodeIfPresent(String.self, forKey: .tool)) ?? ""
+        let summary = (try? container.decodeIfPresent(String.self, forKey: .summary)) ?? nil
+        let reason = (try? container.decodeIfPresent(String.self, forKey: .reason)) ?? nil
+        self.summary = summary ?? reason ?? ""
+        self.blocked = (try? container.decodeIfPresent(Bool.self, forKey: .blocked)) ?? true
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(turnId, forKey: .turnId)
+        try container.encode(rule, forKey: .rule)
+        try container.encode(tool, forKey: .tool)
+        try container.encode(summary, forKey: .summary)
+        try container.encode(blocked, forKey: .blocked)
     }
 }
 
@@ -779,4 +839,5 @@ public enum IPCEvent: Sendable, Equatable {
     case answerCard(AnswerCardEvent)
     case telemetrySnapshot(TelemetrySnapshotEvent)
     case alwaysListenState(AlwaysListenStateEvent)
+    case guardrail(GuardrailEvent)
 }

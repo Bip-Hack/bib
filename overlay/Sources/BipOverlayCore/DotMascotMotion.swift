@@ -35,6 +35,8 @@ public struct DotMotionInput: Sendable, Equatable {
     public var bonkImpulse: Double
     /// Silent action-success micro-cue envelope `0...1` (G38, settles in `< 300 ms`).
     public var silentAckPulse: Double
+    /// macOS Reduce Motion: no shake or shiver on a block (the red tint and the stern face stay).
+    public var reduceMotion: Bool
 
     public init(
         mood: MascotMood,
@@ -45,8 +47,10 @@ public struct DotMotionInput: Sendable, Equatable {
         velocity: CGVector = .zero,
         shakeIntensity: Double = 0.0,
         bonkImpulse: Double = 0.0,
-        silentAckPulse: Double = 0.0
+        silentAckPulse: Double = 0.0,
+        reduceMotion: Bool = false
     ) {
+        self.reduceMotion = reduceMotion
         self.mood = mood
         self.look = look
         self.audioLevel = audioLevel
@@ -201,6 +205,10 @@ private func dotBump(_ u: Double, _ duration: Double, edge: Double = 0.15) -> Do
 public struct DotMotionModel: Sendable {
     /// Fixed integration step.
     public static let step = 1.0 / 120.0
+    /// The head shake on entering `blocked` (skipped under Reduce Motion).
+    public static let blockedShakeDuration = 0.3
+    static let blockedShakeHz = 10.0
+    static let blockedShakeAmplitude = 4.5
 
     private enum SleepStage: Sendable { case awake, yawning, drowsy, asleep }
 
@@ -830,9 +838,17 @@ public struct DotMotionModel: Sendable {
             }
             lookK = 2400.0
             lookD = 70.0
-            if ts < 0.3 { addLean += sin(ts * 90.0) * 0.02 * (1.0 - ts / 0.3) }
-            let swell = 0.6 + 0.4 * sin(t * 1.9)
-            addShift += 0.25 * swell * sin(t * 2.0 * .pi * 28.0) * dotSmooth((ts - 0.25) / 0.2)
+            if !input.reduceMotion {
+                // The startled "no!" head shake on a block: ~3 swings, fading out by 0.3 s.
+                if ts < Self.blockedShakeDuration {
+                    let fade = 1.0 - ts / Self.blockedShakeDuration
+                    let wave = sin(ts * 2.0 * .pi * Self.blockedShakeHz)
+                    addShift += Self.blockedShakeAmplitude * wave * fade
+                    addLean += 0.06 * wave * fade
+                }
+                let swell = 0.6 + 0.4 * sin(t * 1.9)
+                addShift += 0.25 * swell * sin(t * 2.0 * .pi * 28.0) * dotSmooth((ts - 0.25) / 0.2)
+            }
         }
 
         // 2. Sleepiness (idle timeline or the behavior engine)
