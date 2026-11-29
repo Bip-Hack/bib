@@ -126,6 +126,30 @@ def _is_wav_bytes(data: bytes) -> bool:
     return len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WAVE"
 
 
+def _rewrap_streamed_wav(data: bytes) -> bytes:
+    """A streamed WAV with correct RIFF/data sizes; returned unchanged if the header is unreadable."""
+    pos, fmt = 12, None
+    while pos + 8 <= len(data):
+        chunk_id, size = data[pos:pos + 4], int.from_bytes(data[pos + 4:pos + 8], "little")
+        if chunk_id == b"data":
+            if fmt is None:
+                return data
+            rate, channels, width = fmt
+            buf = io.BytesIO()
+            with wave.open(buf, "wb") as wf:
+                wf.setnchannels(channels)
+                wf.setsampwidth(width)
+                wf.setframerate(rate)
+                wf.writeframes(data[pos + 8:])
+            return buf.getvalue()
+        if chunk_id == b"fmt ":
+            body = data[pos + 8:pos + 8 + size]
+            fmt = (int.from_bytes(body[4:8], "little"), int.from_bytes(body[2:4], "little"),
+                   int.from_bytes(body[14:16], "little") // 8)
+        pos += 8 + size + (size & 1)
+    return data
+
+
 def _wav_duration_seconds(wav_bytes: bytes) -> float:
     """Return audio duration in seconds from WAV headers, falling back to PCM size estimate."""
     if not wav_bytes:
@@ -328,6 +352,8 @@ def discover_whisper_server() -> str | None:
     env_bin = os.environ.get("PLOV_WHISPER_SERVER_BIN", "").strip()
     if env_bin and Path(env_bin).is_file():
         return env_bin
+    if sys.platform == "win32":
+        return shutil.which("whisper-server") or _windows_voice().find_whisper_cpp_binary("whisper-server")
     for candidate in ("whisper-server", "/opt/homebrew/bin/whisper-server", "/usr/local/bin/whisper-server"):
         found = (
             shutil.which(candidate)
@@ -354,6 +380,8 @@ def discover_whisper_cli() -> tuple[str | None, Path | None]:
     whisper_bin: str | None = None
     if env_bin and Path(env_bin).is_file():
         whisper_bin = env_bin
+    elif sys.platform == "win32":
+        whisper_bin = shutil.which("whisper-cli") or _windows_voice().find_whisper_cpp_binary("whisper-cli")
     else:
         for candidate in ("whisper-cli", "/opt/homebrew/bin/whisper-cli", "/usr/local/bin/whisper-cli"):
             found = shutil.which(candidate) if "/" not in candidate else (candidate if os.access(candidate, os.X_OK) else None)
@@ -427,6 +455,7 @@ class StreamingSpeechSession:
         self.first_audio_provider: str | None = None
         self.first_audio_synth_ms: float | None = None
         self.first_audio_perf_ts: float | None = None
+        self._live: dict[int, Any] = {}
         self._consumer_task: asyncio.Task[None] = asyncio.create_task(self._consume())
 
     @property
@@ -439,7 +468,12 @@ class StreamingSpeechSession:
             return False
         idx = self._sentence_count
         self._sentence_count += 1
-        synth_task = asyncio.create_task(self._daemon._synthesize_with_routing(cleaned))
+        live = None
+        if self._play and self._daemon.live_playback:
+            # Windows: the speaker starts on the first Gradium chunk instead of the whole sentence.
+            live = _windows_voice().LiveAudio()
+            self._live[idx] = live
+        synth_task = asyncio.create_task(self._daemon._synthesize_with_routing(cleaned, live=live))
         # Callbacks get the written sentence for subtitles; only synthesis gets the spoken form.
         self._queue.put_nowait((idx, _clean_display_text(sentence), synth_task))
         return True
@@ -473,6 +507,29 @@ class StreamingSpeechSession:
             "first_audio_synth_ms": self.first_audio_synth_ms,
         }
 
+    async def _play_live(self, idx: int, sentence: str, live: Any) -> PlaybackOutcome:
+        """Windows: play `live` as its chunks arrive; first-audio timing fires on the first write."""
+        loop = asyncio.get_running_loop()
+
+        def _mark_started() -> None:
+            provider = live.provider or self._daemon._last_provider
+            synth_ms = float(live.first_chunk_ms or 0.0)
+            if idx == 0 and self.first_audio_perf_ts is None:
+                self.first_audio_provider = provider
+                self.first_audio_synth_ms = synth_ms
+                self.first_audio_perf_ts = time.perf_counter()
+                self._first_audio_event.set()
+            if self._on_audio_start is not None:
+                self._on_audio_start(idx, sentence, provider, synth_ms)
+
+        return await self._daemon._play_windows_outcome(
+            lambda cancelled: live.play_blocking(
+                cancelled, on_first_audio=lambda: loop.call_soon_threadsafe(_mark_started)
+            ),
+            expected_gen=self._generation,
+            stop_existing=False,
+        )
+
     async def _consume(self) -> None:
         try:
             while True:
@@ -483,6 +540,19 @@ class StreamingSpeechSession:
                 if self.is_cancelled:
                     synth_task.cancel()
                     continue
+
+                live = self._live.pop(idx, None)
+                if live is not None:
+                    live_outcome = await self._play_live(idx, sentence, live)
+                    if live_outcome == "cancelled":
+                        synth_task.cancel()
+                        self._cancelled = True
+                        break
+                    if live_outcome == "played":
+                        await asyncio.gather(synth_task, return_exceptions=True)
+                        self._played_count += 1
+                        continue
+                    # No audio streamed: fall through to the regular (SAPI last-resort) path.
 
                 wav_bytes, provider, _offline, synth_ms = await synth_task
                 if self.is_cancelled:
@@ -605,6 +675,7 @@ class HybridVoiceDaemon:
         self._whisper_lock: asyncio.Lock | None = None
         self._whisper_port: int = int(os.environ.get("PLOV_WHISPER_PORT", "8085") or 8085)
         self._whisper_url: str = f"http://127.0.0.1:{self._whisper_port}"
+        self._gradium_spare: tuple[Any, float] | None = None
 
     @property
     def api_key(self) -> str:
@@ -625,6 +696,13 @@ class HybridVoiceDaemon:
         if sys.platform.startswith("linux"):
             return shutil.which("espeak-ng") is not None or shutil.which("espeak") is not None
         return sys.platform == "darwin" and shutil.which("say") is not None
+
+    @property
+    def live_playback(self) -> bool:
+        """Windows: stream audio to the speaker from its first chunk (`voice_windows.LiveAudio`).
+
+        A replaced player on the instance (tests, custom sinks) keeps the whole-WAV path."""
+        return sys.platform == "win32" and not ({"_play_wav_bytes", "_play_macos_say"} & set(vars(self)))
 
     @property
     def phonon_loaded(self) -> bool:
@@ -697,7 +775,11 @@ class HybridVoiceDaemon:
             active = "online_gradium" if self.online_configured else "offline_phonon"
 
         whisper_bin, whisper_model = discover_whisper_cli()
-        return {
+        extra: dict[str, Any] = {}
+        if sys.platform == "win32":
+            # Push-to-talk echo guard: the shell drops mic audio from this close to BIP's own voice.
+            extra["ms_since_audio"] = _windows_voice().ms_since_audio()
+        return extra | {
             "mode": "offline_phonon" if self.offline_only else self.mode,
             "enabled": self.enabled,
             "voice_enabled": self.enabled,
@@ -774,7 +856,17 @@ class HybridVoiceDaemon:
         if os.environ.get("PYTEST_CURRENT_TEST"):
             return
         if sys.platform == "win32":
-            _windows_voice().preload_whisper_in_background()
+            # Always-ready voice: warm whisper-server now so the first turn is as fast as the rest.
+            _bin, model_path = discover_whisper_cli()
+            if discover_whisper_server() and model_path is not None:
+                try:
+                    task = asyncio.get_running_loop().create_task(self._ensure_whisper_server(model_path))
+                    self._bg_tasks.add(task)
+                    task.add_done_callback(self._bg_tasks.discard)
+                except RuntimeError:
+                    pass  # no running loop (scripts); STT starts it lazily
+            else:
+                _windows_voice().preload_whisper_in_background()
         if sys.platform.startswith("linux"):
             _linux_voice().preload_whisper_in_background()
         if pref == "auto" and not _phonon_cache_present() and not self.enabled:
@@ -797,8 +889,12 @@ class HybridVoiceDaemon:
             waveform = model.synth(text)
         return _float32_pcm_to_wav_bytes(waveform, sample_rate=sample_rate)
 
-    async def _synthesize_with_routing(self, cleaned: str) -> tuple[bytes, str, bool, float]:
-        """Synthesize `cleaned` text via configured provider, returning (wav, provider, offline, ms)."""
+    async def _synthesize_with_routing(
+        self, cleaned: str, *, live: Any | None = None
+    ) -> tuple[bytes, str, bool, float]:
+        """Synthesize `cleaned` text via configured provider, returning (wav, provider, offline, ms).
+
+        With `live` (Windows), audio is also fed to it as it arrives so playback starts early."""
         t0 = time.perf_counter()
         provider = "offline_phonon"
         offline = True
@@ -807,23 +903,32 @@ class HybridVoiceDaemon:
         try_online = (not self.offline_only) and self.online_configured and (
             self.mode == "online_gradium" or self.mode == "auto"
         )
-        if try_online:
-            try:
-                wav_bytes = await self._synth_gradium_realtime(cleaned)
-                provider = "online_gradium"
-                offline = False
-            except Exception:
-                wav_bytes = b""
+        try:
+            if try_online:
+                try:
+                    on_audio = (lambda chunk: live.feed(chunk, "online_gradium")) if live is not None else None
+                    wav_bytes = await self._synth_gradium_realtime(cleaned, on_audio=on_audio)
+                    provider = "online_gradium"
+                    offline = False
+                except Exception:
+                    wav_bytes = b""
+                    if live is not None and live.got_audio:
+                        provider, offline = "online_gradium", False  # partial audio already playing
 
-        if not wav_bytes:
-            try:
-                wav_bytes = await asyncio.to_thread(self._synth_phonon_sync, cleaned)
-                provider = "offline_phonon"
-                offline = True
-            except Exception:
-                wav_bytes = _float32_pcm_to_wav_bytes(np.zeros(240, dtype=np.float32))
-                provider = "offline_fallback"
-                offline = True
+            if not wav_bytes and not (live is not None and live.got_audio):
+                try:
+                    wav_bytes = await asyncio.to_thread(self._synth_phonon_sync, cleaned)
+                    provider = "offline_phonon"
+                    offline = True
+                    if live is not None:
+                        live.feed(wav_bytes, provider)
+                except Exception:
+                    wav_bytes = _float32_pcm_to_wav_bytes(np.zeros(240, dtype=np.float32))
+                    provider = "offline_fallback"
+                    offline = True
+        finally:
+            if live is not None:
+                live.close()
 
         synth_ms = round((time.perf_counter() - t0) * 1000.0, 2)
         self._last_provider = provider
@@ -834,36 +939,25 @@ class HybridVoiceDaemon:
     # Online Gradium Realtime Voice API (TTS & ASR) + Local Whisper STT
     # ------------------------------------------------------------------
 
-    async def _synth_gradium_realtime(
-        self,
-        text: str,
-        *,
-        timeout_sec: float = 8.0,
-    ) -> bytes:
-        api_key = self.api_key
-        if not api_key:
-            raise RuntimeError("gradium_api_key_unconfigured")
-        if websockets is None:
-            raise RuntimeError("websockets_package_unavailable")
-
-        voice_id = os.environ.get("GRADIUM_VOICE_ID", DEFAULT_GRADIUM_VOICE_ID)
-        model_name = os.environ.get("GRADIUM_TTS_MODEL", DEFAULT_GRADIUM_MODEL)
-
-        async with websockets.connect(
+    async def _open_gradium_tts(self, timeout_sec: float = 8.0) -> Any:
+        """Connect to Gradium TTS and finish the setup handshake (~0.4-0.8 s from Berlin Wi-Fi)."""
+        # `or`: an empty GRADIUM_VOICE_ID= line in .env must not select an empty voice.
+        voice_id = os.environ.get("GRADIUM_VOICE_ID") or DEFAULT_GRADIUM_VOICE_ID or "YTpq7expH9539ERJ"
+        model_name = os.environ.get("GRADIUM_TTS_MODEL") or DEFAULT_GRADIUM_MODEL or "default"
+        ws = await websockets.connect(
             GRADIUM_TTS_WS_URL,
-            additional_headers={"x-api-key": api_key},
+            additional_headers={"x-api-key": self.api_key},
             open_timeout=min(timeout_sec, 4.0),
             close_timeout=2.0,
-        ) as ws:
-            # Raw `pcm` instead of `wav`: streamed WAV carries placeholder RIFF/data sizes
-            # (Python `wave` reads ~44,739 s), so we wrap the PCM in a correct header below.
+        )
+        try:
             await ws.send(
                 json.dumps(
                     {
                         "type": "setup",
                         "model_name": model_name,
                         "voice_id": voice_id,
-                        "output_format": "pcm",
+                        "output_format": "wav",
                     }
                 )
             )
@@ -871,30 +965,100 @@ class HybridVoiceDaemon:
             ready_msg = json.loads(ready_raw)
             if ready_msg.get("type") == "error":
                 raise RuntimeError(f"gradium_error: {ready_msg.get('message', ready_msg)}")
-            if ready_msg.get("type") != "ready":
-                raise RuntimeError(f"gradium_unexpected_message: {ready_msg.get('type')}")
-            sample_rate = int(ready_msg.get("sample_rate") or GRADIUM_TTS_SAMPLE_RATE)
+        except BaseException:
+            await ws.close()
+            raise
+        return ws
 
+    GRADIUM_SPARE_MAX_AGE_SEC = 8.0
+
+    def _take_gradium_spare(self) -> Any | None:
+        """A pre-opened, set-up Gradium socket if a fresh one is waiting (Windows prewarm)."""
+        spare, self._gradium_spare = self._gradium_spare, None
+        if spare is None:
+            return None
+        ws, opened_at = spare
+        if time.monotonic() - opened_at > self.GRADIUM_SPARE_MAX_AGE_SEC:
+            asyncio.ensure_future(ws.close())
+            return None
+        return ws
+
+    def prewarm_gradium_tts(self) -> None:
+        """Open the next Gradium socket now (while Whisper transcribes) so TTS skips the handshake."""
+        if (
+            self.offline_only
+            or not self.online_configured
+            or self.mode not in ("auto", "online_gradium")
+            or self._gradium_spare is not None
+            or os.environ.get("PYTEST_CURRENT_TEST")
+        ):
+            return
+
+        async def _open() -> None:
+            try:
+                ws = await self._open_gradium_tts()
+            except Exception:
+                return
+            old, self._gradium_spare = self._gradium_spare, (ws, time.monotonic())
+            if old is not None:
+                await old[0].close()
+
+        task = asyncio.ensure_future(_open())
+        self._bg_tasks.add(task)
+        task.add_done_callback(self._bg_tasks.discard)
+
+    async def _synth_gradium_realtime(
+        self,
+        text: str,
+        *,
+        timeout_sec: float = 8.0,
+        on_audio: Callable[[bytes], Any] | None = None,
+    ) -> bytes:
+        api_key = self.api_key
+        if not api_key:
+            raise RuntimeError("gradium_api_key_unconfigured")
+        if websockets is None:
+            raise RuntimeError("websockets_package_unavailable")
+
+        ws = self._take_gradium_spare()
+        if ws is None:
+            ws = await self._open_gradium_tts(timeout_sec)
+        try:
             await ws.send(json.dumps({"type": "text", "text": text}))
             await ws.send(json.dumps({"type": "end_of_stream"}))
 
             chunks: list[bytes] = []
             while True:
                 raw_frame = await asyncio.wait_for(ws.recv(), timeout=timeout_sec)
-                msg = json.loads(raw_frame)
-                msg_type = msg.get("type")
-                if msg_type == "audio" and msg.get("audio"):
-                    chunks.append(base64.b64decode(msg["audio"]))
-                elif msg_type == "end_of_stream":
-                    break
-                elif msg_type == "error":
-                    raise RuntimeError(f"gradium_stream_error: {msg.get('message', msg)}")
-                # `text` (word timing) and `log` messages carry no audio.
+                if isinstance(raw_frame, bytes):
+                    chunk = raw_frame
+                else:
+                    msg = json.loads(raw_frame)
+                    msg_type = msg.get("type")
+                    if msg_type == "end_of_stream":
+                        break
+                    if msg_type == "error":
+                        raise RuntimeError(f"gradium_stream_error: {msg.get('message', msg)}")
+                    if msg_type != "audio" or not msg.get("audio"):
+                        continue
+                    chunk = base64.b64decode(msg["audio"])
+                chunks.append(chunk)
+                if on_audio is not None:
+                    on_audio(chunk)
+        finally:
+            try:
+                await ws.close()
+            except Exception:
+                pass
 
-        pcm_bytes = b"".join(chunks)
-        if not pcm_bytes:
+        audio_bytes = b"".join(chunks)
+        if not audio_bytes:
             raise RuntimeError("gradium_empty_audio")
-        return _pcm16_to_wav_bytes(pcm_bytes, sample_rate=sample_rate)
+        if _is_wav_bytes(audio_bytes):
+            # Streamed WAV carries placeholder RIFF/data sizes (Python `wave` reads ~44,739 s),
+            # so re-wrap the samples in a header with the real length for afplay / pw-play / timeouts.
+            return _rewrap_streamed_wav(audio_bytes)
+        return _pcm16_to_wav_bytes(audio_bytes, sample_rate=GRADIUM_TTS_SAMPLE_RATE)
 
     async def _ensure_whisper_server(self, model_path: Path) -> str | None:
         """Lazy-start a persistent local whisper-server on 127.0.0.1 so STT takes ~150 ms instead of 6 s."""
@@ -921,27 +1085,39 @@ class HybridVoiceDaemon:
             except Exception:
                 pass
 
-            log_path = Path("/tmp/plov-whisper-server.log")
-            log_file = log_path.open("ab")
-            try:
-                proc = await asyncio.create_subprocess_exec(
-                    server_bin,
-                    "-m",
-                    str(model_path),
-                    "--host",
-                    "127.0.0.1",
-                    "--port",
-                    str(self._whisper_port),
-                    "-l",
-                    "auto",
-                    "-nt",
-                    "-sns",
-                    stdout=log_file,
-                    stderr=log_file,
+            if sys.platform == "win32":
+                # Popen, not asyncio: uvicorn's selector loop on Windows cannot spawn subprocesses.
+                proc = _windows_voice().spawn_background(
+                    [
+                        server_bin, "-m", str(model_path), "--host", "127.0.0.1",
+                        "--port", str(self._whisper_port), "-l", "auto", "-nt", "-sns",
+                        "-t", os.environ.get("PLOV_WHISPER_THREADS", "6"),
+                    ],
+                    os.path.join(tempfile.gettempdir(), "plov-whisper-server.log"),
                 )
-            finally:
-                log_file.close()
-            self._whisper_proc = proc
+                self._whisper_proc = proc  # type: ignore[assignment]
+            else:
+                log_path = Path("/tmp/plov-whisper-server.log")
+                log_file = log_path.open("ab")
+                try:
+                    proc = await asyncio.create_subprocess_exec(
+                        server_bin,
+                        "-m",
+                        str(model_path),
+                        "--host",
+                        "127.0.0.1",
+                        "--port",
+                        str(self._whisper_port),
+                        "-l",
+                        "auto",
+                        "-nt",
+                        "-sns",
+                        stdout=log_file,
+                        stderr=log_file,
+                    )
+                finally:
+                    log_file.close()
+                self._whisper_proc = proc
 
             deadline = time.monotonic() + 20.0
             async with httpx.AsyncClient(timeout=0.6) as probe:
@@ -981,7 +1157,9 @@ class HybridVoiceDaemon:
     ) -> dict[str, Any]:
         """Transcribe WAV/audio bytes 100% locally via persistent whisper-server (whisper-cli fallback)."""
         whisper_bin, model_path = discover_whisper_cli()
-        if sys.platform == "win32" and not whisper_bin and audio_bytes:
+        if sys.platform == "win32":
+            self.prewarm_gradium_tts()  # the reply follows this transcript within ~1 s
+        if sys.platform == "win32" and not (whisper_bin and model_path) and audio_bytes:
             return await asyncio.to_thread(_windows_voice().transcribe_audio, audio_bytes, language)
         if sys.platform.startswith("linux") and not whisper_bin and audio_bytes:
             return await asyncio.to_thread(_linux_voice().transcribe_audio, audio_bytes, language)
@@ -1448,6 +1626,9 @@ class HybridVoiceDaemon:
                 "audio_bytes_len": 0,
             }
 
+        if play and not return_audio and self.live_playback:
+            return await self._speak_streaming(text)
+
         my_gen = self.stop_playback() if play else self._playback_gen
 
         t0 = time.perf_counter()
@@ -1522,6 +1703,34 @@ class HybridVoiceDaemon:
         if return_audio:
             result["audio_wav_b64"] = base64.b64encode(wav_bytes).decode("ascii")
         return result
+
+    async def _speak_streaming(self, text: str) -> dict[str, Any]:
+        """Windows `speak()`: sentence-chunked streaming session (first audio on the first chunk)."""
+        t0 = time.perf_counter()
+        session = self.begin_streaming_session(play=True)
+        chunker = SentenceChunker()
+        for sentence in chunker.feed(text) + chunker.flush():
+            session.enqueue(sentence)
+        session.finish()
+        summary = await session.wait_done()
+        provider = str(summary.get("provider") or self._last_provider)
+        latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+        self._last_provider = provider
+        self._last_latency_ms = latency_ms
+        first_audio_ms = (
+            round((session.first_audio_perf_ts - t0) * 1000.0, 2) if session.first_audio_perf_ts else None
+        )
+        return {
+            "ok": True,
+            "provider": provider,
+            "latency_ms": latency_ms,
+            "first_audio_ms": first_audio_ms,
+            "offline": provider != "online_gradium",
+            "mode": self.mode,
+            "played": summary["sentences_played"] > 0,
+            "cancelled": bool(summary["cancelled"]),
+            "audio_bytes_len": 0,
+        }
 
     def speak_nonblocking(self, text: str, *, play: bool = True) -> asyncio.Task[Any] | None:
         """Fire-and-forget speech task for engine command completion/alerts."""

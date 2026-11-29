@@ -175,6 +175,67 @@ With `PLOV_VOICE_MODE=auto` (the Windows default), each sentence goes through th
 `GET /api/voice/status` shows the active provider (`online_gradium` or `offline_phonon`).
 `windows\check.ps1` reports which link of the chain answered.
 
+## Fast voice path (streaming playback, warm Whisper)
+
+This section covers the Windows voice path that matches the Mac's voice stack on `main`.
+The Mac reference is: push-to-talk, then the warm `whisper-server` (#30), then `POST /api/voice/stream-turn` or `/api/command`, then sentence-chunked Gradium or Phonon TTS with barge-in through `POST /api/voice/stop`.
+All Windows code sits behind `sys.platform == "win32"` in `engine/voice.py`, `engine/voice_windows.py` and `windows/bib_windows.py`.
+The Mac path is unchanged.
+
+### What happens on Windows
+
+| Step | Mac (`main`) | Windows |
+|---|---|---|
+| Speech-to-text | warm `whisper-server`, `ggml-large-v3-turbo` on Metal | warm `whisper-server.exe` (whisper.cpp CPU build), `ggml-base.en`, 6 threads; faster-whisper only when whisper.cpp is missing |
+| Warm-up | the app pre-warms `whisper-server` while you speak | the engine starts `whisper-server` at boot, so the first turn is as fast as the rest |
+| TTS start | each sentence plays after its whole WAV has arrived (`afplay`) | each sentence plays from its **first Gradium chunk** on a low-latency WASAPI stream (`LiveAudio`); later sentences are fetched while the first one plays |
+| Gradium connection | new WebSocket for each sentence | a Gradium socket is opened and set up while Whisper transcribes, and the first sentence uses it |
+| Barge-in | `POST /api/voice/stop` kills `afplay` | the hotkey press calls `POST /api/voice/stop`; the audio thread checks every 20 ms slice and aborts the stream |
+| Echo guard | Andrii's KWS ignores frames while BIP speaks | push-to-talk drops the first `0.2 s - ms_since_audio` of mic audio, so BIP's own speaker tail is never transcribed (`ms_since_audio` comes from `/api/voice/status` and `/api/voice/stop`) |
+
+`speak()` (used by `/api/command` replies) also goes through the streaming session on Windows, so action replies start on the first chunk too.
+
+### Setup (once)
+
+1. Download the whisper.cpp Windows CPU build `whisper-bin-x64.zip` (release `b5907`) from `github.com/ggml-org/whisper.cpp/releases`.
+   Unpack it to `%USERPROFILE%\.cache\plov-bin\whisper-b5907\`.
+   The engine finds `Release\whisper-server.exe` and `whisper-cli.exe` there on its own.
+   To use another folder, set `PLOV_WHISPER_SERVER_BIN` and `PLOV_WHISPER_BIN`.
+2. Download `ggml-base.en.bin` (148 MB) from `huggingface.co/ggerganov/whisper.cpp` to `%USERPROFILE%\.cache\whisper.cpp\`.
+   This is the same lookup folder the Mac uses.
+   Set `PLOV_WHISPER_MODEL` to use another model.
+3. Keep `GRADIUM_API_KEY` in `.env`.
+   An empty `GRADIUM_VOICE_ID=` line now falls back to the default voice instead of failing with "Embeddings not found".
+
+Settings:
+
+- `PLOV_WHISPER_THREADS`: whisper.cpp threads, default 6.
+- `PLOV_WHISPER_PORT`: `whisper-server` port on `127.0.0.1`, default 8085.
+- `whisper-server` logs to `%TEMP%\plov-whisper-server.log`.
+
+### Measured on this laptop (i7-13620H, RTX 4060 unused by voice, Berlin hackathon Wi-Fi, 29 Nov 2026)
+
+| What | Before (`windows-run`) | Now | Mac reference |
+|---|---|---|---|
+| `whisper-server` cold start (once, at engine boot) | none | 2.4 s | lazy, at the first turn |
+| Speech-to-text, warm, 3-4 s utterances (`/api/voice/transcribe` path) | faster-whisper `base.en`, CPU int8, ~0.9 s (windows-run notes) | **0.93-1.11 s, median 1.0 s** (n=6), all transcripts exact | 1.12 s warm median |
+| Gradium time to first audio, cold socket | 2.2-2.6 s (whole sentence first; connect 0.3-0.7 s) | **1.17-1.61 s** (n=3) | whole sentence first |
+| Gradium time to first audio, socket pre-opened during STT | not available | **0.18-0.73 s** (n=3) | not available |
+| Barge-in (`stop_playback()` to silence) | up to 25 ms (winsound poll) | at most one 20 ms slice; `speak()` returned 0 ms after stop | `afplay` terminate |
+
+Release-to-first-audio adds up as speech-to-text (~1.0 s), the brain (~0.3 s for a pointing answer, from the `windows-run` notes), and TTS first audio (0.2-0.7 s warm).
+That gives about **1.5-2.0 s** from releasing the hotkey to hearing BIP.
+The STT and TTS steps were measured with Gradium audio of real sentences as the WAV input.
+They were not measured with a live voice through the mic.
+CPU and GPU load at idle and while talking were not measured.
+`whisper-server` waits on its socket between turns.
+
+### Not like the Mac yet
+
+- There is no always-on wake word: Andrii's sherpa-onnx KWS and Silero VAD from #45 are not ported. Windows is push-to-talk only.
+- `ggml-base.en` is English only. The Mac runs `large-v3-turbo`, which also understands German. To get German, set `PLOV_WHISPER_MODEL` to a multilingual model, at the cost of slower CPU speech-to-text.
+- The Windows push-to-talk sends the transcript to `/api/command`, not `/api/voice/stream-turn`. Chat answers are spoken after the whole LLM answer, so they do not stream token by token as on the Mac.
+
 ## Tuned for a hot 8 GB laptop
 
 The defaults target an RTX 4060 Laptop GPU (8 GB), 16 GB of RAM that is usually nearly full, and a chassis that runs hot.

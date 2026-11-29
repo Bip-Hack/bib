@@ -347,3 +347,22 @@ def test_voice_transcribe_endpoint_accepts_wav_and_json(
         )
         assert json_resp.status_code == 200
         assert json_resp.json()["ok"] is True
+
+
+def test_streamed_gradium_wav_gets_real_sizes() -> None:
+    """Gradium streams WAV with 0xFFFFFFFF sizes; the returned WAV must report its real length."""
+    import io
+    import wave
+
+    import voice as voice_module
+
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(48000)
+        wf.writeframes(b"\x01\x00" * 4800)
+    good = buf.getvalue()
+    streamed = good[:4] + b"\xff\xff\xff\xff" + good[8:40] + b"\xff\xff\xff\xff" + good[44:]
+    with wave.open(io.BytesIO(voice_module._rewrap_streamed_wav(streamed))) as wf:
+        assert (wf.getframerate(), wf.getnframes()) == (48000, 4800)

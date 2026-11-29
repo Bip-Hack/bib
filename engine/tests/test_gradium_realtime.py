@@ -49,6 +49,15 @@ class FakeGradiumSocket:
     async def recv(self) -> str:
         return await self._inbox.get()
 
+    def __await__(self):  # TTS awaits websockets.connect() directly (it keeps a spare socket)
+        async def _self() -> FakeGradiumSocket:
+            return self
+
+        return _self().__await__()
+
+    async def close(self) -> None:
+        return None
+
     async def __aenter__(self) -> FakeGradiumSocket:
         return self
 
@@ -87,18 +96,27 @@ def daemon(monkeypatch: pytest.MonkeyPatch) -> HybridVoiceDaemon:
     return HybridVoiceDaemon(mode="auto", enabled=True, phonon_factory=FakePhonon)
 
 
-def test_tts_requests_pcm_and_wraps_at_ready_sample_rate(
+def test_tts_streams_wav_and_returns_real_sizes(
     daemon: HybridVoiceDaemon, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     pcm_a = np.arange(3840, dtype="<i2").tobytes()
     pcm_b = np.arange(1920, dtype="<i2").tobytes()
+    header = io.BytesIO()
+    with wave.open(header, "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(48000)
+        wf.writeframes(b"")
+    # Gradium streams WAV with placeholder RIFF/data sizes, split across audio frames.
+    head = bytearray(header.getvalue())
+    head[4:8] = head[40:44] = bytes([0xFF] * 4)
 
     def respond(msg: dict[str, Any]) -> list[dict[str, Any]]:
         if msg["type"] == "setup":
             return [{"type": "ready", "request_id": "req_1", "sample_rate": 48000, "frame_size": 3840}]
         if msg["type"] == "end_of_stream":
             return [
-                {"type": "audio", "audio": _b64(pcm_a), "start_s": 0.0, "stop_s": 0.08},
+                {"type": "audio", "audio": _b64(bytes(head) + pcm_a), "start_s": 0.0, "stop_s": 0.08},
                 {"type": "text", "text": "Hello", "start_s": 0.0, "stop_s": 0.1},
                 {"type": "audio", "audio": _b64(pcm_b), "start_s": 0.08, "stop_s": 0.12},
                 {"type": "end_of_stream"},
@@ -114,7 +132,8 @@ def test_tts_requests_pcm_and_wraps_at_ready_sample_rate(
     assert fake.connect_kwargs["additional_headers"] == {"x-api-key": "test-key"}
     assert fake.socket is not None
     setup, text_msg, eos = fake.socket.sent
-    assert setup["type"] == "setup" and setup["output_format"] == "pcm"
+    # WAV, so the Windows live player can start on the first chunk from its header.
+    assert setup["type"] == "setup" and setup["output_format"] == "wav"
     assert text_msg == {"type": "text", "text": "Hello."}
     assert eos == {"type": "end_of_stream"}
 
