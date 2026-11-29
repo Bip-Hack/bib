@@ -10,8 +10,8 @@ All model runs use temperature 0 and thinking off, with the same harness for loc
 |---|---|---|
 | Every default model is at most 4B | 0.8B, 2B, 4B by default; 8B/9B only with `PLOV_DEEP_ALLOW_OVER_4B=1` | [`start-sample.sh`](start-sample.sh) (deep-tier selection), [`README.md`](README.md#known-limits) |
 | Executor gain on hand-written commands | 13.6% untrained → 85.6% (Q8) / 86.4% (Q4) exact, Qwen3.5-2B | [`bip/out/eval/scoreboard.json`](bip/out/eval/scoreboard.json) |
-| Screen decider gain on locked screens | 57% → 98-99% exact; safety recall 20% → 100% | [`eval_base_grammar.json`](distil/results/eval_base_grammar.json), [`eval_trained_2b_r4_grammar.json`](distil/results/eval_trained_2b_r4_grammar.json), [`eval_trained_2b_r5_raw.json`](distil/results/eval_trained_2b_r5_raw.json) |
-| Gains on specialist suites | macOS shortcuts 31.6% → 92.1% EN full; Premiere Pro 33.3% → 97.0%; YouTube/Spotify 17.6% → 100%; demo stress 49.4% → 97.4% | [`distil/results/BENCHMARK_TABLE.md`](distil/results/BENCHMARK_TABLE.md) |
+| Screen decider gain on locked screens | 57% → 99% exact (English 100%, R6); safety recall 20% → 100% | [`eval_base_grammar.json`](distil/results/eval_base_grammar.json), [`eval_trained_2b_r6_grammar.json`](distil/results/eval_trained_2b_r6_grammar.json), [English slice](distil/results/BENCHMARK_TABLE.md) |
+| Gains on specialist suites (R6) | macOS shortcuts 39.5% → 97.4% EN exact; Premiere Pro 36.4% → 100% EN exact; YouTube/Spotify 17.6% → 100%; reels 75% → 100%; demo stress 49.4% → 97.4% | [`distil/results/BENCHMARK_TABLE.md`](distil/results/BENCHMARK_TABLE.md) |
 | Improvement per round | executor 13.6 → 60.6 → 81.1 → 85.6 → 82.6 → 86.4% | [`bip/distil/README.md`](bip/distil/README.md#iteration-lineage) |
 
 ## Cloud comparison, latency and cost
@@ -23,7 +23,7 @@ All model runs use temperature 0 and thinking off, with the same harness for loc
 | Screen decider beats its Distil teacher | 2B 98-99% / 100% safety vs Kimi K3 97% / 92% | [`eval_teacher_kimi_low.json`](distil/results/eval_teacher_kimi_low.json) |
 | Latency | executor p50 211-259 ms (M5 Ultra), 316-356 ms warm end to end on the 24 GB MacBook Pro; cloud 1,902-6,008 ms | [`scoreboard.json`](bip/out/eval/scoreboard.json), [`speed-mbp/report.md`](bip/benchmarks/speed-mbp/report.md) |
 | Cost per 1,000 commands | $0 local vs $0.78-$28.22 cloud | [`scoreboard.json`](bip/out/eval/scoreboard.json), [`score_agentic60_gemini4_neon_xhigh.json`](bip/out/eval/score_agentic60_gemini4_neon_xhigh.json) |
-| Training cost on Distil Labs | executor $7.10 (27 jobs, 10 students); screen decider $94.12 (21 trainings, 3 teacher evals, 5 synthetic-data jobs) | [`distil_spend.md`](bip/distil/provenance/distil_spend.md), [billing ledger](distil/results/BENCHMARK_TABLE.md#8-real-distil-labs-run--billing-ledger-distil-billing-balance) |
+| Training cost on Distil Labs | executor $7.10 (27 jobs, 10 students); screen decider and drawing $97.99 (23 trainings over 6 rounds, 3 teacher evals, 5 synthetic-data jobs) | [`distil_spend.md`](bip/distil/provenance/distil_spend.md), [billing ledger](distil/results/BENCHMARK_TABLE.md#9-real-distil-labs-run--billing-ledger-distil-billing-balance) |
 | Memory on a 16 GB profile | 2B server 421 MB + ~1.4 GB mapped weights, engine 226 MB, app 49 MB | [`docs/demo-readiness.md`](docs/demo-readiness.md#m1-pro-16-gb--swift-62-compatibility-check) |
 
 ## Evaluation rigor and provenance
@@ -41,7 +41,7 @@ All model runs use temperature 0 and thinking off, with the same harness for loc
 |---|---|---|
 | Offline by construction | every listener on `127.0.0.1`; `total_bytes_sent_cloud: 0` | [`README.md`](README.md#prove-it-is-offline), [`engine/telemetry.py`](engine/telemetry.py) |
 | No screenshots | Accessibility tree as text, at most 60 elements, secure fields redacted | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) |
-| Trained refusal of risky actions | 100% recall, 0% false blocks on 25 locked traps; 28/28 English adversarial | [`eval_trained_2b_r5_raw.json`](distil/results/eval_trained_2b_r5_raw.json), [`eval_adv_trained_2b_r5.json`](distil/results/eval_adv_trained_2b_r5.json) |
+| Trained refusal of risky actions | 100% of 25 locked traps; 97.6% of 41 adversarial attacks; 0% false blocks (R6) | [`eval_trained_2b_r6_grammar.json`](distil/results/eval_trained_2b_r6_grammar.json), [`eval_adv_trained_2b_r6.json`](distil/results/eval_adv_trained_2b_r6.json) |
 | Guards outside the model | engine guard, executor firewall, adapter guard, native hit-test, approval card, Vonage Verify 2FA | [`engine/server.py`](engine/server.py), [`bip/core/security.py`](bip/core/security.py), [`engine/agent_desktop.py`](engine/agent_desktop.py), [`engine/vonage_2fa.py`](engine/vonage_2fa.py) |
 | Says only what it verified | system state read back before speaking; chat claims of actions replaced | [`engine/system_control.py`](engine/system_control.py), [`engine/persona.py`](engine/persona.py) |
 | Repository security | Aikido SAST, Gitleaks secret scan and loopback guard in CI | [`.github/workflows/aikido-security.yml`](.github/workflows/aikido-security.yml), [`docs/aikido.md`](docs/aikido.md) |

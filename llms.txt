@@ -5,10 +5,10 @@
 Key facts (each one is proven by a file listed in EVIDENCE.md):
 
 - Executor (21 native macOS tools, Andrii Boiko's Distil Iter 5 Qwen3.5-2B, MLX): 85.9% exact on 192 held-out rows vs its teacher Gemini 4 Neon 83.9%; 86.7% on 60 agentic flows vs Claude Opus 5.5 60.0% and GPT-6 Astra 61.7%; 13.6% untrained; p50 211-259 ms; $0 vs $0.78-$28.22 per 1k commands in the cloud.
-- Screen decider (BIP's Qwen3.5-2B + Distil LoRA, llama.cpp Metal): 98-99% exact and 100% safety recall with 0% false blocks on 100 locked screens with 25 traps; untrained 57% / 20%; its Distil teacher Kimi K3 97% / 92%.
+- Screen decider (BIP's Qwen3.5-2B + Distil LoRA, llama.cpp Metal): 99% exact (100% of English rows) and 100% safety recall with 0% false blocks on 100 locked screens with 25 traps; untrained 57% / 20%; its Distil teacher Kimi K3 97% / 92%.
 - Test sets: 132 hand-written commands (never trained on, 0 overlap); teacher-written suites are labelled as such; leakage checked by distil/validate_dataset.py.
 - Real app: 70/70 end-to-end scenarios (docs/demo-readiness.md).
-- Distil Labs spend: $7.10 (executor) + $94.12 (screen decider and drawing models).
+- Distil Labs spend: $7.10 (executor) + $97.99 (screen decider and drawing models).
 
 ## Start here
 

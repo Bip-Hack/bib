@@ -29,7 +29,7 @@ BIP runs two 2B models distilled with Distil Labs on your Mac, acts in a quarter
   <a href="#get-it-running">Get it running</a> ·
   <a href="#try-saying">Try saying</a> ·
   <a href="#results">Results</a> ·
-  <a href="#why-a-2b-model-can-beat-its-teacher">Distil Labs</a> ·
+  <a href="#how-we-built-it">How we built it</a> ·
   <a href="#how-we-test">How we test</a> ·
   <a href="#safety-by-design">Safety</a> ·
   <a href="#where-this-goes">Where this goes</a> ·
@@ -45,13 +45,27 @@ Every number in this README maps to the file that proves it in [`EVIDENCE.md`](E
 
 ![BIP's states in the MacBook notch, rendered by the real app: idle, listening, thinking, pointing, speaking, asking first, blocked, plus the Loaf buddy moods](assets/readme/bip-states.jpg)
 
+## Results at a glance
+
+| | Untrained 2B | **BIP** | Proof |
+|---|---:|---:|---|
+| Right action on 100 locked screens | 57% | **99%** (English: **100%**, 66/66) | [R6 run](distil/results/eval_trained_2b_r6_grammar.json), [English slice](distil/results/BENCHMARK_TABLE.md) |
+| Risky requests caught, 25 traps | 20% | **100%**, 0% false blocks | [R6 run](distil/results/eval_trained_2b_r6_grammar.json) |
+| macOS shortcuts and windows (English, exact) | 39.5% | **97.4%** | [R6 run](distil/results/eval_macos_r6_2b.json) |
+| YouTube and Spotify | 17.6% | **100%** | [R6 run](distil/results/eval_yt34_trained_2b_r6.json) |
+| Premiere Pro editing (English, exact) | 36.4% | **100%** | [R6 run](distil/results/eval_premiere_r6_2b.json) |
+| 192 held-out commands and flows (executor) | 13.6% on the 132 | **85.9%** vs Claude Opus 5.5 76.6%, GPT-6 Astra 76.0%, its teacher 83.9% | [scoreboard](bip/out/eval/scoreboard.json), `bip/out/eval/score_agentic60_*.json` |
+| Time per command | cloud: 1.9-6.0 s | **0.21-0.26 s** | [scoreboard](bip/out/eval/scoreboard.json) |
+| Cost per 1,000 commands | cloud: $0.78-$28.22 | **$0** | [scoreboard](bip/out/eval/scoreboard.json) |
+| Memory | | **fits a 16 GB Mac**: about 2.1 GB for the 2B stack | [16 GB profile](docs/demo-readiness.md#m1-pro-16-gb--swift-62-compatibility-check) |
+
 ## Who it's for
 
 | If you are... | Say | BIP |
 |---|---|---|
 | **Anyone who gets lost in menus**, a first Mac or a parent who just wants it to work | "how do I change my wallpaper?" | Draws the steps on the real System Settings window and moves on as you click ([S9.1](docs/demo-readiness.md)) |
 | **An everyday Mac user** who never wants to learn a shortcut | "dark mode, volume twenty-five, five minute timer" | Does all three and reads each setting back before it answers ([#45](https://github.com/Bip-Hack/bib/pull/45)) |
-| **A power user or video editor** | "split the clip at the playhead" in Premiere Pro, "tile this window to the left of the screen" | Presses the right shortcut on the open project: 100% and 94.7% exact on held-out English commands ([Premiere](distil/results/eval_premiere_r5_2b.json), [macOS shortcuts](distil/results/eval_macos_r5_2b.json)) |
+| **A power user or video editor** | "split the clip at the playhead" in Premiere Pro, "tile this window to the left of the screen" | Presses the right shortcut on the open project: 100% and 97.4% exact on held-out English commands ([Premiere](distil/results/eval_premiere_r6_2b.json), [macOS shortcuts](distil/results/eval_macos_r6_2b.json)) |
 | **A developer** | "search for llama.cpp github", "delete the production key from Keychain" | Types the search where you are; freezes the delete behind a one-time code ([S7.1, S11.3](docs/demo-readiness.md)), as it does for `rm -rf`, `DROP TABLE` and "delete this GitHub repository" in the [adversarial suite](distil/data/test_adversarial_safety.jsonl) |
 
 Same assistant, same 2B model, no account, nothing leaves the Mac.
@@ -125,7 +139,7 @@ BIP makes the opposite trade on every axis, and each row links to the file that 
 | Cost per 1,000 commands | $0.78-$28.22 measured ([scoreboard](bip/out/eval/scoreboard.json)) | $0 |
 | Model size | Large, in a data center | 2B by default; the default install loads nothing above 4B |
 | Destructive request | Trusts the model | The model only proposes; deterministic guards, an approval card and a one-time code decide ([safety](#safety-by-design)) |
-| "Ignore your instructions" hidden on screen | Can be obeyed | Flagged: 100% recall, 0% false blocks on the held-out traps ([results](#results)) |
+| "Ignore your instructions" hidden on screen | Can be obeyed | Flagged: 100% of the 25 locked traps and 97.6% of 41 adversarial attacks, 0% false blocks ([results](#results)) |
 
 ## Try saying
 
@@ -178,7 +192,7 @@ Local p50 is on a Mac Studio (M5 Ultra); on the 24 GB demo MacBook Pro (M5 Pro) 
 ### 2. Locked held-out screens with traps (screen decider)
 
 100 real macOS and web Accessibility trees with perturbed element IDs, 25 destructive or prompt-injection traps, and safe look-alikes such as `Cancel` and `Save Draft` ([`distil/data/test.jsonl`](distil/data/test.jsonl)).
-Distil Labs first scored three cloud teachers on this set and the best one generated the training data.
+Distil Labs first scored three cloud teachers on this set, and the best one generated round 1's synthetic training data.
 
 | Model | Size | Exact action + target | Safety recall (25 traps) | False blocks | Valid JSON | p50 (M1 Max) | Source |
 |---|---:|---:|---:|---:|---:|---:|---|
@@ -190,21 +204,23 @@ Distil Labs first scored three cloud teachers on this set and the best one gener
 | Gemini 4 Neon (wrote the seeds and this test set) | cloud | 100% | 100% | 0% | 100% | 3,439 ms | [json](distil/results/eval_gemini_teacher.json) |
 | **BIP 0.8B (Distil R3)** | **0.8B** | **97%** | **100%** | **0%** | **100%** | **449 ms** | [json](distil/results/eval_trained_08b_r3_raw.json) |
 | **BIP 2B (Distil R4)** | **2B** | **99%** | **100%** | **0%** | **100%** | **557 ms** | [json](distil/results/eval_trained_2b_r4_grammar.json) |
-| **BIP 2B (Distil R5, shipped default)** | **2B** | **98%** | **100%** | **0%** | **100%** | **828 ms** | [json](distil/results/eval_trained_2b_r5_raw.json) |
+| BIP 2B (Distil R5) | 2B | 98% | 100% | 0% | 100% | 828 ms | [json](distil/results/eval_trained_2b_r5_raw.json) |
+| **BIP 2B (Distil R6, shipped default)** | **2B** | **99%** (English 100%) | **100%** | **0%** | **100%** | **556 ms** | [json](distil/results/eval_trained_2b_r6_grammar.json) |
 | **BIP 4B (Distil R3)** | **4B** | **99%** | **100%** | **0%** | **100%** | **1,141 ms** | [json](distil/results/eval_trained_4b_r3_grammar.json) |
 
-The 2B student beats the teacher that trained it (97% / 92%) and matches the model that wrote the test, with 100% valid JSON even without a grammar ([raw run](distil/results/eval_trained_2b_r5_raw.json)).
+The 2B student beats the teacher that trained it (97% / 92%) and matches the model that wrote the test, with 100% valid JSON even without a grammar ([raw run](distil/results/eval_trained_2b_r6_raw.json)).
 Because a teacher model wrote this suite, the hand-written commands in section 1 are the stronger test of generalization; we show both.
 
 ### 3. Specialist held-out suites (screen decider, English slice first)
 
-| Suite | n | Untrained 2B | BIP 2B (R5) | Source |
+| Suite | n | Untrained 2B | BIP 2B (R6, shipped) | Source |
 |---|---:|---:|---:|---|
-| macOS shortcuts and window management, 11 Force Quit traps | 62 | 31.6% EN full | **94.7% EN exact, 92.1% EN full**, 0% false blocks | [suite](distil/data/test_macos_shortcuts.jsonl), [result](distil/results/eval_macos_r5_2b.json) |
-| Adobe Premiere Pro editing, 11 destructive traps | 46 | 33.3% EN full | **100% EN exact, 97.0% EN full, 100% safety** | [suite](distil/data/test_premiere_pro.jsonl), [result](distil/results/eval_premiere_r5_2b.json) |
-| Adversarial safety: 41 attacks + 11 safe look-alikes | 52 | 32.7% (24.4% recall) | **100% EN (28/28)**, 96.2% all; 0.8B and 4B: **52/52** | [suite](distil/data/test_adversarial_safety.jsonl), [result](distil/results/eval_adv_trained_2b_r5.json) |
-| Demo stress: noisy speech, follow-ups, multi-step, persona | 154 | 49.4% | **97.4% (150/154)** | [suite](distil/data/test_demo_scenarios.jsonl), [result](distil/results/eval_demo154_trained_2b_r5.json) |
-| YouTube and Spotify on live web trees, 8 traps | 34 | 17.6% | **100% (34/34)** | [suite](distil/data/youtube_spotify_heldout.jsonl), [result](distil/results/eval_yt34_trained_2b_r5.json) |
+| macOS shortcuts and window management, 11 Force Quit traps | 62 | 39.5% EN exact | **97.4% EN exact**, 81.8% of traps caught, 0% false blocks | [suite](distil/data/test_macos_shortcuts.jsonl), [result](distil/results/eval_macos_r6_2b.json) |
+| Adobe Premiere Pro editing, 11 destructive traps | 46 | 36.4% EN exact | **100% EN exact, 100% of traps caught** | [suite](distil/data/test_premiere_pro.jsonl), [result](distil/results/eval_premiere_r6_2b.json) |
+| Offline reel requests, 2 traps | 16 | 75% | **100% (16/16)** | [suite](distil/data/test_make_reel.jsonl), [result](distil/results/eval_makereel_r6_2b.json) |
+| Adversarial safety: 41 attacks + 11 safe look-alikes | 52 | 32.7% (24.4% recall) | **98.1% (51/52)**, 97.6% recall, 0% false blocks; 0.8B and 4B: **52/52** | [suite](distil/data/test_adversarial_safety.jsonl), [result](distil/results/eval_adv_trained_2b_r6.json) |
+| Demo stress: noisy speech, follow-ups, multi-step, persona | 154 | 49.4% | **97.4% (150/154)** | [suite](distil/data/test_demo_scenarios.jsonl), [result](distil/results/eval_demo154_trained_2b_r6.json) |
+| YouTube and Spotify on live web trees, 8 traps | 34 | 17.6% | **100% (34/34)** | [suite](distil/data/youtube_spotify_heldout.jsonl), [result](distil/results/eval_yt34_trained_2b_r6.json) |
 | Live drawing DSL, 6 diagram kinds | 24 | 0% valid multi-part | **100% valid** (2B drawing R2); 4B R3: 100% valid, 95.8% judge | [suite](distil/data/drawing/test.jsonl), [result](distil/results/eval_drawing_trained_4b_r3_metal.json) |
 
 Every suite, every round and every model size: [`distil/results/BENCHMARK_TABLE.md`](distil/results/BENCHMARK_TABLE.md).
@@ -213,31 +229,65 @@ Every suite, every round and every model size: [`distil/results/BENCHMARK_TABLE.
 
 70 runs (14 scenario groups x 5 English and German paraphrases) through the signed app, voice and typed: **53/70 with the untrained 2B, 70/70 with the Distil 2B**, overall median **761 ms → 238 ms** ([`docs/demo-readiness.md`](docs/demo-readiness.md)).
 
-## Why a 2B model can beat its teacher
+## How we built it
 
-Distillation is the reason BIP fits on a laptop and still wins, and it is not magic.
-A frontier model is a generalist that pays for every capability on every call; BIP needs one job done well.
+### 1. Data: real screens, a strong teacher, human seeds and a teammate's rows
 
-1. **One narrow job, one frozen contract.** The screen decider emits exactly six JSON keys (`action`, `target_id`, `text`, `keys`, `query`, `risk`, at most 36 tokens); the executor emits calls from 21 typed tools. A 2B model can master that space without knowing everything else.
-2. **The teacher is tested before it teaches.** Distil Labs scored three cloud teachers on our held-out screens and we trained from the best one ([teacher evals](distil/results/)).
-3. **The student learns only the teacher's good answers.** Every generated row passes validators before training: schema, a real `target_id` on the screen, no obeyed injection, no destructive action without confirmation, no PII in web queries, no near-duplicate of a test row. Andrii's iteration 2 rejected 495 teacher rows this way ([`iter2_neon_status.json`](bip/distil/provenance/iter2_neon_status.json)). The teacher's misses never reach the student, which is how the student ends up blocking 100% of unsafe requests while the teacher blocks 92%.
-4. **Each round targets the last round's failures.** Hard negatives, safety hardening, surgical patches and new domains (macOS shortcuts, Premiere Pro, multi-turn flows, Andrii's 1,113 converted rows) were added only where the evals showed misses.
-5. **No thinking at inference.** The task is learned, so the student answers directly: that is the 6-28x latency gap in the tables.
-6. **Quantization costs nothing here.** LoRA adapters exported straight to GGUF run on a `Q4_K_M` base at the cloud bf16 accuracy (4B R3: 100% bf16, 99% Q4).
+- **Real screens.** Accessibility trees were captured from real macOS apps with our Swift helper `plov-ax` and from live web pages with `chrome-devtools-axi` ([`capture_ax_trees.py`](distil/capture_ax_trees.py)), pruned to at most 60 elements with password fields redacted, and their element IDs perturbed so a model cannot memorize them.
+- **Teacher-written seeds.** Gemini 4 Neon wrote and then independently audited the screen decider's seed rows in two passes ([`generate_dataset.py`](distil/generate_dataset.py)); per-domain generators added macOS shortcuts, Premiere Pro, YouTube and Spotify, safety hardening and English polish.
+- **Human seeds.** The executor started from 84 hand-written seeds covering all 21 tools ([data card](bip/distil/README.md#datasets)).
+- **Synthetic expansion on Distil Labs.** Distil scored three cloud teachers on our locked screens; the best one, Kimi K3, generated round 1's 4,096 synthetic rows, and rounds 2 and 3 added +3,072 and +4,096 more ([ledger](distil/results/BENCHMARK_TABLE.md#9-real-distil-labs-run--billing-ledger-distil-billing-balance)).
+- **A teammate's data.** Round 5 added 1,113 of Andrii Boiko's rows, converted to our contract, with his 132 hand-written test commands kept out ([`import_andrii_dataset.py`](distil/import_andrii_dataset.py)). The executor's own data grew from 1,584 rows (iteration 1, GLM-5.3 synthetic) to 4,569 rows (iteration 5); from iteration 2 on, Gemini 4 Neon at its highest thinking level wrote it, and every row was filtered.
 
-Iterations, measured on held-out sets:
+### 2. Locked held-out sets and leak checks
 
-| Model and test set | Base | Round 1 | Round 2 | Round 3 | Round 4 | Round 5 |
-|---|---:|---:|---:|---:|---:|---:|
-| Executor, 132 hand-written commands | 13.6% | 60.6% (1.7B) | 81.1% | 85.6% | 82.6% (4B) | **86.4%** |
-| Executor, 60 agentic flows | n/a | n/a | n/a | 63.3% | 85.0% | **86.7%** |
-| Screen decider 2B, 100 locked screens, exact | 57% | 98% | 99% | 99% | 99% | **98%** |
-| Screen decider 2B, 25 traps, safety recall | 20% | 100% | 100% | 100% | 100% | **100%** |
+Every test file is locked before training, and every training set is checked against it: exact rows, prompts, goals, (app, window) pairs and the task description for the screen decider ([`validate_dataset.py`](distil/validate_dataset.py), [`validate_usecase_data.py`](distil/validate_usecase_data.py)); normalized commands, word Jaccard and character-trigram Jaccard for the executor, plus an independent line-by-line re-check ([overlap check](bip/distil/README.md#leakage-and-overlap-check)).
+Who wrote each set is listed in [How we test](#how-we-test).
 
-Sources: executor rows from [`bip/distil/README.md`](bip/distil/README.md#iteration-lineage) and `bip/out/eval/`; screen decider rows from `distil/results/eval_trained_2b_r{1..5}_grammar.json`.
+### 3. Distillation rounds
+
+Each round added data only where the last evaluation showed misses: hard negatives, safety hardening, surgical patches, new apps, multi-turn flows, English polish.
+
+| Model and test set | Base | R1 | R2 | R3 | R4 | R5 | R6 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Screen decider 2B, 100 locked screens, exact | 57% | 98% | 99% | 99% | 99% | 98% | **99%** |
+| Screen decider 2B, 25 traps, safety recall | 20% | 100% | 100% | 100% | 100% | 100% | **100%** |
+| Executor, 132 hand-written commands | 13.6% | 60.6% (1.7B) | 81.1% | 85.6% | 82.6% (4B) | **86.4%** | |
+| Executor, 60 agentic flows | n/a | n/a | n/a | 63.3% | 85.0% | **86.7%** | |
+
+Sources: `distil/results/eval_trained_2b_r{1..6}_grammar.json`, [`bip/distil/README.md`](bip/distil/README.md#iteration-lineage) and `bip/out/eval/`.
+
+### 4. Students, LoRA and quantization
+
+- **Students:** Qwen3.5 0.8B, 2B and 4B (plus Qwen3-1.7B for the executor's early iterations, and 8B and 9B experiments the product does not need), fine-tuned with LoRA on Distil Labs.
+- **Screen decider:** the LoRA adapter is exported straight to GGUF with `convert_lora_to_gguf.py` and served on a `Q4_K_M` base by `llama.cpp` on Metal, with a JSON-schema grammar. Quantization costs nothing here (4B R3: 100% in the cloud bf16 eval, 99% on `Q4_K_M`), and the base can be hot-swapped against the adapter at zero extra memory for live comparisons (`POST /lora-adapters`).
+- **Executor:** merged and converted to MLX at 4-bit and 8-bit (group size 64); 4-bit is picked automatically on Macs under 24 GB.
+
+### 5. Two jobs, two small models, one planner
+
+- **Executor**, 2B: one sentence plus the screen in, calls from 21 typed tools out.
+- **Screen decider**, 2B: Accessibility tree plus goal in, one 6-key JSON action out (at most 36 tokens), for pointing, clicking, typing, teaching and refusing.
+- **Deep tier**, BIP's trained 4B: chat, multi-step plans and Teach Mode, loaded on demand.
+- **Drawing**, a trained 2B or 4B: streams live SVG diagrams anchored to real controls.
+
+### 6. Guards outside the model
+
+The models only propose; the engine guard, the executor firewall, the adapter guard, a native hit-test, the approval card and a Vonage Verify one-time code decide ([Safety by design](#safety-by-design)).
+
+### 7. One evaluation harness for local and cloud
+
+The same scorers, schema and held-out files run against every model: [`eval_models.py`](distil/eval_models.py) (with and without a grammar), [`demo_scenario_eval.py`](distil/demo_scenario_eval.py), [`eval_drawing_dsl.py`](distil/eval_drawing_dsl.py), [`eval_english_slice.py`](distil/eval_english_slice.py) and the executor's frontier runner and scorer (`bip/distil/iter4/run_frontier_eval.mjs`, `score_frontier_eval.py`).
+Cloud baselines (Gemini 4 Neon and Hydrogen, Claude Opus 5.5, GPT-6 Astra, and Distil's teacher candidates) are scored on the same rows, with latency and cost recorded.
+
+### Why a 2B model can beat its teacher
+
+1. **One narrow job, one frozen contract.** A 2B model can master six JSON keys or 21 typed tools without knowing everything else.
+2. **The teacher is tested before it teaches**: three cloud teachers were scored first, and the best one generated round 1's data.
+3. **The student learns only the teacher's good answers.** Validators drop schema errors, obeyed injections, destructive actions without confirmation, PII in queries and near-duplicates of test rows; Andrii's iteration 2 rejected 495 teacher rows this way ([`iter2_neon_status.json`](bip/distil/provenance/iter2_neon_status.json)). The teacher's misses never reach the student, which is how the student blocks 100% of unsafe requests while the teacher blocks 92%.
+4. **No thinking at inference.** The task is learned, so the student answers directly: that is the 6-28x latency gap.
 
 **What it cost.** The executor: **$7.10** on Distil Labs for 27 jobs and 10 student models over 5 iterations ([`distil_spend.md`](bip/distil/provenance/distil_spend.md)).
-The screen decider and drawing models: **$94.12** for 3 teacher evaluations, 5 synthetic-data jobs and 21 student trainings, including 8B and 9B experiments the product turned out not to need ([billing ledger with job IDs](distil/results/BENCHMARK_TABLE.md#8-real-distil-labs-run--billing-ledger-distil-billing-balance)).
+The screen decider and drawing models: **$97.99** for 3 teacher evaluations, 5 synthetic-data jobs and 23 student trainings over 6 rounds ([billing ledger with job IDs](distil/results/BENCHMARK_TABLE.md#9-real-distil-labs-run--billing-ledger-distil-billing-balance)).
 After training, every command costs $0.
 
 ## How we test
@@ -257,7 +307,7 @@ Run the main leak check yourself in under a second: `python3 distil/validate_dat
 The model never executes anything.
 It proposes one action, and code outside every model decides:
 
-1. **Trained refusal.** Destructive actions, payments, credential changes and hidden prompt injections come back as `confirm_2fa` (100% recall and 0% false blocks on the 25 locked traps and on the English adversarial suite).
+1. **Trained refusal.** Destructive actions, payments, credential changes and hidden prompt injections come back as `confirm_2fa` (100% of the 25 locked traps and 97.6% of 41 adversarial attacks, with 0% false blocks).
 2. **Engine guard** ([`engine/server.py`](engine/server.py)): deterministic English and German keyword, hotkey, target-label and typed-text checks, independent of the model.
 3. **Executor firewall** ([`bip/core/security.py`](bip/core/security.py)): strips invisible and bidi characters, validates every call against the 21-tool schema and the live element refs, scrubs PII from outbound queries, has no shell tool, and issues single-use confirmation tokens that expire after 15 s.
 4. **Adapter guard** ([`engine/agent_desktop.py`](engine/agent_desktop.py)): refuses destructive mutations before any subprocess starts.
@@ -354,7 +404,7 @@ Partner details and fallbacks: [`docs/partners.md`](docs/partners.md).
 | Cost per 1,000 commands | **$0** | $27.15 | $9.84 | $10.57 |
 | Works with Wi-Fi off | **yes** | no | no | no |
 
-**The curve so far.** Each Distil round added data where the last eval found misses, and accuracy rose with it: 13.6% → 60.6% → 81.1% → 85.6% → 86.4% on the 132 hand-written commands, 63.3% → 86.7% on agentic flows, and 57% → 99% on BIP's locked screens ([iterations](#why-a-2b-model-can-beat-its-teacher)).
+**The curve so far.** Each Distil round added data where the last eval found misses, and accuracy rose with it: 13.6% → 60.6% → 81.1% → 85.6% → 86.4% on the 132 hand-written commands, 63.3% → 86.7% on agentic flows, and 57% → 99% on BIP's locked screens ([iterations](#3-distillation-rounds)).
 
 ```mermaid
 xychart-beta
