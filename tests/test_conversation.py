@@ -60,6 +60,10 @@ class FakeMac:
         self.minimized: list[int] = []
         self.swallow_keys: list[str] = []  # chords that land on nothing once (17176: a 2nd cmd+n added no window)
         self.screenshot_fails = False
+        self.fullscreen: set[int] = set()  # window ids in native full screen (each its own Space)
+        self.fs_inherit = False  # macOS: cmd+n from a full-screen window opens a full-screen window
+        self.normalized: dict[int, dict[str, int]] = {}
+        self.closed_by_id: list[int] = []
 
     def _new_id(self) -> int:
         self._next_id += 1
@@ -149,7 +153,10 @@ class FakeMac:
                 self.windows.pop(0)
                 self.closed[-1] = ("window", 1)
         elif keys == "cmd+n":
+            inherit = self.fs_inherit and bool(self.windows) and self.windows[0][0] in self.fullscreen
             self.windows.insert(0, [self._new_id(), 1])
+            if inherit:
+                self.fullscreen.add(self.windows[0][0])
         elif keys == "cmd+shift+w":
             if self.windows:
                 _wid, tabs = self.windows.pop(0)
@@ -173,7 +180,25 @@ class FakeMac:
             tabs=self.windows[0][1] if self.tabs_visible else -1,
             front_id=str(self.windows[0][0]),
             ids=tuple(str(w[0]) for w in self.windows),
+            fullscreen=tuple(str(w[0]) for w in self.windows if w[0] in self.fullscreen),
         )
+
+    async def normalize_window(self, app: str, window_id: str, index: int = 0) -> bool:
+        wid = int(window_id)
+        self.fullscreen.discard(wid)
+        self.normalized[wid] = {"x": 180 + 30 * index, "y": 110 + 30 * index, "w": 907, "h": 552}
+        return True
+
+    async def close_window(self, app: str, window_id: str) -> bool:
+        for i, w in enumerate(self.windows):
+            if str(w[0]) == window_id:
+                self.windows.pop(i)
+                self.fullscreen.discard(w[0])
+                self.closed.append(("window", w[1]))
+                self.closed_by_id.append(w[0])
+                self.calls.append(("close_window", {"id": window_id}))
+                return True
+        return False
 
     async def raise_window(self, app: str, window_id: str) -> bool:
         for i, w in enumerate(self.windows):
@@ -466,7 +491,8 @@ def test_chain_a_one_utterance(variant: str) -> None:
     assert mac.wallpaper == "W0"
     # Actions per segment (the chords the live Chrome gets).
     keys = [args["keys"] for name, args in mac.calls if name == "press_keys"]
-    assert keys == ["cmd+t", "cmd+w", "cmd+n", "cmd+n", "cmd+n", "cmd+n"] + ["cmd+shift+w"] * 4 + ["cmd+shift+t"] * 4
+    assert keys == ["cmd+t", "cmd+w", "cmd+n", "cmd+n", "cmd+n", "cmd+n"] + ["cmd+shift+t"] * 4
+    assert len([c for c in mac.calls if c[0] == "close_window"]) == 4  # by id, any Space (v1.0.3)
     # Effect-driven: no fixed sleeps, so the fake chain is near-instant.
     assert elapsed < 1.0
     assert all(isinstance(s["ms"], float) for s in out["segments"])
@@ -1113,3 +1139,79 @@ def test_v101_my_files_opens_finder(text: str) -> None:
     out = run(say(lane, text))
     assert out is not None and out["segments"][0]["kind"] == "open_app" and mac.front == "Finder"
     assert spoken == [] and not [c for c in mac.calls if c[0] == "find_files"]
+
+
+
+def test_v103_new_windows_from_a_full_screen_window_end_up_normal_and_the_users_window_stays() -> None:
+    """Andrii 09:16: 23 Chrome windows, each a native full-screen Space; Bip must open small, normal windows."""
+    mac = FakeMac()
+    mac.fs_inherit = True
+    mac.fullscreen.add(mac.original_id)  # the user's own window is in full screen
+    lane, model, _traces, spoken = make_lane(mac)
+    out = run(say(lane, "open a window open a new one one more one more"))
+    assert out is not None and all(s["ok"] for s in out["segments"]) and spoken == [] and model.texts == []
+    new = [w[0] for w in mac.windows if w[0] != mac.original_id]
+    # Only the first one inherited full screen; once it is normal, the next cmd+n windows open normal by themselves.
+    assert len(new) == 4 and not (set(new) & mac.fullscreen) and set(mac.normalized) == {new[-1]}
+    assert mac.original_id in mac.fullscreen and mac.original_id not in mac.normalized  # never touched
+    # "close all of them" closes exactly the group by id, the user's full-screen window stays
+    run(say(lane, "close all of them"))
+    assert [w[0] for w in mac.windows] == [mac.original_id] and sorted(mac.closed_by_id) == sorted(new)
+    # "open them again": reopened windows are normalized too
+    mac.normalized.clear()
+    mac.closed[-4:] = [("window", 1)] * 4
+    mac.fs_inherit = False
+    real_keys = mac._keys
+
+    def _reopen_full_screen(keys: str) -> dict[str, Any]:
+        res = real_keys(keys)
+        if keys == "cmd+shift+t":
+            mac.fullscreen.add(mac.windows[0][0])  # Chrome restores a window into its own full-screen Space
+        return res
+
+    mac._keys = _reopen_full_screen  # type: ignore[method-assign]
+    run(say(lane, "open them again"))
+    assert len(mac.windows) == 5 and mac.fullscreen == {mac.original_id} and len(mac.normalized) == 4
+    assert len({(f["x"], f["y"]) for f in mac.normalized.values()}) == 4  # cascaded, not stacked
+
+
+def test_v103_close_all_of_them_reaches_windows_in_other_spaces() -> None:
+    mac = FakeMac()
+    lane, *_ = make_lane(mac)
+    run(say(lane, "open a window one more"))
+    group = [w[0] for w in mac.windows[:2]]
+    mac.fullscreen.update(group)  # the user sent both to full screen Spaces (off the current Space)
+    run(say(lane, "close all of them"))
+    assert [w[0] for w in mac.windows] == [mac.original_id] and sorted(mac.closed_by_id) == sorted(group)
+    assert not [a for n, a in mac.calls if n == "press_keys" and a["keys"] == "cmd+shift+w"]
+
+
+@pytest.mark.parametrize("text", ["make it bigger", "bigger", "make the window bigger", "maximize it"])
+def test_v103_make_it_bigger_never_enters_native_full_screen(text: str) -> None:
+    mac = FakeMac()
+    lane, *_ = make_lane(mac)
+    run(say(lane, "take a screenshot open it"))
+    run(say(lane, text))
+    assert ("arrange_window", {"app": "Preview", "layout": "maximize"}) in mac.calls
+    assert not [a for n, a in mac.calls if n == "press_keys" and a["keys"] == "ctrl+cmd+f"]
+
+
+def test_v103_only_explicit_full_screen_phrasing_sends_the_full_screen_chord() -> None:
+    mac = FakeMac()
+    lane, *_ = make_lane(mac)
+    run(say(lane, "make it full screen"))
+    assert [a["keys"] for n, a in mac.calls if n == "press_keys"] == ["ctrl+cmd+f"]
+
+
+def test_v103_browser_state_from_ax_lists_every_space() -> None:
+    wins = [{"id": "5", "fullscreen": True, "minimized": False, "focused": False},
+            {"id": "9", "fullscreen": False, "minimized": True, "focused": True}]
+    st = conv.browser_state_from_ax(wins)
+    assert st.windows == 2 and st.front_id == "9" and st.ids == ("5", "9") and st.fullscreen == ("5",)
+
+
+def test_v103_daemon_effects_outside_live_never_use_ax() -> None:
+    fx = conv.DaemonEffects(_FakeDaemon())
+    assert fx.live is False
+    assert run(fx.normalize_window("Google Chrome", "5")) is False
+    assert run(fx.close_window("Google Chrome", "5")) is False

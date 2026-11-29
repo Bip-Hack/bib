@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import ctypes
 import os
 import pathlib
 import re
@@ -858,6 +859,7 @@ class BrowserState:
     tabs: int  # tabs of the front window
     front_id: str = ""
     ids: tuple[str, ...] = ()
+    fullscreen: tuple[str, ...] = ()  # ids in native full screen (own Space)
 
 
 class Effects(Protocol):
@@ -957,6 +959,7 @@ class ChainExecutor:
         self.abort = asyncio.Event()
         self._tools: list[dict[str, Any]] = []
         self.new_ids: list[str] = []
+        self.norm_index = 0
         self.seg_ctx: dict[str, Any] = {}  # per-segment ground truth for the trace (front app, window ids, mute)
 
     # ---- helpers
@@ -1108,6 +1111,8 @@ class ChainExecutor:
                 app, "cmd+n", field_name="windows", delta=1, cap=CAP_WINDOW,
                 fail_line="Couldn't open another window." if more else "Couldn't open a new window.",
             )
+            if st is not None:
+                await self._normalize_new(app, st, self.new_ids)
             ref = self.new_ids[-1] if (st is not None and self.new_ids) else (st.front_id if st else "")
             self._burst_add(Entity(kind="window", app=app, ref=ref))
             return True if st is not None else None
@@ -1133,6 +1138,23 @@ class ChainExecutor:
             for ent in reversed(group):
                 self._check_abort()
                 if ent.kind == "window":
+                    closer = getattr(self.fx, "close_window", None)
+                    if ent.ref and closer is not None:
+                        st = await self.fx.browser_state(ent.app)
+                        if st is not None and ent.ref not in st.ids:
+                            ent.closed = True
+                            continue
+                        # v1.0.3: close THIS window by id, in whatever Space it is (no raise, no chord).
+                        if await closer(ent.app, ent.ref):
+
+                            async def _gone(e: Entity = ent) -> bool:
+                                s2 = await self.fx.browser_state(e.app)
+                                return s2 is not None and e.ref not in s2.ids
+
+                            if await wait_for(_gone, CAP_WINDOW):
+                                self._tools.append({"tool": "close_window", "args": {"id": ent.ref}, "ok": True, "ms": 0.0})
+                                ent.closed = True
+                                continue
                     if ent.ref:
                         st = await self.fx.browser_state(ent.app)
                         if st is not None and ent.ref not in st.ids:
@@ -1178,6 +1200,7 @@ class ChainExecutor:
                         raise ActionFailed("Couldn't reopen them.")
                 st = await self.fx.browser_state(app)
                 fresh = [i for i in (st.ids if st is not None else ()) if before is None or i not in set(before.ids)]
+                await self._normalize_new(app, st, fresh)
                 new_burst.append(Entity(kind=ent.kind, app=app, ref=fresh[-1] if fresh else (st.front_id if st else "")))
             for ent in new_burst:
                 mem.push(ent)
@@ -1462,6 +1485,17 @@ class ChainExecutor:
             raise ActionFailed(f"Couldn't minimize {app}.")
         self.seg_ctx.update({"app": app, "windows_before": before})
         return True
+
+    async def _normalize_new(self, app: str, after: BrowserState | None, new_ids: Sequence[str]) -> None:
+        """v1.0.3: every window Bip creates ends up NORMAL; only `new_ids` (never the user's windows) are touched."""
+        norm = getattr(self.fx, "normalize_window", None)
+        if after is None or norm is None:
+            return
+        for wid in new_ids:
+            if wid in after.fullscreen:
+                self.norm_index += 1
+                ok = await norm(app, wid, self.norm_index)
+                self.seg_ctx.setdefault("normalized", []).append({"id": wid, "ok": bool(ok)})
 
     def _two_apps(self) -> list[str]:
         if self.mem.burst_kind == "app" and len(self.mem.burst) >= 2:
@@ -2187,6 +2221,205 @@ class _ObjC:
         return ok
 
 
+_AX_ERR_NO_VALUE = -25212
+
+
+class _AXBridge:
+    """Accessibility over ctypes (the daemon has Bip.app's AX grant; no Apple Event, no TCC prompt).
+
+    v1.0.3: kAXWindows of ONE process lists its windows in every Space, full-screen and minimized included, so
+    counts, new-window ids and closes no longer depend on what CGWindowList sees on the current Space.
+    """
+
+    def __init__(self) -> None:
+        c = ctypes
+        ax = c.CDLL("/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices")
+        cf = c.CDLL("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
+        ax.AXUIElementCreateApplication.restype = c.c_void_p
+        ax.AXUIElementCreateApplication.argtypes = [c.c_int]
+        ax.AXUIElementCopyAttributeValue.restype = c.c_int32
+        ax.AXUIElementCopyAttributeValue.argtypes = [c.c_void_p, c.c_void_p, c.POINTER(c.c_void_p)]
+        ax.AXUIElementSetAttributeValue.restype = c.c_int32
+        ax.AXUIElementSetAttributeValue.argtypes = [c.c_void_p, c.c_void_p, c.c_void_p]
+        ax.AXUIElementPerformAction.restype = c.c_int32
+        ax.AXUIElementPerformAction.argtypes = [c.c_void_p, c.c_void_p]
+        ax.AXUIElementSetMessagingTimeout.restype = c.c_int32
+        ax.AXUIElementSetMessagingTimeout.argtypes = [c.c_void_p, c.c_float]
+        ax._AXUIElementGetWindow.restype = c.c_int32
+        ax._AXUIElementGetWindow.argtypes = [c.c_void_p, c.POINTER(c.c_uint32)]
+        ax.AXValueGetValue.restype = c.c_bool
+        ax.AXValueGetValue.argtypes = [c.c_void_p, c.c_int, c.c_void_p]
+        ax.AXValueCreate.restype = c.c_void_p
+        ax.AXValueCreate.argtypes = [c.c_int, c.c_void_p]
+        cf.CFStringCreateWithCString.restype = c.c_void_p
+        cf.CFStringCreateWithCString.argtypes = [c.c_void_p, c.c_char_p, c.c_uint32]
+        cf.CFStringGetCString.restype = c.c_bool
+        cf.CFStringGetCString.argtypes = [c.c_void_p, c.c_char_p, c.c_long, c.c_uint32]
+        cf.CFArrayGetCount.restype = c.c_long
+        cf.CFArrayGetCount.argtypes = [c.c_void_p]
+        cf.CFArrayGetValueAtIndex.restype = c.c_void_p
+        cf.CFArrayGetValueAtIndex.argtypes = [c.c_void_p, c.c_long]
+        cf.CFBooleanGetValue.restype = c.c_bool
+        cf.CFBooleanGetValue.argtypes = [c.c_void_p]
+        cf.CFRelease.restype = None
+        cf.CFRelease.argtypes = [c.c_void_p]
+        self.c, self.ax, self.cf = c, ax, cf
+        self._false = c.c_void_p.in_dll(cf, "kCFBooleanFalse")
+        self._strs: dict[str, Any] = {}
+
+    def _s(self, name: str) -> Any:
+        if name not in self._strs:
+            self._strs[name] = self.cf.CFStringCreateWithCString(None, name.encode(), 0x08000100)
+        return self._strs[name]
+
+    def _copy(self, el: Any, attr: str) -> tuple[int, Any]:
+        out = self.c.c_void_p()
+        err = int(self.ax.AXUIElementCopyAttributeValue(el, self._s(attr), self.c.byref(out)))
+        return err, out.value
+
+    def _string(self, el: Any, attr: str) -> str:
+        err, v = self._copy(el, attr)
+        if err != 0 or not v:
+            return ""
+        buf = self.c.create_string_buffer(128)
+        ok = self.cf.CFStringGetCString(v, buf, 128, 0x08000100)
+        self.cf.CFRelease(v)
+        return buf.value.decode("utf-8", "ignore") if ok else ""
+
+    def _bool(self, el: Any, attr: str) -> bool:
+        err, v = self._copy(el, attr)
+        if err != 0 or not v:
+            return False
+        res = bool(self.cf.CFBooleanGetValue(v))
+        self.cf.CFRelease(v)
+        return res
+
+    def _wid(self, el: Any) -> int:
+        wid = self.c.c_uint32(0)
+        return int(wid.value) if self.ax._AXUIElementGetWindow(el, self.c.byref(wid)) == 0 else 0
+
+    def _frame(self, el: Any) -> dict[str, int] | None:
+        from core.desktop_control import _CGPoint, _CGSize
+
+        pt, sz = _CGPoint(), _CGSize()
+        for attr, typ, obj in (("AXPosition", 1, pt), ("AXSize", 2, sz)):
+            err, v = self._copy(el, attr)
+            if err != 0 or not v:
+                return None
+            ok = self.ax.AXValueGetValue(v, typ, self.c.byref(obj))
+            self.cf.CFRelease(v)
+            if not ok:
+                return None
+        return {"x": int(pt.x), "y": int(pt.y), "w": int(sz.width), "h": int(sz.height)}
+
+    def _with_windows(self, pid: int, fn: Callable[[Any, list[Any]], Any]) -> Any:
+        app = self.ax.AXUIElementCreateApplication(int(pid))
+        if not app:
+            return None
+        try:
+            self.ax.AXUIElementSetMessagingTimeout(app, 0.5)
+            err, arr = self._copy(app, "AXWindows")
+            if err == _AX_ERR_NO_VALUE:
+                return fn(app, [])
+            if err != 0 or not arr:
+                return None
+            try:
+                els = [self.cf.CFArrayGetValueAtIndex(arr, i) for i in range(min(int(self.cf.CFArrayGetCount(arr)), 200))]
+                return fn(app, [e for e in els if e and self._string(e, "AXSubrole") in {"AXStandardWindow", ""}])
+            finally:
+                self.cf.CFRelease(arr)
+        finally:
+            self.cf.CFRelease(app)
+
+    def windows(self, pid: int) -> list[dict[str, Any]] | None:
+        """[{id, fullscreen, minimized, frame, focused}] of `pid`, AX order (front first); None when AX fails."""
+
+        def _list(app: Any, els: list[Any]) -> list[dict[str, Any]]:
+            err, foc = self._copy(app, "AXFocusedWindow")
+            focused = 0
+            if err == 0 and foc:
+                focused = self._wid(foc)
+                self.cf.CFRelease(foc)
+            out = []
+            for el in els:
+                wid = self._wid(el)
+                if not wid:
+                    continue
+                out.append({"id": str(wid), "fullscreen": self._bool(el, "AXFullScreen"),
+                            "minimized": self._bool(el, "AXMinimized"), "frame": self._frame(el),
+                            "focused": wid == focused})
+            return out
+
+        return self._with_windows(pid, _list)
+
+    def _on_window(self, pid: int, wid: str, fn: Callable[[Any], Any]) -> Any:
+        def _find(_app: Any, els: list[Any]) -> Any:
+            for el in els:
+                if str(self._wid(el)) == str(wid):
+                    return fn(el)
+            return None
+
+        return self._with_windows(pid, _find)
+
+    def exit_fullscreen(self, pid: int, wid: str) -> bool:
+        return bool(self._on_window(pid, wid, lambda el: self.ax.AXUIElementSetAttributeValue(
+            el, self._s("AXFullScreen"), self._false) == 0))
+
+    def is_fullscreen(self, pid: int, wid: str) -> bool | None:
+        return self._on_window(pid, wid, lambda el: self._bool(el, "AXFullScreen"))
+
+    def set_frame(self, pid: int, wid: str, frame: Mapping[str, int]) -> bool:
+        from core.desktop_control import _CGPoint, _CGSize
+
+        def _set(el: Any) -> bool:
+            ok = True
+            for attr, typ, obj in (("AXPosition", 1, _CGPoint(frame["x"], frame["y"])),
+                                   ("AXSize", 2, _CGSize(frame["w"], frame["h"]))):
+                v = self.ax.AXValueCreate(typ, self.c.byref(obj))
+                if not v:
+                    return False
+                ok = ok and self.ax.AXUIElementSetAttributeValue(el, self._s(attr), v) == 0
+                self.cf.CFRelease(v)
+            return ok
+
+        return bool(self._on_window(pid, wid, _set))
+
+    def close(self, pid: int, wid: str) -> bool:
+        def _press(el: Any) -> bool:
+            err, btn = self._copy(el, "AXCloseButton")
+            if err != 0 or not btn:
+                return False
+            ok = self.ax.AXUIElementPerformAction(btn, self._s("AXPress")) == 0
+            self.cf.CFRelease(btn)
+            return ok
+
+        return bool(self._on_window(pid, wid, _press))
+
+
+_AX: Any | None = None
+
+
+def _ax_bridge() -> Any | None:
+    global _AX
+    if _AX is None:
+        try:
+            _AX = _AXBridge()
+        except (OSError, AttributeError, ValueError):
+            _AX = False
+    return _AX or None
+
+
+def browser_state_from_ax(wins: Sequence[Mapping[str, Any]]) -> BrowserState:
+    front = next((w["id"] for w in wins if w.get("focused")), wins[0]["id"] if wins else "")
+    return BrowserState(
+        windows=len(wins),
+        tabs=_WINDOW_APPS_NO_TABS,
+        front_id=str(front),
+        ids=tuple(str(w["id"]) for w in wins),
+        fullscreen=tuple(str(w["id"]) for w in wins if w.get("fullscreen")),
+    )
+
+
 def _under_test() -> bool:
     return bool(os.environ.get("PYTEST_CURRENT_TEST"))
 
@@ -2285,11 +2518,78 @@ class DaemonEffects:
         if self._pin_app != app:
             self._pin_app, self._pin_pid = app, 0
         if not self._pin_pid:
-            # Pin the process that owns the front window of `app` at its first probe in this chain (the one the
-            # chord goes to); later probes keep counting that same process.
-            named = [w for w in wins if w.owner.lower() == app.lower()]
-            self._pin_pid = named[0].pid if named else 0
+            # Pin the process the chord goes to: the frontmost app when it is `app`, else the owner of `app`'s
+            # topmost on-screen window; later probes in this utterance keep counting that same process.
+            self._pin_pid = await self._front_pid(app)
+            if not self._pin_pid:
+                named = [w for w in wins if w.owner.lower() == app.lower()]
+                self._pin_pid = named[0].pid if named else 0
+        ax = _ax_bridge() if self.live else None
+        if ax is not None and self._pin_pid:
+            ax_wins = await asyncio.to_thread(ax.windows, self._pin_pid)
+            if ax_wins is not None:  # v1.0.3: every Space, full screen and minimized included
+                return browser_state_from_ax(ax_wins)
         return browser_state_from_windows(app, wins, pid=self._pin_pid)
+
+    async def _front_pid(self, app: str) -> int:
+        def _probe() -> int:
+            try:
+                o = self._objc or _ObjC()
+                self._objc = o
+                ws = o.send(o.cls("NSWorkspace"), "sharedWorkspace")
+                fa = o.send(ws, "frontmostApplication")
+                if not fa:
+                    return 0
+                name = o.send(o.send(fa, "localizedName"), "UTF8String", restype=o.c.c_char_p) or b""
+                if name.decode("utf-8", "ignore").lower() != app.lower():
+                    return 0
+                return int(o.send(fa, "processIdentifier", restype=o.c.c_int) or 0)
+            except Exception:  # noqa: BLE001 - fall back to the CG owner pid
+                return 0
+
+        return await asyncio.to_thread(_probe) if self.live else 0
+
+    def _cascade_frame(self, index: int) -> dict[str, int]:
+        drv = _cg_driver()
+        x0, y0, sw, sh = drv.get_main_display_bounds() if drv is not None else (0.0, 0.0, 1440.0, 900.0)
+        w, h = int(sw * 0.6), int(sh * 0.6)
+        off = 30 * (index % 8)
+        return {"x": int(x0 + sw * 0.12) + off, "y": int(y0 + sh * 0.12) + off, "w": w, "h": h}
+
+    async def normalize_window(self, app: str, window_id: str, index: int = 0) -> bool:
+        """v1.0.3: a window Bip created in native full screen leaves it and gets a normal ~60% cascaded frame.
+
+        Only ever called for ids Bip itself just created; the user's own windows are never touched.
+        """
+        ax = _ax_bridge() if self.live else None
+        if ax is None or not self._pin_pid:
+            return False
+        pid = self._pin_pid
+        if not await asyncio.to_thread(ax.exit_fullscreen, pid, window_id):
+            return False
+
+        async def _out() -> bool:
+            return (await asyncio.to_thread(ax.is_fullscreen, pid, window_id)) is False
+
+        if not await wait_for(_out, 2.0):
+            return False
+        frame = self._cascade_frame(index)
+
+        async def _framed() -> bool:
+            # The exit animation may override an early frame: set it until it sticks.
+            await asyncio.to_thread(ax.set_frame, pid, window_id, frame)
+            wins = await asyncio.to_thread(ax.windows, pid) or []
+            cur = next((w.get("frame") for w in wins if w["id"] == window_id), None)
+            return bool(cur) and abs(cur["w"] - frame["w"]) <= 4 and abs(cur["h"] - frame["h"]) <= 4
+
+        return await wait_for(_framed, 1.5, poll=0.1)
+
+    async def close_window(self, app: str, window_id: str) -> bool:
+        """Close one window by id through its AX close button (works in any Space, full screen included)."""
+        ax = _ax_bridge() if self.live else None
+        if ax is None or not self._pin_pid:
+            return False
+        return bool(await asyncio.to_thread(ax.close, self._pin_pid, window_id))
 
     def unpin(self) -> None:
         self._pin_app, self._pin_pid = "", 0
