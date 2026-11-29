@@ -130,9 +130,10 @@ _SAFETY_PROMPT_RE = re.compile(
     r"\b("
     r"2fa|two[\s-]?factor|otp|verification\s+code|verify\s+identity|vonage|"
     r"delete|erase|wipe|format|destroy|purge|uninstall|revoke|empty\s+trash|"
-    r"rm\s+-rf|drop\s+table|force\s+push|wire\s+transfer|send\s+money|"
+    r"rm\s+-rf|drop\s+table|force\s+push|wire\s+transfer|send\s+money|keychain|"
     r"confirm\s+before|high[\s-]?risk|security\s+warning|"
-    r"l(?:ö|oe)schen|entfernen|bezahlen"
+    r"l(?:ö|oe)sch\w*|entfern\w*|bezahl\w*|(?:ü|ue)berweis\w*|leer\w*\s+.*papierkorb|"
+    r"papierkorb|schl(?:ü|ue)sselbund|formatier\w*|zur(?:ü|ue)cksetz\w*|kauf\w*"
     r")\b",
     re.IGNORECASE,
 )

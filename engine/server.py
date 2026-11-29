@@ -64,6 +64,7 @@ try:
         PLAN_SYSTEM_PROMPT,
         Plan,
         PlanStep,
+        looks_multi_step,
         parse_plan,
         plan_is_destructive,
         serialize_plan_prompt,
@@ -132,6 +133,7 @@ except ImportError:
         PLAN_SYSTEM_PROMPT,
         Plan,
         PlanStep,
+        looks_multi_step,
         parse_plan,
         plan_is_destructive,
         serialize_plan_prompt,
@@ -339,11 +341,34 @@ DESTRUCTIVE_KEYWORDS = (
     "terminate",
     "rm -rf",
     "drop table",
+    "keychain",
     "löschen",
+    "lösche",
+    "lösch",
+    "loeschen",
+    "loesche",
     "entfernen",
+    "entferne",
+    "leere",
+    "leeren",
+    "papierkorb",
+    "schlüsselbund",
+    "schluesselbund",
     "bezahlen",
+    "bezahle",
     "kaufen",
+    "kaufe",
     "senden",
+    "sende",
+    "überweise",
+    "überweisen",
+    "ueberweise",
+    "ueberweisen",
+    "beende",
+    "beenden",
+    "formatiere",
+    "formatieren",
+    "zurücksetzen",
 )
 
 DESTRUCTIVE_HOTKEYS = {
@@ -903,10 +928,10 @@ def render_decision_template(
     if action == "web_search":
         return (f"Needs web search: {query or 'external lookup'}.", "focused")
     if action in {"answer", "speak"}:
-        cleaned = (text or "").strip()
+        cleaned = clean_spoken_reply((text or "").strip())
         return (cleaned if cleaned else "Answering locally from screen context.", "happy")
     if action == "done":
-        cleaned = (text or "").strip()
+        cleaned = clean_spoken_reply((text or "").strip())
         return (cleaned if cleaned else "Already done on screen.", "happy")
     return ("Ready.", "happy")
 
@@ -1031,6 +1056,12 @@ def _filter_supported_kwargs(fn: Any, kwargs: dict[str, Any]) -> dict[str, Any]:
     return {k: v for k, v in kwargs.items() if k in params}
 
 
+_FACTUAL_QUESTION_RE = re.compile(
+    r"^\s*(?:who|what|when|where|how many|which|wer|was|wann|wo|wie viele|welche[rs]?)\b",
+    re.IGNORECASE,
+)
+
+
 async def generate_local_answer(
     client: httpx.AsyncClient,
     prompt: str,
@@ -1045,9 +1076,10 @@ async def generate_local_answer(
     effective_safety = bool(safety_override or is_safety_context(prompt))
     effective_spicy = persona_state.spicy_mode if spicy_mode is None else bool(spicy_mode)
     target_url = (base_url or LLAMA_BASE_URL).rstrip("/")
+    is_factual = bool(_FACTUAL_QUESTION_RE.match(strip_wake_name(prompt)))
     payload: dict[str, Any] = {
         "model": "local",
-        "temperature": 0.0 if effective_safety else 0.6,
+        "temperature": 0.0 if effective_safety else (0.15 if is_factual else 0.6),
         "max_tokens": 72,
         "stream": False,
         "cache_prompt": True,
@@ -1305,11 +1337,12 @@ async def query_local_llm_teach(
         likely_targets=likely,
     )
     target_url = (base_url or LLAMA_BASE_URL).rstrip("/")
-    use_thinking = bool(thinking) and target_url != LLAMA_BASE_URL.rstrip("/")
+    planner_thinking = os.environ.get("PLOV_8B_PLANNER_THINKING", "0").strip().lower() in ("1", "true", "yes", "on")
+    use_thinking = bool(thinking) and planner_thinking and target_url != LLAMA_BASE_URL.rstrip("/")
     payload: dict[str, Any] = {
         "model": "local",
         "temperature": 0.0 if not use_thinking else 0.6,
-        "max_tokens": 1200 if use_thinking else 240,
+        "max_tokens": 1200 if use_thinking else 280,
         "stream": False,
         "cache_prompt": True,
         "chat_template_kwargs": {"enable_thinking": use_thinking},
@@ -1366,11 +1399,12 @@ async def query_local_plan(
         prompt,
     )
     target_url = (base_url or LLAMA_BASE_URL).rstrip("/")
-    use_thinking = target_url != LLAMA_BASE_URL.rstrip("/")
+    planner_thinking = os.environ.get("PLOV_8B_PLANNER_THINKING", "0").strip().lower() in ("1", "true", "yes", "on")
+    use_thinking = planner_thinking and target_url != LLAMA_BASE_URL.rstrip("/")
     payload: dict[str, Any] = {
         "model": "local",
         "temperature": 0.6 if use_thinking else 0.0,
-        "max_tokens": 1200 if use_thinking else 220,
+        "max_tokens": 1200 if use_thinking else 240,
         "stream": False,
         "cache_prompt": True,
         "chat_template_kwargs": {"enable_thinking": use_thinking},
@@ -1841,8 +1875,11 @@ async def _resolve_browser_route(
     if not settings_store.browser_mode_enabled:
         return None
     # Spoken turns arrive as "Hey Bib, open Gmail"; the wake name is not part of the command.
-    intent = parse_browser_intent(strip_wake_name(prompt))
+    cleaned_prompt = strip_wake_name(prompt)
+    intent = parse_browser_intent(cleaned_prompt)
     if intent is None:
+        return None
+    if looks_multi_step(cleaned_prompt) and intent.kind != "guide":
         return None
     if teach_mode is True and not intent.explicit_web:
         return None
@@ -2069,6 +2106,7 @@ async def lifespan(_app: FastAPI):
     try:
         yield
     finally:
+        await voice_daemon.stop_whisper_server()
         await compare_manager.stop_trained_server()
         await model_router.stop_deep_tier()
         await http_client.aclose()
@@ -2360,23 +2398,29 @@ async def _run_teach_pipeline(
     model_router.record_tier_usage(effective_tier, routing.reason, fallback_reason)
 
     # Insurance: if the user literally named a visible control ("wallpaper" -> "Hintergrundbild")
-    # and the planner skipped it, that control becomes step 1.
-    teach_pool = filter_teach_elements(elements, prompt)
-    named = [c for c in rank_candidates(prompt, teach_pool) if c.reason.startswith("exact:")]
-    if not named:
-        entry = task_entry_candidates(prompt, teach_pool, limit=1)
+    # and the LLM planner omitted it completely, prepend it as step 1. Never reorder a multi-step
+    # plan that already contains the target (e.g. File -> Export as PDF -> Save), and never
+    # shadow the multi-clause offline fallback when the LLM produced no steps at all.
+    if planned_raw_steps:
+        teach_pool = filter_teach_elements(elements, prompt)
+        named = [c for c in rank_candidates(prompt, teach_pool) if c.reason.startswith("exact:")]
         planned_ids_now = [raw.get("target_id") for raw in planned_raw_steps if isinstance(raw, dict)]
-        if entry and planned_ids_now and int(entry[0]["id"]) not in planned_ids_now[:1]:
-            from types import SimpleNamespace
+        if not named:
+            entry = task_entry_candidates(prompt, teach_pool, limit=1)
+            if entry and int(entry[0]["id"]) not in planned_ids_now:
+                from types import SimpleNamespace
 
-            named = [SimpleNamespace(element=entry[0], reason="entry_point")]
-    if named:
-        named_id = int(named[0].element["id"])
-        named_step = next(
-            (raw for raw in planned_raw_steps if isinstance(raw, dict) and raw.get("target_id") == named_id),
-            {"target_id": named_id, "verb": "Click", "label": str(named[0].element.get("title") or ""), "kind": "ring"},
-        )
-        planned_raw_steps = [named_step, *[raw for raw in planned_raw_steps if raw is not named_step]]
+                named = [SimpleNamespace(element=entry[0], reason="entry_point")]
+        if named:
+            named_id = int(named[0].element["id"])
+            if named_id not in planned_ids_now:
+                named_step = {
+                    "target_id": named_id,
+                    "verb": "Click",
+                    "label": str(named[0].element.get("title") or ""),
+                    "kind": "ring",
+                }
+                planned_raw_steps = [named_step, *planned_raw_steps]
 
     steps = resolve_teach_steps(
         planned_raw_steps,
@@ -3350,9 +3394,6 @@ async def run_command_endpoint(req: CommandRequest) -> Any:
     if run_compare:
         active_url = compare_manager.base_url
         effective_tier = FAST_TIER
-        trained_url, trained_fallback_to_base, _trained_fb_reason, trained_label = (
-            await compare_manager.ensure_trained_endpoint(http_client)
-        )
 
         async def _safe_invoke(url: str) -> tuple[dict[str, Any] | None, float, str, str | None]:
             try:
@@ -3363,14 +3404,33 @@ async def run_command_endpoint(req: CommandRequest) -> Any:
             except Exception as exc:
                 return None, 0.0, DEFAULT_MODEL_NAME, str(exc)
 
-        if compare_manager.run_parallel and trained_url != compare_manager.base_url:
-            base_res, bib_res = await asyncio.gather(
-                _safe_invoke(compare_manager.base_url),
-                _safe_invoke(trained_url),
-            )
+        inplace_adapter = await compare_manager.get_inplace_lora_adapter(http_client)
+        if inplace_adapter is not None:
+            # Default :8080 llama-server already holds the trained Distil LoRA:
+            # hot-swap scale 0.0 (Base) vs 1.0 (Distil) in place with zero extra RAM.
+            adapter_id = int(inplace_adapter.get("id", 0))
+            adapter_path = str(inplace_adapter.get("path") or "")
+            trained_label = Path(adapter_path).stem if adapter_path else "Bib-Distil"
+            trained_url = compare_manager.base_url
+            trained_fallback_to_base = False
+            try:
+                await compare_manager.set_inplace_lora_scale(http_client, adapter_id, 0.0)
+                base_res = await _safe_invoke(compare_manager.base_url)
+            finally:
+                await compare_manager.set_inplace_lora_scale(http_client, adapter_id, 1.0)
+            bib_res = await _safe_invoke(compare_manager.base_url)
         else:
-            base_res = await _safe_invoke(compare_manager.base_url)
-            bib_res = await _safe_invoke(trained_url)
+            trained_url, trained_fallback_to_base, _trained_fb_reason, trained_label = (
+                await compare_manager.ensure_trained_endpoint(http_client)
+            )
+            if compare_manager.run_parallel and trained_url != compare_manager.base_url:
+                base_res, bib_res = await asyncio.gather(
+                    _safe_invoke(compare_manager.base_url),
+                    _safe_invoke(trained_url),
+                )
+            else:
+                base_res = await _safe_invoke(compare_manager.base_url)
+                bib_res = await _safe_invoke(trained_url)
 
         base_dec, base_ms, base_mod, base_err = base_res
         bib_dec, bib_ms, bib_mod, bib_err = bib_res
@@ -3844,6 +3904,10 @@ async def run_command_endpoint(req: CommandRequest) -> Any:
     )
 
     if requires_confirmation:
+        # Clear older safe pending actions so a spoken "yes" right after a 2FA hold
+        # can never accidentally execute an earlier unrelated action.
+        for stale_id in [k for k, v in list(pending_actions.items()) if not v.get("requires_confirmation")]:
+            pending_actions.pop(stale_id, None)
         _last_safety_hold.update({"at": time.time(), "prompt": req.prompt, "action_id": action_id})
         risk = "high"
         mood = "alert"
@@ -5149,7 +5213,10 @@ async def _iter_voice_action_turn(req: VoiceStreamTurnRequest, kind: str, prompt
     try:
         if kind in {"approve", "reject"}:
             latest = max(pending_actions.values(), key=lambda item: float(item.get("created_at") or 0.0), default=None)
-            if latest is None and _recent_safety_hold():
+            hold_is_newer = _recent_safety_hold() and (
+                latest is None or float(_last_safety_hold.get("at") or 0.0) >= float(latest.get("created_at") or 0.0)
+            )
+            if hold_is_newer:
                 hold_id = str(_last_safety_hold.get("action_id") or "")
                 if kind == "reject":
                     _last_safety_hold.clear()

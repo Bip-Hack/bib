@@ -97,6 +97,18 @@ UI_ALIASES: dict[str, tuple[str, ...]] = {
     "reply": ("antworten", "reply"),
     "inbox": ("eingang", "posteingang", "inbox"),
     "settings": ("einstellungen", "settings"),
+    "pdf": ("als pdf exportieren", "export as pdf", "export pdf", "pdf"),
+    "export": ("als pdf exportieren", "exportieren", "export as pdf", "export"),
+    "export pdf": ("als pdf exportieren", "export as pdf", "export pdf"),
+    "export as pdf": ("als pdf exportieren", "export as pdf", "export pdf"),
+    "file": ("ablage", "datei", "file"),
+    "keychain": ("schlüsselbund", "keychain"),
+    "wlan": ("wlan", "wi-fi", "wifi"),
+    "hintergrundbild": ("hintergrundbild", "wallpaper"),
+    "neuer tab": ("neuer tab", "new tab"),
+    "neuen tab": ("neuer tab", "new tab"),
+    "neue notiz": ("neue notiz", "new note"),
+    "papierkorb": ("papierkorb", "trash"),
 }
 
 # Where a task starts when its own control is not on screen yet (teach-mode entry points).
@@ -110,8 +122,14 @@ TASK_ENTRY_POINTS: dict[str, tuple[str, ...]] = {
     "tag": ("tags bearbeiten", "tags"),
     "dark mode": ("erscheinungsbild", "appearance"),
     "turn on bluetooth": ("bluetooth",),
+    "bluetooth": ("bluetooth",),
     "wifi": ("wlan", "wi-fi"),
+    "wlan": ("wlan", "wi-fi"),
     "screen saver": ("bildschirmschoner", "hintergrundbild"),
+    "hintergrundbild": ("hintergrundbild", "wallpaper"),
+    "wallpaper": ("hintergrundbild", "wallpaper"),
+    "pdf": ("als pdf exportieren", "export as pdf", "ablage", "file", "teilen", "share"),
+    "export": ("als pdf exportieren", "export as pdf", "ablage", "file", "teilen", "share"),
     "checklist": ("checkliste", "checklist"),
     "table": ("tabelle", "table"),
 }
@@ -143,10 +161,10 @@ _LEADING_PHRASE_RE = re.compile(
     re.IGNORECASE,
 )
 _FILLER_WORDS = {
-    "the", "my", "a", "an", "this", "that", "please", "for", "me", "now", "up", "on", "in", "to",
+    "the", "my", "a", "an", "this", "that", "please", "for", "me", "now", "up", "on", "in", "to", "as",
     "button", "folder", "settings", "setting", "pane", "page", "menu", "icon", "tab's", "option",
     "options", "section", "panel", "app", "window", "item", "den", "die", "das", "der", "mein",
-    "meine", "ordner", "einstellungen", "bitte", "is", "are", "where", "it", "of",
+    "meine", "einen", "eine", "ein", "ordner", "einstellungen", "bitte", "is", "are", "where", "it", "of",
 }
 _TOKEN_RE = re.compile(r"[a-z0-9äöüß][a-z0-9äöüß.+\-]*", re.IGNORECASE)
 
@@ -163,6 +181,7 @@ def fold(text: str) -> str:
     """Lowercase, strip accents except German umlauts kept as-is, collapse whitespace."""
     lowered = unicodedata.normalize("NFKC", text or "").lower()
     lowered = lowered.replace("­", "")  # soft hyphen (System­einstellungen)
+    lowered = lowered.replace("…", "").rstrip(".")
     return re.sub(r"\s+", " ", lowered).strip()
 
 
@@ -441,11 +460,12 @@ def browser_search_decision(prompt: str, app_name: str, elements: list[dict[str,
 
 
 _DIRECT_VERB_RE = re.compile(
-    r"^\s*(?:(?:please|can you|could you|bitte)\s+)?(?:click(?: on)?|press|tap|hit|open|select|choose|switch to|go to|"
-    r"show me|where(?:'s| is| are| can i find| do i)|point (?:at|to)|highlight|klick(?:e)?(?: auf)?|öffne|oeffne|zeig mir|wo ist)\b",
+    r"^\s*(?:(?:please|can you|could you|bitte)\s+)?(?:click(?: on)?|press|tap|hit|open|create|select|choose|switch to|go to|"
+    r"show me|where(?:'s| is| are| can i find| do i)|point (?:at|to)|highlight|"
+    r"klick(?:e)?(?: auf)?|öffne|oeffne|erstell(?:e)?|zeig mir|wo (?:ist|finde ich|kann ich))\b",
     re.IGNORECASE,
 )
-_POINT_VERB_RE = re.compile(r"\b(?:where|show me|point|highlight|zeig mir|wo ist)\b", re.IGNORECASE)
+_POINT_VERB_RE = re.compile(r"\b(?:where|show me|point|highlight|zeig mir|wo (?:ist|finde ich|kann ich))\b", re.IGNORECASE)
 
 
 def direct_decision(prompt: str, elements: list[dict[str, Any]]) -> dict[str, Any] | None:

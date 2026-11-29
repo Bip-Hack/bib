@@ -50,28 +50,39 @@ _UNDO_RE = re.compile(
 
 _TEACH_RE = re.compile(
     r"\b(?:how (?:do|can|would|should) i|how to|show me how|teach me|walk me through|guide me|"
-    r"what are the steps|step by step|wie kann ich|wie mache ich|zeig mir wie|erklär mir wie)\b",
+    r"what are the steps|step by step|"
+    r"wie (?:kann|mache|ändere|aendere|exportiere|schalte|erstelle|füge|fuege|speichere|öffne|oeffne|"
+    r"stelle|benutze|aktiviere|deaktiviere) ich|"
+    r"zeig mir wie|erklär mir wie|erklaer mir wie|führ mich durch|fuehr mich durch|schritt für schritt)\b",
     re.IGNORECASE,
 )
 
 # Imperative UI verbs at the start of the (wake-name stripped) transcript.
 _ACTION_START_RE = re.compile(
-    r"^\s*(?:(?:please|can you|could you|would you|kannst du|bitte)\s+)?"
+    r"^\s*(?:(?:please|can you|could you|would you|kannst du(?:\s+bitte)?|bitte)\s+)?"
     r"(?:click|double[\s-]?click|press|tap|hit|open|launch|close|focus|select|choose|pick|toggle|enable|"
     r"disable|turn (?:on|off)|switch (?:on|off|to)|scroll|type|write|enter|fill in|search(?: for)?|find|go to|"
     r"navigate to|show me|point (?:at|to)|highlight|where(?:'s| is| are| can i find| do i)|create|make a new|add|"
     r"start|delete|remove|erase|empty|trash|wipe|format|reset|quit|kill|send|pay|buy|transfer|move|rename|"
-    r"copy|paste|save|export|share|bookmark|mute|unmute|klick|klicke|öffne|oeffne|schließe|schliesse|"
-    r"tippe|schreib|suche|zeig mir|wo ist|lösche|loesche|erstelle|leere|beende|sende)\b",
+    r"copy|paste|save|export|share|bookmark|mute|unmute|follow|"
+    r"klick(?:e)?|drück(?:e)?|drueck(?:e)?|öffne|oeffne|schließ(?:e)?|schliess(?:e)?|"
+    r"tipp(?:e)?|schreib(?:e)?|such(?:e)?|geh(?:e)?\s+(?:auf|zu)|navigier(?:e)?\s+zu|"
+    r"zeig(?:e)? mir|wo (?:ist|sind|finde ich|kann ich)|lösch(?:e)?|loesch(?:e)?|"
+    r"erstell(?:e)?|mach(?:e)?|leer(?:e)?|beend(?:e)?|send(?:e)?|"
+    r"überweis(?:e)?|ueberweis(?:e)?|bezahl(?:e)?|kauf(?:e)?|teil(?:e)?|"
+    r"änder(?:e)?|aender(?:e)?|schalt(?:e)?|exportier(?:e)?|speicher(?:e)?|führ(?:e)?)\b",
     re.IGNORECASE,
 )
 
 # Objects that only point at something without naming it.
 _VAGUE_OBJECT_RE = re.compile(
-    r"^\s*(?:(?:please|can you|could you)\s+)?"
-    r"(?:click|press|tap|hit|open|close|select|delete|remove|do|klick|öffne|drück)\s+"
-    r"(?:on\s+)?(?:it|this|that|this one|that one|that thing|this thing|the thing|there|here|"
-    r"the button|a button|something|das|dies|den da|das da|hier|da)\s*[.!?]*$",
+    r"^\s*(?:(?:please|can you|could you|kannst du(?:\s+bitte)?|bitte)\s+)?"
+    r"(?:(?:click|press|tap|hit|open|close|select|delete|remove|do|"
+    r"klick(?:e)?|öffne|oeffne|drück(?:e)?|drueck(?:e)?|mach(?:e)?)\s+"
+    r"(?:(?:mal|auf|on)\s+)*"
+    r"(?:it|this|that|this one|that one|that thing|this thing|the thing|there|here|"
+    r"the button|a button|something|das|dies|den da|das da|hier|da|"
+    r"das ding|den knopf|den button|das teil|drauf|da drauf)(?:\s+auf)?)\s*[.!?]*$",
     re.IGNORECASE,
 )
 

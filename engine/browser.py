@@ -1131,7 +1131,7 @@ class BrowserController:
 
     async def pick_instance(self, spec: BrowserSpec) -> tuple[int | None, int, bool]:
         """Return (pid, instance_count, has_window) for the person's own instance of `spec`."""
-        _code, data = await self._plov_ax(["browser-pick", "--bundle", spec.bundle_id], timeout_sec=4.0)
+        _code, data = await self._plov_ax(["browser-pick", "--bundle", spec.bundle_id], timeout_sec=2.0)
         instances = [item for item in data.get("instances") or [] if isinstance(item, dict)]
         usable = [item for item in instances if not await self._is_headless(int(item.get("pid") or 0))]
         if not usable:
@@ -1149,7 +1149,9 @@ class BrowserController:
         if preferred_bundle_id and preferred_bundle_id in BROWSERS:
             candidates.append(preferred_bundle_id)
         else:
-            candidates.extend(["com.google.Chrome", "com.apple.Safari", *BROWSERS.keys()])
+            for bid in ("com.google.Chrome", "com.apple.Safari", *BROWSERS.keys()):
+                if bid not in candidates:
+                    candidates.append(bid)
         for bundle_id in candidates:
             spec = BROWSERS[bundle_id]
             found_pid, count, _has_window = await self.pick_instance(spec)

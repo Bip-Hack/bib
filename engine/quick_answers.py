@@ -100,6 +100,16 @@ def try_math(prompt: str) -> str | None:
             return "Dividing by zero? Bold. The universe says no, and so do I."
         return None
     answer = _format_number(value)
+    german = bool(
+        re.search(r"\b(?:was ist|wie viel|rechne|mal|geteilt|weniger|hoch|prozent|von)\b", prompt or "", re.IGNORECASE)
+    )
+    if german:
+        quips_de = (
+            f"{answer}. Lokal gerechnet, null Cloud, null Drama.",
+            f"Das ist {answer}. Dein Taschenrechner zittert gerade.",
+            f"{answer}. Komplett lokal auf diesem Mac ausgerechnet.",
+        )
+        return random.choice(quips_de)
     quips = (
         f"{answer}. Calculated locally, zero cloud, zero drama.",
         f"{answer}. Your calculator app is shaking right now.",
@@ -201,6 +211,26 @@ def next_joke(prompt: str, *, spicy: bool = True) -> str:
     return joke
 
 
+_OFFLINE_CONTINUITY_RE = re.compile(
+    r"(?:\b(?:wi-?fi|wlan|internet|airplane mode|flugmodus)\b.{0,30}\b(?:off|aus|weg|dropped|gone|still there|noch da)\b|"
+    r"\b(?:are you|running|run|läufst du|laeufst du|bist du)\b.{0,24}\b(?:offline|local|locally|lokal)\b|"
+    r"\b(?:anything|data|something|nichts|etwas)\b.{0,24}\b(?:leave|leaves|verlässt|verlaesst)\b.{0,20}\b(?:mac|device|computer)\b)",
+    re.IGNORECASE,
+)
+
+
+def try_offline_status(prompt: str, *, online_research: bool = False) -> str | None:
+    """Answer direct offline/privacy/Wi-Fi-off questions truthfully without small-model drift."""
+    if online_research or not _OFFLINE_CONTINUITY_RE.search(prompt or ""):
+        return None
+    german = bool(
+        re.search(r"\b(?:wlan|aus|noch da|läufst|laeufst|lokal|verlässt|mein|meinem|bist du|flugmodus)\b|[äöüß]", prompt or "", re.I)
+    )
+    if german:
+        return "Noch da. Ich laufe komplett lokal und offline auf diesem Mac, nichts verlässt dein Gerät."
+    return "Still here. I run 100% locally and offline on this Mac, and nothing you say leaves this machine."
+
+
 def quick_answer(prompt: str, *, online_research: bool = False, spicy: bool = True) -> tuple[str, str] | None:
     """Return (reply, kind) when Bib can answer exactly without the LLM."""
     if is_joke_request(prompt):
@@ -211,6 +241,9 @@ def quick_answer(prompt: str, *, online_research: bool = False, spicy: bool = Tr
     clock_reply = try_clock(prompt)
     if clock_reply:
         return clock_reply, "clock"
+    offline_reply = try_offline_status(prompt, online_research=online_research)
+    if offline_reply:
+        return offline_reply, "offline_status"
     if not online_research and is_live_data_question(prompt):
         return offline_live_data_reply(prompt, spicy=spicy), "offline_live_data"
     return None
