@@ -659,6 +659,7 @@ final class BipMenuContent {
     let wanderingPet = MenuWanderingPetRow(height: MenuMetrics.statusRowHeight)
     let bubbles = MenuToggleRow(symbol: "text.bubble", title: "Speech Bubbles")
     let mascotStyle = MenuValueRow(title: "Mascot Style")
+    let resetMascotPosition = MenuCommandRow(title: "Reset Mascot Position")
     let dashboard = MenuCommandRow(title: "Open chDB Dashboard")
     let demo = MenuCommandRow(title: "Run Demo Preview")
     let quit = MenuCommandRow(title: "Quit Bip", shortcut: "⌘Q")
@@ -673,6 +674,10 @@ final class BipMenuContent {
         mascotStyle.setAccessibilityElement(true)
         mascotStyle.setAccessibilityRole(.button)
         mascotStyle.setAccessibilityLabel("Mascot Style")
+        resetMascotPosition.toolTip = "Clear saved mascot position and return Bip to the bottom-right corner"
+        resetMascotPosition.setAccessibilityElement(true)
+        resetMascotPosition.setAccessibilityRole(.button)
+        resetMascotPosition.setAccessibilityLabel("Reset Mascot Position")
 
         let feedSeparator = MenuElement(nil)
         let feedHeader = MenuElement(MenuSectionHeaderRow(title: "Recent Actions"))
@@ -696,6 +701,7 @@ final class BipMenuContent {
             MenuElement(wanderingPet),
             MenuElement(bubbles),
             MenuElement(mascotStyle),
+            MenuElement(resetMascotPosition),
             feedSeparator,
             feedHeader,
         ] + rowElements + [

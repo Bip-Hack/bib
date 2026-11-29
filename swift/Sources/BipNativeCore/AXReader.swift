@@ -976,6 +976,31 @@ public enum FrontmostUserAppFilter {
         return nil
     }
 
+    /// Front-app truth order (T8). `NSWorkspace.frontmostApplication` lags right after an activation
+    /// (`open -a`), so it is the last resort:
+    /// 1. the system-wide AX focused application, if it is not Bip's own and is a regular app;
+    /// 2. the owner of the topmost on-screen layer-0 user window (`entries` are front-to-back);
+    /// 3. the NSWorkspace frontmost app, if it is not Bip's own.
+    /// Returns `nil` when none qualifies.
+    public static func chooseFrontPid(
+        axFocusedPid: pid_t?,
+        windowEntries entries: [WindowListEntry],
+        workspaceFrontPid: pid_t?,
+        isOwn: (pid_t) -> Bool,
+        isRegular: (pid_t) -> Bool = { _ in true }
+    ) -> pid_t? {
+        if let ax = axFocusedPid, ax > 0, !isOwn(ax), isRegular(ax) {
+            return ax
+        }
+        if let top = entries.first(where: { isEligibleUserWindow($0) && !isOwn($0.pid) }) {
+            return top.pid
+        }
+        if let ws = workspaceFrontPid, ws > 0, !isOwn(ws) {
+            return ws
+        }
+        return nil
+    }
+
     /// Finds the topmost visible layer-0 window (`>= 100x80`) owned by `pid`.
     public static func selectTopmostWindow(for pid: pid_t, in entries: [WindowListEntry]) -> ResolvedWindowTarget? {
         guard pid > 0 else { return nil }
@@ -1063,6 +1088,12 @@ public enum AXWindowSelector {
         return true
     }
 
+    /// Indices of window-like children (`AXWindow`) in an app element's `kAXChildrenAttribute`, used when
+    /// a background app reports an empty `kAXWindowsAttribute`.
+    public static func windowIndices(inChildRoles roles: [String]) -> [Int] {
+        roles.indices.filter { roles[$0] == "AXWindow" }
+    }
+
     /// Selects the primary window following:
     /// 1. `focused` (`kAXFocusedWindowAttribute`) if usable
     /// 2. `main` (`kAXMainWindowAttribute`) if usable
@@ -1106,6 +1137,64 @@ public enum AXWindowSelector {
         }
 
         return .windowIndex(0)
+    }
+}
+
+// MARK: - Pure Exact Menu Path Matcher (Unit-Tested, G34)
+
+/// Strict menu title matcher for `invoke_menu`.
+/// Matches ONLY exact normalized titles (case-insensitive, trimmed, stripping trailing `...`/`…` ellipsis only).
+/// Never performs prefix, substring, nearest-neighbor, or empty-separator fallback matching.
+public enum MenuPathMatcher {
+    /// Normalizes a menu title: trims whitespace/newlines, strips trailing ellipsis (`...` / `…`) only,
+    /// trims again, and lowercases.
+    public static func normalizeTitle(_ text: String) -> String {
+        var s = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        while true {
+            if s.hasSuffix("...") {
+                s = String(s.dropLast(3)).trimmingCharacters(in: .whitespacesAndNewlines)
+            } else if s.hasSuffix("…") {
+                s = String(s.dropLast(1)).trimmingCharacters(in: .whitespacesAndNewlines)
+            } else {
+                break
+            }
+        }
+        return s.lowercased()
+    }
+
+    /// Returns `true` iff `candidateTitle` and `requestedTitle` are both non-empty and identical
+    /// after `normalizeTitle`.
+    public static func matchTitle(_ candidateTitle: String, against requestedTitle: String) -> Bool {
+        let normCandidate = normalizeTitle(candidateTitle)
+        let normRequested = normalizeTitle(requestedTitle)
+        guard !normCandidate.isEmpty, !normRequested.isEmpty else { return false }
+        return normCandidate == normRequested
+    }
+
+    /// Returns the index of the first candidate strictly matching `requestedTitle`, or `nil`.
+    public static func findMatchIndex(for requestedTitle: String, in candidateTitles: [String]) -> Int? {
+        for (idx, title) in candidateTitles.enumerated() {
+            if matchTitle(title, against: requestedTitle) {
+                return idx
+            }
+        }
+        return nil
+    }
+
+    public static func topMenuNotFoundMessage(
+        menuName: String,
+        appName: String,
+        availableMenus: [String]
+    ) -> String {
+        "Menu '\(menuName)' not found in \(appName). Available menus: \(availableMenus.joined(separator: ", "))"
+    }
+
+    public static func menuItemNotFoundMessage(
+        itemName: String,
+        parentName: String,
+        appName: String
+    ) -> String {
+        "Menu item '\(itemName)' not found under '\(parentName)' in \(appName)"
     }
 }
 
@@ -1701,43 +1790,165 @@ public final class AXReader: @unchecked Sendable {
         return parseWindowListEntries(list)
     }
 
-    /// Resolves the frontmost real user application, falling back to `CGWindowListCopyWindowInfo`
-    /// when `NSWorkspace.shared.frontmostApplication` is `nil`, `BipOverlay`/`BipNative`, or stale
-    /// with no visible layer-0 user window.
+    /// Pid of the system-wide AX focused application (`kAXFocusedApplicationAttribute`), if any.
+    public static func systemWideFocusedAppPid() -> pid_t? {
+        let systemWide = AXUIElementCreateSystemWide()
+        AXUIElementSetMessagingTimeout(systemWide, perElementTimeout)
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(
+            systemWide,
+            kAXFocusedApplicationAttribute as CFString,
+            &value
+        ) == .success,
+              let value,
+              CFGetTypeID(value) == AXUIElementGetTypeID() else {
+            return nil
+        }
+        var pid: pid_t = 0
+        guard AXUIElementGetPid(value as! AXUIElement, &pid) == .success, pid > 0 else {
+            return nil
+        }
+        return pid
+    }
+
+    /// Live front pid via `FrontmostUserAppFilter.chooseFrontPid` (AX focus -> topmost window -> NSWorkspace).
+    public static func liveFrontPid(entries: [WindowListEntry], workspaceFront: NSRunningApplication?) -> pid_t? {
+        liveFrontPid(
+            entries: entries,
+            workspaceFront: workspaceFront,
+            precomputedAXFocusedPid: systemWideFocusedAppPid()
+        )
+    }
+
+    internal static func liveFrontPid(
+        entries: [WindowListEntry],
+        workspaceFront: NSRunningApplication?,
+        precomputedAXFocusedPid: pid_t?
+    ) -> pid_t? {
+        FrontmostUserAppFilter.chooseFrontPid(
+            axFocusedPid: precomputedAXFocusedPid,
+            windowEntries: entries,
+            workspaceFrontPid: workspaceFront?.processIdentifier,
+            isOwn: { pid in
+                if pid == ProcessInfo.processInfo.processIdentifier { return true }
+                guard let app = NSRunningApplication(processIdentifier: pid) else { return false }
+                return FrontmostUserAppFilter.isOwnOrOverlayApp(
+                    localizedName: app.localizedName,
+                    bundleIdentifier: app.bundleIdentifier
+                )
+            },
+            isRegular: { pid in
+                NSRunningApplication(processIdentifier: pid)?.activationPolicy == .regular
+            }
+        )
+    }
+
+    /// Live hints for `AppMatcher`'s same-tier tie-break: the front pid and pids that own an on-screen
+    /// layer-0 user window.
+    public static func liveAppMatchHints() -> (frontmostPid: pid_t?, pidsWithWindows: Set<pid_t>) {
+        let entries = copyOnScreenWindowEntries()
+        let withWindows = Set(entries.filter(FrontmostUserAppFilter.isEligibleUserWindow).map(\.pid))
+        let front = liveFrontPid(entries: entries, workspaceFront: NSWorkspace.shared.frontmostApplication)
+        return (front, withWindows)
+    }
+
+    /// Live running applications augmenting `NSWorkspace.shared.runningApplications` with PIDs from
+    /// AX focus, on-screen CGWindowList entries, and LaunchServices bundle-ID lookups so apps opened
+    /// after BipNative started are always found even without an `NSApplication` event loop.
+    public static func liveRunningApplications(
+        matchingQuery query: String? = nil,
+        windowEntries entries: [WindowListEntry]? = nil,
+        axFocusedPid: pid_t? = nil
+    ) -> [NSRunningApplication] {
+        var result: [NSRunningApplication] = []
+        var seenPids: Set<pid_t> = []
+
+        func appendIfLive(_ app: NSRunningApplication) {
+            let pid = app.processIdentifier
+            guard pid > 0, !app.isTerminated, seenPids.insert(pid).inserted else { return }
+            result.append(app)
+        }
+
+        for app in NSWorkspace.shared.runningApplications {
+            appendIfLive(app)
+        }
+
+        let focused = axFocusedPid ?? systemWideFocusedAppPid()
+        if let focused, focused > 0, !seenPids.contains(focused),
+           let app = NSRunningApplication(processIdentifier: focused) {
+            appendIfLive(app)
+        }
+
+        let winEntries = entries ?? copyOnScreenWindowEntries()
+        for entry in winEntries where entry.pid > 0 && !seenPids.contains(entry.pid) {
+            if let app = NSRunningApplication(processIdentifier: entry.pid) {
+                appendIfLive(app)
+            }
+        }
+
+        if let rawQuery = query?.trimmingCharacters(in: .whitespacesAndNewlines), !rawQuery.isEmpty {
+            let resolved = AppAliasMap.resolve(rawQuery)
+            for bid in Set([rawQuery, resolved]) where bid.contains(".") {
+                for app in NSRunningApplication.runningApplications(withBundleIdentifier: bid) {
+                    appendIfLive(app)
+                }
+            }
+            if let bid = lookupInstalledBundleIdentifier(named: resolved) {
+                for app in NSRunningApplication.runningApplications(withBundleIdentifier: bid) {
+                    appendIfLive(app)
+                }
+            }
+        }
+
+        return result
+    }
+
+    private static func lookupInstalledBundleIdentifier(named name: String) -> String? {
+        let fm = FileManager.default
+        let searchDirs = [
+            "/Applications",
+            "/System/Applications",
+            "/System/Applications/Utilities",
+            "/System/Library/CoreServices",
+            (NSHomeDirectory() as NSString).appendingPathComponent("Applications"),
+        ]
+        let exactName = name.lowercased().hasSuffix(".app") ? name : "\(name).app"
+        for dir in searchDirs {
+            let direct = (dir as NSString).appendingPathComponent(exactName)
+            if fm.fileExists(atPath: direct),
+               let bid = Bundle(url: URL(fileURLWithPath: direct))?.bundleIdentifier,
+               !bid.isEmpty {
+                return bid
+            }
+        }
+        let lowerTarget = exactName.lowercased()
+        for dir in searchDirs {
+            if let contents = try? fm.contentsOfDirectory(atPath: dir),
+               let match = contents.first(where: { $0.lowercased() == lowerTarget }) {
+                let path = (dir as NSString).appendingPathComponent(match)
+                if let bid = Bundle(url: URL(fileURLWithPath: path))?.bundleIdentifier,
+                   !bid.isEmpty {
+                    return bid
+                }
+            }
+        }
+        return nil
+    }
+
+    /// Resolves the frontmost real user application in the order of
+    /// `FrontmostUserAppFilter.chooseFrontPid`: AX focused app, then the topmost on-screen user window's
+    /// owner, then `NSWorkspace.shared.frontmostApplication` (which lags right after an activation).
     public func resolveFrontmostUserApp() -> ResolvedUserApp? {
         let entries = Self.copyOnScreenWindowEntries()
         let front = NSWorkspace.shared.frontmostApplication
 
-        if let front,
-           !FrontmostUserAppFilter.isOwnOrOverlayApp(
-               localizedName: front.localizedName,
-               bundleIdentifier: front.bundleIdentifier
-           ) {
-            if let ownedWindow = FrontmostUserAppFilter.selectTopmostWindow(for: front.processIdentifier, in: entries) {
-                return ResolvedUserApp(
-                    app: front,
-                    windowBounds: RectDTO(cgRect: ownedWindow.bounds),
-                    windowId: ownedWindow.windowNumber
-                )
-            }
-            // Frontmost app has no visible layer-0 window (>=100x80); fall back to topmost real user window.
-            if let topmost = FrontmostUserAppFilter.selectTopmostUserWindow(from: entries),
-               let fallbackApp = NSRunningApplication(processIdentifier: topmost.pid) {
-                return ResolvedUserApp(
-                    app: fallbackApp,
-                    windowBounds: RectDTO(cgRect: topmost.bounds),
-                    windowId: topmost.windowNumber
-                )
-            }
-            return ResolvedUserApp(app: front, windowBounds: nil, windowId: nil)
-        }
-
-        if let topmost = FrontmostUserAppFilter.selectTopmostUserWindow(from: entries),
-           let fallbackApp = NSRunningApplication(processIdentifier: topmost.pid) {
+        if let pid = Self.liveFrontPid(entries: entries, workspaceFront: front),
+           let app = (pid == front?.processIdentifier ? front : NSRunningApplication(processIdentifier: pid)) {
+            let window = FrontmostUserAppFilter.selectTopmostWindow(for: pid, in: entries)
             return ResolvedUserApp(
-                app: fallbackApp,
-                windowBounds: RectDTO(cgRect: topmost.bounds),
-                windowId: topmost.windowNumber
+                app: app,
+                windowBounds: window.map { RectDTO(cgRect: $0.bounds) },
+                windowId: window?.windowNumber
             )
         }
 
@@ -1863,7 +2074,7 @@ public final class AXReader: @unchecked Sendable {
 
         // Locate primary window with smooth fallback:
         // kAXFocusedWindowAttribute -> kAXMainWindowAttribute -> first visible standard window in kAXWindowsAttribute
-        let appWindows = copyElementArrayAttribute(appElement, attribute: kAXWindowsAttribute as String)
+        let appWindows = copyAppWindows(appElement: appElement, newlyEnabled: enablement.newlyEnabled)
         let (primaryWindow, primaryCandidate, cachedWindowCandidates) = resolvePrimaryWindow(
             appElement: appElement,
             appWindows: appWindows
@@ -2287,29 +2498,35 @@ public final class AXReader: @unchecked Sendable {
 
     // MARK: - On-Demand AXMenuBar Miner (`invokeMenu`)
 
-    /// Walks `AXMenuBar` strictly on demand, matches `path` case-insensitively, and invokes via `AXPress`.
+    /// Walks `AXMenuBar` strictly on demand along the exact path `[topMenu, subMenu..., leafItem]`,
+    /// matches titles strictly via `MenuPathMatcher.matchTitle`, verifies the leaf `AXMenuItem` is
+    /// enabled, and returns `ok: true` ONLY when `AXPress` succeeds.
     public func invokeMenu(app appName: String?, path: [String]) -> ToolExecutionResult {
         let start = CFAbsoluteTimeGetCurrent()
-        guard path.count >= 2 else {
+        let trimmedPath = path.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+        guard trimmedPath.count >= 2, trimmedPath.allSatisfy({ !$0.isEmpty }) else {
             return ToolExecutionResult(
                 ok: false,
                 tool: "invoke_menu",
                 ms: elapsedMs(since: start),
-                detail: "Menu path must have at least 2 segments",
+                detail: "Menu path must have at least 2 non-empty segments",
                 error: "invalid_menu_path"
             )
         }
 
         guard let targetApp = resolveTargetApp(named: appName) else {
+            let requested = appName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let label = requested.isEmpty ? "frontmost" : requested
             return ToolExecutionResult(
                 ok: false,
                 tool: "invoke_menu",
                 ms: elapsedMs(since: start),
-                detail: "Target application not found: \(appName ?? "frontmost")",
+                detail: "Target application not running: \(label)",
                 error: "app_not_found"
             )
         }
 
+        let appLabel = targetApp.localizedName ?? targetApp.bundleIdentifier ?? (appName ?? "app")
         let appEl = AXUIElementCreateApplication(targetApp.processIdentifier)
         AXUIElementSetMessagingTimeout(appEl, Self.perElementTimeout)
 
@@ -2318,24 +2535,41 @@ public final class AXReader: @unchecked Sendable {
                 ok: false,
                 tool: "invoke_menu",
                 ms: elapsedMs(since: start),
-                detail: "AXMenuBar unavailable for \(targetApp.localizedName ?? "app")",
+                detail: "AXMenuBar unavailable for \(appLabel)",
                 error: "menubar_unavailable"
             )
         }
         AXUIElementSetMessagingTimeout(menuBar, Self.perElementTimeout)
 
         let topItems = copyElementArrayAttribute(menuBar, attribute: kAXChildrenAttribute as String)
-        guard var currentItem = matchMenuElement(in: topItems, targetName: path[0]) else {
+        let availableMenus: [String] = topItems.compactMap { item in
+            AXUIElementSetMessagingTimeout(item, Self.perElementTimeout)
+            guard let title = copyStringAttribute(item, attribute: kAXTitleAttribute as String) else {
+                return nil
+            }
+            let cleaned = title.trimmingCharacters(in: .whitespacesAndNewlines)
+            return cleaned.isEmpty ? nil : cleaned
+        }
+
+        guard var currentItem = matchMenuElement(in: topItems, targetName: trimmedPath[0]) else {
             return ToolExecutionResult(
                 ok: false,
                 tool: "invoke_menu",
                 ms: elapsedMs(since: start),
-                detail: "Top-level menu not found: \(path[0])",
+                detail: MenuPathMatcher.topMenuNotFoundMessage(
+                    menuName: trimmedPath[0],
+                    appName: appLabel,
+                    availableMenus: availableMenus
+                ),
+                data: [
+                    "available_menus": .array(availableMenus.map { .string($0) }),
+                ],
                 error: "menu_not_found"
             )
         }
 
-        for segment in path.dropFirst() {
+        var parentLabel = trimmedPath[0]
+        for segment in trimmedPath.dropFirst() {
             AXUIElementSetMessagingTimeout(currentItem, Self.perElementTimeout)
             let subChildren = copyElementArrayAttribute(currentItem, attribute: kAXChildrenAttribute as String)
             // Menu items wrap their submenu inside an AXMenu child
@@ -2354,14 +2588,55 @@ public final class AXReader: @unchecked Sendable {
                     ok: false,
                     tool: "invoke_menu",
                     ms: elapsedMs(since: start),
-                    detail: "Menu item not found: \(segment) in path \(path.joined(separator: " > "))",
+                    detail: MenuPathMatcher.menuItemNotFoundMessage(
+                        itemName: segment,
+                        parentName: parentLabel,
+                        appName: appLabel
+                    ),
+                    data: [
+                        "available_menus": .array(availableMenus.map { .string($0) }),
+                    ],
                     error: "menu_item_not_found"
                 )
             }
+            if let enabled = copyBoolAttribute(nextItem, attribute: kAXEnabledAttribute as String), !enabled {
+                return ToolExecutionResult(
+                    ok: false,
+                    tool: "invoke_menu",
+                    ms: elapsedMs(since: start),
+                    detail: "\(MenuPathMatcher.menuItemNotFoundMessage(itemName: segment, parentName: parentLabel, appName: appLabel)) (disabled)",
+                    data: [
+                        "available_menus": .array(availableMenus.map { .string($0) }),
+                        "disabled": .bool(true),
+                    ],
+                    error: "menu_item_disabled"
+                )
+            }
             currentItem = nextItem
+            parentLabel = segment
         }
 
         AXUIElementSetMessagingTimeout(currentItem, Self.perElementTimeout)
+        let leafRole = copyStringAttribute(currentItem, attribute: kAXRoleAttribute as String) ?? ""
+        let leafName = trimmedPath[trimmedPath.count - 1]
+        let leafParent = trimmedPath[trimmedPath.count - 2]
+        if !leafRole.isEmpty && leafRole != (kAXMenuItemRole as String) {
+            return ToolExecutionResult(
+                ok: false,
+                tool: "invoke_menu",
+                ms: elapsedMs(since: start),
+                detail: MenuPathMatcher.menuItemNotFoundMessage(
+                    itemName: leafName,
+                    parentName: leafParent,
+                    appName: appLabel
+                ),
+                data: [
+                    "available_menus": .array(availableMenus.map { .string($0) }),
+                ],
+                error: "menu_item_not_found"
+            )
+        }
+
         let rect = readElementRect(currentItem)
         let err = AXUIElementPerformAction(currentItem, kAXPressAction as CFString)
         if err == .success {
@@ -2369,7 +2644,7 @@ public final class AXReader: @unchecked Sendable {
                 ok: true,
                 tool: "invoke_menu",
                 ms: elapsedMs(since: start),
-                detail: path.joined(separator: " > "),
+                detail: trimmedPath.joined(separator: " > "),
                 targetRect: rect
             )
         } else {
@@ -2377,38 +2652,36 @@ public final class AXReader: @unchecked Sendable {
                 ok: false,
                 tool: "invoke_menu",
                 ms: elapsedMs(since: start),
-                detail: "AXPress failed on menu item \(path.joined(separator: " > ")) (AXError=\(err.rawValue))",
+                detail: "AXPress failed on menu item \(trimmedPath.joined(separator: " > ")) (AXError=\(err.rawValue))",
                 targetRect: rect,
                 error: "ax_press_failed_\(err.rawValue)"
             )
         }
     }
 
-    /// Normalizes menu titles for case-insensitive matching (handles `...` vs `…`).
+    /// Normalizes menu titles for strict exact matching (case-insensitive, trimmed, trailing `...`/`…` stripped).
     public static func normalizeMenuLabel(_ text: String) -> String {
-        text
-            .replacingOccurrences(of: "…", with: "...")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .lowercased()
+        MenuPathMatcher.normalizeTitle(text)
     }
 
     private func matchMenuElement(in items: [AXUIElement], targetName: String) -> AXUIElement? {
-        let needle = Self.normalizeMenuLabel(targetName)
-        var prefixFallback: AXUIElement?
+        var disabledExactMatch: AXUIElement?
         for item in items {
             AXUIElementSetMessagingTimeout(item, Self.perElementTimeout)
             guard let title = copyStringAttribute(item, attribute: kAXTitleAttribute as String) else {
                 continue
             }
-            let normalized = Self.normalizeMenuLabel(title)
-            if normalized == needle {
+            if MenuPathMatcher.matchTitle(title, against: targetName) {
+                if let enabled = copyBoolAttribute(item, attribute: kAXEnabledAttribute as String), !enabled {
+                    if disabledExactMatch == nil {
+                        disabledExactMatch = item
+                    }
+                    continue
+                }
                 return item
             }
-            if prefixFallback == nil && (normalized.hasPrefix(needle) || needle.hasPrefix(normalized)) {
-                prefixFallback = item
-            }
         }
-        return prefixFallback
+        return disabledExactMatch
     }
 
     // MARK: - Electron / Chromium / Safari / Messaging Runtime Enablement
@@ -2452,6 +2725,25 @@ public final class AXReader: @unchecked Sendable {
 
         backoffCache.recordRefusal(key: key)
         return (false, false)
+    }
+
+    /// `kAXWindowsAttribute`, re-read once after a first-time AX wake-up of a lazy Chromium/Electron tree,
+    /// then the app's `AXWindow` children (background apps sometimes report no `kAXWindows`).
+    private func copyAppWindows(appElement: AXUIElement, newlyEnabled: Bool) -> [AXUIElement] {
+        var windows = copyElementArrayAttribute(appElement, attribute: kAXWindowsAttribute as String)
+        if windows.isEmpty && newlyEnabled {
+            usleep(80_000)
+            windows = copyElementArrayAttribute(appElement, attribute: kAXWindowsAttribute as String)
+        }
+        if windows.isEmpty {
+            let children = copyElementArrayAttribute(appElement, attribute: kAXChildrenAttribute as String)
+            let roles = children.map { child -> String in
+                AXUIElementSetMessagingTimeout(child, Self.perElementTimeout)
+                return copyStringAttribute(child, attribute: kAXRoleAttribute as String) ?? ""
+            }
+            windows = AXWindowSelector.windowIndices(inChildRoles: roles).map { children[$0] }
+        }
+        return windows
     }
 
     /// Resolves the primary window with fallback:
@@ -2679,6 +2971,15 @@ public final class AXReader: @unchecked Sendable {
         return asString(obj)
     }
 
+    private func copyBoolAttribute(_ element: AXUIElement, attribute: String) -> Bool? {
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(element, attribute as CFString, &value) == .success,
+              let obj = value else {
+            return nil
+        }
+        return asBool(obj)
+    }
+
     /// Reads an AX attribute that may be returned as either `CFURL`/`NSURL` or `CFString` (e.g. `AXURL`, `AXDocument`).
     private func copyURLStringAttribute(_ element: AXUIElement, attribute: String) -> String? {
         var value: CFTypeRef?
@@ -2737,17 +3038,39 @@ public final class AXReader: @unchecked Sendable {
         return AXValueGetValue(axVal, .cgSize, &sz) ? sz : nil
     }
 
-    private func resolveTargetApp(named appName: String?) -> NSRunningApplication? {
-        if let name = appName?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty {
-            let resolved = AppAliasMap.resolve(name)
-            if let match = AppMatcher.selectBestRunningApp(
-                named: resolved,
-                from: NSWorkspace.shared.runningApplications
-            ) {
-                return match
-            }
+    /// Resolves a named app among running apps. A nil/blank name means the frontmost user app; a non-empty
+    /// name or bundle id that matches nothing returns `nil` (never the front app, T6).
+    func resolveTargetApp(named appName: String?) -> NSRunningApplication? {
+        let trimmed = appName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if trimmed.isEmpty {
+            return resolveFrontmostUserApp()?.app ?? NSWorkspace.shared.frontmostApplication
         }
-        return resolveFrontmostUserApp()?.app ?? NSWorkspace.shared.frontmostApplication
+        let entries = Self.copyOnScreenWindowEntries()
+        let axFocused = Self.systemWideFocusedAppPid()
+        let withWindows = Set(entries.filter(FrontmostUserAppFilter.isEligibleUserWindow).map(\.pid))
+        let front = Self.liveFrontPid(
+            entries: entries,
+            workspaceFront: NSWorkspace.shared.frontmostApplication,
+            precomputedAXFocusedPid: axFocused
+        )
+        let apps = Self.liveRunningApplications(
+            matchingQuery: trimmed,
+            windowEntries: entries,
+            axFocusedPid: axFocused
+        )
+        switch AppMatcher.chooseTargetApp(
+            named: trimmed,
+            from: apps.map { RunningAppCandidate(app: $0) },
+            frontmostPid: front,
+            pidsWithWindows: withWindows
+        ) {
+        case .candidate(let idx):
+            return apps[idx]
+        case .notFound:
+            return nil
+        case .frontmost:
+            return resolveFrontmostUserApp()?.app ?? NSWorkspace.shared.frontmostApplication
+        }
     }
 
     private func lookupCGWindowID(pid: pid_t, expectedTitle: String?) -> UInt32? {

@@ -131,21 +131,66 @@ public enum AppMatcher {
     /// 6. `.prohibited` exact match on `localizedName`, `bundleName`, or `bundleIdentifier`
     ///
     /// Background/accessory helpers (e.g. `LinkedNotesUIService`) NEVER match via prefix or substring.
+    ///
+    /// Tie-break inside one tier (e.g. two running `Google Chrome` instances): `frontmostPid` first,
+    /// then a pid in `pidsWithWindows` (owns an on-screen layer-0 user window), then the shortest name,
+    /// then the earlier candidate. Without hints the old order is kept.
     public static func selectBestRunningApp(
         named query: String,
         from candidates: [RunningAppCandidate],
-        allowFuzzy: Bool = true
+        allowFuzzy: Bool = true,
+        frontmostPid: pid_t? = nil,
+        pidsWithWindows: Set<pid_t> = []
     ) -> RunningAppCandidate? {
-        guard let idx = selectBestRunningAppIndex(named: query, from: candidates, allowFuzzy: allowFuzzy) else {
+        guard let idx = selectBestRunningAppIndex(
+            named: query,
+            from: candidates,
+            allowFuzzy: allowFuzzy,
+            frontmostPid: frontmostPid,
+            pidsWithWindows: pidsWithWindows
+        ) else {
             return nil
         }
         return candidates[idx]
     }
 
+    /// Outcome of resolving an optional app name for a tool that targets one app.
+    public enum TargetAppChoice: Equatable, Sendable {
+        /// No name given: the caller uses the frontmost user app.
+        case frontmost
+        /// A name was given and nothing running matches it: the caller must NOT fall back to the front app.
+        case notFound
+        /// Index into the candidates.
+        case candidate(Int)
+    }
+
+    /// Pure resolution used by `AXReader.resolveTargetApp(named:)`: only a nil/blank name means "front app".
+    public static func chooseTargetApp(
+        named appName: String?,
+        from candidates: [RunningAppCandidate],
+        frontmostPid: pid_t? = nil,
+        pidsWithWindows: Set<pid_t> = []
+    ) -> TargetAppChoice {
+        guard let name = appName?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty else {
+            return .frontmost
+        }
+        guard let idx = selectBestRunningAppIndex(
+            named: AppAliasMap.resolve(name),
+            from: candidates,
+            frontmostPid: frontmostPid,
+            pidsWithWindows: pidsWithWindows
+        ) else {
+            return .notFound
+        }
+        return .candidate(idx)
+    }
+
     public static func selectBestRunningAppIndex(
         named query: String,
         from candidates: [RunningAppCandidate],
-        allowFuzzy: Bool = true
+        allowFuzzy: Bool = true,
+        frontmostPid: pid_t? = nil,
+        pidsWithWindows: Set<pid_t> = []
     ) -> Int? {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
@@ -155,7 +200,7 @@ public enum AppMatcher {
         guard !cleanNeedle.isEmpty else { return nil }
 
         var bestIndex: Int?
-        var bestRank: (tier: Int, nameLength: Int)?
+        var bestRank: (tier: Int, notFront: Int, noWindow: Int, nameLength: Int)?
 
         for (idx, cand) in candidates.enumerated() {
             if cand.isTerminated { continue }
@@ -222,13 +267,19 @@ public enum AppMatcher {
             }
 
             guard let tier = matchedTier else { continue }
+            let rank = (
+                tier: tier,
+                notFront: (frontmostPid != nil && cand.pid == frontmostPid) ? 0 : 1,
+                noWindow: pidsWithWindows.contains(cand.pid) ? 0 : 1,
+                nameLength: matchedLength
+            )
             if let current = bestRank {
-                if tier < current.tier || (tier == current.tier && matchedLength < current.nameLength) {
-                    bestRank = (tier: tier, nameLength: matchedLength)
+                if rank < current {
+                    bestRank = rank
                     bestIndex = idx
                 }
             } else {
-                bestRank = (tier: tier, nameLength: matchedLength)
+                bestRank = rank
                 bestIndex = idx
             }
         }
@@ -239,10 +290,18 @@ public enum AppMatcher {
     public static func selectBestRunningApp(
         named query: String,
         from apps: [NSRunningApplication],
-        allowFuzzy: Bool = true
+        allowFuzzy: Bool = true,
+        frontmostPid: pid_t? = nil,
+        pidsWithWindows: Set<pid_t> = []
     ) -> NSRunningApplication? {
         let candidates = apps.map { RunningAppCandidate(app: $0) }
-        guard let idx = selectBestRunningAppIndex(named: query, from: candidates, allowFuzzy: allowFuzzy) else {
+        guard let idx = selectBestRunningAppIndex(
+            named: query,
+            from: candidates,
+            allowFuzzy: allowFuzzy,
+            frontmostPid: frontmostPid,
+            pidsWithWindows: pidsWithWindows
+        ) else {
             return nil
         }
         return apps[idx]
@@ -1980,10 +2039,25 @@ public final class MacActions: @unchecked Sendable {
     }
 
     private func findRunningApp(named name: String, allowFuzzy: Bool = true) -> NSRunningApplication? {
-        AppMatcher.selectBestRunningApp(
+        let entries = AXReader.copyOnScreenWindowEntries()
+        let axFocused = AXReader.systemWideFocusedAppPid()
+        let withWindows = Set(entries.filter(FrontmostUserAppFilter.isEligibleUserWindow).map(\.pid))
+        let front = AXReader.liveFrontPid(
+            entries: entries,
+            workspaceFront: NSWorkspace.shared.frontmostApplication,
+            precomputedAXFocusedPid: axFocused
+        )
+        let apps = AXReader.liveRunningApplications(
+            matchingQuery: name,
+            windowEntries: entries,
+            axFocusedPid: axFocused
+        )
+        return AppMatcher.selectBestRunningApp(
             named: name,
-            from: NSWorkspace.shared.runningApplications,
-            allowFuzzy: allowFuzzy
+            from: apps,
+            allowFuzzy: allowFuzzy,
+            frontmostPid: front,
+            pidsWithWindows: withWindows
         )
     }
 
@@ -2069,6 +2143,22 @@ public final class MacActions: @unchecked Sendable {
         if AXUIElementCopyAttributeValue(appEl, kAXWindowsAttribute as CFString, &windowsRef) == .success,
            let arr = windowsRef as? [AXUIElement] {
             all = arr
+        }
+        if all.isEmpty {
+            var childrenRef: CFTypeRef?
+            if AXUIElementCopyAttributeValue(appEl, kAXChildrenAttribute as CFString, &childrenRef) == .success,
+               let children = childrenRef as? [AXUIElement] {
+                let roles = children.map { child -> String in
+                    AXUIElementSetMessagingTimeout(child, AXReader.perElementTimeout)
+                    var roleRef: CFTypeRef?
+                    if AXUIElementCopyAttributeValue(child, kAXRoleAttribute as CFString, &roleRef) == .success,
+                       let role = roleRef as? String {
+                        return role
+                    }
+                    return ""
+                }
+                all = AXWindowSelector.windowIndices(inChildRoles: roles).map { children[$0] }
+            }
         }
         return (focused, all)
     }
@@ -2262,6 +2352,9 @@ public final class MacActions: @unchecked Sendable {
         }
 
         guard let running = targetApp else {
+            if let resolvedAppName {
+                return fail("arrange_window", start, "No target application available (\(resolvedAppName) not running)")
+            }
             return fail("arrange_window", start, "No target application available")
         }
 

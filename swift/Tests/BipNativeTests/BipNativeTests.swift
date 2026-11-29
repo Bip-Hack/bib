@@ -3042,6 +3042,333 @@ final class BipNativeTests: XCTestCase {
         XCTAssertEqual(unreadableState.typedCalls, ["Opaque widget"])
         XCTAssertTrue(unreadableState.pastedCalls.isEmpty)
     }
+
+    // MARK: - G33: Front App Truth Order, Multi-Instance Tie-Break & Background Window Fallback
+
+    private func makeChromeCandidate(_ pid: pid_t) -> RunningAppCandidate {
+        RunningAppCandidate(
+            pid: pid,
+            localizedName: "Google Chrome",
+            bundleIdentifier: "com.google.Chrome",
+            bundleName: "Google Chrome",
+            activationPolicy: .regular
+        )
+    }
+
+    private func makeWindowEntry(_ pid: pid_t, _ owner: String, number: UInt32, layer: Int = 0) -> WindowListEntry {
+        WindowListEntry(
+            pid: pid,
+            ownerName: owner,
+            windowNumber: number,
+            layer: layer,
+            bounds: CGRect(x: 0, y: 0, width: 1200, height: 800)
+        )
+    }
+
+    func testG33WindowlessOlderChromeLosesToFrontmostChromeWithWindow() {
+        let chromeOldPid: pid_t = 79863
+        let chromeFrontPid: pid_t = 37485
+        let candidates = [makeChromeCandidate(chromeOldPid), makeChromeCandidate(chromeFrontPid)]
+        for query in ["Google Chrome", "com.google.Chrome"] {
+            let idx = AppMatcher.selectBestRunningAppIndex(
+                named: query,
+                from: candidates,
+                frontmostPid: chromeFrontPid,
+                pidsWithWindows: [chromeFrontPid]
+            )
+            XCTAssertEqual(idx, 1, "query \(query)")
+        }
+    }
+
+    func testG33InstanceWithWindowWinsWhenNeitherIsFrontmost() {
+        let chromeOldPid: pid_t = 79863
+        let chromeFrontPid: pid_t = 37485
+        let textEditPid: pid_t = 500
+        let candidates = [makeChromeCandidate(chromeOldPid), makeChromeCandidate(chromeFrontPid)]
+        let idx = AppMatcher.selectBestRunningAppIndex(
+            named: "Google Chrome",
+            from: candidates,
+            frontmostPid: textEditPid,
+            pidsWithWindows: [textEditPid, chromeFrontPid]
+        )
+        XCTAssertEqual(idx, 1)
+    }
+
+    func testG33FrontmostInstanceBeatsInstanceWithWindow() {
+        let chromeOldPid: pid_t = 79863
+        let chromeFrontPid: pid_t = 37485
+        let candidates = [makeChromeCandidate(chromeOldPid), makeChromeCandidate(chromeFrontPid)]
+        let idx = AppMatcher.selectBestRunningAppIndex(
+            named: "Google Chrome",
+            from: candidates,
+            frontmostPid: chromeOldPid,
+            pidsWithWindows: [chromeFrontPid]
+        )
+        XCTAssertEqual(idx, 0)
+    }
+
+    func testG33TieBreakNeverCrossesTiers() {
+        let chromeOldPid: pid_t = 79863
+        let chromeCanary = RunningAppCandidate(
+            pid: 42,
+            localizedName: "Google Chrome Canary",
+            bundleIdentifier: "com.google.Chrome.canary",
+            activationPolicy: .regular
+        )
+        let idx = AppMatcher.selectBestRunningAppIndex(
+            named: "Google Chrome",
+            from: [chromeCanary, makeChromeCandidate(chromeOldPid)],
+            frontmostPid: 42,
+            pidsWithWindows: [42]
+        )
+        XCTAssertEqual(idx, 1)
+    }
+
+    func testG33DefaultsKeepFirstCandidateOnTie() {
+        let chromeOldPid: pid_t = 79863
+        let chromeFrontPid: pid_t = 37485
+        let idx = AppMatcher.selectBestRunningAppIndex(
+            named: "Google Chrome",
+            from: [makeChromeCandidate(chromeOldPid), makeChromeCandidate(chromeFrontPid)]
+        )
+        XCTAssertEqual(idx, 0, "without hints the old order is kept")
+    }
+
+    func testG33UnknownBundleIdIsNotFound() {
+        let chromeOldPid: pid_t = 79863
+        let chromeFrontPid: pid_t = 37485
+        let candidates = [makeChromeCandidate(chromeFrontPid)]
+        XCTAssertEqual(
+            AppMatcher.chooseTargetApp(named: "ru.keepcoder.Telegram", from: candidates, frontmostPid: chromeFrontPid),
+            .notFound
+        )
+        XCTAssertEqual(AppMatcher.chooseTargetApp(named: nil, from: candidates), .frontmost)
+        XCTAssertEqual(AppMatcher.chooseTargetApp(named: "   ", from: candidates), .frontmost)
+        XCTAssertEqual(
+            AppMatcher.chooseTargetApp(
+                named: "Google Chrome",
+                from: [makeChromeCandidate(chromeOldPid), makeChromeCandidate(chromeFrontPid)],
+                frontmostPid: chromeFrontPid,
+                pidsWithWindows: [chromeFrontPid]
+            ),
+            .candidate(1)
+        )
+    }
+
+    func testG33LiveUnknownBundleIdResolvesToNilAndEmptySnapshot() {
+        let reader = AXReader()
+        let bogus = "com.example.bip.no-such-app-\(UUID().uuidString.prefix(8))"
+        XCTAssertNil(reader.resolveTargetApp(named: bogus))
+        let snap = reader.captureSnapshot(appName: bogus)
+        XCTAssertEqual(snap.frontApp, "")
+        XCTAssertEqual(snap.pid, 0)
+        XCTAssertTrue(snap.elements.isEmpty)
+    }
+
+    func testG33AXFocusedPidBeatsLaggingWorkspacePid() {
+        let chromeFrontPid: pid_t = 37485
+        let textEditPid: pid_t = 500
+        let overlayPid: pid_t = 900
+        let entries = [
+            makeWindowEntry(chromeFrontPid, "Google Chrome", number: 1),
+            makeWindowEntry(textEditPid, "TextEdit", number: 2),
+        ]
+        XCTAssertEqual(
+            FrontmostUserAppFilter.chooseFrontPid(
+                axFocusedPid: chromeFrontPid,
+                windowEntries: entries,
+                workspaceFrontPid: textEditPid,
+                isOwn: { $0 == overlayPid }
+            ),
+            chromeFrontPid
+        )
+    }
+
+    func testG33TopmostWindowOwnerBeatsLaggingWorkspacePidWithoutAX() {
+        let chromeFrontPid: pid_t = 37485
+        let textEditPid: pid_t = 500
+        let overlayPid: pid_t = 900
+        let entries = [
+            makeWindowEntry(chromeFrontPid, "Google Chrome", number: 1),
+            makeWindowEntry(textEditPid, "TextEdit", number: 2),
+        ]
+        XCTAssertEqual(
+            FrontmostUserAppFilter.chooseFrontPid(
+                axFocusedPid: nil,
+                windowEntries: entries,
+                workspaceFrontPid: textEditPid,
+                isOwn: { $0 == overlayPid }
+            ),
+            chromeFrontPid
+        )
+    }
+
+    func testG33OverlayAXFocusFallsThroughToTopmostWindowOwner() {
+        let chromeFrontPid: pid_t = 37485
+        let textEditPid: pid_t = 500
+        let overlayPid: pid_t = 900
+        let entries = [
+            makeWindowEntry(overlayPid, "BipOverlay", number: 9),
+            makeWindowEntry(-1, "Dock", number: 8, layer: 20),
+            makeWindowEntry(chromeFrontPid, "Google Chrome", number: 1),
+            makeWindowEntry(textEditPid, "TextEdit", number: 2),
+        ]
+        XCTAssertEqual(
+            FrontmostUserAppFilter.chooseFrontPid(
+                axFocusedPid: overlayPid,
+                windowEntries: entries,
+                workspaceFrontPid: overlayPid,
+                isOwn: { $0 == overlayPid }
+            ),
+            chromeFrontPid
+        )
+    }
+
+    func testG33WorkspaceIsLastResortAndOwnAppIsNeverFront() {
+        let textEditPid: pid_t = 500
+        let overlayPid: pid_t = 900
+        let isOwn: (pid_t) -> Bool = { $0 == overlayPid }
+        XCTAssertEqual(
+            FrontmostUserAppFilter.chooseFrontPid(
+                axFocusedPid: nil,
+                windowEntries: [],
+                workspaceFrontPid: textEditPid,
+                isOwn: isOwn
+            ),
+            textEditPid
+        )
+        XCTAssertNil(
+            FrontmostUserAppFilter.chooseFrontPid(
+                axFocusedPid: overlayPid,
+                windowEntries: [makeWindowEntry(overlayPid, "BipOverlay", number: 9)],
+                workspaceFrontPid: overlayPid,
+                isOwn: isOwn
+            )
+        )
+        XCTAssertNil(
+            FrontmostUserAppFilter.chooseFrontPid(
+                axFocusedPid: 0,
+                windowEntries: [],
+                workspaceFrontPid: nil,
+                isOwn: isOwn
+            )
+        )
+    }
+
+    func testG33BackgroundAppWithoutFocusedOrMainWindowUsesFirstStandardWindow() {
+        let palette = AXWindowCandidate(
+            subrole: "AXFloatingWindow",
+            title: "Palette",
+            rect: RectDTO(x: 0, y: 0, w: 300, h: 200)
+        )
+        let mainWin = AXWindowCandidate(title: "Telegram", rect: RectDTO(x: 0, y: 0, w: 1000, h: 700))
+        XCTAssertEqual(
+            AXWindowSelector.selectPrimary(focused: nil, main: nil, windows: [palette, mainWin]),
+            .windowIndex(1)
+        )
+    }
+
+    func testG33EmptyWindowsListFallsBackToWindowChildren() {
+        XCTAssertEqual(
+            AXWindowSelector.windowIndices(inChildRoles: ["AXMenuBar", "AXWindow", "", "AXWindow"]),
+            [1, 3]
+        )
+        XCTAssertEqual(AXWindowSelector.windowIndices(inChildRoles: ["AXMenuBar"]), [])
+    }
+
+    // MARK: - G34: Strict Exact MenuPathMatcher & Honest invoke_menu
+
+    func testG34MenuPathMatcherExactMatchAndEllipsisNormalization() {
+        // Case-insensitive + whitespace trimming
+        XCTAssertTrue(MenuPathMatcher.matchTitle("File", against: "file"))
+        XCTAssertTrue(MenuPathMatcher.matchTitle("  Minimize  ", against: "minimize"))
+
+        // Trailing ellipsis (`...` and `…`) normalized equally on either side
+        XCTAssertTrue(MenuPathMatcher.matchTitle("Export as PDF…", against: "Export as PDF"))
+        XCTAssertTrue(MenuPathMatcher.matchTitle("Export as PDF...", against: "export as pdf"))
+        XCTAssertTrue(MenuPathMatcher.matchTitle("Export as PDF…", against: "  Export as PDF... "))
+        XCTAssertTrue(MenuPathMatcher.matchTitle("Open…", against: "Open"))
+        XCTAssertTrue(MenuPathMatcher.matchTitle("Save As", against: "Save As…"))
+        XCTAssertEqual(MenuPathMatcher.normalizeTitle("Save As…"), "save as")
+        XCTAssertEqual(AXReader.normalizeMenuLabel("Export as PDF…"), "export as pdf")
+
+        let fileMenu = ["New", "Open…", "", "Close", "Save…", "Export as PDF…", "Print…"]
+        XCTAssertEqual(MenuPathMatcher.findMatchIndex(for: "Export as PDF", in: fileMenu), 5)
+        XCTAssertEqual(MenuPathMatcher.findMatchIndex(for: "open...", in: fileMenu), 1)
+        XCTAssertEqual(MenuPathMatcher.findMatchIndex(for: "New", in: fileMenu), 0)
+    }
+
+    func testG34MenuPathMatcherRejectsSubstringPrefixAndSeparatorFallbacks() {
+        // Live bug T9 #1: "Add Line Below" under View must NOT match empty separator "" or any other item
+        let viewMenu = ["Actual Size", "Zoom In", "Zoom Out", "", "Show Tab Bar", "Enter Full Screen"]
+        XCTAssertNil(MenuPathMatcher.findMatchIndex(for: "Add Line Below", in: viewMenu))
+
+        // Live bug T9 #2: "Minimize" under View must NOT match separator "" or unrelated item
+        XCTAssertNil(MenuPathMatcher.findMatchIndex(for: "Minimize", in: viewMenu))
+        // Even if an item starts with "Minimize" (e.g. "Minimize All"), exact match rejects prefix mismatch
+        XCTAssertFalse(MenuPathMatcher.matchTitle("Minimize All", against: "Minimize"))
+        XCTAssertFalse(MenuPathMatcher.matchTitle("Minimize Window", against: "Minimize"))
+
+        // Live bug T9 #3: "New Document..." under File must NEVER match "New"
+        let textEditFileMenu = ["New", "Open…", "Open Recent", "", "Close", "Save…", "Duplicate"]
+        XCTAssertNil(MenuPathMatcher.findMatchIndex(for: "New Document...", in: textEditFileMenu))
+        XCTAssertFalse(MenuPathMatcher.matchTitle("New", against: "New Document..."))
+
+        // Live bug R10: "Add New Line" must NEVER match "New Document..." or "New"
+        XCTAssertFalse(MenuPathMatcher.matchTitle("New Document...", against: "Add New Line"))
+        XCTAssertFalse(MenuPathMatcher.matchTitle("New", against: "Add New Line"))
+        XCTAssertNil(MenuPathMatcher.findMatchIndex(for: "Add New Line", in: ["New Document...", "New", ""]))
+
+        // Prefix / substring pairs must NEVER match
+        XCTAssertFalse(MenuPathMatcher.matchTitle("Save", against: "Save As"))
+        XCTAssertFalse(MenuPathMatcher.matchTitle("Save As…", against: "Save"))
+        XCTAssertFalse(MenuPathMatcher.matchTitle("Close", against: "Close All"))
+        XCTAssertFalse(MenuPathMatcher.matchTitle("Quit TextEdit", against: "Quit"))
+
+        // Empty / separator / ellipsis-only titles NEVER match anything
+        XCTAssertFalse(MenuPathMatcher.matchTitle("", against: "Add Line Below"))
+        XCTAssertFalse(MenuPathMatcher.matchTitle("", against: ""))
+        XCTAssertFalse(MenuPathMatcher.matchTitle("   ", against: "File"))
+        XCTAssertFalse(MenuPathMatcher.matchTitle("...", against: "New"))
+        XCTAssertFalse(MenuPathMatcher.matchTitle("…", against: "…"))
+    }
+
+    func testG34MenuPathMatcherErrorMessagesAndInvokeMenuValidation() {
+        XCTAssertEqual(
+            MenuPathMatcher.topMenuNotFoundMessage(
+                menuName: "Tools",
+                appName: "TextEdit",
+                availableMenus: ["Apple", "TextEdit", "File", "Edit", "Format", "View", "Window", "Help"]
+            ),
+            "Menu 'Tools' not found in TextEdit. Available menus: Apple, TextEdit, File, Edit, Format, View, Window, Help"
+        )
+        XCTAssertEqual(
+            MenuPathMatcher.menuItemNotFoundMessage(
+                itemName: "Minimize",
+                parentName: "View",
+                appName: "TextEdit"
+            ),
+            "Menu item 'Minimize' not found under 'View' in TextEdit"
+        )
+
+        let reader = AXReader()
+
+        // Invalid paths (< 2 segments or blank segment) fail cleanly
+        let shortPath = reader.invokeMenu(app: nil, path: ["File"])
+        XCTAssertFalse(shortPath.ok)
+        XCTAssertEqual(shortPath.error, "invalid_menu_path")
+
+        let blankSegment = reader.invokeMenu(app: nil, path: ["File", "   "])
+        XCTAssertFalse(blankSegment.ok)
+        XCTAssertEqual(blankSegment.error, "invalid_menu_path")
+
+        // Unknown non-running app returns ok: false "not running" (never falls back to front app)
+        let bogus = "com.example.bip.no-such-app-\(UUID().uuidString.prefix(8))"
+        let missingApp = reader.invokeMenu(app: bogus, path: ["File", "New"])
+        XCTAssertFalse(missingApp.ok)
+        XCTAssertEqual(missingApp.error, "app_not_found")
+        XCTAssertTrue(missingApp.detail.lowercased().contains("not running"), missingApp.detail)
+    }
 }
 
 private final class LockedTypingRecorder: @unchecked Sendable {

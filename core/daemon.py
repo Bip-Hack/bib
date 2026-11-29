@@ -83,7 +83,7 @@ from core.pipelines import (
     detect_computer_use_pipeline,
     execute_pipeline,
 )
-from core.recipes import RecipeRegistry
+from core.recipes import RecipeMatch, RecipeRegistry, find_stage_deck
 from core.online import ConnectivityMonitor, GeminiEscalator, OnlineCircuitBreaker, TavilyService
 from core.security import (
     REDACTED_SECURE_FIELD,
@@ -95,6 +95,7 @@ from core.security import (
     detect_prompt_injection,
     format_screen_block,
     sanitize_screen_elements,
+    validate_tool_call,
 )
 from core.telemetry import (
     AgentRunRecord,
@@ -310,6 +311,65 @@ _TYPE_TEXT_SECURITY_BLOCK_TOKENS: tuple[str, ...] = (
     "credential",
     "keychain",
 )
+
+# G34: Tight static map of standard macOS menu-leaf shortcuts for one-shot fallback
+# when `invoke_menu` fails with a menu-not-found error (never invent shortcuts for unknown items).
+_STANDARD_MENU_SHORTCUTS: dict[str, str] = {
+    "undo": "cmd+z",
+    "redo": "cmd+shift+z",
+    "select all": "cmd+a",
+    "copy": "cmd+c",
+    "cut": "cmd+x",
+    "paste": "cmd+v",
+    "save": "cmd+s",
+    "find": "cmd+f",
+    "minimize": "cmd+m",
+    "close": "cmd+w",
+    "close window": "cmd+w",
+    "new tab": "cmd+t",
+    "new window": "cmd+n",
+}
+_MENU_NOT_FOUND_TOKENS: tuple[str, ...] = (
+    "menu_item_not_found",
+    "menu_not_found",
+    "menu item not found",
+    "top-level menu not found",
+    "menubar_unavailable",
+    "axmenubar unavailable",
+    "not found",
+)
+_DECK_MENTION_RE = re.compile(r"\bdeck\b", re.IGNORECASE)
+_MIC_TERMINAL_HINT = "Microphone -> Terminal"
+_MIC_BIP_APP_HINT = "Microphone -> Bip (/Applications/Bip.app)"
+
+
+def _is_launched_under_bip_app(*, native_pid: int | None = None) -> bool:
+    """Return True when the daemon was spawned in Bip.app app mode (parent is BipNative / BipLauncher)."""
+    ppid = os.getppid()
+    if native_pid is not None and int(native_pid) > 0 and ppid == int(native_pid):
+        return True
+    try:
+        proc = subprocess.run(
+            ["/bin/ps", "-p", str(ppid), "-o", "comm="],
+            capture_output=True,
+            text=True,
+            timeout=0.5,
+            check=False,
+        )
+        if proc.returncode == 0:
+            comm = (proc.stdout or "").strip()
+            if any(tok in comm for tok in ("BipNative", "BipLauncher", "Bip.app")):
+                return True
+    except (subprocess.SubprocessError, OSError):
+        pass
+    return False
+
+
+def _format_mic_log_hint(msg: str, *, under_bip_app: bool) -> str:
+    """G37: Rewrite hardcoded Terminal mic hint to Bip.app when running under BipNative app mode."""
+    if under_bip_app and _MIC_TERMINAL_HINT in msg:
+        return msg.replace(_MIC_TERMINAL_HINT, _MIC_BIP_APP_HINT)
+    return msg
 
 _CONFIRM_APPROVE_PHRASES: frozenset[str] = frozenset(
     {
@@ -1262,6 +1322,8 @@ class BipDaemon:
         )
         self._skip_real_front_app_probe = False
         self._desktop_control_opts: dict[str, Any] = {}
+        self._window_poll_interval_sec = 0.02
+        self._window_poll_timeout_sec = 2.0
         self._enable_pipelines = bool(enable_pipelines)
         self._non_blocking_tts = bool(non_blocking_tts)
         self._max_agent_iterations = max(1, int(max_agent_iterations))
@@ -1902,6 +1964,57 @@ class BipDaemon:
                 except Exception:
                     pass
         return True
+
+    async def _wait_for_app_window(
+        self,
+        app_name: str,
+        *,
+        poll_interval_sec: float | None = None,
+        timeout_sec: float | None = None,
+    ) -> bool:
+        """G23: Poll BipNative `snapshot(app=X)` in 20 ms steps (cap 2.0 s) until `X` exposes a live window.
+
+        Skips polling cleanly when `self.native_client is None` (e.g. headless mock tests).
+        """
+        clean_app = str(app_name or "").strip()
+        if self.native_client is None or not clean_app:
+            return False
+        interval = max(
+            0.001,
+            float(self._window_poll_interval_sec if poll_interval_sec is None else poll_interval_sec),
+        )
+        cap = max(
+            interval,
+            float(self._window_poll_timeout_sec if timeout_sec is None else timeout_sec),
+        )
+        deadline = time.monotonic() + cap
+        while True:
+            remaining = deadline - time.monotonic()
+            snap: Any = None
+            try:
+                snap = await self.native_client.snapshot(
+                    app=clean_app,
+                    timeout=min(0.4, max(0.05, remaining)),
+                )
+            except TypeError:
+                try:
+                    snap = await self.native_client.snapshot(app=clean_app)
+                except Exception:
+                    snap = None
+            except Exception:
+                snap = None
+
+            if isinstance(snap, Mapping) and bool(snap.get("ok", False)):
+                has_window_id = _coerce_window_id(snap.get("window_id")) > 0
+                raw_els = snap.get("elements")
+                has_elements = isinstance(raw_els, list) and len(raw_els) > 0
+                if has_window_id or has_elements:
+                    return True
+
+            now_m = time.monotonic()
+            if now_m >= deadline:
+                return False
+            await asyncio.sleep(min(interval, deadline - now_m))
 
     def _elements_by_ref(self) -> dict[str, ScreenElement]:
         return {el.ref: el for el in self._context.screen_elements}
@@ -2728,10 +2841,35 @@ class BipDaemon:
                 ),
             ]
         elif recipe_match is not None and recipe_match.steps:
-            tool_calls = [
-                ParsedToolCall(name=rstep.tool, arguments=dict(rstep.args))
-                for rstep in recipe_match.steps
-            ]
+            # G23: If utterance mentions "deck" and recipe still has bare open_app("Keynote"),
+            # substitute open_file(path=deck_path) when a real allowlisted .key deck is found.
+            resolved_deck_path: str | None = None
+            if _DECK_MENTION_RE.search(clean_command):
+                cand_deck = find_stage_deck(
+                    self.memory.preferences if self.memory is not None else None
+                )
+                if (
+                    cand_deck
+                    and validate_tool_call(
+                        "open_file",
+                        {"path": cand_deck},
+                        allowed_roots=self.firewall.allowed_roots,
+                    ).ok
+                ):
+                    resolved_deck_path = cand_deck
+
+            tool_calls = []
+            for rstep in recipe_match.steps:
+                r_tool = rstep.tool
+                r_args = dict(rstep.args)
+                if (
+                    resolved_deck_path
+                    and r_tool == "open_app"
+                    and str(r_args.get("app", "")).strip().lower() == "keynote"
+                ):
+                    r_tool = "open_file"
+                    r_args = {"path": resolved_deck_path}
+                tool_calls.append(ParsedToolCall(name=r_tool, arguments=r_args))
             recipe_ack = recipe_match.spoken_ack or ""
             self._log(f"[recipe] Matched local workflow '{recipe_match.recipe_name}' ({len(tool_calls)} steps)")
         elif self.brain is not None:
@@ -2760,6 +2898,8 @@ class BipDaemon:
         ok_calls: list[tuple[str, dict[str, Any], dict[str, Any], float]] = []
         step_records: list[StepRecord] = []
         trace_steps: list[dict[str, Any]] = []
+        recipe_step_outcomes: list[tuple[str, dict[str, Any], bool]] = []
+        started_timers: set[tuple[int, str]] = set()
         attempted_fingerprints: set[tuple[str, str]] = set()
         turn_status = "ok"
         security_ack = ""
@@ -2773,12 +2913,32 @@ class BipDaemon:
             if batch_calls:
                 await self._emit_status("acting")
 
+            prev_step_tool = ""
+            prev_step_app = ""
+            prev_step_ok = False
+
             idx_in_batch = 0
             while idx_in_batch < len(batch_calls):
                 call = batch_calls[idx_in_batch]
                 idx_in_batch += 1
                 step = len(executed_tools) + 1
                 call_args = dict(call.arguments)
+
+                # G23: Dedupe start_timer steps within a single recipe/turn so the Pitch timer is never started twice.
+                if call.name == "start_timer":
+                    try:
+                        _t_dur = int(call_args.get("duration_sec", 60))
+                    except (TypeError, ValueError):
+                        _t_dur = 60
+                    _t_lbl = str(call_args.get("label", "Timer")).strip().lower()
+                    _timer_key = (_t_dur, _t_lbl)
+                    if _timer_key in started_timers or (recipe_match is not None and started_timers):
+                        self._log(
+                            f"[timer] Skipping duplicate start_timer({_t_dur}s, {_t_lbl!r}) in turn {turn_id}"
+                        )
+                        if recipe_match is not None:
+                            recipe_step_outcomes.append((call.name, dict(call_args), True))
+                        continue
 
                 # Pronoun / helper-aware target app resolution for arrange_window / quit_app ("put it on screen" / "close it")
                 if call.name in {"arrange_window", "quit_app"}:
@@ -2892,7 +3052,14 @@ class BipDaemon:
                     turn_status = "denied"
                     step_trace["outcome"] = "denied"
                     step_trace["verified"] = False
+                    step_trace["exec_ms"] = 0.0
+                    step_trace["detail"] = str(decision.reason or "blocked")
                     trace_steps.append(step_trace)
+                    if recipe_match is not None:
+                        recipe_step_outcomes.append((call.name, dict(call_args), False))
+                    prev_step_tool = call.name
+                    prev_step_app = str(call_args.get("app", "")).strip()
+                    prev_step_ok = False
                     step_records.append(
                         StepRecord(
                             step=step,
@@ -2927,8 +3094,15 @@ class BipDaemon:
                     awaiting_confirm = True
                     step_trace["outcome"] = "confirm_required"
                     step_trace["verified"] = False
+                    step_trace["exec_ms"] = 0.0
+                    step_trace["detail"] = str(decision.summary or "Confirmation required")
                     step_trace["action_id"] = decision.action_id
                     trace_steps.append(step_trace)
+                    if recipe_match is not None:
+                        recipe_step_outcomes.append((call.name, dict(call_args), False))
+                    prev_step_tool = call.name
+                    prev_step_app = str(call_args.get("app", "")).strip()
+                    prev_step_ok = False
                     step_records.append(
                         StepRecord(
                             step=step,
@@ -2968,6 +3142,20 @@ class BipDaemon:
                         persona=self.voice_persona,
                     )
                     continue
+
+                # G23: Before arrange_window(app=X) right after open_app(app=X) or open_file in a recipe,
+                # poll BipNative snapshot(app=X) (20 ms steps, cap 2.0 s) until X has its first live window.
+                if (
+                    recipe_match is not None
+                    and call.name == "arrange_window"
+                    and prev_step_ok
+                ):
+                    target_win_app = str(call_args.get("app", "")).strip()
+                    if target_win_app and (
+                        prev_step_tool == "open_file"
+                        or (prev_step_tool == "open_app" and prev_step_app.lower() == target_win_app.lower())
+                    ):
+                        await self._wait_for_app_window(target_win_app)
 
                 step_t0 = time.perf_counter()
                 step_res = await self._execute_tool(turn_id, call.name, call_args, step=step)
@@ -3018,6 +3206,11 @@ class BipDaemon:
                 ok = bool(step_res.get("ok", True))
                 verified = bool(step_res.get("verified", ok)) if ok else False
                 detail_str = str(step_res.get("detail", ""))
+                if recipe_match is not None:
+                    recipe_step_outcomes.append((call.name, dict(call_args), bool(ok and verified)))
+                prev_step_tool = call.name
+                prev_step_app = str(call_args.get("app", "")).strip()
+                prev_step_ok = bool(ok)
                 step_trace.update(
                     {
                         "outcome": "ok" if ok else "error",
@@ -3043,6 +3236,13 @@ class BipDaemon:
 
                 if ok:
                     ok_calls.append((call.name, dict(call_args), step_res, step_ms))
+                    if call.name == "start_timer":
+                        try:
+                            _s_dur = int(call_args.get("duration_sec", 60))
+                        except (TypeError, ValueError):
+                            _s_dur = 60
+                        _s_lbl = str(call_args.get("label", "Timer")).strip().lower()
+                        started_timers.add((_s_dur, _s_lbl))
                     if call.name == "open_app":
                         opened_app = str(call_args.get("app", "")).strip()
                         if opened_app and not bool(step_res.get("web_fallback", False)):
@@ -3055,7 +3255,9 @@ class BipDaemon:
                                 just_opened_spotify = True
                     if idx_in_batch < len(batch_calls) and call.name in {"open_app", "open_url"}:
                         next_tool = batch_calls[idx_in_batch].name
-                        if next_tool == "media_control" and just_opened_spotify and self.native_client is not None:
+                        if recipe_match is not None and next_tool == "arrange_window":
+                            pass
+                        elif next_tool == "media_control" and just_opened_spotify and self.native_client is not None:
                             await asyncio.sleep(0.75)
                             await self.refresh_context(timeout=0.8)
                         elif next_tool in _INTRA_TURN_UI_TOOLS and self.native_client is not None:
@@ -3066,15 +3268,20 @@ class BipDaemon:
                             await self.refresh_context(timeout=0.8)
                 else:
                     # Guard 4: Deterministic <1ms recovery (e.g. "open the nodes" -> invoke_menu failed -> open_app("Notes"))
-                    rec_hint = suggest_recovery(
-                        clean_command,
-                        call.name,
-                        dict(call_args),
-                        detail_str,
-                        installed_apps=installed_apps,
-                        front_app=self._context.front_app,
-                        aliases=self.memory.aliases if self.memory is not None else None,
-                        preferences=self.memory.preferences if self.memory is not None else None,
+                    # Never splice extra recovery steps into a deterministic recipe whose outcomes feed outcome_ack().
+                    rec_hint = (
+                        None
+                        if recipe_match is not None
+                        else suggest_recovery(
+                            clean_command,
+                            call.name,
+                            dict(call_args),
+                            detail_str,
+                            installed_apps=installed_apps,
+                            front_app=self._context.front_app,
+                            aliases=self.memory.aliases if self.memory is not None else None,
+                            preferences=self.memory.preferences if self.memory is not None else None,
+                        )
                     )
                     recovered_queued = False
                     if rec_hint is not None and rec_hint.steps:
@@ -3120,9 +3327,13 @@ class BipDaemon:
         # Iteration 1
         await _run_batch(tool_calls, iteration=1)
 
-        # Multi-step Observe -> Plan -> Act -> Verify loop (ONLY triggers on unfulfilled compound goals or unrecovered errors)
+        # Multi-step Observe -> Plan -> Act -> Verify loop (ONLY triggers on unfulfilled compound goals or unrecovered errors).
+        # G23: Never re-enter multi-step LLM re-planning after a deterministic recipe already ran its steps
+        # (unless the recipe explicitly declared a follow_up like gmail-inbox's read_last_email).
+        allow_multi_step = recipe_match is None or bool(recipe_match.variables.get("follow_up"))
         if (
-            self.brain is not None
+            allow_multi_step
+            and self.brain is not None
             and self.native_client is not None
             and not awaiting_confirm
             and turn_status != "denied"
@@ -3217,6 +3428,9 @@ class BipDaemon:
         ]
         if security_ack:
             spoken_ack = security_ack
+        elif recipe_match is not None:
+            # G23: Build recipe spoken ack strictly from actual step outcomes via RecipeMatch.outcome_ack().
+            spoken_ack = recipe_match.outcome_ack(recipe_step_outcomes)
         elif unrecovered_failures:
             if len(tool_calls) == 1 and tool_calls[0].name == "escalate" and self.breaker.offline:
                 spoken_ack = "I'm offline right now, so I can't escalate to Gemini."
@@ -3321,57 +3535,38 @@ class BipDaemon:
             "redacted_pii_boxes": turn_redacted_pii_boxes,
         }
         await self.ipc.broadcast(latency_event)
-        self.trace.record(
-            "turn",
-            {
-                "turn_id": turn_id,
-                "utterance_raw": command_text,
-                "utterance_resolved": clean_command,
-                "stt_ms": round(stt_ms, 2),
-                "context": {
-                    "front_app": self._context.front_app,
-                    "window_id": self._context.window_id,
-                    "window_title": self._context.window_title,
-                    "active_url": self._context.active_url,
-                    "snapshot_id": self._context.snapshot_id,
-                    "ax_ms": round(self._context.ax_ms, 2),
-                    "context_line": context_line,
-                    "recent_apps": list(self._context.recent_apps),
-                    "screen_elements_count": len(self._context.screen_elements),
-                    "screen_elements": [
-                        {
-                            "ref": el.ref,
-                            "role": el.role,
-                            "title": el.title[:80],
-                            "focused": bool(el.focused),
-                        }
-                        for el in self._context.screen_elements[:25]
-                    ],
-                },
-                "model": {
-                    "label": self.model_label,
-                    "offline": bool(self.breaker.offline),
-                    "llm_ms": round(llm_ms, 2),
-                    "prefill_hidden_ms": round(prefill_hidden_ms, 2),
-                    "cache_hit": cache_hit,
-                    "raw_output": raw_output,
-                    "plain_text": plain_text,
-                    "parsed_tool_calls": [
-                        {"name": tc.name, "arguments": dict(tc.arguments)}
-                        for tc in tool_calls
-                    ],
-                },
-                "steps": trace_steps,
-                "spoken_ack": spoken_ack,
-                "tts_ttfb_ms": round(tts_ttfb_ms, 2),
-                "exec_ms": round(exec_ms, 2),
-                "total_post_release_ms": round(total_post_release_ms, 2),
-                "bytes_uploaded": bytes_uploaded,
-                "redacted_pii_boxes": turn_redacted_pii_boxes,
-                "status": turn_status,
-                "awaiting_confirm": awaiting_confirm,
+        trace_payload: dict[str, Any] = {
+            "turn_id": turn_id,
+            "utterance_raw": command_text,
+            "utterance_resolved": clean_command,
+            "stt_ms": round(stt_ms, 2),
+            "context": self._build_trace_context(context_line),
+            "model": {
+                "label": self.model_label,
+                "offline": bool(self.breaker.offline),
+                "llm_ms": round(llm_ms, 2),
+                "prefill_hidden_ms": round(prefill_hidden_ms, 2),
+                "cache_hit": cache_hit,
+                "raw_output": raw_output,
+                "plain_text": plain_text,
+                "parsed_tool_calls": [
+                    {"name": tc.name, "arguments": dict(tc.arguments)}
+                    for tc in tool_calls
+                ],
             },
-        )
+            "steps": trace_steps,
+            "spoken_ack": spoken_ack,
+            "tts_ttfb_ms": round(tts_ttfb_ms, 2),
+            "exec_ms": round(exec_ms, 2),
+            "total_post_release_ms": round(total_post_release_ms, 2),
+            "bytes_uploaded": bytes_uploaded,
+            "redacted_pii_boxes": turn_redacted_pii_boxes,
+            "status": turn_status,
+            "awaiting_confirm": awaiting_confirm,
+        }
+        if recipe_match is not None:
+            trace_payload["recipe"] = recipe_match.recipe_name
+        self.trace.record("turn", trace_payload)
         if not awaiting_confirm and self._state != "confirm":
             self.wake_engine.open_followup_window(15.0)
             await self._emit_status("wake_armed" if (self.wake_engine.enabled or self.wake_engine.always_listen) else "idle")
@@ -3958,17 +4153,30 @@ class BipDaemon:
             )
             return step_res
 
-        await self._emit_status("acting")
-        dc_res = await execute_desktop_intent(
-            intent,
-            episodic=self.episodic,
-            execute_tool_fn=_guarded_exec,
-            front_app=self._context.front_app,
-            window_title=self._context.window_title,
-            active_url=self._context.active_url,
-            window_frame=self._context.window_rect,
+        dc_kwargs: dict[str, Any] = {
+            "episodic": self.episodic,
+            "execute_tool_fn": _guarded_exec,
+            "front_app": self._context.front_app,
+            "window_title": self._context.window_title,
+            "active_url": self._context.active_url,
+            "window_frame": self._context.window_rect,
             **self._desktop_control_opts,
-        )
+        }
+        try:
+            dc_sig = inspect.signature(execute_desktop_intent)
+            dc_params = dc_sig.parameters
+            accepts_var_kw = any(
+                p.kind == inspect.Parameter.VAR_KEYWORD for p in dc_params.values()
+            )
+            if "screen_elements" in dc_params or accepts_var_kw:
+                dc_kwargs.setdefault("screen_elements", list(self._context.screen_elements))
+            if "offline" in dc_params or accepts_var_kw:
+                dc_kwargs.setdefault("offline", bool(self.breaker.offline))
+        except (TypeError, ValueError):
+            pass
+
+        await self._emit_status("acting")
+        dc_res = await execute_desktop_intent(intent, **dc_kwargs)
 
         # Confirmation-gated delete -> issue Crimson Lock pending action (NEVER auto-delete!)
         if dc_res.get("confirm_required"):
@@ -4779,12 +4987,27 @@ class BipDaemon:
             if tool == "open_url":
                 return await self.browser.open_url(str(args["url"]))
 
-        # Universal smooth window-targeted scroll when not on CDP and not using a mocked _tool_executor
+        # G36: Native-first scroll when not on CDP and not using a mocked _tool_executor.
+        # BipNative (Bip.app) holds macOS TCC grants and performs smooth region-targeted chunked scroll;
+        # fall back to Python `perform_smart_scroll` ONLY if native_client is absent or native scroll failed.
         if tool == "scroll" and self._tool_executor is None:
             scroll_dir = str(args.get("direction", "down"))
             scroll_amt = int(args.get("amount", 3))
             scroll_region = str(args.get("region", "main"))
             scroll_edge = str(args.get("edge", ""))
+            native_res: dict[str, Any] | None = None
+            if self.native_client is not None:
+                native_res = await self._dispatch_native_tool("scroll", args)
+                if isinstance(native_res, Mapping) and bool(native_res.get("ok", False)):
+                    self.episodic.record_scroll_state(scroll_dir, scroll_region)
+                    out_native = dict(native_res)
+                    out_native.setdefault("bytes_uploaded", 0)
+                    return out_native
+                self._log(
+                    f"[scroll] BipNative scroll failed "
+                    f"({(native_res or {}).get('detail') or (native_res or {}).get('error') or 'ok=False'}); "
+                    f"falling back to perform_smart_scroll"
+                )
             try:
                 smart_res = await asyncio.to_thread(
                     perform_smart_scroll,
@@ -4809,7 +5032,9 @@ class BipDaemon:
                     }
             except Exception as exc:
                 self._log(f"[scroll] perform_smart_scroll fallback: {exc}")
-            return await self._dispatch_native_tool("scroll", args)
+            if native_res is not None:
+                return native_res
+            return {"ok": False, "verified": False, "detail": "scroll failed", "bytes_uploaded": 0}
 
         # Built-in Gemini escalation (single-window capture + local PII redaction + coordinate execution)
         if tool == "escalate":
@@ -4912,6 +5137,38 @@ class BipDaemon:
 
         # Delegate native macOS tools to injected executor or NativeUDSClient
         res = await self._dispatch_native_tool(tool, args)
+
+        # G34: When invoke_menu fails with a menu-not-found error, check the tight static map of
+        # standard macOS menu-leaf shortcuts and retry ONCE via press_keys (never invent shortcuts).
+        if tool == "invoke_menu" and not bool(res.get("ok", True)):
+            err_code = str(res.get("error") or "").strip().lower()
+            err_text = f"{res.get('detail', '')} {res.get('error', '')}".lower()
+            is_app_missing = err_code == "app_not_found" or "application not found" in err_text
+            is_menu_missing = (not is_app_missing) and any(
+                tok in err_text for tok in _MENU_NOT_FOUND_TOKENS
+            )
+            raw_path = args.get("path")
+            if (
+                is_menu_missing
+                and isinstance(raw_path, Sequence)
+                and not isinstance(raw_path, (str, bytes))
+                and len(raw_path) >= 1
+            ):
+                leaf = " ".join(str(raw_path[-1]).strip().rstrip(".…").strip().lower().split())
+                chord = _STANDARD_MENU_SHORTCUTS.get(leaf)
+                if chord:
+                    self._log(
+                        f"[menu] invoke_menu({list(raw_path)}) failed ({err_code or 'menu_not_found'}); "
+                        f"retrying once via press_keys({chord})"
+                    )
+                    key_res = await self._dispatch_native_tool("press_keys", {"keys": chord})
+                    if bool(key_res.get("ok", False)):
+                        return {
+                            **key_res,
+                            "detail": f"Menu fallback: pressed {chord} for {raw_path[-1]}",
+                            "fallback_shortcut": chord,
+                        }
+                    return {**key_res, "fallback_shortcut": chord}
 
         # Resilient `type_text` fallback: when AX snapshot missed/staled the element ref
         # (NOT a security/secure-field block), cross-check real frontmost app before falling back
@@ -5496,9 +5753,17 @@ async def _run_daemon_forever(
         async def _on_audio_status(state: str, rms: float) -> None:
             await daemon._emit_status(state, audio_rms=rms)
 
+        native_pid_raw = native_health.get("pid") if native_health.get("ok") else None
+        try:
+            native_pid_int = int(native_pid_raw) if native_pid_raw is not None else None
+        except (TypeError, ValueError):
+            native_pid_int = None
+        under_bip_app = _is_launched_under_bip_app(native_pid=native_pid_int)
+
         def _on_audio_log(msg: str) -> None:
-            log_fn(msg)
-            daemon.trace.record("audio", {"message": msg})
+            formatted = _format_mic_log_hint(msg, under_bip_app=under_bip_app)
+            log_fn(formatted)
+            daemon.trace.record("audio", {"message": formatted})
 
         audio_controller = LiveAudioController(
             wake_engine=daemon.wake_engine,

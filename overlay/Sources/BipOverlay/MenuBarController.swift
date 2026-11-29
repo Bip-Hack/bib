@@ -9,6 +9,7 @@ struct MenuBarActions {
     let toggleHandsFree: @MainActor () -> Void
     let setWanderingPet: @MainActor (Bool) -> Void
     let toggleWanderingPet: @MainActor () -> Void
+    let resetMascotPosition: @MainActor () -> Void
     let openDashboard: @MainActor () -> Void
     let runDemoPreview: @MainActor () -> Void
     let quit: @MainActor () -> Void
@@ -61,6 +62,7 @@ final class MenuBarController: NSObject {
         content.mascotStyle.onClick = { [weak viewModel] in
             _ = viewModel?.cycleMascotStyle()
         }
+        content.resetMascotPosition.onClick = actions.resetMascotPosition
         content.listen.onClick = actions.listenNow
         content.askBip.onClick = actions.askBip
         content.dashboard.onClick = actions.openDashboard

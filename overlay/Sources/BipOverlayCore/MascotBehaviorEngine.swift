@@ -337,6 +337,33 @@ public struct MascotBehaviorEngine: Sendable, Equatable {
         )
     }
 
+    /// Resets `panelOrigin` to `origin` (clamped inside `visibleFrame`) and clears any active
+    /// autonomous idle or drag/fling physics (used by "Reset Mascot Position").
+    public mutating func resetToOrigin(
+        _ origin: CGPoint,
+        panelSize: CGSize,
+        visibleFrame: CGRect
+    ) {
+        panelOrigin = Self.clampOrigin(
+            origin,
+            panelSize: panelSize,
+            visibleFrame: visibleFrame,
+            safeInset: config.safeInset
+        )
+        behavior = .none
+        behaviorAge = 0.0
+        idleDuration = 0.0
+        velocity = .zero
+        facing = 0.0
+        targetFacing = 0.0
+        wanderTargetX = nil
+        dragCaption = nil
+        shakeIntensity = 0.0
+        edgeBonkCount = 0
+        bonkSide = 0.0
+        bonkImpulse = 0.0
+    }
+
     /// Shifts `panelOrigin` (and any active drag anchor / walk target) when flipping bubble alignment
     /// near the left screen edge so the mascot remains on the exact same screen pixel with zero jump.
     public mutating func applyAlignmentFlipShift(
@@ -1006,5 +1033,132 @@ public struct MascotBehaviorEngine: Sendable, Equatable {
         z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
         z ^= z >> 31
         return Double(z >> 11) / 9_007_199_254_740_992.0
+    }
+}
+
+// MARK: - Persistent Mascot Position Store
+
+/// Persists and restores the floating mascot panel's AppKit origin across restarts via an injectable
+/// `UserDefaults` store so unit tests never touch real user defaults.
+public struct MascotPositionStore {
+    public static let savedOriginXKey = "bip.mascot.savedOriginX"
+    public static let savedOriginYKey = "bip.mascot.savedOriginY"
+    public static let hasSavedOriginKey = "bip.mascot.hasSavedOrigin"
+
+    public struct RestoredOrigin: Sendable, Equatable {
+        public let origin: CGPoint
+        public let screenIndex: Int
+        public let visibleFrame: CGRect
+
+        public init(origin: CGPoint, screenIndex: Int, visibleFrame: CGRect) {
+            self.origin = origin
+            self.screenIndex = screenIndex
+            self.visibleFrame = visibleFrame
+        }
+    }
+
+    private let defaults: UserDefaults
+
+    public init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+    }
+
+    public var hasSavedOrigin: Bool {
+        defaults.bool(forKey: Self.hasSavedOriginKey)
+    }
+
+    /// Saves `origin` in AppKit bottom-left screen coordinates. Ignores non-finite coordinates.
+    public func save(_ origin: CGPoint) {
+        guard origin.x.isFinite, origin.y.isFinite else { return }
+        defaults.set(Double(origin.x), forKey: Self.savedOriginXKey)
+        defaults.set(Double(origin.y), forKey: Self.savedOriginYKey)
+        defaults.set(true, forKey: Self.hasSavedOriginKey)
+    }
+
+    /// Loads the unclamped saved origin, or `nil` when no position has been saved.
+    public func loadRawOrigin() -> CGPoint? {
+        guard hasSavedOrigin else { return nil }
+        let x = defaults.double(forKey: Self.savedOriginXKey)
+        let y = defaults.double(forKey: Self.savedOriginYKey)
+        guard x.isFinite, y.isFinite else { return nil }
+        return CGPoint(x: x, y: y)
+    }
+
+    /// Clears the saved position so the next launch or reset returns to the default bottom-right corner.
+    public func clear() {
+        defaults.removeObject(forKey: Self.savedOriginXKey)
+        defaults.removeObject(forKey: Self.savedOriginYKey)
+        defaults.removeObject(forKey: Self.hasSavedOriginKey)
+    }
+
+    /// Restores the saved origin clamped cleanly inside `visibleFrame`, or `nil` when none is saved.
+    public func restoreOrigin(
+        panelSize: CGSize,
+        visibleFrame: CGRect,
+        safeInset: CGFloat = 12.0
+    ) -> CGPoint? {
+        guard let raw = loadRawOrigin() else { return nil }
+        return MascotBehaviorEngine.clampOrigin(
+            raw,
+            panelSize: panelSize,
+            visibleFrame: visibleFrame,
+            safeInset: safeInset
+        )
+    }
+
+    /// Restores the saved origin across a multi-display setup by matching the display whose
+    /// `visibleFrame` contains the saved panel center (falling back to largest intersection, then
+    /// nearest display if a monitor was disconnected) and clamping cleanly inside that display.
+    public func restoreOrigin(
+        panelSize: CGSize,
+        visibleFrames: [CGRect],
+        safeInset: CGFloat = 12.0
+    ) -> RestoredOrigin? {
+        guard let raw = loadRawOrigin() else { return nil }
+        let validFrames = visibleFrames.enumerated().filter { !$0.element.isEmpty }
+        guard !validFrames.isEmpty else { return nil }
+
+        let savedRect = CGRect(origin: raw, size: panelSize)
+        let savedCenter = CGPoint(x: savedRect.midX, y: savedRect.midY)
+
+        let matched: (offset: Int, element: CGRect)
+        if let containing = validFrames.first(where: { $0.element.contains(savedCenter) }) {
+            matched = containing
+        } else if let overlapping = validFrames
+            .map({ entry -> (entry: (offset: Int, element: CGRect), area: CGFloat) in
+                let intersection = entry.element.intersection(savedRect)
+                let area = intersection.isNull ? 0 : intersection.width * intersection.height
+                return (entry, area)
+            })
+            .filter({ $0.area > 0 })
+            .max(by: { $0.area < $1.area })?.entry
+        {
+            matched = overlapping
+        } else {
+            matched = validFrames.min(by: { lhs, rhs in
+                Self.squaredDistance(from: savedCenter, to: lhs.element)
+                    < Self.squaredDistance(from: savedCenter, to: rhs.element)
+            }) ?? validFrames[0]
+        }
+
+        let clamped = MascotBehaviorEngine.clampOrigin(
+            raw,
+            panelSize: panelSize,
+            visibleFrame: matched.element,
+            safeInset: safeInset
+        )
+        return RestoredOrigin(
+            origin: clamped,
+            screenIndex: matched.offset,
+            visibleFrame: matched.element
+        )
+    }
+
+    private static func squaredDistance(from point: CGPoint, to rect: CGRect) -> CGFloat {
+        let clampedX = min(max(point.x, rect.minX), rect.maxX)
+        let clampedY = min(max(point.y, rect.minY), rect.maxY)
+        let dx = point.x - clampedX
+        let dy = point.y - clampedY
+        return dx * dx + dy * dy
     }
 }

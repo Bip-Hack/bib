@@ -47,6 +47,7 @@ final class OverlayViewModel {
     @ObservationIgnored private var lastConfirmVisible = false
     @ObservationIgnored private let config: LaunchConfig
     @ObservationIgnored private let userDefaults: UserDefaults
+    @ObservationIgnored private let positionStore: MascotPositionStore
     @ObservationIgnored private let behaviorEpoch: Date
     @ObservationIgnored private var dockScreenFrame: CGRect = .zero
     @ObservationIgnored private var dockVisibleFrame: CGRect = .zero
@@ -60,6 +61,7 @@ final class OverlayViewModel {
         let startedAt = Date()
         self.config = config
         self.userDefaults = userDefaults
+        self.positionStore = MascotPositionStore(defaults: userDefaults)
         self.behaviorEpoch = startedAt
         self.hudPillEnabled = config.hudPillEnabled
         let resolvedMascotID = BipMascotCatalog.initialID(
@@ -146,6 +148,52 @@ final class OverlayViewModel {
         updateMascotDock(eyeOrigin: eyeOrigin, safeInsets: insets)
     }
 
+    /// Looks up a previously saved mascot panel origin matched and clamped to `visibleFrames`.
+    func restoreSavedMascotOrigin(
+        visibleFrames: [CGRect],
+        layout: MascotDockLayout
+    ) -> MascotPositionStore.RestoredOrigin? {
+        positionStore.restoreOrigin(
+            panelSize: layout.panelSize,
+            visibleFrames: visibleFrames,
+            safeInset: behaviorEngine.config.safeInset
+        )
+    }
+
+    /// Clears any persisted mascot panel origin.
+    func clearSavedMascotOrigin() {
+        positionStore.clear()
+    }
+
+    /// Clears saved position and resets the mascot cleanly to `panelOrigin` on the target screen.
+    func resetMascotPosition(
+        screenFrame: CGRect,
+        visibleFrame: CGRect,
+        panelOrigin: CGPoint,
+        layout: MascotDockLayout
+    ) {
+        positionStore.clear()
+        dockScreenFrame = screenFrame
+        dockVisibleFrame = visibleFrame
+        dockLayout = layout
+        isMascotLeadingAligned = false
+
+        var nextBehavior = behaviorEngine
+        nextBehavior.resetToOrigin(panelOrigin, panelSize: layout.panelSize, visibleFrame: visibleFrame)
+        behaviorEngine = nextBehavior
+
+        let insets = MascotSafeInsets.fromAppKit(screenFrame: screenFrame, visibleFrame: visibleFrame)
+        let eyeOrigin = MascotBehaviorEngine.mascotEyeOrigin(
+            panelOrigin: behaviorEngine.panelOrigin,
+            panelSize: layout.panelSize,
+            screenFrame: screenFrame,
+            layout: layout,
+            isLeadingAligned: false
+        )
+        updateMascotDock(eyeOrigin: eyeOrigin, safeInsets: insets)
+        refreshPresentation()
+    }
+
     // MARK: - Living Pet Drag & Double-Click
 
     func beginMascotDrag(at screenPoint: CGPoint, panelOrigin: CGPoint) {
@@ -162,9 +210,18 @@ final class OverlayViewModel {
     }
 
     @discardableResult
-    func updateMascotDrag(to screenPoint: CGPoint, dt: TimeInterval) -> CGPoint {
+    func updateMascotDrag(
+        to screenPoint: CGPoint,
+        dt: TimeInterval,
+        screenFrame: CGRect? = nil,
+        visibleFrame: CGRect? = nil
+    ) -> CGPoint {
         let timestamp = Date()
         now = timestamp
+        if let screenFrame, !screenFrame.isEmpty, let visibleFrame, !visibleFrame.isEmpty {
+            dockScreenFrame = screenFrame
+            dockVisibleFrame = visibleFrame
+        }
         var nextBehavior = behaviorEngine
         _ = nextBehavior.updateDrag(
             to: screenPoint,
@@ -193,6 +250,9 @@ final class OverlayViewModel {
         behaviorEngine = nextBehavior
         reconcileAlignmentFlipIfNeeded()
         syncMascotEyeOrigin()
+        if behaviorEngine.behavior != .flung {
+            positionStore.save(behaviorEngine.panelOrigin)
+        }
         onMascotOriginChange?(behaviorEngine.panelOrigin)
         refreshPresentation()
         return behaviorEngine.panelOrigin
@@ -388,6 +448,7 @@ final class OverlayViewModel {
 
         // Instant snap-to-attention on the exact event frame whenever an active mood arrives.
         if mascot.mood != .idle, dockVisibleFrame.width > 0, dockVisibleFrame.height > 0 {
+            let previousBehavior = behaviorEngine.behavior
             var nextBehavior = behaviorEngine
             nextBehavior.tick(
                 now: timestamp.timeIntervalSince(behaviorEpoch),
@@ -398,6 +459,9 @@ final class OverlayViewModel {
             )
             if nextBehavior != behaviorEngine {
                 behaviorEngine = nextBehavior
+            }
+            if previousBehavior == .flung, behaviorEngine.behavior != .flung {
+                positionStore.save(behaviorEngine.panelOrigin)
             }
         }
 
@@ -416,6 +480,7 @@ final class OverlayViewModel {
         }
 
         if dockVisibleFrame.width > 0, dockVisibleFrame.height > 0 {
+            let previousBehavior = behaviorEngine.behavior
             let previousOrigin = behaviorEngine.panelOrigin
             var nextBehavior = behaviorEngine
             nextBehavior.tick(
@@ -429,6 +494,9 @@ final class OverlayViewModel {
                 behaviorEngine = nextBehavior
             }
             reconcileAlignmentFlipIfNeeded()
+            if previousBehavior == .flung, behaviorEngine.behavior != .flung {
+                positionStore.save(behaviorEngine.panelOrigin)
+            }
             if behaviorEngine.panelOrigin != previousOrigin {
                 syncMascotEyeOrigin()
                 onMascotOriginChange?(behaviorEngine.panelOrigin)
@@ -498,8 +566,12 @@ final class OverlayViewModel {
             answerToastVisible: menu.isAnswerToastVisible(engine: engine),
             runningTimer: menu.isMascotVisible(engine: engine) ? timer : nil
         )
+        let previousMascotVisible = presentation.mascotVisible
         if next != presentation {
             presentation = next
+            if next.mascotVisible != previousMascotVisible {
+                onTickVisualSync?()
+            }
         }
 
         let nextMenu = menu.presentation(engine: engine, mood: mascot.mood)

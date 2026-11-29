@@ -1,5 +1,6 @@
 import AppKit
 import BipOverlayCore
+import QuartzCore
 import SwiftUI
 
 /// Floating borderless panel for the Bip mascot. Non-activating (`canBecomeKey = false`) so it
@@ -40,9 +41,22 @@ final class MascotDockPanel: NSPanel {
         ]
     }
 
-    /// Keeps AppKit's frame constraint strictly within `visibleFrame` so the dock panel never drifts off-screen.
+    /// Keeps AppKit's frame constraint within the `visibleFrame` of the display containing the
+    /// panel's center (or largest overlap) so AppKit never blocks dragging onto a second monitor.
     override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
-        guard let visible = (screen ?? self.screen)?.visibleFrame, !visible.isEmpty else {
+        let screens = NSScreen.screens
+        let center = CGPoint(x: frameRect.midX, y: frameRect.midY)
+        let targetScreen = screens.first(where: { $0.frame.contains(center) })
+            ?? screens.max(by: { lhs, rhs in
+                let lhsIntersection = lhs.frame.intersection(frameRect)
+                let rhsIntersection = rhs.frame.intersection(frameRect)
+                let lhsArea = lhsIntersection.isNull ? 0.0 : lhsIntersection.width * lhsIntersection.height
+                let rhsArea = rhsIntersection.isNull ? 0.0 : rhsIntersection.width * rhsIntersection.height
+                return lhsArea < rhsArea
+            })
+            ?? screen
+            ?? self.screen
+        guard let visible = targetScreen?.visibleFrame, !visible.isEmpty else {
             return frameRect
         }
         let width = min(frameRect.width, visible.width)
@@ -55,11 +69,24 @@ final class MascotDockPanel: NSPanel {
     /// Re-pins the panel to the bottom-right corner of `screen` strictly inside `screen.visibleFrame`
     /// and returns the mascot's center in overlay-local coordinates (the origin of the eye-tracking vector).
     @discardableResult
-    func pin(to screen: NSScreen, geometry: ScreenGeometry, layout: MascotDockLayout) -> PointPayload {
+    func pin(
+        to screen: NSScreen,
+        geometry: ScreenGeometry,
+        layout: MascotDockLayout,
+        animated: Bool = false
+    ) -> PointPayload {
         let targetFrame = layout.appKitFrame(screenFrame: screen.frame, visibleFrame: screen.visibleFrame)
         contentMinSize = targetFrame.size
         contentMaxSize = targetFrame.size
-        setFrame(targetFrame, display: true)
+        if animated {
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = 0.28
+                context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                animator().setFrame(targetFrame, display: true)
+            }
+        } else {
+            setFrame(targetFrame, display: true)
+        }
         contentView?.frame = NSRect(origin: .zero, size: targetFrame.size)
 
         let insets = MascotSafeInsets.fromAppKit(screenFrame: screen.frame, visibleFrame: screen.visibleFrame)
@@ -71,43 +98,40 @@ final class MascotDockPanel: NSPanel {
         return layout.mascotCenter(in: liveGeometry, safeInsets: insets)
     }
 
-    /// Ensures the speech bubble, timer chip, and hidden states NEVER intercept clicks destined for
-    /// underlying apps, while keeping Bip's ~104×104 pt body hitbox immediately clickable and draggable.
-    func updateClickThrough(
-        mascotVisible: Bool,
-        isDragging: Bool,
-        layout: MascotDockLayout,
-        isLeadingAligned: Bool,
-        hitboxRadius: CGFloat = 52.0
-    ) {
-        if !mascotVisible {
-            if !ignoresMouseEvents {
-                ignoresMouseEvents = true
-            }
-            return
-        }
-        if isDragging {
-            if ignoresMouseEvents {
-                ignoresMouseEvents = false
-            }
-            return
-        }
+    /// Places the panel at a restored AppKit origin on `screen`, clamped strictly inside `screen.visibleFrame`,
+    /// and returns the mascot's center in overlay-local coordinates.
+    @discardableResult
+    func place(
+        at origin: CGPoint,
+        on screen: NSScreen,
+        layout: MascotDockLayout
+    ) -> PointPayload {
+        let clampedOrigin = MascotBehaviorEngine.clampOrigin(
+            origin,
+            panelSize: layout.panelSize,
+            visibleFrame: screen.visibleFrame
+        )
+        let targetFrame = NSRect(origin: clampedOrigin, size: layout.panelSize)
+        contentMinSize = targetFrame.size
+        contentMaxSize = targetFrame.size
+        setFrame(targetFrame, display: true)
+        contentView?.frame = NSRect(origin: .zero, size: targetFrame.size)
+        return MascotBehaviorEngine.mascotEyeOrigin(
+            panelOrigin: targetFrame.origin,
+            panelSize: targetFrame.size,
+            screenFrame: screen.frame,
+            layout: layout,
+            isLeadingAligned: false
+        )
+    }
 
-        let mouse = NSEvent.mouseLocation
-        let shouldIgnore: Bool
-        if frame.contains(mouse) {
-            let localPoint = CGPoint(x: mouse.x - frame.minX, y: mouse.y - frame.minY)
-            shouldIgnore = !MascotBehaviorEngine.isPointInMascotHitbox(
-                localPoint,
-                panelSize: frame.size,
-                layout: layout,
-                isLeadingAligned: isLeadingAligned,
-                hitboxRadius: hitboxRadius
-            )
-        } else {
-            shouldIgnore = false
-        }
-
+    /// Never flips `ignoresMouseEvents = true` while `mascotVisible == true`.
+    /// Because this panel is borderless and transparent (`isOpaque = false`, `backgroundColor = .clear`)
+    /// and `MascotInteractiveHostingView.hitTest(_:)` returns `nil` outside Bip's circular 52 pt body hitbox,
+    /// macOS WindowServer natively delivers `mouseDown` inside the body on the very first click (including
+    /// fast programmatic `CGEvent` drags) while passing all clicks outside the body straight through.
+    func updateClickThrough(mascotVisible: Bool) {
+        let shouldIgnore = !mascotVisible
         if ignoresMouseEvents != shouldIgnore {
             ignoresMouseEvents = shouldIgnore
         }
@@ -138,7 +162,7 @@ final class MascotInteractiveHostingView<Content: View>: NSHostingView<Content> 
     private var hoverTrackingArea: NSTrackingArea?
     private var isShowingHandCursor = false
 
-    private let dragThresholdPoints: CGFloat = 3.0
+    private let dragThresholdPoints: CGFloat = 2.0
 
     init(
         rootView: Content,
@@ -212,7 +236,7 @@ final class MascotInteractiveHostingView<Content: View>: NSHostingView<Content> 
     override func mouseDown(with event: NSEvent) {
         isTrackingMouse = true
         hasStartedDrag = false
-        mouseDownScreenPoint = NSEvent.mouseLocation
+        mouseDownScreenPoint = window.map { $0.convertPoint(toScreen: event.locationInWindow) } ?? NSEvent.mouseLocation
         mouseDownClickCount = event.clickCount
         maxDragDistance = 0.0
         lastEventTimestamp = event.timestamp

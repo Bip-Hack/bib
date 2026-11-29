@@ -75,8 +75,21 @@ final class OverlayAppDelegate: NSObject, NSApplicationDelegate {
             guard let vm, let dockPanel else { return }
             vm.beginMascotDrag(at: screenPoint, panelOrigin: dockPanel.frame.origin)
         }
-        dockHostingView.onDragChanged = { [weak vm] screenPoint, dt in
-            _ = vm?.updateMascotDrag(to: screenPoint, dt: dt)
+        dockHostingView.onDragChanged = { [weak self, weak vm] screenPoint, dt in
+            guard let vm else { return }
+            let targetScreen = NSScreen.screens.first(where: { $0.frame.contains(screenPoint) })
+                ?? self?.mascotPanel?.screen
+                ?? NSScreen.main
+                ?? NSScreen.screens.first
+            if let targetScreen {
+                self?.pointerTracker?.screenFrame = targetScreen.frame
+            }
+            _ = vm.updateMascotDrag(
+                to: screenPoint,
+                dt: dt,
+                screenFrame: targetScreen?.frame,
+                visibleFrame: targetScreen?.visibleFrame
+            )
         }
         dockHostingView.onDragEnded = { [weak vm] in
             _ = vm?.endMascotDrag()
@@ -92,17 +105,13 @@ final class OverlayAppDelegate: NSObject, NSApplicationDelegate {
         vm.onMascotOriginChange = { [weak dockPanel] origin in
             dockPanel?.setFrameOrigin(origin)
         }
-        vm.onTickVisualSync = { [weak self, weak vm, weak dockPanel] in
-            guard let self, let vm, let dockPanel else { return }
-            dockPanel.updateClickThrough(
-                mascotVisible: vm.presentation.mascotVisible,
-                isDragging: vm.behaviorEngine.isDragging,
-                layout: self.mascotLayout,
-                isLeadingAligned: vm.isMascotLeadingAligned
-            )
+        vm.onTickVisualSync = { [weak vm, weak dockPanel] in
+            guard let vm, let dockPanel else { return }
+            dockPanel.updateClickThrough(mascotVisible: vm.presentation.mascotVisible)
         }
 
         pinMascot(to: screen, geometry: geometry)
+        dockPanel.updateClickThrough(mascotVisible: vm.presentation.mascotVisible)
         dockPanel.orderFrontRegardless()
 
         // Non-activating one-click Confirmation Card anchored above the corner mascot; visible ONLY
@@ -164,6 +173,9 @@ final class OverlayAppDelegate: NSObject, NSApplicationDelegate {
                     },
                     toggleWanderingPet: { [weak vm] in
                         _ = vm?.toggleWanderingPet()
+                    },
+                    resetMascotPosition: { [weak self] in
+                        self?.resetMascotPosition()
                     },
                     openDashboard: { [weak self] in self?.openDashboard() },
                     runDemoPreview: { [weak vm] in vm?.runDemoPreview() },
@@ -273,12 +285,44 @@ final class OverlayAppDelegate: NSObject, NSApplicationDelegate {
 
     private func pinMascot(to screen: NSScreen?, geometry: ScreenGeometry) {
         guard let screen, let mascotPanel else { return }
+        let screens = NSScreen.screens
+        if let restored = viewModel?.restoreSavedMascotOrigin(
+            visibleFrames: screens.map(\.visibleFrame),
+            layout: mascotLayout
+        ), screens.indices.contains(restored.screenIndex) {
+            let targetScreen = screens[restored.screenIndex]
+            pointerTracker?.screenFrame = targetScreen.frame
+            _ = mascotPanel.place(at: restored.origin, on: targetScreen, layout: mascotLayout)
+            viewModel?.configureMascotDock(
+                screenFrame: targetScreen.frame,
+                visibleFrame: targetScreen.visibleFrame,
+                panelOrigin: mascotPanel.frame.origin,
+                layout: mascotLayout
+            )
+            return
+        }
+
         pointerTracker?.screenFrame = screen.frame
         _ = mascotPanel.pin(to: screen, geometry: geometry, layout: mascotLayout)
         viewModel?.configureMascotDock(
             screenFrame: screen.frame,
             visibleFrame: screen.visibleFrame,
             panelOrigin: mascotPanel.frame.origin,
+            layout: mascotLayout
+        )
+    }
+
+    private func resetMascotPosition() {
+        viewModel?.clearSavedMascotOrigin()
+        let (screen, geometry) = ScreenGeometryProvider.currentScreenAndGeometry()
+        guard let screen, let mascotPanel else { return }
+        pointerTracker?.screenFrame = screen.frame
+        let targetFrame = mascotLayout.appKitFrame(screenFrame: screen.frame, visibleFrame: screen.visibleFrame)
+        _ = mascotPanel.pin(to: screen, geometry: geometry, layout: mascotLayout, animated: true)
+        viewModel?.resetMascotPosition(
+            screenFrame: screen.frame,
+            visibleFrame: screen.visibleFrame,
+            panelOrigin: targetFrame.origin,
             layout: mascotLayout
         )
     }

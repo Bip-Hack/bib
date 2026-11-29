@@ -64,6 +64,7 @@ __all__ = [
     "PENDING_TRASH_CHOICES_TTL_SEC",
     "RECENT_SEARCH_TTL_SEC",
     "TRASHED_APP_REOPEN_TTL_SEC",
+    "UNDO_LEDGER_MAX_AGE_SEC",
     "CoreGraphicsScrollDriver",
     "DesktopIntent",
     "EpisodicContext",
@@ -128,6 +129,7 @@ MAX_UTTERANCE_CHARS = 512
 RECENT_SEARCH_TTL_SEC = 600.0  # 10 minutes
 PENDING_TRASH_CHOICES_TTL_SEC = 120.0  # 2 minutes
 TRASHED_APP_REOPEN_TTL_SEC = 86_400.0  # 24 hours
+UNDO_LEDGER_MAX_AGE_SEC = 60.0  # 1 minute (G35)
 DEFAULT_SUBPROCESS_TIMEOUT_SEC = 4.0
 DEFAULT_YOUTUBE_FETCH_TIMEOUT_SEC = 4.0
 MAX_YOUTUBE_HTML_BYTES = 512 * 1024
@@ -261,6 +263,9 @@ DESKTOP_ACTIONS: frozenset[str] = frozenset(
         "web_media",
         "smart_scroll",
         "browser_nav",
+        "shortcut_action",
+        "relative_volume",
+        "direct_type",
         "undo_last",
         "what_did_you_do",
         "delete_file_confirm",
@@ -494,12 +499,38 @@ _CHROME_CLICK_GOOGLE_BY_INDEX: dict[int, str] = {
     5: _CHROME_CLICK_GOOGLE_5_AS,
 }
 
+_VOLUME_GET_AS = (
+    '((output volume of (get volume settings)) as text) & "," & '
+    '((output muted of (get volume settings)) as text)'
+)
+
+_VOLUME_SET_AS = (
+    "on run argv\n"
+    "    set volVal to (item 1 of argv) as integer\n"
+    '    set muteFlag to (item 2 of argv) is "true"\n'
+    "    set volume output volume volVal\n"
+    "    set volume output muted muteFlag\n"
+    "end run"
+)
+
+_HIDE_APP_AS = (
+    "on run argv\n"
+    "    set appName to item 1 of argv\n"
+    '    tell application "System Events"\n'
+    "        set visible of process appName to false\n"
+    "    end tell\n"
+    "end run"
+)
+
 _ALLOWED_OSASCRIPT_SOURCES: frozenset[str] = frozenset(
     {
         _CHROME_SCROLL_TOP_AS,
         _CHROME_SCROLL_BOTTOM_AS,
         _KEY_CMD_UP_AS,
         _KEY_CMD_DOWN_AS,
+        _VOLUME_GET_AS,
+        _VOLUME_SET_AS,
+        _HIDE_APP_AS,
         *_CHROME_CLICK_YT_BY_INDEX.values(),
         *_CHROME_CLICK_GOOGLE_BY_INDEX.values(),
     }
@@ -778,6 +809,25 @@ def _run_cmd(
                 timeout=timeout,
                 check=False,
             )
+        elif (
+            binary == "/usr/bin/osascript"
+            and len(argv) in {5, 6}
+            and argv[1] == "-e"
+            and argv[3] == "--"
+        ):
+            if argv[2] not in _ALLOWED_OSASCRIPT_SOURCES:
+                raise ValueError("Refused non-allowlisted AppleScript source")
+            script_args = list(argv[4:])
+            for sarg in script_args:
+                if "\x00" in sarg or "\n" in sarg or "\r" in sarg:
+                    raise ValueError("Refused control characters in AppleScript argv")
+            proc = subprocess.run(
+                ["/usr/bin/osascript", "-e", argv[2], "--", *script_args],
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+                check=False,
+            )
         elif binary == "/usr/sbin/screencapture" and len(argv) == 3 and argv[1] == "-x":
             proc = subprocess.run(
                 ["/usr/sbin/screencapture", "-x", argv[2]],
@@ -925,12 +975,21 @@ def _run_clipboard_cmd(
 
 def _run_static_osascript(
     script: str,
-    *,
+    *args: str,
     runner: CommandRunner | None = None,
     timeout: float = DEFAULT_SUBPROCESS_TIMEOUT_SEC,
 ) -> SubprocessResult:
     if script not in _ALLOWED_OSASCRIPT_SOURCES:
         raise ValueError("Refused non-allowlisted AppleScript source")
+    if args:
+        for arg in args:
+            if "\x00" in arg or "\n" in arg or "\r" in arg:
+                raise ValueError("Refused control characters in AppleScript argv")
+        return _run_cmd(
+            ("/usr/bin/osascript", "-e", script, "--", *args),
+            runner=runner,
+            timeout=timeout,
+        )
     return _run_cmd(("/usr/bin/osascript", "-e", script), runner=runner, timeout=timeout)
 
 
@@ -1374,6 +1433,14 @@ class EpisodicContext:
             if region in {"main", "sidebar", "left", "right"}:
                 self._data["last_scroll_region"] = region
             self._save()
+
+    def peek_undo(self) -> dict[str, Any] | None:
+        """Return the most recent undoable action without popping it, or `None` if empty."""
+        with self._lock:
+            stack = self._data["undo_stack"]
+            if not stack:
+                return None
+            return dict(stack[-1])
 
     def pop_undo(self) -> dict[str, Any] | None:
         """Pop and return the most recent undoable action, or `None` if empty."""
@@ -2293,6 +2360,13 @@ class CoreGraphicsScrollDriver:
         "r": 15,
         "y": 16,
         "t": 17,
+        "=": 24,
+        "equal": 24,
+        "plus": 24,
+        "-": 27,
+        "minus": 27,
+        "0": 29,
+        "]": 30,
         "o": 31,
         "u": 32,
         "[": 33,
@@ -2307,6 +2381,10 @@ class CoreGraphicsScrollDriver:
         "m": 46,
         "tab": 48,
         "space": 49,
+        "`": 50,
+        "grave": 50,
+        "backspace": 51,
+        "delete": 51,
         "escape": 53,
         "esc": 53,
         "left": 123,
@@ -3426,6 +3504,313 @@ _BROWSER_NAV_KEYS: dict[str, str] = {
     "forward": "cmd+]",
 }
 
+# --- relative_volume (G29) ---
+_REL_VOL_LARGE_MOD_RE = re.compile(
+    r"\b(?:a\s+lot|much|way(?:\s+(?:up|down))?)\b",
+    re.IGNORECASE,
+)
+_REL_VOL_UP_RE = re.compile(
+    r"^(?:"
+    r"(?:make\s+(?:it|the\s+volume|the\s+sound|the\s+audio)\s+)?"
+    r"(?:(?:a\s+bit|a\s+little|slightly|much|a\s+lot|way)\s+)?louder"
+    r"|turn\s+(?:it|the\s+volume|volume|the\s+sound|the\s+audio)\s+"
+    r"(?:way\s+)?up(?:\s+(?:a\s+bit|a\s+little|slightly|a\s+lot|way\s+up))?"
+    r"|turn\s+up\s+(?:the\s+)?(?:volume|sound|audio)(?:\s+(?:a\s+bit|a\s+little|slightly|a\s+lot))?"
+    r"|volume\s+(?:way\s+)?up(?:\s+(?:a\s+bit|a\s+little|slightly|a\s+lot))?"
+    r"|(?:raise|increase|bump\s+up)\s+(?:the\s+)?(?:volume|sound|audio)"
+    r"(?:\s+(?:a\s+bit|a\s+little|slightly|a\s+lot))?"
+    r")$",
+    re.IGNORECASE,
+)
+_REL_VOL_DOWN_RE = re.compile(
+    r"^(?:"
+    r"(?:make\s+(?:it|the\s+volume|the\s+sound|the\s+audio)\s+)?"
+    r"(?:(?:a\s+bit|a\s+little|slightly|much|a\s+lot|way)\s+)?(?:quieter|softer)"
+    r"|make\s+(?:it|the\s+volume|the\s+sound|the\s+audio)\s+"
+    r"(?:(?:a\s+bit|a\s+little|slightly|much|a\s+lot|way)\s+)?lower"
+    r"|turn\s+(?:it|the\s+volume|volume|the\s+sound|the\s+audio)\s+"
+    r"(?:way\s+)?down(?:\s+(?:a\s+bit|a\s+little|slightly|a\s+lot|way\s+down))?"
+    r"|turn\s+down\s+(?:the\s+)?(?:volume|sound|audio)(?:\s+(?:a\s+bit|a\s+little|slightly|a\s+lot))?"
+    r"|volume\s+(?:way\s+)?down(?:\s+(?:a\s+bit|a\s+little|slightly|a\s+lot))?"
+    r"|(?:lower|decrease)\s+(?:the\s+)?(?:volume|sound|audio)"
+    r"(?:\s+(?:a\s+bit|a\s+little|slightly|a\s+lot))?"
+    r")$",
+    re.IGNORECASE,
+)
+
+# --- shortcut_action (G30: universal front-app-agnostic keyboard & window shortcuts) ---
+_SHORTCUT_ACTION_PATTERNS: tuple[tuple[str, str, str, re.Pattern[str]], ...] = (
+    # Edit shortcuts
+    ("select_all", "cmd+a", "Selected all.", re.compile(r"^select\s+(?:all|everything)$", re.IGNORECASE)),
+    ("copy", "cmd+c", "Copied.", re.compile(r"^copy(?:\s+(?:that|this|it))?$", re.IGNORECASE)),
+    ("cut", "cmd+x", "Cut.", re.compile(r"^cut(?:\s+(?:that|this|it))?$", re.IGNORECASE)),
+    ("paste", "cmd+v", "Pasted.", re.compile(r"^paste(?:\s+(?:it|that|this))?$", re.IGNORECASE)),
+    (
+        "save",
+        "cmd+s",
+        "Saved.",
+        re.compile(
+            r"^save(?:\s+(?:this|it|the\s+file|this\s+file|file|document|this\s+document))?$",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "find",
+        "cmd+f",
+        "Opened find.",
+        re.compile(r"^find(?:\s+(?:on|in)\s+(?:this\s+|the\s+)?page)?$", re.IGNORECASE),
+    ),
+    ("redo", "cmd+shift+z", "Redid that.", re.compile(r"^redo(?:\s+(?:that|it|this))?$", re.IGNORECASE)),
+    # Single keys (strictly anchored so "delete <file>" stays delete_file_confirm!)
+    (
+        "press_enter",
+        "return",
+        "Pressed enter.",
+        re.compile(r"^(?:press|hit)\s+(?:enter|return)$", re.IGNORECASE),
+    ),
+    (
+        "press_escape",
+        "escape",
+        "Pressed escape.",
+        re.compile(r"^(?:(?:press|hit)\s+)?(?:escape|esc)$", re.IGNORECASE),
+    ),
+    ("press_tab", "tab", "Pressed tab.", re.compile(r"^(?:press|hit)\s+tab$", re.IGNORECASE)),
+    (
+        "press_space",
+        "space",
+        "Pressed space.",
+        re.compile(r"^(?:press|hit)\s+space(?:\s*bar)?$", re.IGNORECASE),
+    ),
+    (
+        "press_delete",
+        "delete",
+        "Pressed delete.",
+        re.compile(r"^(?:(?:press|hit)\s+backspace|backspace|(?:press|hit)\s+delete)$", re.IGNORECASE),
+    ),
+    # Windows & system shortcuts
+    (
+        "minimize",
+        "cmd+m",
+        "Minimized window.",
+        re.compile(r"^minimize(?:\s+(?:this\s+|the\s+)?window|\s+it)?$", re.IGNORECASE),
+    ),
+    (
+        "fullscreen",
+        "ctrl+cmd+f",
+        "Toggled full screen.",
+        re.compile(r"^(?:(?:enter|exit|leave|toggle)\s+)?full\s*screen$", re.IGNORECASE),
+    ),
+    (
+        "next_window",
+        "cmd+grave",
+        "Switched window.",
+        re.compile(
+            r"^(?:(?:switch\s+to\s+(?:the\s+)?)?next\s+window|switch\s+window|other\s+window)$",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "prev_window",
+        "cmd+shift+grave",
+        "Switched to previous window.",
+        re.compile(
+            r"^(?:switch\s+to\s+(?:the\s+)?)?(?:previous|prev)\s+window$",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "new_window",
+        "cmd+n",
+        "Opened new window.",
+        re.compile(r"^(?:open\s+(?:a\s+)?)?new\s+window$", re.IGNORECASE),
+    ),
+    (
+        "close_window",
+        "cmd+w",
+        "Closed window.",
+        re.compile(r"^close\s+(?:this\s+|the\s+|current\s+)?window$", re.IGNORECASE),
+    ),
+    (
+        "lock_screen",
+        "ctrl+cmd+q",
+        "Locked screen.",
+        re.compile(
+            r"^lock\s+(?:(?:the\s+|my\s+)?screen|(?:my\s+|the\s+)?mac|(?:my\s+|the\s+)?computer)$",
+            re.IGNORECASE,
+        ),
+    ),
+    ("zoom_in", "cmd+=", "Zoomed in.", re.compile(r"^zoom\s+in$", re.IGNORECASE)),
+    ("zoom_out", "cmd+-", "Zoomed out.", re.compile(r"^zoom\s+out$", re.IGNORECASE)),
+    (
+        "reset_zoom",
+        "cmd+0",
+        "Reset zoom.",
+        re.compile(r"^(?:reset\s+zoom|zoom\s+reset|actual\s+size)$", re.IGNORECASE),
+    ),
+)
+
+_HIDE_CURRENT_APP_RE = re.compile(
+    r"^hide\s+(?:this\s+app|the\s+app|app|this\s+window|the\s+window|window|it)$",
+    re.IGNORECASE,
+)
+_HIDE_NAMED_APP_RE = re.compile(
+    r"^hide\s+(?P<app>[A-Za-z0-9][A-Za-z0-9 ._+-]{0,60})$",
+    re.IGNORECASE,
+)
+_HIDE_NON_APP_TARGETS: frozenset[str] = frozenset(
+    {
+        "captions",
+        "subtitles",
+        "closed captions",
+        "sidebar",
+        "toolbar",
+        "dock",
+        "menu bar",
+        "menubar",
+        "notifications",
+        "all",
+        "everything",
+        "others",
+        "other apps",
+    }
+)
+_CANONICAL_APP_NAMES: dict[str, str] = {
+    "arc": "Arc",
+    "brave": "Brave Browser",
+    "brave browser": "Brave Browser",
+    "calculator": "Calculator",
+    "calendar": "Calendar",
+    "chrome": "Google Chrome",
+    "cursor": "Cursor",
+    "discord": "Discord",
+    "facetime": "FaceTime",
+    "finder": "Finder",
+    "firefox": "Firefox",
+    "google chrome": "Google Chrome",
+    "imessage": "Messages",
+    "iterm": "iTerm2",
+    "iterm2": "iTerm2",
+    "keynote": "Keynote",
+    "mail": "Mail",
+    "maps": "Maps",
+    "messages": "Messages",
+    "music": "Music",
+    "notes": "Notes",
+    "numbers": "Numbers",
+    "obsidian": "Obsidian",
+    "pages": "Pages",
+    "photos": "Photos",
+    "preview": "Preview",
+    "reminders": "Reminders",
+    "safari": "Safari",
+    "slack": "Slack",
+    "spotify": "Spotify",
+    "telegram": "Telegram",
+    "terminal": "Terminal",
+    "textedit": "TextEdit",
+    "visual studio code": "Visual Studio Code",
+    "vs code": "Visual Studio Code",
+    "vscode": "Visual Studio Code",
+    "warp": "Warp",
+    "whatsapp": "WhatsApp",
+    "xcode": "Xcode",
+    "zoom": "zoom.us",
+}
+
+# --- direct_type (G43: deterministic typing into focused field) ---
+_DIRECT_TYPE_RE = re.compile(
+    r"^(?:type|write|enter|dictate)"
+    r"(?:\s+(?:a\s+)?(?P<nl>new\s+line|line))?"
+    r"(?:\s+(?:saying|that\s+says|with\s+text)|\s*:)?"
+    r"\s+(?P<text>.+)$",
+    re.IGNORECASE,
+)
+_DIRECT_TYPE_MESSAGING_GUARD_RE = re.compile(
+    r"^(?:"
+    r"write\s+to\b"
+    r"|write\s+(?!a\s+(?:new\s+)?line\b)(?!new\s+line\b)(?!line\b)"
+    r"[a-z][a-z0-9._-]{0,30}\s+(?:that|saying)\b"
+    r")",
+    re.IGNORECASE,
+)
+_DIRECT_TYPE_ARTIFACT_GUARD_RE = re.compile(
+    r"^write\s+(?:me\s+)?(?:(?:a|an|the|my|new)\s+)?"
+    r"(?:note|notes|email|e-mail|mail|reminder|message|letter|memo|"
+    r"document|doc|file|event|todo|to-do|task|reply)\b",
+    re.IGNORECASE,
+)
+_DIRECT_TYPE_MODE_GUARD_RE = re.compile(
+    r"^enter\s+(?:full\s*screen|fullscreen)\b",
+    re.IGNORECASE,
+)
+
+# --- G9: AX content-link filtering for YouTube / Google search results ---
+_AX_REF_RE = re.compile(r"^e[1-9][0-9]*$")
+_WEB_NAV_CHROME_TITLES: frozenset[str] = frozenset(
+    {
+        "home",
+        "shorts",
+        "subscriptions",
+        "you",
+        "history",
+        "sign in",
+        "log in",
+        "search",
+        "skip navigation",
+        "back",
+        "forward",
+        "reload",
+        "refresh",
+        "youtube",
+        "youtube home",
+        "google",
+        "images",
+        "videos",
+        "news",
+        "shopping",
+        "maps",
+        "more",
+        "tools",
+        "settings",
+        "privacy",
+        "terms",
+        "about",
+        "help",
+        "feedback",
+        "all",
+        "filters",
+        "filter",
+        "watch later",
+        "library",
+        "liked videos",
+        "trending",
+        "music",
+        "gaming",
+        "live",
+        "podcasts",
+        "courses",
+        "sports",
+        "learning",
+        "create",
+        "notifications",
+        "apps",
+        "google apps",
+        "gmail",
+        "account",
+        "menu",
+        "guide",
+        "close",
+        "dismiss",
+        "accept all",
+        "reject all",
+        "next",
+        "previous",
+    }
+)
+_WEB_DURATION_TITLE_RE = re.compile(r"^\d{1,2}(?::\d{2}){1,2}$")
+_WEB_VIEWS_TITLE_RE = re.compile(r"^\d[\d.,]*[kmb]?\s+views?$", re.IGNORECASE)
+_WEB_HANDLE_TITLE_RE = re.compile(r"^@[\w.-]+$")
+
 # --- open_folder ---
 _OPEN_FOLDER_RE = re.compile(
     r"^(?:open|go\s+to|show(?:\s+me)?)\s+(?:my\s+|the\s+)?"
@@ -3704,6 +4089,264 @@ def _url_site_kind(url: str) -> str:
     return ""
 
 
+def _extract_search_query_from_url(url: str) -> str:
+    """Extract `search_query=` or `q=` query param from a YouTube/Google search URL."""
+    raw = str(url or "").strip()
+    if not raw:
+        return ""
+    try:
+        parsed = urllib.parse.urlparse(raw)
+        qs = urllib.parse.parse_qs(parsed.query)
+    except ValueError:
+        return ""
+    for key in ("search_query", "q"):
+        vals = qs.get(key)
+        if vals:
+            q = strip_invisible_and_control(str(vals[0] or "")).strip()
+            if q:
+                return q
+    return ""
+
+
+def _parse_volume_settings_output(raw: str) -> tuple[int, bool] | None:
+    """Parse macOS `get volume settings` output (`'40,true'`, `'40, ,, true'`, etc.)."""
+    text = strip_invisible_and_control(str(raw or "")).strip()
+    if not text:
+        return None
+    vol_m = re.search(r"\b(\d{1,3})\b", text)
+    if not vol_m:
+        return None
+    vol = max(0, min(100, int(vol_m.group(1))))
+    muted_m = re.search(r"\b(true|false)\b", text, re.IGNORECASE)
+    muted = bool(muted_m and muted_m.group(1).lower() == "true")
+    return (vol, muted)
+
+
+def _detect_relative_volume_intent(
+    normalized: str,
+    *,
+    utterance: str,
+) -> DesktopIntent | None:
+    """Detect deterministic relative volume adjustments (G29); never intercepts absolutes."""
+    if not normalized or re.search(r"\d", normalized):
+        return None
+    if _REL_VOL_UP_RE.fullmatch(normalized):
+        direction = "up"
+    elif _REL_VOL_DOWN_RE.fullmatch(normalized):
+        direction = "down"
+    else:
+        return None
+    magnitude = 25 if _REL_VOL_LARGE_MOD_RE.search(normalized) else 10
+    delta = magnitude if direction == "up" else -magnitude
+    return DesktopIntent(
+        action="relative_volume",
+        sub_action=direction,
+        params={"direction": direction, "delta": delta},
+        spoken_ack="Adjusting volume.",
+        confirm_required=False,
+        raw_utterance=utterance,
+        normalized_utterance=normalized,
+    )
+
+
+def _canonicalize_hide_app_name(raw_app: str) -> str:
+    clean = strip_invisible_and_control(raw_app).strip()
+    if not clean:
+        return ""
+    low = clean.lower()
+    if low in _CANONICAL_APP_NAMES:
+        return _CANONICAL_APP_NAMES[low]
+    if clean == low:
+        return clean.title()
+    return clean
+
+
+def _detect_shortcut_action_intent(
+    raw_clean: str,
+    normalized: str,
+    *,
+    utterance: str,
+) -> DesktopIntent | None:
+    """Detect universal front-app-agnostic keyboard & window shortcuts (G30)."""
+    for sub_action, keys, ack, pattern in _SHORTCUT_ACTION_PATTERNS:
+        if pattern.fullmatch(normalized):
+            params: dict[str, Any] = {"keys": keys}
+            if sub_action == "minimize":
+                params["layout"] = "minimize"
+            return DesktopIntent(
+                action="shortcut_action",
+                sub_action=sub_action,
+                params=params,
+                spoken_ack=ack,
+                confirm_required=False,
+                raw_utterance=utterance,
+                normalized_utterance=normalized,
+            )
+
+    if _HIDE_CURRENT_APP_RE.fullmatch(normalized):
+        return DesktopIntent(
+            action="shortcut_action",
+            sub_action="hide_app",
+            params={"keys": "cmd+h", "app": ""},
+            spoken_ack="Hid app.",
+            confirm_required=False,
+            raw_utterance=utterance,
+            normalized_utterance=normalized,
+        )
+
+    hide_named_m = _HIDE_NAMED_APP_RE.fullmatch(raw_clean)
+    if hide_named_m:
+        raw_target = hide_named_m.group("app").strip()
+        low_target = raw_target.lower()
+        if low_target not in _HIDE_NON_APP_TARGETS and _APP_NAME_SAFE_RE.fullmatch(raw_target):
+            canonical_app = _canonicalize_hide_app_name(raw_target)
+            return DesktopIntent(
+                action="shortcut_action",
+                sub_action="hide_app",
+                params={"keys": "cmd+h", "app": canonical_app},
+                spoken_ack=f"Hid {canonical_app}.",
+                confirm_required=False,
+                raw_utterance=utterance,
+                normalized_utterance=normalized,
+            )
+
+    return None
+
+
+def _detect_direct_type_intent(
+    raw_clean: str,
+    normalized: str,
+    *,
+    utterance: str,
+) -> DesktopIntent | None:
+    """Detect deterministic typing into the focused field (G43) with strict non-collision guards."""
+    if not raw_clean or not normalized:
+        return None
+    if _DIRECT_TYPE_MESSAGING_GUARD_RE.search(normalized):
+        return None
+    if _DIRECT_TYPE_ARTIFACT_GUARD_RE.search(normalized):
+        return None
+    if _DIRECT_TYPE_MODE_GUARD_RE.search(normalized):
+        return None
+
+    m = _DIRECT_TYPE_RE.fullmatch(raw_clean)
+    if not m:
+        return None
+
+    nl_tok = str(m.group("nl") or "").strip().lower()
+    raw_text = _strip_surrounding_quotes(str(m.group("text") or "").strip())
+    if not raw_text:
+        return None
+
+    prepend_newline = bool(nl_tok and "new" in nl_tok)
+    final_text = f"\n{raw_text}" if prepend_newline else raw_text
+
+    return DesktopIntent(
+        action="direct_type",
+        sub_action="new_line" if prepend_newline else "type",
+        params={"text": final_text, "new_line": prepend_newline, "submit": False},
+        spoken_ack="Typed that in.",
+        confirm_required=False,
+        raw_utterance=utterance,
+        normalized_utterance=normalized,
+    )
+
+
+def _extract_screen_el_fields(el: Any) -> tuple[str, str, str, bool, bool]:
+    """Extract `(ref, role, title, enabled, focused)` from a ScreenElement or dict."""
+    if isinstance(el, Mapping):
+        ref = str(el.get("ref") or "").strip()
+        role = str(el.get("role") or "").strip()
+        title = strip_invisible_and_control(str(el.get("title") or "")).strip()
+        enabled = bool(el.get("enabled", True))
+        focused = bool(el.get("focused", False))
+        return (ref, role, title, enabled, focused)
+    ref = str(getattr(el, "ref", "") or "").strip()
+    role = str(getattr(el, "role", "") or "").strip()
+    title = strip_invisible_and_control(str(getattr(el, "title", "") or "")).strip()
+    enabled = bool(getattr(el, "enabled", True))
+    focused = bool(getattr(el, "focused", False))
+    return (ref, role, title, enabled, focused)
+
+
+def _select_web_result_ax_candidates(
+    screen_elements: Sequence[Any] | None,
+    site: str,
+) -> list[tuple[str, str]]:
+    """Return ordered `(ref, title)` clickable web-result AX links skipping browser chrome/nav."""
+    if not screen_elements:
+        return []
+    candidates: list[tuple[str, str]] = []
+    seen_titles: set[str] = set()
+    link_roles = {"axlink", "link"}
+
+    for el in screen_elements:
+        ref, role, title, enabled, _focused = _extract_screen_el_fields(el)
+        if not enabled or not _AX_REF_RE.fullmatch(ref):
+            continue
+        if role.lower() not in link_roles:
+            continue
+        if len(title) < 4:
+            continue
+        low = _WHITESPACE_RE.sub(" ", title.lower()).strip()
+        if low in _WEB_NAV_CHROME_TITLES:
+            continue
+        if _WEB_DURATION_TITLE_RE.fullmatch(low) or _WEB_VIEWS_TITLE_RE.fullmatch(low):
+            continue
+        if _WEB_HANDLE_TITLE_RE.fullmatch(low):
+            continue
+        if low in seen_titles:
+            continue
+        seen_titles.add(low)
+        candidates.append((ref, title))
+    return candidates
+
+
+def _find_focused_element_ref(screen_elements: Sequence[Any] | None) -> str | None:
+    """Return the first valid `eN` ref marked `focused=True` in `screen_elements`, if any."""
+    if not screen_elements:
+        return None
+    for el in screen_elements:
+        ref, _role, _title, enabled, focused = _extract_screen_el_fields(el)
+        if focused and enabled and _AX_REF_RE.fullmatch(ref):
+            return ref
+    return None
+
+
+def _is_undo_entry_eligible(
+    entry: Mapping[str, Any],
+    *,
+    now: float,
+    front_app: str,
+) -> bool:
+    """Check G35 time-window (<= 60s) and front-app scope for episodic ledger undo."""
+    entry_ts = float(entry.get("ts", 0.0) or 0.0)
+    if entry_ts > 0.0 and (now - entry_ts) > UNDO_LEDGER_MAX_AGE_SEC:
+        return False
+
+    kind = str(entry.get("kind") or "").strip().lower()
+    payload = entry.get("undo_payload")
+    payload_map = payload if isinstance(payload, Mapping) else {}
+
+    # Trash-delete and app-reopen undos remain valid regardless of current front_app within 60s
+    if kind in {"delete_file", "trash_app", "close_app", "quit_app"}:
+        return True
+
+    front_low = str(front_app or "").strip().lower()
+    recorded_app = str(payload_map.get("browser") or payload_map.get("app") or "").strip().lower()
+
+    if kind in {"close_tab", "browser_nav"}:
+        if not front_low:
+            return True
+        if recorded_app:
+            return front_low == recorded_app
+        return _is_browser_front(front_app)
+
+    if recorded_app:
+        return not front_low or front_low == recorded_app
+    return True
+
+
 def _resolve_folder_key(target: str) -> tuple[str, pathlib.Path]:
     key = _WHITESPACE_RE.sub(" ", target.strip().lower()).replace(" folder", "").strip()
     home = pathlib.Path.home()
@@ -3910,7 +4553,9 @@ def detect_desktop_intent(
             ord_token = (web_match.group("ord") or web_match.group("num") or "1").lower()
             index = _ORDINALS.get(ord_token, 1)
             site = url_site or str((recent_search or {}).get("site") or "youtube")
-            query = str((recent_search or {}).get("query") or "")
+            query = str(
+                (recent_search or {}).get("query") or _extract_search_query_from_url(active_url) or ""
+            ).strip()
             return DesktopIntent(
                 action="play_web_result",
                 sub_action=site,
@@ -4039,6 +4684,29 @@ def detect_desktop_intent(
     )
     if draft_intent is not None:
         return draft_intent
+
+    # 8c. Deterministic relative volume control (`relative_volume`, G29)
+    rel_vol_intent = _detect_relative_volume_intent(normalized, utterance=utterance)
+    if rel_vol_intent is not None:
+        return rel_vol_intent
+
+    # 8d. Universal keyboard & window shortcuts (`shortcut_action`, G30 — front-app agnostic!)
+    shortcut_intent = _detect_shortcut_action_intent(
+        raw_clean,
+        normalized,
+        utterance=utterance,
+    )
+    if shortcut_intent is not None:
+        return shortcut_intent
+
+    # 8e. Deterministic typing into focused field (`direct_type`, G43)
+    direct_type_intent = _detect_direct_type_intent(
+        raw_clean,
+        normalized,
+        utterance=utterance,
+    )
+    if direct_type_intent is not None:
+        return direct_type_intent
 
     # 9. Open common macOS folder (`open_folder`)
     folder_match = _OPEN_FOLDER_RE.fullmatch(normalized)
@@ -4490,6 +5158,8 @@ async def execute_desktop_intent(
     window_title: str = "",
     active_url: str = "",
     window_frame: Mapping[str, float] | tuple[float, float, float, float] | None = None,
+    screen_elements: Sequence[Any] | None = None,
+    offline: bool = False,
     trash_dir: str | pathlib.Path | None = None,
     fallback_restore_dir: str | pathlib.Path | None = None,
     screenshot_dir: str | pathlib.Path | None = None,
@@ -4858,15 +5528,51 @@ async def execute_desktop_intent(
             **res,
         }
 
-    # 5. play_web_result (YouTube / Google — NEVER Spotify!)
+    # 5. play_web_result (G9: AX click -> CDP -> HTTPS YouTube fallback; ZERO Chrome Apple-Event JS!)
     if action == "play_web_result":
         index = max(1, min(5, int(intent.params.get("index", 1))))
         site = str(intent.params.get("site") or _url_site_kind(active_url) or "youtube").lower()
         query = str(
-            intent.params.get("query") or (episodic.last_search or {}).get("query") or ""
+            intent.params.get("query")
+            or (episodic.last_search or {}).get("query")
+            or _extract_search_query_from_url(active_url)
+            or ""
         ).strip()
 
-        # 5a. Optional CDP direct click if wired
+        # 5a. Step 1: Click Nth clickable content link from AX `screen_elements` (no Apple-Event JS!)
+        ax_candidates = _select_web_result_ax_candidates(screen_elements, site)
+        if len(ax_candidates) >= index and execute_tool_fn is not None:
+            target_ref, target_title = ax_candidates[index - 1]
+            ok, detail, _ = await _call_tool(
+                execute_tool_fn,
+                "click",
+                {"ref": target_ref},
+                tool_log,
+            )
+            if ok:
+                episodic.record_action(
+                    "play_web_result",
+                    f"Clicked {site} result {index}: {target_title}",
+                    {"ref": target_ref, "title": target_title, "site": site, "index": index},
+                )
+                return {
+                    "ok": True,
+                    "verified": True,
+                    "action": action,
+                    "sub_action": site,
+                    "index": index,
+                    "site": site,
+                    "ref": target_ref,
+                    "title": target_title,
+                    "url": "",
+                    "method": "ax_click",
+                    "confirm_required": False,
+                    "spoken_ack": f"Opening result {index}!",
+                    "detail": detail or f"Clicked {target_ref} ({target_title})",
+                    "tools": tool_log,
+                }
+
+        # 5b. Step 2: Optional CDP direct click if wired
         if cdp_click_fn is not None:
             cdp_res = cdp_click_fn(site, index)
             if inspect.isawaitable(cdp_res):
@@ -4880,6 +5586,7 @@ async def execute_desktop_intent(
                 )
                 return {
                     "ok": True,
+                    "verified": True,
                     "action": action,
                     "sub_action": site,
                     "index": index,
@@ -4892,35 +5599,8 @@ async def execute_desktop_intent(
                     "tools": tool_log,
                 }
 
-        # 5b. Chrome static AppleScript JS click (zero interpolation)
-        script_map = (
-            _CHROME_CLICK_YT_BY_INDEX if site == "youtube" else _CHROME_CLICK_GOOGLE_BY_INDEX
-        )
-        script = script_map.get(index)
-        if script is not None and (_is_chrome_like_app(front_app) or not front_app):
-            rc, out, _err = _run_static_osascript(script, runner=runner)
-            if rc == 0 and out.startswith(("http://", "https://")):
-                episodic.record_action(
-                    "play_web_result",
-                    f"Opened {site} result {index}",
-                    {"url": out, "site": site, "index": index},
-                )
-                return {
-                    "ok": True,
-                    "action": action,
-                    "sub_action": site,
-                    "index": index,
-                    "site": site,
-                    "url": out,
-                    "method": "chrome_applescript_js",
-                    "confirm_required": False,
-                    "spoken_ack": f"Playing result {index}!",
-                    "detail": out,
-                    "tools": tool_log,
-                }
-
-        # 5c. Direct YouTube search HTML parse fallback -> open_url (works even when Chrome JS AE is off!)
-        if site == "youtube" and query:
+        # 5c. Step 3: Direct YouTube search HTTPS fetch -> open_url (online only; zero Chrome JS AE!)
+        if site == "youtube" and query and not offline:
             if youtube_search_fn is not None:
                 raw_urls = youtube_search_fn(query)
                 if inspect.isawaitable(raw_urls):
@@ -4946,6 +5626,7 @@ async def execute_desktop_intent(
                     )
                 return {
                     "ok": ok,
+                    "verified": ok,
                     "action": action,
                     "sub_action": "youtube",
                     "index": index,
@@ -4962,6 +5643,7 @@ async def execute_desktop_intent(
 
         return {
             "ok": False,
+            "verified": False,
             "action": action,
             "sub_action": site,
             "index": index,
@@ -4970,7 +5652,11 @@ async def execute_desktop_intent(
             "method": "none",
             "confirm_required": False,
             "spoken_ack": f"Could not find result {index} to open.",
-            "detail": "No clickable result found via CDP, Chrome JS, or YouTube fallback",
+            "detail": (
+                "Offline and no clickable AX/CDP result found"
+                if offline
+                else "No clickable result found via AX elements, CDP, or YouTube HTTPS fallback"
+            ),
             "tools": tool_log,
         }
 
@@ -5005,7 +5691,7 @@ async def execute_desktop_intent(
             "tools": tool_log,
         }
 
-    # 6. smart_scroll
+    # 6. smart_scroll (G36: prefer BipNative `scroll` over Python CoreGraphics!)
     if action == "smart_scroll":
         direction = str(intent.params.get("direction") or "down")
         edge = str(intent.params.get("edge") or "")
@@ -5013,36 +5699,86 @@ async def execute_desktop_intent(
         region = str(intent.params.get("region") or "main")
 
         press_sync: Callable[[str], Any] | None = None
-        if (
-            execute_tool_fn is not None
-            and edge in {"top", "bottom"}
-            and not _is_chrome_like_app(front_app)
-        ):
+        if execute_tool_fn is not None and edge in {"top", "bottom"}:
             chord = "cmd+up" if edge == "top" else "cmd+down"
             ok, detail, _ = await _call_tool(
                 execute_tool_fn, "press_keys", {"keys": chord}, tool_log
             )
-            episodic.record_scroll_state(direction, region)
-            return {
-                "ok": ok,
-                "action": action,
-                "sub_action": intent.sub_action,
-                "confirm_required": False,
-                "spoken_ack": intent.spoken_ack if ok else "Could not scroll.",
-                "detail": detail or f"Scrolled to {edge}",
-                "scroll": {
-                    "ok": ok,
-                    "direction": direction,
-                    "edge": edge,
-                    "region": region,
-                    "amount": amount,
-                    "keys": chord,
-                    "steps": 1,
-                    "total_px": 0,
-                    "method": "key_chord",
-                },
-                "tools": tool_log,
-            }
+            if ok:
+                episodic.record_scroll_state(direction, region)
+                return {
+                    "ok": True,
+                    "verified": True,
+                    "action": action,
+                    "sub_action": intent.sub_action,
+                    "confirm_required": False,
+                    "spoken_ack": intent.spoken_ack,
+                    "detail": detail or f"Scrolled to {edge}",
+                    "scroll": {
+                        "ok": True,
+                        "direction": direction,
+                        "edge": edge,
+                        "region": region,
+                        "amount": amount,
+                        "keys": chord,
+                        "steps": 1,
+                        "total_px": 0,
+                        "method": "key_chord",
+                    },
+                    "tools": tool_log,
+                }
+
+        if execute_tool_fn is not None and edge not in {"top", "bottom"}:
+            ok, detail, raw_res = await _call_tool(
+                execute_tool_fn,
+                "scroll",
+                {"direction": direction, "amount": amount, "region": region},
+                tool_log,
+            )
+            # Schema-compat fallback if firewall rejects `region` or `amount > 5` on main pane
+            if not ok and (
+                "region" in detail.lower() or "above maximum" in detail.lower()
+            ):
+                clamped_tool_amt = max(1, min(5, amount))
+                if region == "main":
+                    ok, detail, raw_res = await _call_tool(
+                        execute_tool_fn,
+                        "scroll",
+                        {"direction": direction, "amount": clamped_tool_amt},
+                        tool_log,
+                    )
+                elif "above maximum" in detail.lower() and "region" not in detail.lower():
+                    ok, detail, raw_res = await _call_tool(
+                        execute_tool_fn,
+                        "scroll",
+                        {"direction": direction, "amount": clamped_tool_amt, "region": region},
+                        tool_log,
+                    )
+            if ok:
+                episodic.record_scroll_state(direction, region)
+                verified = (
+                    bool(raw_res.get("verified", True))
+                    if isinstance(raw_res, Mapping)
+                    else True
+                )
+                return {
+                    "ok": True,
+                    "verified": verified,
+                    "action": action,
+                    "sub_action": intent.sub_action,
+                    "confirm_required": False,
+                    "spoken_ack": intent.spoken_ack,
+                    "detail": detail or f"native_scroll: {direction} ({region})",
+                    "scroll": {
+                        "ok": True,
+                        "direction": direction,
+                        "edge": "",
+                        "region": region,
+                        "amount": amount,
+                        "method": "native_scroll",
+                    },
+                    "tools": tool_log,
+                }
 
         scroll_res = perform_smart_scroll(
             direction=direction,
@@ -5061,6 +5797,7 @@ async def execute_desktop_intent(
             episodic.record_scroll_state(direction, region)
         return {
             "ok": ok,
+            "verified": ok,
             "action": action,
             "sub_action": intent.sub_action,
             "confirm_required": False,
@@ -5122,9 +5859,323 @@ async def execute_desktop_intent(
             "tools": tool_log,
         }
 
-    # 8. undo_last
+    # 7b. shortcut_action (G30: universal keyboard & window shortcuts)
+    if action == "shortcut_action":
+        sub = intent.sub_action
+        keys = str(intent.params.get("keys") or "")
+
+        if sub == "minimize":
+            ok = False
+            detail = ""
+            method = "arrange_window"
+            if execute_tool_fn is not None:
+                ok, detail, _ = await _call_tool(
+                    execute_tool_fn,
+                    "arrange_window",
+                    {"layout": "minimize"},
+                    tool_log,
+                )
+            if not ok:
+                method = "press_keys"
+                if execute_tool_fn is not None:
+                    ok, detail, _ = await _call_tool(
+                        execute_tool_fn,
+                        "press_keys",
+                        {"keys": "cmd+m"},
+                        tool_log,
+                    )
+                else:
+                    cg_driver = (
+                        scroll_driver
+                        if hasattr(scroll_driver, "post_key_chord")
+                        else CoreGraphicsScrollDriver()
+                    )
+                    ok = bool(cg_driver.post_key_chord("cmd+m"))  # type: ignore[union-attr]
+                    detail = "cmd+m" if ok else "Failed to post cmd+m"
+            return {
+                "ok": ok,
+                "verified": ok,
+                "action": action,
+                "sub_action": sub,
+                "keys": "cmd+m",
+                "method": method,
+                "confirm_required": False,
+                "spoken_ack": intent.spoken_ack if ok else "Could not minimize window.",
+                "detail": detail or method,
+                "tools": tool_log,
+            }
+
+        if sub == "hide_app":
+            target_app = str(intent.params.get("app") or "").strip()
+            front_low = str(front_app or "").strip().lower()
+            if target_app and target_app.lower() != front_low:
+                if not _APP_NAME_SAFE_RE.fullmatch(target_app):
+                    return {
+                        "ok": False,
+                        "verified": False,
+                        "action": action,
+                        "sub_action": sub,
+                        "app": target_app,
+                        "confirm_required": False,
+                        "spoken_ack": "Invalid application name.",
+                        "detail": f"Unsafe app name rejected: {target_app!r}",
+                        "tools": tool_log,
+                    }
+                rc, _out, err = _run_static_osascript(_HIDE_APP_AS, target_app, runner=runner)
+                ok = rc == 0
+                return {
+                    "ok": ok,
+                    "verified": ok,
+                    "action": action,
+                    "sub_action": sub,
+                    "app": target_app,
+                    "method": "applescript_hide_process",
+                    "confirm_required": False,
+                    "spoken_ack": f"Hid {target_app}." if ok else f"Could not hide {target_app}.",
+                    "detail": err if not ok else f"Hid process {target_app}",
+                    "tools": tool_log,
+                }
+            if execute_tool_fn is not None:
+                ok, detail, _ = await _call_tool(
+                    execute_tool_fn,
+                    "press_keys",
+                    {"keys": "cmd+h"},
+                    tool_log,
+                )
+            else:
+                cg_driver = (
+                    scroll_driver
+                    if hasattr(scroll_driver, "post_key_chord")
+                    else CoreGraphicsScrollDriver()
+                )
+                ok = bool(cg_driver.post_key_chord("cmd+h"))  # type: ignore[union-attr]
+                detail = "cmd+h" if ok else "Failed to post cmd+h"
+            return {
+                "ok": ok,
+                "verified": ok,
+                "action": action,
+                "sub_action": sub,
+                "app": target_app or front_app,
+                "keys": "cmd+h",
+                "method": "press_keys",
+                "confirm_required": False,
+                "spoken_ack": intent.spoken_ack if ok else "Could not hide app.",
+                "detail": detail or "cmd+h",
+                "tools": tool_log,
+            }
+
+        if not keys:
+            return {
+                "ok": False,
+                "verified": False,
+                "action": action,
+                "sub_action": sub,
+                "confirm_required": False,
+                "spoken_ack": "Unsupported shortcut.",
+                "detail": f"Missing keys for shortcut_action: {sub}",
+                "tools": tool_log,
+            }
+
+        if execute_tool_fn is not None:
+            ok, detail, _ = await _call_tool(
+                execute_tool_fn,
+                "press_keys",
+                {"keys": keys},
+                tool_log,
+            )
+            if not ok and "grave" in keys:
+                alt_keys = keys.replace("grave", "`")
+                ok, detail, _ = await _call_tool(
+                    execute_tool_fn,
+                    "press_keys",
+                    {"keys": alt_keys},
+                    tool_log,
+                )
+        else:
+            cg_driver = (
+                scroll_driver
+                if hasattr(scroll_driver, "post_key_chord")
+                else CoreGraphicsScrollDriver()
+            )
+            ok = bool(cg_driver.post_key_chord(keys))  # type: ignore[union-attr]
+            detail = keys if ok else f"Failed to post key chord {keys}"
+
+        return {
+            "ok": ok,
+            "verified": ok,
+            "action": action,
+            "sub_action": sub,
+            "keys": keys,
+            "confirm_required": False,
+            "spoken_ack": intent.spoken_ack if ok else f"Could not run {sub.replace('_', ' ')}.",
+            "detail": detail or keys,
+            "tools": tool_log,
+        }
+
+    # 7c. relative_volume (G29: deterministic relative volume with mute preservation & readback)
+    if action == "relative_volume":
+        delta = int(intent.params.get("delta", 10))
+        direction = str(intent.params.get("direction") or ("up" if delta >= 0 else "down"))
+
+        rc_before, out_before, err_before = _run_static_osascript(_VOLUME_GET_AS, runner=runner)
+        parsed_before = _parse_volume_settings_output(out_before) if rc_before == 0 else None
+        if parsed_before is None:
+            return {
+                "ok": False,
+                "verified": False,
+                "action": action,
+                "sub_action": direction,
+                "delta": delta,
+                "confirm_required": False,
+                "spoken_ack": "Could not read current volume.",
+                "detail": err_before or f"Unparseable volume settings: {out_before!r}",
+                "tools": tool_log,
+            }
+
+        current_vol, was_muted = parsed_before
+        new_vol = max(0, min(100, current_vol + delta))
+
+        if execute_tool_fn is not None:
+            ok, detail, _ = await _call_tool(
+                execute_tool_fn,
+                "set_volume",
+                {"level": new_vol, "muted": was_muted},
+                tool_log,
+            )
+        else:
+            rc_set, _out_set, detail = _run_static_osascript(
+                _VOLUME_SET_AS,
+                str(new_vol),
+                "true" if was_muted else "false",
+                runner=runner,
+            )
+            ok = rc_set == 0
+
+        rc_after, out_after, _err_after = _run_static_osascript(_VOLUME_GET_AS, runner=runner)
+        parsed_after = _parse_volume_settings_output(out_after) if rc_after == 0 else None
+        after_vol = parsed_after[0] if parsed_after is not None else None
+        after_muted = parsed_after[1] if parsed_after is not None else None
+
+        verified = bool(
+            ok
+            and after_vol is not None
+            and abs(after_vol - new_vol) <= 2
+            and (not was_muted or after_muted is True)
+        )
+        if ok and verified:
+            ack = f"Volume set to {new_vol}%."
+        elif ok:
+            ack = f"Tried to set volume to {new_vol}%, but could not verify the change."
+        else:
+            ack = "Could not adjust the volume."
+
+        return {
+            "ok": ok,
+            "verified": verified,
+            "action": action,
+            "sub_action": direction,
+            "previous_volume": current_vol,
+            "volume": new_vol,
+            "readback_volume": after_vol,
+            "muted": after_muted if after_muted is not None else was_muted,
+            "delta": delta,
+            "confirm_required": False,
+            "spoken_ack": ack,
+            "detail": detail or f"{current_vol}% -> {new_vol}% (muted={was_muted})",
+            "tools": tool_log,
+        }
+
+    # 7d. direct_type (G43: deterministic typing into focused field)
+    if action == "direct_type":
+        text = str(intent.params.get("text") or "")
+        submit = bool(intent.params.get("submit", False))
+        if not text:
+            return {
+                "ok": False,
+                "verified": False,
+                "action": action,
+                "sub_action": intent.sub_action,
+                "confirm_required": False,
+                "spoken_ack": "Nothing to type.",
+                "detail": "Empty text",
+                "tools": tool_log,
+            }
+
+        ok = False
+        verified = False
+        detail = ""
+        method = "type_text"
+
+        if execute_tool_fn is not None:
+            ok, detail, raw_res = await _call_tool(
+                execute_tool_fn,
+                "type_text",
+                {"ref": "focused", "text": text, "submit": submit},
+                tool_log,
+            )
+            if ok:
+                verified = (
+                    bool(raw_res.get("verified", True))
+                    if isinstance(raw_res, Mapping)
+                    else True
+                )
+            else:
+                focused_ref = _find_focused_element_ref(screen_elements)
+                if focused_ref is not None:
+                    ok, detail, raw_res = await _call_tool(
+                        execute_tool_fn,
+                        "type_text",
+                        {"ref": focused_ref, "text": text, "submit": submit},
+                        tool_log,
+                    )
+                    if ok:
+                        verified = (
+                            bool(raw_res.get("verified", True))
+                            if isinstance(raw_res, Mapping)
+                            else True
+                        )
+
+        if not ok:
+            method = "type_text_direct"
+            direct_res = await _async_type_text_direct(
+                text,
+                submit=submit,
+                execute_tool_fn=execute_tool_fn,
+                runner=runner,
+                driver=scroll_driver,
+                sleep_fn=sleep_fn,
+                tool_log=tool_log,
+            )
+            ok = bool(direct_res.get("ok"))
+            verified = ok
+            detail = str(direct_res.get("detail") or "")
+
+        return {
+            "ok": ok,
+            "verified": verified,
+            "action": action,
+            "sub_action": intent.sub_action,
+            "chars": len(text),
+            "method": method,
+            "confirm_required": False,
+            "spoken_ack": "Typed that in." if ok else "Could not type into the focused field.",
+            "detail": detail or f"Typed {len(text)} chars via {method}",
+            "tools": tool_log,
+        }
+
+    # 8. undo_last (G35: time-windowed <=60s & front-app-scoped episodic undo)
     if action == "undo_last":
-        entry = episodic.pop_undo()
+        top_entry = episodic.peek_undo()
+        entry: dict[str, Any] | None = None
+        if top_entry is not None and _is_undo_entry_eligible(
+            top_entry,
+            now=episodic.now(),
+            front_app=front_app,
+        ):
+            top_kind = str(top_entry.get("kind") or "")
+            if top_kind in {"delete_file", "trash_app", "close_app", "quit_app", "close_tab"}:
+                entry = episodic.pop_undo()
+
         if entry is not None:
             kind = str(entry.get("kind") or "")
             payload = entry.get("undo_payload") or {}

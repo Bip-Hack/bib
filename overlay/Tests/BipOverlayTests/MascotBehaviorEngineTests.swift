@@ -645,4 +645,238 @@ final class MascotBehaviorEngineTests: XCTestCase {
         XCTAssertTrue(presentation.wanderingPetEnabled)
         XCTAssertEqual(presentation.wanderingPetSubtitle, "Walks & naps when idle")
     }
+
+    // MARK: 10. MascotPositionStore Persistence, Multi-Display Restore & Reset
+
+    func testMascotPositionStoreRoundTripClampingMultiDisplayAndReset() throws {
+        let suite = "bip.mascot.position.test.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        XCTAssertEqual(MascotPositionStore.savedOriginXKey, "bip.mascot.savedOriginX")
+        XCTAssertEqual(MascotPositionStore.savedOriginYKey, "bip.mascot.savedOriginY")
+        XCTAssertEqual(MascotPositionStore.hasSavedOriginKey, "bip.mascot.hasSavedOrigin")
+
+        let store = MascotPositionStore(defaults: defaults)
+        XCTAssertFalse(store.hasSavedOrigin)
+        XCTAssertNil(store.loadRawOrigin())
+        XCTAssertNil(store.restoreOrigin(panelSize: panelSize, visibleFrame: visibleFrame))
+        XCTAssertNil(store.restoreOrigin(panelSize: panelSize, visibleFrames: [visibleFrame]))
+
+        // Non-finite origins are safely ignored
+        store.save(CGPoint(x: CGFloat.nan, y: 200))
+        XCTAssertFalse(store.hasSavedOrigin)
+        store.save(CGPoint(x: 400, y: CGFloat.infinity))
+        XCTAssertFalse(store.hasSavedOrigin)
+
+        // Exact round-trip within single visibleFrame
+        let savedPoint = CGPoint(x: 520, y: 310)
+        store.save(savedPoint)
+        XCTAssertTrue(store.hasSavedOrigin)
+        XCTAssertTrue(defaults.bool(forKey: "bip.mascot.hasSavedOrigin"))
+        XCTAssertEqual(defaults.double(forKey: "bip.mascot.savedOriginX"), 520.0, accuracy: 0.001)
+        XCTAssertEqual(defaults.double(forKey: "bip.mascot.savedOriginY"), 310.0, accuracy: 0.001)
+        XCTAssertEqual(store.loadRawOrigin(), savedPoint)
+        XCTAssertEqual(store.restoreOrigin(panelSize: panelSize, visibleFrame: visibleFrame), savedPoint)
+
+        // Clamped restore when saved origin falls outside a smaller visibleFrame
+        store.save(CGPoint(x: -300, y: 2200))
+        let clamped = try XCTUnwrap(store.restoreOrigin(panelSize: panelSize, visibleFrame: visibleFrame))
+        XCTAssertEqual(clamped.x, visibleFrame.minX + 12.0, accuracy: 0.01)
+        XCTAssertEqual(clamped.y, visibleFrame.maxY - panelSize.height - 12.0, accuracy: 0.01)
+
+        // Multi-display restore: saved on right secondary display restores cleanly onto display 1
+        let primaryVisible = visibleFrame
+        let rightDisplayVisible = CGRect(x: 1440, y: 0, width: 1920, height: 1055)
+        let leftDisplayVisible = CGRect(x: -1920, y: 0, width: 1920, height: 1055)
+        let secondaryOrigin = CGPoint(x: 1820, y: 420)
+        store.save(secondaryOrigin)
+
+        let restoredSecondary = try XCTUnwrap(
+            store.restoreOrigin(panelSize: panelSize, visibleFrames: [primaryVisible, rightDisplayVisible])
+        )
+        XCTAssertEqual(restoredSecondary.screenIndex, 1)
+        XCTAssertEqual(restoredSecondary.visibleFrame, rightDisplayVisible)
+        XCTAssertEqual(restoredSecondary.origin.x, secondaryOrigin.x, accuracy: 0.01)
+        XCTAssertEqual(restoredSecondary.origin.y, secondaryOrigin.y, accuracy: 0.01)
+
+        // Disconnecting secondary display falls back to primary and clamps cleanly inside primaryVisible
+        let restoredFallback = try XCTUnwrap(
+            store.restoreOrigin(panelSize: panelSize, visibleFrames: [primaryVisible])
+        )
+        XCTAssertEqual(restoredFallback.screenIndex, 0)
+        XCTAssertEqual(restoredFallback.origin.x, primaryVisible.maxX - panelSize.width - 12.0, accuracy: 0.01)
+        XCTAssertEqual(restoredFallback.origin.y, secondaryOrigin.y, accuracy: 0.01)
+
+        // Negative-coordinate left display restores cleanly to that display
+        let leftOrigin = CGPoint(x: -900, y: 350)
+        store.save(leftOrigin)
+        let restoredLeft = try XCTUnwrap(
+            store.restoreOrigin(panelSize: panelSize, visibleFrames: [primaryVisible, leftDisplayVisible])
+        )
+        XCTAssertEqual(restoredLeft.screenIndex, 1)
+        XCTAssertEqual(restoredLeft.origin.x, leftOrigin.x, accuracy: 0.01)
+        XCTAssertEqual(restoredLeft.origin.y, leftOrigin.y, accuracy: 0.01)
+
+        // Clear / reset removes all persisted keys
+        store.clear()
+        XCTAssertFalse(store.hasSavedOrigin)
+        XCTAssertNil(defaults.object(forKey: "bip.mascot.hasSavedOrigin"))
+        XCTAssertNil(defaults.object(forKey: "bip.mascot.savedOriginX"))
+        XCTAssertNil(defaults.object(forKey: "bip.mascot.savedOriginY"))
+        XCTAssertNil(store.loadRawOrigin())
+        XCTAssertNil(store.restoreOrigin(panelSize: panelSize, visibleFrames: [primaryVisible, rightDisplayVisible]))
+    }
+
+    // MARK: 11. First-Click Body Hitbox, Multi-Display Drag & Exact Drop Persistence
+
+    func testFirstClickBodyHitboxAndDragLandsAtExactDropOriginWithoutSnappingBack() throws {
+        let suite = "bip.mascot.drag.test.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let layout = MascotDockLayout()
+        let store = MascotPositionStore(defaults: defaults)
+        let bodyCenter = MascotBehaviorEngine.mascotHitboxCenter(
+            panelSize: layout.panelSize,
+            layout: layout,
+            isLeadingAligned: false
+        )
+
+        // First click inside the 52 pt circular body hitbox is captured; outside passes through
+        XCTAssertTrue(MascotBehaviorEngine.isPointInMascotHitbox(
+            bodyCenter,
+            panelSize: layout.panelSize,
+            layout: layout,
+            isLeadingAligned: false,
+            hitboxRadius: 52.0
+        ))
+        XCTAssertFalse(MascotBehaviorEngine.isPointInMascotHitbox(
+            CGPoint(x: bodyCenter.x, y: bodyCenter.y + 80),
+            panelSize: layout.panelSize,
+            layout: layout,
+            isLeadingAligned: false,
+            hitboxRadius: 52.0
+        ))
+
+        // Simulate 30-step drag from body center to a new position on screen
+        var engine = MascotBehaviorEngine(initialOrigin: bottomRightOrigin)
+        let startCursor = CGPoint(x: bottomRightOrigin.x + bodyCenter.x, y: bottomRightOrigin.y + bodyCenter.y)
+        let targetCursor = CGPoint(x: 700, y: 420)
+        var t: TimeInterval = 1.0
+        engine.beginDrag(at: startCursor, panelOrigin: bottomRightOrigin, now: t)
+        XCTAssertEqual(engine.behavior, .dragged)
+
+        let steps = 30
+        var lastOrigin = bottomRightOrigin
+        for step in 1...steps {
+            t += 0.03
+            let progress = CGFloat(step) / CGFloat(steps)
+            let cursor = CGPoint(
+                x: startCursor.x + (targetCursor.x - startCursor.x) * progress,
+                y: startCursor.y + (targetCursor.y - startCursor.y) * progress
+            )
+            lastOrigin = engine.updateDrag(
+                to: cursor,
+                dt: 0.03,
+                panelSize: layout.panelSize,
+                visibleFrame: visibleFrame,
+                now: t
+            )
+        }
+
+        // Gentle settle before release -> lands at exact drop origin without snapping back
+        t += 0.25
+        let droppedOrigin = engine.endDrag(panelSize: layout.panelSize, visibleFrame: visibleFrame, now: t)
+        XCTAssertEqual(engine.behavior, .landing)
+        XCTAssertEqual(droppedOrigin.x, lastOrigin.x, accuracy: 0.01)
+        XCTAssertEqual(droppedOrigin.y, lastOrigin.y, accuracy: 0.01)
+        XCTAssertNotEqual(droppedOrigin, bottomRightOrigin)
+
+        // Tick past landing bounce -> stays at exact drop origin
+        for _ in 0..<20 {
+            t += 0.04
+            engine.tick(now: t, mood: .idle, panelSize: layout.panelSize, visibleFrame: visibleFrame)
+        }
+        XCTAssertEqual(engine.behavior, .none)
+        XCTAssertEqual(engine.panelOrigin.x, droppedOrigin.x, accuracy: 0.01)
+        XCTAssertEqual(engine.panelOrigin.y, droppedOrigin.y, accuracy: 0.01)
+
+        // Persist and simulate relaunch -> restores exact drop origin instead of bottom-right
+        store.save(droppedOrigin)
+        let restored = try XCTUnwrap(store.restoreOrigin(panelSize: layout.panelSize, visibleFrame: visibleFrame))
+        var relaunchedEngine = MascotBehaviorEngine(initialOrigin: restored)
+        relaunchedEngine.syncPanelOrigin(restored, panelSize: layout.panelSize, visibleFrame: visibleFrame)
+        XCTAssertEqual(relaunchedEngine.panelOrigin.x, droppedOrigin.x, accuracy: 0.01)
+        XCTAssertEqual(relaunchedEngine.panelOrigin.y, droppedOrigin.y, accuracy: 0.01)
+
+        // Dragging smoothly onto a second display's visibleFrame works 1:1 without snapping back
+        let secondDisplayVisible = CGRect(x: 1440, y: 0, width: 1920, height: 1055)
+        let drag2Start = CGPoint(x: restored.x + bodyCenter.x, y: restored.y + bodyCenter.y)
+        let drag2Target = CGPoint(x: 2100, y: 500)
+        t += 0.2
+        relaunchedEngine.beginDrag(at: drag2Start, panelOrigin: restored, now: t)
+        t += 0.05
+        let movedToSecondDisplay = relaunchedEngine.updateDrag(
+            to: drag2Target,
+            dt: 0.05,
+            panelSize: layout.panelSize,
+            visibleFrame: secondDisplayVisible,
+            now: t
+        )
+        XCTAssertGreaterThanOrEqual(movedToSecondDisplay.x, secondDisplayVisible.minX + 12.0)
+        XCTAssertEqual(movedToSecondDisplay.x, restored.x + (drag2Target.x - drag2Start.x), accuracy: 0.01)
+
+        // Reset Mascot Position clears saved origin and stops active motion cleanly
+        store.clear()
+        relaunchedEngine.resetToOrigin(bottomRightOrigin, panelSize: layout.panelSize, visibleFrame: visibleFrame)
+        XCTAssertFalse(store.hasSavedOrigin)
+        XCTAssertEqual(relaunchedEngine.behavior, .none)
+        XCTAssertEqual(relaunchedEngine.velocity, .zero)
+        XCTAssertEqual(relaunchedEngine.panelOrigin, bottomRightOrigin)
+    }
+
+    func testFlingSettlePersistsFinalRestOriginAcrossRestart() throws {
+        let suite = "bip.mascot.fling.test.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let store = MascotPositionStore(defaults: defaults)
+        let startOrigin = CGPoint(x: 600, y: 260)
+        var engine = MascotBehaviorEngine(initialOrigin: startOrigin)
+        var t: TimeInterval = 3.0
+
+        engine.beginDrag(at: CGPoint(x: 750, y: 320), panelOrigin: startOrigin, now: t)
+        for step in 1...4 {
+            t += 0.02
+            _ = engine.updateDrag(
+                to: CGPoint(x: 750 - CGFloat(step) * 45, y: 320 + CGFloat(step) * 12),
+                dt: 0.02,
+                panelSize: panelSize,
+                visibleFrame: visibleFrame,
+                now: t
+            )
+        }
+        t += 0.01
+        let releaseOrigin = engine.endDrag(panelSize: panelSize, visibleFrame: visibleFrame, now: t)
+        XCTAssertEqual(engine.behavior, .flung)
+        XCTAssertFalse(store.hasSavedOrigin, "position should persist once fling settles to rest")
+
+        var savedOnSettle = false
+        for _ in 0..<240 {
+            let previousBehavior = engine.behavior
+            t += 1.0 / 60.0
+            engine.tick(now: t, mood: .idle, panelSize: panelSize, visibleFrame: visibleFrame)
+            if previousBehavior == .flung, engine.behavior != .flung {
+                store.save(engine.panelOrigin)
+                savedOnSettle = true
+            }
+        }
+
+        XCTAssertTrue(savedOnSettle, "fling must transition to rest and trigger persistence")
+        XCTAssertNotEqual(engine.panelOrigin, releaseOrigin)
+        let restored = try XCTUnwrap(store.restoreOrigin(panelSize: panelSize, visibleFrame: visibleFrame))
+        XCTAssertEqual(restored.x, engine.panelOrigin.x, accuracy: 0.01)
+        XCTAssertEqual(restored.y, engine.panelOrigin.y, accuracy: 0.01)
+    }
 }

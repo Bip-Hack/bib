@@ -663,19 +663,29 @@ async def test_play_web_result_youtube_never_triggers_spotify(tmp_path: pathlib.
     assert res["url"] == "https://www.youtube.com/watch?v=BBBBBBBBBBB"
     assert tool_calls == [("open_url", {"url": "https://www.youtube.com/watch?v=BBBBBBBBBBB"})]
 
-    # 2) Chrome AppleScript JS path succeeds directly
+    # 2) G9: AX content link click succeeds directly WITHOUT calling Chrome Apple-Event JS
     chrome_runner = RecordingRunner(
         responses={"/usr/bin/osascript": (0, "https://www.youtube.com/watch?v=CCCCCCCCCCC", "")}
     )
-    res_js = await execute_desktop_intent(
+    tool_calls.clear()
+    yt_elements = [
+        {"ref": "e1", "role": "AXLink", "title": "Home"},
+        {"ref": "e2", "role": "AXLink", "title": "Shorts"},
+        {"ref": "e3", "role": "AXLink", "title": "CEO Mode — Berlin Deep Work Mix"},
+    ]
+    res_ax = await execute_desktop_intent(
         intent1,
         episodic=ep,
+        execute_tool_fn=fake_exec,
         front_app="Google Chrome",
+        screen_elements=yt_elements,
         runner=chrome_runner,
     )
-    assert res_js["ok"] is True
-    assert res_js["method"] == "chrome_applescript_js"
-    assert res_js["url"] == "https://www.youtube.com/watch?v=CCCCCCCCCCC"
+    assert res_ax["ok"] is True
+    assert res_ax["method"] == "ax_click"
+    assert res_ax["ref"] == "e3"
+    assert tool_calls == [("click", {"ref": "e3"})]
+    assert chrome_runner.calls == []  # ZERO Apple-Event JS!
 
     # 3) Expired search (> 10 minutes) without active YouTube URL does NOT trigger
     clock.advance(601.0)
@@ -965,19 +975,34 @@ async def test_play_web_result_cdp_and_google_search_paths(tmp_path: pathlib.Pat
     assert res_cdp["method"] == "cdp_click"
     assert res_cdp["url"] == "https://example.com/google/1"
 
-    # Chrome AppleScript JS path for Google
+    # G9: AX link click for Google search results (NEVER calls Chrome Apple-Event JS!)
+    clicked: list[tuple[str, dict[str, Any]]] = []
+
+    async def fake_click(tool: str, args: dict[str, Any]) -> dict[str, Any]:
+        clicked.append((tool, args))
+        return {"ok": True}
+
     chrome_runner = RecordingRunner(
         responses={"/usr/bin/osascript": (0, "https://techeurope.io/berlin", "")}
     )
+    google_elements = [
+        {"ref": "e1", "role": "AXLink", "title": "Sign in"},
+        {"ref": "e2", "role": "AXLink", "title": "Images"},
+        {"ref": "e3", "role": "AXLink", "title": "Big Berlin Hack — Tech: Europe"},
+    ]
     res_google = await execute_desktop_intent(
         intent,
         episodic=ep,
+        execute_tool_fn=fake_click,
         front_app="Google Chrome",
+        screen_elements=google_elements,
         runner=chrome_runner,
     )
     assert res_google["ok"] is True
-    assert res_google["method"] == "chrome_applescript_js"
-    assert res_google["url"] == "https://techeurope.io/berlin"
+    assert res_google["method"] == "ax_click"
+    assert res_google["ref"] == "e3"
+    assert clicked == [("click", {"ref": "e3"})]
+    assert chrome_runner.calls == []  # ZERO Apple-Event JS!
 
 
 async def test_reopen_finder_trashed_app_and_delete_last_screenshot_confirm(
@@ -1280,8 +1305,11 @@ def test_web_media_gating_recent_youtube_search_and_never_hijacks_spotify(
     assert detect_desktop_intent("mute the video", episodic=ep, front_app="Spotify") is not None
     assert detect_desktop_intent("next video", episodic=ep, front_app="Spotify") is not None
 
-    # Generic fullscreen/captions/rewind require YouTube context
-    assert detect_desktop_intent("fullscreen", episodic=ep, front_app="Notes") is None
+    # Generic captions/rewind require YouTube context; fullscreen outside YouTube routes to G30 ctrl+cmd+f
+    fs_notes = detect_desktop_intent("fullscreen", episodic=ep, front_app="Notes")
+    assert fs_notes is not None
+    assert fs_notes.action == "shortcut_action"
+    assert fs_notes.params["keys"] == "ctrl+cmd+f"
     assert detect_desktop_intent("captions", episodic=ep, front_app="Notes") is None
     assert detect_desktop_intent("rewind", episodic=ep, front_app="Spotify") is None
 
@@ -1290,8 +1318,11 @@ def test_web_media_gating_recent_youtube_search_and_never_hijacks_spotify(
     assert ep.has_recent_search("youtube", max_age_sec=600) is True
     assert ep.has_recent_search("google", max_age_sec=600) is False
 
-    # With recent YouTube search, fullscreen/rewind/captions activate!
-    assert detect_desktop_intent("fullscreen", episodic=ep) is not None
+    # With recent YouTube search, fullscreen/rewind/captions activate as web_media!
+    fs_yt = detect_desktop_intent("fullscreen", episodic=ep)
+    assert fs_yt is not None
+    assert fs_yt.action == "web_media"
+    assert fs_yt.params["keys"] == "f"
     assert detect_desktop_intent("rewind", episodic=ep) is not None
     assert detect_desktop_intent("subtitles", episodic=ep) is not None
 
@@ -1303,10 +1334,13 @@ def test_web_media_gating_recent_youtube_search_and_never_hijacks_spotify(
             active_url="https://www.youtube.com/watch?v=AAAAAAAAAAA",
         ) is None
 
-    # After 601s, recent YouTube search expires
+    # After 601s, recent YouTube search expires -> fullscreen falls back to G30 ctrl+cmd+f (not web_media!)
     clock.advance(601.0)
     assert ep.has_recent_search("youtube", max_age_sec=600) is False
-    assert detect_desktop_intent("fullscreen", episodic=ep) is None
+    fs_expired = detect_desktop_intent("fullscreen", episodic=ep)
+    assert fs_expired is not None
+    assert fs_expired.action == "shortcut_action"
+    assert fs_expired.params["keys"] == "ctrl+cmd+f"
 
 
 # ---------------------------------------------------------------------------
@@ -1726,5 +1760,793 @@ async def test_g3_slack_telegram_scroll_regions(
     )
     assert res["ok"] is True
     assert res["scroll"]["target_point"] == {"x": exp_x, "y": 450.0}
+
+
+# ---------------------------------------------------------------------------
+# 8. G30 (Universal Keyboard & Window Shortcuts — Front-App Agnostic)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("phrase", "expected_sub", "expected_keys"),
+    [
+        ("select all", "select_all", "cmd+a"),
+        ("hey bip please select all", "select_all", "cmd+a"),
+        ("copy", "copy", "cmd+c"),
+        ("copy that", "copy", "cmd+c"),
+        ("copy this", "copy", "cmd+c"),
+        ("cut", "cut", "cmd+x"),
+        ("cut that", "cut", "cmd+x"),
+        ("paste", "paste", "cmd+v"),
+        ("paste it", "paste", "cmd+v"),
+        ("can you paste that please", "paste", "cmd+v"),
+        ("save", "save", "cmd+s"),
+        ("save this", "save", "cmd+s"),
+        ("save file", "save", "cmd+s"),
+        ("find", "find", "cmd+f"),
+        ("find on page", "find", "cmd+f"),
+        ("redo", "redo", "cmd+shift+z"),
+        ("redo that", "redo", "cmd+shift+z"),
+        ("press enter", "press_enter", "return"),
+        ("hit enter", "press_enter", "return"),
+        ("press return", "press_enter", "return"),
+        ("press escape", "press_escape", "escape"),
+        ("hit escape", "press_escape", "escape"),
+        ("escape", "press_escape", "escape"),
+        ("press tab", "press_tab", "tab"),
+        ("hit tab", "press_tab", "tab"),
+        ("press space", "press_space", "space"),
+        ("hit space", "press_space", "space"),
+        ("press backspace", "press_delete", "delete"),
+        ("backspace", "press_delete", "delete"),
+        ("press delete", "press_delete", "delete"),
+        ("full screen", "fullscreen", "ctrl+cmd+f"),
+        ("fullscreen", "fullscreen", "ctrl+cmd+f"),
+        ("enter full screen", "fullscreen", "ctrl+cmd+f"),
+        ("exit full screen", "fullscreen", "ctrl+cmd+f"),
+        ("toggle full screen", "fullscreen", "ctrl+cmd+f"),
+        ("next window", "next_window", "cmd+grave"),
+        ("switch window", "next_window", "cmd+grave"),
+        ("other window", "next_window", "cmd+grave"),
+        ("previous window", "prev_window", "cmd+shift+grave"),
+        ("new window", "new_window", "cmd+n"),
+        ("open a new window", "new_window", "cmd+n"),
+        ("close window", "close_window", "cmd+w"),
+        ("close this window", "close_window", "cmd+w"),
+        ("lock screen", "lock_screen", "ctrl+cmd+q"),
+        ("lock the screen", "lock_screen", "ctrl+cmd+q"),
+        ("lock my mac", "lock_screen", "ctrl+cmd+q"),
+        ("zoom in", "zoom_in", "cmd+="),
+        ("zoom out", "zoom_out", "cmd+-"),
+        ("reset zoom", "reset_zoom", "cmd+0"),
+        ("actual size", "reset_zoom", "cmd+0"),
+    ],
+)
+async def test_g30_universal_shortcuts_front_app_agnostic(
+    phrase: str,
+    expected_sub: str,
+    expected_keys: str,
+    tmp_path: pathlib.Path,
+) -> None:
+    ep = EpisodicContext(tmp_path / "ep.json")
+    intent = detect_desktop_intent(phrase, episodic=ep, front_app="TextEdit")
+    assert intent is not None, f"Failed to detect shortcut_action for {phrase!r}"
+    assert intent.action == "shortcut_action"
+    assert intent.sub_action == expected_sub
+    assert intent.params["keys"] == expected_keys
+
+    tool_calls: list[tuple[str, dict[str, Any]]] = []
+
+    async def fake_exec(tool: str, args: dict[str, Any]) -> dict[str, Any]:
+        tool_calls.append((tool, args))
+        return {"ok": True}
+
+    res = await execute_desktop_intent(
+        intent,
+        episodic=ep,
+        execute_tool_fn=fake_exec,
+        front_app="TextEdit",
+    )
+    assert res["ok"] is True
+    assert res["verified"] is True
+    assert res["keys"] == expected_keys
+    assert tool_calls == [("press_keys", {"keys": expected_keys})]
+
+
+async def test_g30_minimize_arrange_window_and_cmd_m_fallback(tmp_path: pathlib.Path) -> None:
+    ep = EpisodicContext(tmp_path / "ep.json")
+
+    for phrase in ("minimize", "minimize window", "minimize this window", "hey bip minimize this window please"):
+        intent = detect_desktop_intent(phrase, episodic=ep, front_app="Notes")
+        assert intent is not None
+        assert intent.action == "shortcut_action"
+        assert intent.sub_action == "minimize"
+
+    intent = detect_desktop_intent("minimize this window", episodic=ep, front_app="Notes")
+    assert intent is not None
+
+    # 1. When arrange_window(layout="minimize") succeeds
+    calls_ok: list[tuple[str, dict[str, Any]]] = []
+
+    async def exec_arrange_ok(tool: str, args: dict[str, Any]) -> dict[str, Any]:
+        calls_ok.append((tool, args))
+        return {"ok": True}
+
+    res_ok = await execute_desktop_intent(intent, episodic=ep, execute_tool_fn=exec_arrange_ok)
+    assert res_ok["ok"] is True
+    assert res_ok["method"] == "arrange_window"
+    assert calls_ok == [("arrange_window", {"layout": "minimize"})]
+
+    # 2. When arrange_window(layout="minimize") is rejected -> falls back cleanly to cmd+m!
+    calls_fb: list[tuple[str, dict[str, Any]]] = []
+
+    async def exec_arrange_denied(tool: str, args: dict[str, Any]) -> dict[str, Any]:
+        calls_fb.append((tool, args))
+        if tool == "arrange_window":
+            return {"ok": False, "detail": "Argument 'layout' value 'minimize' not in allowed enum"}
+        return {"ok": True}
+
+    res_fb = await execute_desktop_intent(intent, episodic=ep, execute_tool_fn=exec_arrange_denied)
+    assert res_fb["ok"] is True
+    assert res_fb["method"] == "press_keys"
+    assert calls_fb == [
+        ("arrange_window", {"layout": "minimize"}),
+        ("press_keys", {"keys": "cmd+m"}),
+    ]
+
+
+async def test_g30_hide_app_never_quits_and_uses_static_argv_applescript(
+    tmp_path: pathlib.Path,
+) -> None:
+    ep = EpisodicContext(tmp_path / "ep.json")
+    tool_calls: list[tuple[str, dict[str, Any]]] = []
+
+    async def fake_exec(tool: str, args: dict[str, Any]) -> dict[str, Any]:
+        tool_calls.append((tool, args))
+        return {"ok": True}
+
+    # 1. "hide this app" / "hide window" -> cmd+h
+    for phrase in ("hide this app", "hide window"):
+        tool_calls.clear()
+        it = detect_desktop_intent(phrase, episodic=ep, front_app="Notes")
+        assert it is not None
+        assert it.action == "shortcut_action"
+        assert it.sub_action == "hide_app"
+        res = await execute_desktop_intent(it, episodic=ep, execute_tool_fn=fake_exec, front_app="Notes")
+        assert res["ok"] is True
+        assert tool_calls == [("press_keys", {"keys": "cmd+h"})]
+
+    # 2. "hide slack" when front_app is Notes -> static `on run argv` AppleScript, NEVER quit_app!
+    tool_calls.clear()
+    runner = RecordingRunner()
+    it_slack = detect_desktop_intent("hide slack", episodic=ep, front_app="Notes")
+    assert it_slack is not None
+    assert it_slack.action == "shortcut_action"
+    assert it_slack.sub_action == "hide_app"
+    assert it_slack.params["app"] == "Slack"
+    res_slack = await execute_desktop_intent(
+        it_slack,
+        episodic=ep,
+        execute_tool_fn=fake_exec,
+        runner=runner,
+        front_app="Notes",
+    )
+    assert res_slack["ok"] is True
+    assert res_slack["method"] == "applescript_hide_process"
+    assert tool_calls == []  # NEVER quit_app!
+    assert len(runner.calls) == 1
+    assert runner.calls[0][:2] == ("/usr/bin/osascript", "-e")
+    assert "on run argv" in runner.calls[0][2]
+    assert runner.calls[0][3:] == ("--", "Slack")
+
+    # 3. "hide slack" when Slack IS the front app -> cmd+h
+    tool_calls.clear()
+    runner2 = RecordingRunner()
+    res_front = await execute_desktop_intent(
+        it_slack,
+        episodic=ep,
+        execute_tool_fn=fake_exec,
+        runner=runner2,
+        front_app="Slack",
+    )
+    assert res_front["ok"] is True
+    assert tool_calls == [("press_keys", {"keys": "cmd+h"})]
+    assert runner2.calls == []
+
+
+def test_g30_no_collisions_with_browser_nav_delete_or_undo(tmp_path: pathlib.Path) -> None:
+    ep = EpisodicContext(tmp_path / "ep.json")
+
+    assert detect_desktop_intent("copy url", episodic=ep, front_app="Google Chrome").action == "browser_nav"  # type: ignore[union-attr]
+    assert detect_desktop_intent("copy link", episodic=ep, front_app="Google Chrome").action == "browser_nav"  # type: ignore[union-attr]
+    assert detect_desktop_intent("new tab", episodic=ep, front_app="Google Chrome").action == "browser_nav"  # type: ignore[union-attr]
+    assert detect_desktop_intent("close tab", episodic=ep, front_app="Google Chrome").action == "browser_nav"  # type: ignore[union-attr]
+    assert detect_desktop_intent("next tab", episodic=ep, front_app="Google Chrome").action == "browser_nav"  # type: ignore[union-attr]
+    assert detect_desktop_intent("undo that", episodic=ep, front_app="Notes").action == "undo_last"  # type: ignore[union-attr]
+
+    del_intent = detect_desktop_intent("delete invoice.pdf", episodic=ep, front_app="Finder")
+    assert del_intent is not None
+    assert del_intent.action == "delete_file_confirm"
+    assert del_intent.confirm_required is True
+
+    # Fullscreen on YouTube watch page stays web_media ("f"), NOT shortcut_action ("ctrl+cmd+f")
+    yt_fs = detect_desktop_intent(
+        "enter full screen",
+        episodic=ep,
+        front_app="Google Chrome",
+        active_url="https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+    )
+    assert yt_fs is not None
+    assert yt_fs.action == "web_media"
+    assert yt_fs.params["keys"] == "f"
+
+
+# ---------------------------------------------------------------------------
+# 9. G29 (Deterministic Relative Volume Control with Mute Preservation)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("phrase", "expected_dir", "expected_delta"),
+    [
+        ("make it louder", "up", 10),
+        ("make it a bit louder", "up", 10),
+        ("turn it up", "up", 10),
+        ("turn up the volume", "up", 10),
+        ("volume up", "up", 10),
+        ("a bit louder", "up", 10),
+        ("much louder", "up", 25),
+        ("turn it up a lot", "up", 25),
+        ("make it quieter", "down", -10),
+        ("make it a bit quieter", "down", -10),
+        ("softer", "down", -10),
+        ("turn it down", "down", -10),
+        ("turn down the volume", "down", -10),
+        ("volume down", "down", -10),
+        ("a bit quieter", "down", -10),
+        ("much quieter", "down", -25),
+        ("turn it down a lot", "down", -25),
+    ],
+)
+def test_g29_relative_volume_detection(
+    phrase: str,
+    expected_dir: str,
+    expected_delta: int,
+) -> None:
+    intent = detect_desktop_intent(phrase)
+    assert intent is not None, f"Failed to detect relative_volume for {phrase!r}"
+    assert intent.action == "relative_volume"
+    assert intent.sub_action == expected_dir
+    assert intent.params["delta"] == expected_delta
+
+
+@pytest.mark.parametrize(
+    "absolute_phrase",
+    [
+        "set volume to 30",
+        "set the volume to 50%",
+        "volume 20",
+        "turn volume to 80",
+        "mute",
+        "unmute",
+    ],
+)
+def test_g29_does_not_intercept_absolute_volume(absolute_phrase: str) -> None:
+    assert detect_desktop_intent(absolute_phrase) is None
+
+
+async def test_g29_relative_volume_execution_preserves_mute_clamps_and_verifies(
+    tmp_path: pathlib.Path,
+) -> None:
+    ep = EpisodicContext(tmp_path / "ep.json")
+
+    # 1. Muted Mac (mbp rule!): 15% muted + "make it a bit louder" -> 25%, muted stays True!
+    state = {"vol": 15, "muted": True}
+    tool_calls: list[tuple[str, dict[str, Any]]] = []
+
+    def fake_runner(argv: tuple[str, ...], timeout: float = 4.0) -> tuple[int, str, str]:
+        assert argv[0] == "/usr/bin/osascript"
+        return (0, f"{state['vol']},{'true' if state['muted'] else 'false'}", "")
+
+    async def fake_set_vol(tool: str, args: dict[str, Any]) -> dict[str, Any]:
+        tool_calls.append((tool, args))
+        state["vol"] = args["level"]
+        state["muted"] = args["muted"]
+        return {"ok": True}
+
+    intent = detect_desktop_intent("make it a bit louder", episodic=ep)
+    assert intent is not None
+    res = await execute_desktop_intent(
+        intent,
+        episodic=ep,
+        execute_tool_fn=fake_set_vol,
+        runner=fake_runner,
+    )
+    assert res["ok"] is True
+    assert res["verified"] is True
+    assert res["previous_volume"] == 15
+    assert res["volume"] == 25
+    assert res["muted"] is True
+    assert res["spoken_ack"] == "Volume set to 25%."
+    assert tool_calls == [("set_volume", {"level": 25, "muted": True})]
+
+    # 2. Clamping at 100 ("much louder" from 90 -> 100) and 0 ("turn it down a lot" from 10 -> 0)
+    state["vol"] = 90
+    state["muted"] = False
+    tool_calls.clear()
+    res_max = await execute_desktop_intent(
+        detect_desktop_intent("much louder", episodic=ep),  # type: ignore[arg-type]
+        episodic=ep,
+        execute_tool_fn=fake_set_vol,
+        runner=fake_runner,
+    )
+    assert res_max["volume"] == 100
+    assert res_max["verified"] is True
+    assert res_max["spoken_ack"] == "Volume set to 100%."
+
+    state["vol"] = 10
+    res_min = await execute_desktop_intent(
+        detect_desktop_intent("turn it down a lot", episodic=ep),  # type: ignore[arg-type]
+        episodic=ep,
+        execute_tool_fn=fake_set_vol,
+        runner=fake_runner,
+    )
+    assert res_min["volume"] == 0
+    assert res_min["verified"] is True
+    assert res_min["spoken_ack"] == "Volume set to 0%."
+
+    # 3. Readback verification detects when volume did NOT change
+    state["vol"] = 30
+    state["muted"] = True
+
+    async def broken_set_vol(tool: str, args: dict[str, Any]) -> dict[str, Any]:
+        return {"ok": True}  # lied without changing state!
+
+    res_unverified = await execute_desktop_intent(
+        detect_desktop_intent("make it louder", episodic=ep),  # type: ignore[arg-type]
+        episodic=ep,
+        execute_tool_fn=broken_set_vol,
+        runner=fake_runner,
+    )
+    assert res_unverified["ok"] is True
+    assert res_unverified["verified"] is False
+    assert "verify" in res_unverified["spoken_ack"].lower()
+
+    # 4. Fallback static osascript set path when execute_tool_fn is None
+    osascript_calls: list[tuple[str, ...]] = []
+    state["vol"] = 40
+    state["muted"] = True
+
+    def osascript_set_runner(argv: tuple[str, ...], timeout: float = 4.0) -> tuple[int, str, str]:
+        osascript_calls.append(tuple(argv))
+        if len(argv) == 6 and argv[3] == "--":
+            state["vol"] = int(argv[4])
+            state["muted"] = argv[5] == "true"
+            return (0, "", "")
+        return (0, f"{state['vol']},{'true' if state['muted'] else 'false'}", "")
+
+    res_os = await execute_desktop_intent(
+        detect_desktop_intent("turn it up", episodic=ep),  # type: ignore[arg-type]
+        episodic=ep,
+        runner=osascript_set_runner,
+    )
+    assert res_os["ok"] is True
+    assert res_os["verified"] is True
+    assert res_os["volume"] == 50
+    assert res_os["muted"] is True
+    assert any(c[3:] == ("--", "50", "true") for c in osascript_calls)
+
+
+# ---------------------------------------------------------------------------
+# 10. G35 (Time-Windowed <=60s & Front-App-Scoped Episodic Undo, M18)
+# ---------------------------------------------------------------------------
+
+
+async def test_g35_m18_undo_time_window_and_front_app_scope(tmp_path: pathlib.Path) -> None:
+    clock = FakeClock()
+    docs = tmp_path / "Docs"
+    docs.mkdir()
+    trash = tmp_path / ".Trash"
+    ep = EpisodicContext(tmp_path / "ep.json", allowed_roots=[tmp_path], clock_fn=clock)
+
+    pressed: list[str] = []
+
+    async def fake_exec(tool: str, args: dict[str, Any]) -> dict[str, Any]:
+        assert tool == "press_keys"
+        pressed.append(args["keys"])
+        return {"ok": True}
+
+    # M18: Closed a Chrome tab 5s ago, then user switched to Notes -> "undo that" MUST send cmd+z!
+    ep.record_action(
+        "close_tab",
+        "Closed tab Berlin",
+        {"url": "https://example.com", "browser": "Google Chrome"},
+    )
+    clock.advance(5.0)
+    undo_intent = detect_desktop_intent("undo that", episodic=ep, front_app="Notes")
+    assert undo_intent is not None
+    res_notes = await execute_desktop_intent(
+        undo_intent,
+        episodic=ep,
+        execute_tool_fn=fake_exec,
+        front_app="Notes",
+    )
+    assert res_notes["ok"] is True
+    assert res_notes["fallback_cmd_z"] is True
+    assert pressed == ["cmd+z"]
+
+    # Switching back to Google Chrome within 60s -> replays cmd+shift+t!
+    pressed.clear()
+    res_chrome = await execute_desktop_intent(
+        undo_intent,
+        episodic=ep,
+        execute_tool_fn=fake_exec,
+        front_app="Google Chrome",
+    )
+    assert res_chrome["ok"] is True
+    assert res_chrome["fallback_cmd_z"] is False
+    assert res_chrome["undone_kind"] == "close_tab"
+    assert pressed == ["cmd+shift+t"]
+
+    # Stale ledger entry (> 60s old) -> NEVER replays ledger undo; falls back to cmd+z!
+    pressed.clear()
+    ep.record_action(
+        "close_tab",
+        "Closed old tab",
+        {"url": "https://old.example", "browser": "Google Chrome"},
+    )
+    clock.advance(dc.UNDO_LEDGER_MAX_AGE_SEC + 1.0)
+    res_stale = await execute_desktop_intent(
+        undo_intent,
+        episodic=ep,
+        execute_tool_fn=fake_exec,
+        front_app="Google Chrome",
+    )
+    assert res_stale["ok"] is True
+    assert res_stale["fallback_cmd_z"] is True
+    assert pressed == ["cmd+z"]
+
+    # Trash-delete undo works within 60s regardless of front_app (FS-01..FS-03 safe!)
+    pressed.clear()
+    f = docs / "keep.txt"
+    f.write_text("important", encoding="utf-8")
+    move_to_trash(f, ep, trash_dir=trash, allowed_roots=[tmp_path])
+    clock.advance(30.0)
+    res_trash = await execute_desktop_intent(
+        undo_intent,
+        episodic=ep,
+        execute_tool_fn=fake_exec,
+        front_app="Notes",
+        trash_dir=trash,
+        allowed_roots=[tmp_path],
+    )
+    assert res_trash["ok"] is True
+    assert res_trash["fallback_cmd_z"] is False
+    assert res_trash["undone_kind"] == "delete_file"
+    assert f.exists()
+    assert pressed == []
+
+    # Trash-delete older than 60s falls back to cmd+z instead of silently undoing old deletion
+    f2 = docs / "old_del.txt"
+    f2.write_text("old", encoding="utf-8")
+    move_to_trash(f2, ep, trash_dir=trash, allowed_roots=[tmp_path])
+    clock.advance(61.0)
+    res_old_del = await execute_desktop_intent(
+        undo_intent,
+        episodic=ep,
+        execute_tool_fn=fake_exec,
+        front_app="Notes",
+        trash_dir=trash,
+        allowed_roots=[tmp_path],
+    )
+    assert res_old_del["ok"] is True
+    assert res_old_del["fallback_cmd_z"] is True
+    assert not f2.exists()
+    assert pressed == ["cmd+z"]
+
+
+# ---------------------------------------------------------------------------
+# 11. G43 (Deterministic Typing Route, R10 N11)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("phrase", "expected_text", "expected_sub"),
+    [
+        ("write a new line saying second line works", "\nsecond line works", "new_line"),
+        ("hey bip write a new line that says Berlin 2026", "\nBerlin 2026", "new_line"),
+        ("type hello from bip", "hello from bip", "type"),
+        ("please type Hello World", "Hello World", "type"),
+        ('type "quoted phrase"', "quoted phrase", "type"),
+        ("enter test", "test", "type"),
+        ("type a test", "a test", "type"),
+        ("dictate: meet at five", "meet at five", "type"),
+        ("write line saying third line", "third line", "type"),
+    ],
+)
+async def test_g43_n11_direct_type_detection_and_execution(
+    phrase: str,
+    expected_text: str,
+    expected_sub: str,
+    tmp_path: pathlib.Path,
+) -> None:
+    ep = EpisodicContext(tmp_path / "ep.json")
+    intent = detect_desktop_intent(phrase, episodic=ep, front_app="TextEdit")
+    assert intent is not None, f"Failed to detect direct_type for {phrase!r}"
+    assert intent.action == "direct_type"
+    assert intent.sub_action == expected_sub
+    assert intent.params["text"] == expected_text
+
+    tool_calls: list[tuple[str, dict[str, Any]]] = []
+
+    async def fake_exec(tool: str, args: dict[str, Any]) -> dict[str, Any]:
+        tool_calls.append((tool, args))
+        return {"ok": True, "verified": True}
+
+    res = await execute_desktop_intent(
+        intent,
+        episodic=ep,
+        execute_tool_fn=fake_exec,
+        front_app="TextEdit",
+    )
+    assert res["ok"] is True
+    assert res["verified"] is True
+    assert res["method"] == "type_text"
+    assert tool_calls == [("type_text", {"ref": "focused", "text": expected_text, "submit": False})]
+
+
+async def test_g43_direct_type_fallbacks_when_focused_ref_rejected(tmp_path: pathlib.Path) -> None:
+    ep = EpisodicContext(tmp_path / "ep.json")
+    intent = detect_desktop_intent("write a new line saying second line works", episodic=ep, front_app="TextEdit")
+    assert intent is not None
+
+    # 1. If `ref="focused"` is rejected by firewall, falls back to focused `eN` ref from screen_elements!
+    calls: list[tuple[str, dict[str, Any]]] = []
+
+    async def firewall_style_exec(tool: str, args: dict[str, Any]) -> dict[str, Any]:
+        calls.append((tool, args))
+        if tool == "type_text" and args.get("ref") == "focused":
+            return {"ok": False, "detail": "Invalid element ref 'focused' for type_text"}
+        return {"ok": True, "verified": True}
+
+    res_el = await execute_desktop_intent(
+        intent,
+        episodic=ep,
+        execute_tool_fn=firewall_style_exec,
+        screen_elements=[{"ref": "e4", "role": "AXTextArea", "title": "Body", "focused": True}],
+    )
+    assert res_el["ok"] is True
+    assert calls == [
+        ("type_text", {"ref": "focused", "text": "\nsecond line works", "submit": False}),
+        ("type_text", {"ref": "e4", "text": "\nsecond line works", "submit": False}),
+    ]
+
+    # 2. With no screen_elements and `type_text` rejected -> falls back to type_text_direct (pbcopy + cmd+v)!
+    calls.clear()
+
+    def clip_runner(
+        argv: tuple[str, ...],
+        *,
+        input: bytes | None = None,
+        timeout: float = 1.5,
+    ) -> tuple[int, bytes, str]:
+        return (0, b"saved", "")
+
+    res_direct = await execute_desktop_intent(
+        intent,
+        episodic=ep,
+        execute_tool_fn=firewall_style_exec,
+        runner=clip_runner,
+        sleep_fn=lambda _s: None,
+    )
+    assert res_direct["ok"] is True
+    assert res_direct["method"] == "type_text_direct"
+    assert ("press_keys", {"keys": "cmd+v"}) in calls
+
+
+@pytest.mark.parametrize(
+    ("phrase", "front_app", "expected_action"),
+    [
+        ("write to my mom that im on hackathon", "Telegram", "draft_message"),
+        ("write to Saved Messages that hello", "Finder", "draft_message"),
+        ("write to Alex that hello", "Notes", None),
+        ("write Alex that I will be late", "Notes", None),
+        ("text Max saying I'll be late", "Notes", None),
+        ("write a note about groceries", "Notes", None),
+        ("write an email to boss about Berlin", "Mail", None),
+        ("write a reminder to call mom", "Reminders", None),
+        ("write a message to Sarah", "Notes", None),
+        ("enter full screen", "TextEdit", "shortcut_action"),
+        ("enter fullscreen", "TextEdit", "shortcut_action"),
+    ],
+)
+def test_g43_strict_non_collision_guards(
+    phrase: str,
+    front_app: str,
+    expected_action: str | None,
+) -> None:
+    intent = detect_desktop_intent(phrase, front_app=front_app)
+    if expected_action is None:
+        assert intent is None, f"Unexpectedly matched {intent!r} for {phrase!r}"
+    else:
+        assert intent is not None
+        assert intent.action == expected_action
+
+
+# ---------------------------------------------------------------------------
+# 12. G9 (YouTube / Web Result Click WITHOUT Chrome Apple-Event JS, R4)
+# ---------------------------------------------------------------------------
+
+
+async def test_g9_ax_click_skips_chrome_nav_and_never_calls_osascript(tmp_path: pathlib.Path) -> None:
+    ep = EpisodicContext(tmp_path / "ep.json")
+    ep.record_search("youtube", "berlin techno", "https://www.youtube.com/results?search_query=berlin+techno")
+
+    intent = detect_desktop_intent("play the second video", episodic=ep, front_app="Google Chrome")
+    assert intent is not None
+    assert intent.action == "play_web_result"
+
+    elements = [
+        {"ref": "e1", "role": "AXButton", "title": "Back"},
+        {"ref": "e2", "role": "AXButton", "title": "Forward"},
+        {"ref": "e3", "role": "AXButton", "title": "Reload"},
+        {"ref": "e4", "role": "AXLink", "title": "Skip navigation"},
+        {"ref": "e5", "role": "AXLink", "title": "Home"},
+        {"ref": "e6", "role": "AXLink", "title": "Shorts"},
+        {"ref": "e7", "role": "AXLink", "title": "Subscriptions"},
+        {"ref": "e8", "role": "AXLink", "title": "Sign in"},
+        {"ref": "e9", "role": "AXLink", "title": "Search"},
+        {"ref": "e10", "role": "AXLink", "title": "12:34"},
+        {"ref": "e11", "role": "AXLink", "title": "@berlintechno"},
+        {"ref": "e12", "role": "AXLink", "title": "Berlin Techno Live Set 2026"},
+        # Duplicate title link (thumbnail + title pair) must be deduplicated!
+        {"ref": "e13", "role": "AXLink", "title": "Berlin Techno Live Set 2026"},
+        {"ref": "e14", "role": "AXLink", "title": "Tresor Night — Modular Synth Session"},
+    ]
+    tool_calls: list[tuple[str, dict[str, Any]]] = []
+    runner = RecordingRunner()
+
+    async def fake_exec(tool: str, args: dict[str, Any]) -> dict[str, Any]:
+        tool_calls.append((tool, args))
+        return {"ok": True}
+
+    res = await execute_desktop_intent(
+        intent,
+        episodic=ep,
+        execute_tool_fn=fake_exec,
+        front_app="Google Chrome",
+        screen_elements=elements,
+        runner=runner,
+    )
+    assert res["ok"] is True
+    assert res["method"] == "ax_click"
+    assert res["ref"] == "e14"
+    assert tool_calls == [("click", {"ref": "e14"})]
+    assert runner.calls == []  # ZERO osascript / Chrome Apple-Event JS!
+
+
+async def test_g9_extracts_query_from_active_url_and_respects_offline(tmp_path: pathlib.Path) -> None:
+    ep = EpisodicContext(tmp_path / "ep.json")
+    # No episodic.last_search! Query comes strictly from active_url `search_query=` param!
+    yt_url = "https://www.youtube.com/results?search_query=lofi+beats+berlin"
+    intent = detect_desktop_intent("play the first video", episodic=ep, active_url=yt_url)
+    assert intent is not None
+    assert intent.action == "play_web_result"
+    assert intent.params["query"] == "lofi beats berlin"
+
+    tool_calls: list[tuple[str, dict[str, Any]]] = []
+    seen_queries: list[str] = []
+    runner = RecordingRunner()
+
+    async def fake_exec(tool: str, args: dict[str, Any]) -> dict[str, Any]:
+        tool_calls.append((tool, args))
+        return {"ok": True}
+
+    def fake_yt(q: str) -> list[str]:
+        seen_queries.append(q)
+        return ["https://www.youtube.com/watch?v=12345678901"]
+
+    res = await execute_desktop_intent(
+        intent,
+        episodic=ep,
+        execute_tool_fn=fake_exec,
+        active_url=yt_url,
+        youtube_search_fn=fake_yt,
+        runner=runner,
+    )
+    assert res["ok"] is True
+    assert res["method"] == "youtube_html_fallback"
+    assert seen_queries == ["lofi beats berlin"]
+    assert tool_calls == [("open_url", {"url": "https://www.youtube.com/watch?v=12345678901"})]
+    assert runner.calls == []  # ZERO osascript!
+
+    # Offline mode skips HTTPS fetch cleanly
+    seen_queries.clear()
+    res_off = await execute_desktop_intent(
+        intent,
+        episodic=ep,
+        execute_tool_fn=fake_exec,
+        active_url=yt_url,
+        youtube_search_fn=fake_yt,
+        offline=True,
+        runner=runner,
+    )
+    assert res_off["ok"] is False
+    assert seen_queries == []
+    assert runner.calls == []
+
+
+# ---------------------------------------------------------------------------
+# 13. G36 (Prefer BipNative `scroll` over Python CoreGraphics in `smart_scroll`)
+# ---------------------------------------------------------------------------
+
+
+async def test_g36_smart_scroll_prefers_bipnative_scroll_then_falls_back(tmp_path: pathlib.Path) -> None:
+    ep = EpisodicContext(tmp_path / "ep.json")
+    intent = detect_desktop_intent("scroll chats up", episodic=ep, front_app="Slack")
+    assert intent is not None
+    assert intent.action == "smart_scroll"
+
+    driver = FakeScrollDriver()
+    tool_calls: list[tuple[str, dict[str, Any]]] = []
+
+    async def native_scroll_ok(tool: str, args: dict[str, Any]) -> dict[str, Any]:
+        tool_calls.append((tool, args))
+        return {"ok": True, "verified": True}
+
+    res = await execute_desktop_intent(
+        intent,
+        episodic=ep,
+        execute_tool_fn=native_scroll_ok,
+        scroll_driver=driver,
+        front_app="Slack",
+        sleep_fn=lambda _s: None,
+    )
+    assert res["ok"] is True
+    assert res["scroll"]["method"] == "native_scroll"
+    assert tool_calls == [("scroll", {"direction": "up", "amount": 3, "region": "sidebar"})]
+    assert driver.scrolls == []  # Python CoreGraphics NOT touched when BipNative succeeds!
+
+    # When BipNative `scroll` fails -> falls back cleanly to Python `perform_smart_scroll`
+    tool_calls.clear()
+
+    async def native_scroll_fail(tool: str, args: dict[str, Any]) -> dict[str, Any]:
+        tool_calls.append((tool, args))
+        return {"ok": False, "detail": "native scroll failed"}
+
+    res_fb = await execute_desktop_intent(
+        intent,
+        episodic=ep,
+        execute_tool_fn=native_scroll_fail,
+        scroll_driver=driver,
+        front_app="Slack",
+        sleep_fn=lambda _s: None,
+    )
+    assert res_fb["ok"] is True
+    assert res_fb["scroll"]["method"] == "cg_pixel_smooth"
+    assert len(driver.scrolls) > 0
+
+    # Top/bottom edge scroll in Chrome uses BipNative `press_keys`, NOT Chrome Apple-Event JS!
+    edge_calls: list[tuple[str, dict[str, Any]]] = []
+    runner = RecordingRunner()
+
+    async def edge_exec(tool: str, args: dict[str, Any]) -> dict[str, Any]:
+        edge_calls.append((tool, args))
+        return {"ok": True}
+
+    top_intent = detect_desktop_intent("scroll to the top", episodic=ep, front_app="Google Chrome")
+    assert top_intent is not None
+    res_top = await execute_desktop_intent(
+        top_intent,
+        episodic=ep,
+        execute_tool_fn=edge_exec,
+        front_app="Google Chrome",
+        runner=runner,
+    )
+    assert res_top["ok"] is True
+    assert res_top["scroll"]["method"] == "key_chord"
+    assert edge_calls == [("press_keys", {"keys": "cmd+up"})]
+    assert runner.calls == []  # ZERO Chrome Apple-Event JS!
+
 
 
