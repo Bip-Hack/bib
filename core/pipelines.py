@@ -2397,10 +2397,30 @@ async def execute_pipeline(
             escalations.append(decision)
 
         # EU Google Consent Wall recovery (`consent.google.com`):
-        # Click Accept/Reject button and re-settle up to 2.5 s so Maps loads the route.
+        # Scroll down if Accept/Reject button is below the fold, click it, and re-settle.
         if _is_google_consent_snapshot(settle.snapshot):
             consent_elements = settle.snapshot.get("elements", ())
             consent_ref = find_google_consent_ref(consent_elements)
+            if consent_ref is None:
+                await _invoke_tool(
+                    execute_tool_fn,
+                    "scroll",
+                    {"direction": "down", "amount": 10},
+                )
+                await sleep_fn(0.35)
+                scrolled_snap = await _get_snapshot()
+                consent_elements = scrolled_snap.get("elements", ())
+                consent_ref = find_google_consent_ref(consent_elements)
+                if consent_ref is None:
+                    await _invoke_tool(
+                        execute_tool_fn,
+                        "press_keys",
+                        {"keys": "end"},
+                    )
+                    await sleep_fn(0.35)
+                    scrolled_snap = await _get_snapshot()
+                    consent_elements = scrolled_snap.get("elements", ())
+                    consent_ref = find_google_consent_ref(consent_elements)
             if consent_ref is not None:
                 valid_refs = [
                     el.ref for el in consent_elements if isinstance(el, ScreenElement)
@@ -2523,9 +2543,16 @@ async def execute_pipeline(
                 strat.current_tier,
             ),
         )
-        summary = extract_gmail_summary(
-            settle.snapshot.get("elements", ()),
-            settle.snapshot.get("page_text", ""),
+        front_name = str(settle.snapshot.get("front_app") or "").strip().lower()
+        browser_tokens = ("chrome", "safari", "arc", "brave", "firefox", "edge", "dia", "browser")
+        is_browser_front = (not front_name) or any(tok in front_name for tok in browser_tokens)
+        summary = (
+            extract_gmail_summary(
+                settle.snapshot.get("elements", ()),
+                settle.snapshot.get("page_text", ""),
+            )
+            if is_browser_front
+            else None
         )
         if summary is not None:
             extracted_data["email_summary"] = summary

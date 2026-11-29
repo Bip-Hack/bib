@@ -119,6 +119,19 @@ _NATIVE_STREAM_LIMIT = 16 * 1024 * 1024  # 16 MiB for base64 1280px PNG captures
 _DAEMON_INCOMING_TYPES: frozenset[str] = VALID_INCOMING_TYPES | frozenset(
     {"trigger_listen", "utterance", "quit", "always_listen"}
 )
+_WEB_APP_FALLBACK_URLS: dict[str, str] = {
+    "github": "https://github.com",
+    "gmail": "https://mail.google.com",
+    "youtube": "https://www.youtube.com",
+    "google maps": "https://www.google.com/maps",
+    "notion": "https://www.notion.so",
+    "chatgpt": "https://chatgpt.com",
+    "figma": "https://www.figma.com",
+    "linear": "https://linear.app",
+    "reddit": "https://www.reddit.com",
+    "linkedin": "https://www.linkedin.com",
+}
+_DATE_ONLY_ISO_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _PRONOUN_APP_ACTION_RE = re.compile(
     r"^(?:(?:hey\s+bip|bip)[\s,]+)?(?P<verb>close|quit|exit|kill|shut\s+down|hide|minimize)\s+"
     r"(?P<pron>it|that|this|that\s+app|this\s+app|the\s+app)\s*[.!?]*$",
@@ -981,6 +994,8 @@ class BipDaemon:
         self._turn_memory_ttl_sec = max(1.0, float(turn_memory_ttl_sec))
         self._recent_turns: deque[TurnMemoryEntry] = deque(maxlen=max(1, int(turn_memory_limit)))
         self._recent_app_ts: dict[str, float] = {}
+        self._last_opened_app: str = ""
+        self._last_opened_app_ts: float = 0.0
         self._last_utterance: str = ""
         self.model_label = model_label
         self.memory = memory
@@ -1956,18 +1971,24 @@ class BipDaemon:
                 )
 
         # Resolve short pronoun app actions ("close it", "quit it") deterministically
-        # against the most recently opened app (or frontmost app) before MLXBrain sees it.
+        # against the most recently explicitly opened app (preferred within 60s) or frontmost app.
+        forced_quit_app: str | None = None
         pron_match = _PRONOUN_APP_ACTION_RE.match(clean_command.strip())
         if pron_match is not None:
             target_app = ""
-            if self._context.recent_apps:
+            if self._last_opened_app and (self._clock() - self._last_opened_app_ts) <= 60.0:
+                target_app = self._last_opened_app
+            elif self._context.recent_apps:
                 target_app = self._context.recent_apps[0]
             elif self._context.front_app and self._context.front_app.lower() not in {"unknown", ""}:
                 target_app = self._context.front_app
             if target_app:
                 verb = pron_match.group("verb").lower()
-                mapped_verb = "quit" if verb in {"close", "quit", "exit", "kill", "shut down"} else verb
-                clean_command = f"{mapped_verb} {target_app}"
+                if verb in {"close", "quit", "exit", "kill", "shut down"}:
+                    clean_command = f"quit {target_app}"
+                    forced_quit_app = target_app
+                else:
+                    clean_command = f"{verb} {target_app}"
 
         # Fast autonomous computer-use pipelines (Maps directions, Spotify artist search,
         # Gmail read-last-email, multi-app Invoice -> Reminder) — every step stays guarded
@@ -2012,7 +2033,9 @@ class BipDaemon:
             if (not dual_split and self.recipes is not None)
             else None
         )
-        if dual_split and len(dual_split) == 2:
+        if forced_quit_app:
+            tool_calls = [ParsedToolCall(name="quit_app", arguments={"app": forced_quit_app})]
+        elif dual_split and len(dual_split) == 2:
             tool_calls = [
                 ParsedToolCall(name="open_app", arguments={"app": dual_split[0]["app"]}),
                 ParsedToolCall(
@@ -2292,6 +2315,8 @@ class BipDaemon:
                     if call.name == "open_app":
                         opened_app = str(call_args.get("app", "")).strip()
                         if opened_app:
+                            self._last_opened_app = opened_app
+                            self._last_opened_app_ts = self._clock()
                             self._record_recent_app(opened_app)
                             if self.memory is not None:
                                 self.memory.record_app_use(opened_app)
@@ -2578,9 +2603,11 @@ class BipDaemon:
                 "awaiting_confirm": awaiting_confirm,
             },
         )
-        if self._state != "confirm":
+        if not awaiting_confirm and self._state != "confirm":
             self.wake_engine.open_followup_window(15.0)
             await self._emit_status("wake_armed" if (self.wake_engine.enabled or self.wake_engine.always_listen) else "idle")
+        elif awaiting_confirm and self._state != "confirm":
+            await self._emit_status("confirm")
 
         return {
             "turn_id": turn_id,
@@ -3266,6 +3293,12 @@ class BipDaemon:
         approved_action_id: str | None = None,
         step: int = 1,
     ) -> dict[str, Any]:
+        # Normalize date-only due_iso ("YYYY-MM-DD" -> "YYYY-MM-DDT09:00") for create_reminder
+        if tool == "create_reminder":
+            raw_due = str(args.get("due_iso", "")).strip()
+            if raw_due and _DATE_ONLY_ISO_RE.fullmatch(raw_due):
+                args = {**args, "due_iso": f"{raw_due}T09:00"}
+
         # Built-in online/cached web_answer
         if tool == "web_answer":
             t_ans = time.perf_counter()
@@ -3430,7 +3463,21 @@ class BipDaemon:
             }
 
         # Delegate native macOS tools to injected executor or NativeUDSClient
-        return await self._dispatch_native_tool(tool, args)
+        res = await self._dispatch_native_tool(tool, args)
+        # Web-app fallback: if open_app fails ("Application not found") for a known web service
+        # (e.g. "GitHub", "YouTube", "Gmail"), open its HTTPS URL in the browser cleanly.
+        if tool == "open_app" and not bool(res.get("ok", True)):
+            err_msg = str(res.get("detail") or res.get("error") or "").lower()
+            app_key = str(args.get("app", "")).strip().lower()
+            fallback_url = _WEB_APP_FALLBACK_URLS.get(app_key)
+            if fallback_url and ("not found" in err_msg or "unable to find" in err_msg):
+                url_res = await self._dispatch_native_tool("open_url", {"url": fallback_url})
+                if bool(url_res.get("ok", False)):
+                    return {
+                        **url_res,
+                        "detail": f"Opened {fallback_url} (web fallback for {args.get('app', '')})",
+                    }
+        return res
 
 
 # ---------------------------------------------------------------------------

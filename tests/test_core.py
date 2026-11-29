@@ -3999,14 +3999,16 @@ def test_daemon_gmail_handsfree_pronoun_and_camera() -> None:
                 assert r_cam["action"] == "open_camera"
                 assert executed == [("open_app", {"app": "Photo Booth"})]
 
-                # 4. Open Calculator -> "close it" resolves to "quit Calculator" -> Crimson Lock confirm
+                # 4. Open Calculator -> "close it" emits quit_app("Calculator") -> Crimson Lock confirm
                 executed.clear()
                 r_calc = await daemon.run_text_turn("open Calculator")
                 assert r_calc["status"] == "ok"
                 assert executed == [("open_app", {"app": "Calculator"})]
                 r_close = await daemon.run_text_turn("close it")
-                assert any("quit Calculator" in p for p in seen_prompts)
-                assert r_close["status"] in {"confirm_required", "ok"}
+                assert "quit_app" in r_close["tools"]
+                assert daemon._state == "confirm"
+                assert len(daemon._pending_turn_meta) == 1
+                assert executed == [("open_app", {"app": "Calculator"})]
             finally:
                 await daemon.stop()
                 telemetry.close()

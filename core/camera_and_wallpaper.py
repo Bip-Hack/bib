@@ -958,23 +958,83 @@ class WallpaperManager:
         ]
         return cleaned if cleaned else None
 
+    @property
+    def _macos_wallpaper_index_plist(self) -> pathlib.Path:
+        return (
+            pathlib.Path.home()
+            / "Library"
+            / "Application Support"
+            / "com.apple.wallpaper"
+            / "Store"
+            / "Index.plist"
+        )
+
+    @property
+    def _index_plist_backup_path(self) -> pathlib.Path:
+        return self._state_dir / "previous_wallpaper_index.plist"
+
+    def _reload_wallpaper_agent(self) -> None:
+        """Restart macOS WallpaperAgent so restored Index.plist takes effect immediately."""
+        if self._runner is not None:
+            return
+        try:
+            subprocess.run(
+                ["/usr/bin/killall", "WallpaperAgent"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=3.0,
+                check=False,
+            )
+        except Exception:
+            pass
+
     def set_wallpaper(self, image_path: str | pathlib.Path) -> dict[str, Any]:
         """Validate `image_path`, preserve original wallpaper backup once, and apply wallpaper."""
         safe_path = validate_image_path(image_path, allowed_roots=self._allowed_roots)
 
+        existing_data = self._read_json_file(self.backup_path)
         existing_backup = self._load_active_backup()
         backup_saved = False
-        if existing_backup is not None:
-            previous_wallpapers = existing_backup
+        if existing_data is not None:
+            previous_wallpapers = existing_backup or []
         else:
             previous_wallpapers = self.get_current_wallpapers()
-            if previous_wallpapers:
+            index_backup_str = ""
+            was_system_default = False
+            if self._runner is None:
+                index_src = self._macos_wallpaper_index_plist
+                if index_src.is_file() and not index_src.is_symlink():
+                    try:
+                        self._ensure_state_dir()
+                        raw_plist = index_src.read_bytes()
+                        fd, tmp_p = tempfile.mkstemp(prefix=".bip-wp-", dir=str(self._state_dir))
+                        tmp_path = pathlib.Path(tmp_p)
+                        try:
+                            os.chmod(tmp_path, 0o600)
+                            with os.fdopen(fd, "wb") as fh:
+                                fh.write(raw_plist)
+                                fh.flush()
+                                os.fsync(fh.fileno())
+                            os.chmod(tmp_path, 0o600)
+                            os.replace(tmp_path, self._index_plist_backup_path)
+                            os.chmod(self._index_plist_backup_path, 0o600)
+                            index_backup_str = str(self._index_plist_backup_path)
+                        except Exception:
+                            tmp_path.unlink(missing_ok=True)
+                    except OSError:
+                        index_backup_str = ""
+                elif not previous_wallpapers:
+                    was_system_default = True
+
+            if previous_wallpapers or index_backup_str or was_system_default:
                 self._write_json_atomic(
                     self.backup_path,
                     {
-                        "version": 1,
+                        "version": 2,
                         "saved_at": time.time(),
                         "wallpapers": previous_wallpapers,
+                        "index_plist_backup": index_backup_str,
+                        "was_system_default": was_system_default,
                     },
                 )
                 backup_saved = True
@@ -1005,7 +1065,40 @@ class WallpaperManager:
                 "error": "No saved wallpaper backup found",
             }
 
+        raw_data = self._read_json_file(self.backup_path) or {}
         saved = self._load_active_backup()
+        index_backup = str(raw_data.get("index_plist_backup") or "").strip()
+        was_system_default = bool(raw_data.get("was_system_default", False))
+
+        # 1. Exact macOS Sequoia/Tahoe Index.plist restore (preserves Aerial/Dynamic wallpapers!)
+        if self._runner is None and index_backup:
+            bp = pathlib.Path(index_backup)
+            if (
+                bp.is_file()
+                and not bp.is_symlink()
+                and _is_within_root(bp.resolve(strict=True), self._state_dir)
+            ):
+                try:
+                    dst = self._macos_wallpaper_index_plist
+                    dst.parent.mkdir(parents=True, exist_ok=True)
+                    dst.write_bytes(bp.read_bytes())
+                    self._reload_wallpaper_agent()
+                    bp.unlink(missing_ok=True)
+                    self.backup_path.unlink(missing_ok=True)
+                    return {"ok": True, "restored": [str(dst)]}
+                except OSError:
+                    pass
+
+        # 2. macOS Tahoe built-in Aerial default restore when Index.plist did not exist prior
+        if self._runner is None and was_system_default and not saved:
+            try:
+                self._macos_wallpaper_index_plist.unlink(missing_ok=True)
+                self._reload_wallpaper_agent()
+                self.backup_path.unlink(missing_ok=True)
+                return {"ok": True, "restored": ["macOS System Default"]}
+            except OSError as exc:
+                return {"ok": False, "restored": [], "error": str(exc)}
+
         if not saved:
             return {
                 "ok": False,

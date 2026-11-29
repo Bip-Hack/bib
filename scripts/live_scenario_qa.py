@@ -142,28 +142,37 @@ _CLOSE_QA_CHROME_TABS_AS = (
 def _clean_desktop_teardown() -> None:
     """Close QA-opened tabs/apps, pause Spotify, and keep macOS speakers strictly muted."""
     _force_system_mute()
-    subprocess.run(
-        ["/usr/bin/osascript", "-e", _CLOSE_QA_CHROME_TABS_AS],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        timeout=3.0,
-        check=False,
-    )
-    for app_to_close in ("Calculator", "Photo Booth", "Preview", "Keynote", "Notes", "Music"):
+    try:
         subprocess.run(
-            ["/usr/bin/osascript", "-e", f'tell application "{app_to_close}" to quit'],
+            ["/usr/bin/osascript", "-e", _CLOSE_QA_CHROME_TABS_AS],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=5.0,
+            check=False,
+        )
+    except Exception:
+        pass
+    for app_to_close in ("Calculator", "Photo Booth", "Preview", "Keynote", "Notes", "Music"):
+        try:
+            subprocess.run(
+                ["/usr/bin/osascript", "-e", f'tell application "{app_to_close}" to quit'],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=2.0,
+                check=False,
+            )
+        except Exception:
+            pass
+    try:
+        subprocess.run(
+            ["/usr/bin/osascript", "-e", 'tell application "Spotify" to pause'],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             timeout=2.0,
             check=False,
         )
-    subprocess.run(
-        ["/usr/bin/osascript", "-e", 'tell application "Spotify" to pause'],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        timeout=2.0,
-        check=False,
-    )
+    except Exception:
+        pass
     _force_system_mute()
 
 
@@ -749,6 +758,19 @@ async def run_suite(
             )
             current_offline_override = sc.offline_override
             await asyncio.sleep(0.12)
+
+        if sc.id == "S14_invoice_due_offline":
+            try:
+                subprocess.run(
+                    ["/usr/bin/osascript", "-e", 'tell application "Google Chrome" to activate'],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=2.0,
+                    check=False,
+                )
+                await asyncio.sleep(0.35)
+            except Exception:
+                pass
 
         if sc.open_poisoned_fixture and poisoned_path.is_file():
             await _send_ipc(
