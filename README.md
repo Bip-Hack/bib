@@ -1,11 +1,4 @@
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/brand/bip-lockup-dark.svg">
-    <img src="assets/brand/bip-lockup-light.svg" alt="BIP logo" width="300">
-  </picture>
-</p>
-
-<p align="center">
   <img src="docs/assets/team/bip-loaf.gif" width="170" alt="Bip, a dark fluffy cat with glowing eyes, cycling through its moods">
 </p>
 
