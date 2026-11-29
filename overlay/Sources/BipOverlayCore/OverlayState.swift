@@ -366,9 +366,9 @@ public struct ChoreographyEngine: Sendable, Equatable {
             activeTimer = nil
         }
 
-        // 5. Gently hide cursor and transient non-lock effects when idle for > 4.5s
-        if agentState == .idle, !cursorFrozen, !activeEffect.isCrimsonLock {
-            if now.timeIntervalSince(effectUpdatedAt) > 4.5 {
+        // 5. Gently hide cursor and transient non-lock effects when idle or wakeArmed for > 1.6s
+        if (agentState == .idle || agentState == .wakeArmed), !cursorFrozen, !activeEffect.isCrimsonLock {
+            if now.timeIntervalSince(effectUpdatedAt) > 1.6 {
                 activeEffect = .none
                 cursorVisible = false
             }

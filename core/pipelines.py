@@ -2396,6 +2396,23 @@ async def execute_pipeline(
         if decision.escalated:
             escalations.append(decision)
 
+        # If another app (e.g. Spotify) stayed frontmost after open_url, activate Chrome once
+        # so consent/route AX inspection actually reads the browser window.
+        snap_front = str(settle.snapshot.get("front_app") or "").strip().lower()
+        if snap_front and not any(
+            b in snap_front for b in ("chrome", "safari", "arc", "brave", "firefox", "edge")
+        ):
+            await _invoke_tool(execute_tool_fn, "open_app", {"app": "Google Chrome"})
+            await sleep_fn(0.4)
+            settle = SettleResult(
+                settled=settle.settled,
+                elapsed_ms=settle.elapsed_ms,
+                polls=settle.polls,
+                initial_signature=settle.initial_signature,
+                final_signature=settle.final_signature,
+                snapshot=await _get_snapshot(),
+            )
+
         # EU Google Consent Wall recovery (`consent.google.com`):
         # Press PageDown twice (works regardless of mouse cursor position) + scroll if
         # Accept/Reject button is below the fold, click it, and re-settle off consent.google.com.

@@ -213,4 +213,26 @@ final class ChoreographyEngineTests: XCTestCase {
         engine.tick(now: t0.addingTimeInterval(10.0))
         XCTAssertNil(engine.answerCard)
     }
+
+    func testCursorActionBadgeAutoDismissesInWakeArmedStateAfterShortTTL() {
+        var engine = ChoreographyEngine(screen: screen, now: t0)
+        engine.apply(.toolEvent(ToolEvent(
+            tool: "open_app",
+            args: ["app": .string("Photo Booth")],
+            status: "ok",
+            ms: 14
+        )), now: t0)
+        XCTAssertTrue(engine.cursorVisible)
+        XCTAssertNotEqual(engine.activeEffect, .none)
+
+        // Daemon transitions back to wake_armed (default production state)
+        engine.apply(.status(StatusEvent(state: .wakeArmed, offline: false, wakeWordEnabled: true)), now: t0.addingTimeInterval(0.2))
+        engine.tick(now: t0.addingTimeInterval(1.0))
+        XCTAssertTrue(engine.cursorVisible)
+
+        // After > 1.6s in wake_armed, stale badge and cursor disappear cleanly
+        engine.tick(now: t0.addingTimeInterval(2.0))
+        XCTAssertFalse(engine.cursorVisible)
+        XCTAssertEqual(engine.activeEffect, .none)
+    }
 }

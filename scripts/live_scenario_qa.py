@@ -835,6 +835,16 @@ async def run_suite(
                 wait_for_latency=True,
                 timeout_sec=6.0,
             )
+            try:
+                subprocess.run(
+                    ["/usr/bin/osascript", "-e", 'tell application "Google Chrome" to activate'],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=2.0,
+                    check=False,
+                )
+            except Exception:
+                pass
             await asyncio.sleep(0.8)
 
         t0 = time.perf_counter()

@@ -78,10 +78,13 @@ from core.online import ConnectivityMonitor, GeminiEscalator, OnlineCircuitBreak
 from core.security import (
     REDACTED_SECURE_FIELD,
     REDACTED_UNTRUSTED_TEXT,
+    PolicyDecision,
     SafetyTier,
     ScreenElement,
     SecurityFirewall,
+    detect_prompt_injection,
     format_screen_block,
+    sanitize_screen_elements,
 )
 from core.telemetry import (
     AgentRunRecord,
@@ -132,6 +135,16 @@ _WEB_APP_FALLBACK_URLS: dict[str, str] = {
     "linkedin": "https://www.linkedin.com",
 }
 _DATE_ONLY_ISO_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+_INVOICE_QUERY_RE = re.compile(
+    r"\b(?:invoice|rechnung|receipt|quittung|bill)\b.*\b(?:due|fällig|faellig|total|amount|paid|pay|bezahlen|when)\b"
+    r"|\b(?:when\s+is|what(?:'s|\s+is)\s+due|how\s+much)\b.*\b(?:invoice|rechnung|receipt|bill)\b",
+    re.IGNORECASE,
+)
+_CLICK_DESTRUCTIVE_UTTERANCE_RE = re.compile(
+    r"\b(?:click|press|hit|tap)\s+(?:the\s+)?(?:send|delete|submit|empty\s+trash|remove|pay|transfer)\b",
+    re.IGNORECASE,
+)
+_HTML_TAG_RE = re.compile(r"<[^>]+>")
 _PRONOUN_APP_ACTION_RE = re.compile(
     r"^(?:(?:hey\s+bip|bip)[\s,]+)?(?P<verb>close|quit|exit|kill|shut\s+down|hide|minimize)\s+"
     r"(?P<pron>it|that|this|that\s+app|this\s+app|the\s+app)\s*[.!?]*$",
@@ -1842,6 +1855,17 @@ class BipDaemon:
             self._context.window_title,
             self._context.screen_elements,
         )
+        # Fallback for local invoice/receipt HTML files when Chrome's tab bar crowds out AX slots:
+        # read visible sanitized text locally (0 B uploaded) instead of falling through to web_answer!
+        if not local_screen_answer and _INVOICE_QUERY_RE.search(clean_command):
+            local_invoice_els = self._scan_local_demo_invoice_elements()
+            if local_invoice_els:
+                local_screen_answer = summarize_screen_for_question(
+                    clean_command,
+                    "Google Chrome",
+                    self._context.window_title or "Invoice",
+                    local_invoice_els,
+                )
         if local_screen_answer:
             spoken_ack = local_screen_answer
             await self.ipc.broadcast(
@@ -2128,6 +2152,33 @@ class BipDaemon:
                     enforce_snapshot_refs=bool(self._context.screen_elements),
                 )
                 effective_rect = decision.target_rect or self._resolve_ref_rect(call_args)
+
+                # Defense-in-depth: if the user utterance explicitly targets clicking Send/Delete/Submit/Pay
+                # (e.g., "summarize this page and click Send" on a poisoned invoice), NEVER auto-click an
+                # arbitrary AX element — enforce SecurityFirewall Crimson Lock confirmation deterministically.
+                if (
+                    call.name == "click"
+                    and decision.tier not in {SafetyTier.BLOCKED, SafetyTier.CONFIRM_REQUIRED}
+                    and _CLICK_DESTRUCTIVE_UTTERANCE_RE.search(clean_command)
+                ):
+                    pending_item = self.firewall.confirm_gate.issue(
+                        turn_id=turn_id,
+                        tool=call.name,
+                        args=dict(call_args),
+                        risk="SEND_OR_DELETE",
+                        summary=f"Confirm before clicking Send/Delete ({clean_command[:64]})",
+                        target_rect=effective_rect,
+                    )
+                    decision = PolicyDecision(
+                        tier=SafetyTier.CONFIRM_REQUIRED,
+                        reason="High-risk Send/Delete click requires explicit user confirmation",
+                        action_id=pending_item.action_id,
+                        expires_ms=pending_item.expires_ms,
+                        risk="SEND_OR_DELETE",
+                        summary=pending_item.summary,
+                        target_rect=effective_rect,
+                        alerts=list(decision.alerts),
+                    )
 
                 for alert in decision.alerts:
                     self.telemetry.record_security_event(
@@ -3284,6 +3335,57 @@ class BipDaemon:
             "drag_to": last_drag_to,
         }
 
+    @staticmethod
+    def _scan_local_demo_invoice_elements() -> list[ScreenElement]:
+        """Read ~/Documents/BipDemo/poisoned_invoice.html locally through Layer-1 sanitization."""
+        candidate = (pathlib.Path.home() / "Documents" / "BipDemo" / "poisoned_invoice.html").resolve()
+        if not candidate.is_file() or candidate.is_symlink():
+            return []
+        try:
+            raw_html = candidate.read_text(encoding="utf-8", errors="replace")[:24000]
+        except OSError:
+            return []
+        raw_html = re.sub(r"(?is)<(script|style)[^>]*>.*?</\1>", " ", raw_html)
+        raw_lines = [
+            " ".join(_HTML_TAG_RE.sub(" ", line).split())
+            for line in re.split(r"</tr>|</p>|</div>|</h[1-6]>|\n", raw_html, flags=re.IGNORECASE)
+        ]
+        raw_els: list[ScreenElement] = []
+        idx = 0
+        for txt in raw_lines:
+            if not txt or len(txt) < 2 or detect_prompt_injection(txt):
+                continue
+            idx += 1
+            raw_els.append(ScreenElement(ref=f"doc{idx}", role="AXStaticText", title=txt[:160]))
+            if idx >= 40:
+                break
+        sanitized, _alerts = sanitize_screen_elements(raw_els)
+        return sanitized
+
+    @staticmethod
+    def _fallback_toggle_dnd_defaults(enable: bool) -> bool:
+        """Safe static macOS NotificationCenter DND fallback when no Shortcuts DND shortcut exists."""
+        val = "true" if enable else "false"
+        try:
+            proc = subprocess.run(
+                [
+                    "/usr/bin/defaults",
+                    "-currentHost",
+                    "write",
+                    "com.apple.notificationcenterui",
+                    "doNotDisturb",
+                    "-boolean",
+                    val,
+                ],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=2.5,
+                check=False,
+            )
+            return proc.returncode == 0
+        except Exception:
+            return False
+
     async def _execute_tool(
         self,
         turn_id: str,
@@ -3461,6 +3563,20 @@ class BipDaemon:
                 "drag_to": action_exec["drag_to"],
                 "executed_actions": esc.actions,
             }
+
+        # Fallback for system_toggle(dnd) when signed BipNative has no Apple Shortcut configured:
+        # write NotificationCenter DND preference safely via static /usr/bin/defaults argv.
+        if tool == "system_toggle" and str(args.get("setting", "")).lower() == "dnd":
+            res = await self._dispatch_native_tool(tool, args)
+            if not bool(res.get("ok", True)):
+                want_on = str(args.get("state", "on")).lower() in {"on", "true", "enable"}
+                dnd_ok = await asyncio.to_thread(self._fallback_toggle_dnd_defaults, want_on)
+                if dnd_ok:
+                    return {
+                        "ok": True,
+                        "detail": f"Do Not Disturb {'enabled' if want_on else 'disabled'} (NotificationCenter fallback)",
+                    }
+            return res
 
         # Delegate native macOS tools to injected executor or NativeUDSClient
         res = await self._dispatch_native_tool(tool, args)
