@@ -29,23 +29,23 @@ range issue gg4.000930152448.50331648.slice TimeoutError
 range issue gg4.001534132224.50331648.slice TimeoutError 
 range issue gg4.001685127168.50331648.slice TimeoutError 
 Traceback (most recent call last):
-  File "/Users/andriiboiko/hack/runtime/stage/finish-gg4.py", line 70, in <module>
+  File "~/hack/runtime/stage/finish-gg4.py", line 70, in <module>
     with cf.ThreadPoolExecutor(36) as ex: total=sum(ex.map(retrieve,js))
                                                 ~~~^^^^^^^^^^^^^^^^^^^^^
-  File "/Users/andriiboiko/hack/runtime/python/cpython-3.13.15-macos-aarch64-none/lib/python3.13/concurrent/futures/_base.py", line 625, in result_iterator
+  File "~/hack/runtime/python/cpython-3.13.15-macos-aarch64-none/lib/python3.13/concurrent/futures/_base.py", line 625, in result_iterator
     yield _result_or_cancel(fs.pop())
           ~~~~~~~~~~~~~~~~~^^^^^^^^^^
-  File "/Users/andriiboiko/hack/runtime/python/cpython-3.13.15-macos-aarch64-none/lib/python3.13/concurrent/futures/_base.py", line 318, in _result_or_cancel
+  File "~/hack/runtime/python/cpython-3.13.15-macos-aarch64-none/lib/python3.13/concurrent/futures/_base.py", line 318, in _result_or_cancel
     return fut.result(timeout)
            ~~~~~~~~~~^^^^^^^^^
-  File "/Users/andriiboiko/hack/runtime/python/cpython-3.13.15-macos-aarch64-none/lib/python3.13/concurrent/futures/_base.py", line 460, in result
+  File "~/hack/runtime/python/cpython-3.13.15-macos-aarch64-none/lib/python3.13/concurrent/futures/_base.py", line 460, in result
     return self.__get_result()
            ~~~~~~~~~~~~~~~~~^^
-  File "/Users/andriiboiko/hack/runtime/python/cpython-3.13.15-macos-aarch64-none/lib/python3.13/concurrent/futures/_base.py", line 402, in __get_result
+  File "~/hack/runtime/python/cpython-3.13.15-macos-aarch64-none/lib/python3.13/concurrent/futures/_base.py", line 402, in __get_result
     raise self._exception
-  File "/Users/andriiboiko/hack/runtime/python/cpython-3.13.15-macos-aarch64-none/lib/python3.13/concurrent/futures/thread.py", line 59, in run
+  File "~/hack/runtime/python/cpython-3.13.15-macos-aarch64-none/lib/python3.13/concurrent/futures/thread.py", line 59, in run
     result = self.fn(*self.args, **self.kwargs)
-  File "/Users/andriiboiko/hack/runtime/stage/finish-gg4.py", line 31, in retrieve
+  File "~/hack/runtime/stage/finish-gg4.py", line 31, in retrieve
     if time.time()>=limit: raise TimeoutError('fallback staging deadline')
                            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 TimeoutError: fallback staging deadline

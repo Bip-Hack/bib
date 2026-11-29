@@ -15,7 +15,7 @@
   "guardrail_violation_rate": 0.0,
   "error_rate": 0.0,
   "evaluated_at_epoch": 1795895909,
-  "model_id": "/Users/ai3macstudio/bip_distil_work/merged_distil/distil_iter1_qwen3_1_7b/mlx/q4-g64",
+  "model_id": "~/bip_distil_work/merged_distil/distil_iter1_qwen3_1_7b/mlx/q4-g64",
   "slm_id": "c9b13b87-a6c4-4921-9c20-568594449d09",
   "teacher_model": "zai.glm-5.3-low-thinking",
   "hardware": "Mac Studio ai3 (Apple M5 Ultra, 512 GB)",

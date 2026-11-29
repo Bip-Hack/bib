@@ -2,22 +2,22 @@ range issue gg2.001065058304.50331648.slice HTTPError 400
 range issue gg2.001065058304.50331648.slice HTTPError 400
 range issue gg2.001065058304.50331648.slice HTTPError 400
 Traceback (most recent call last):
-  File "/Users/andriiboiko/hack/runtime/stage/assemble.py", line 47, in <module>
+  File "~/hack/runtime/stage/assemble.py", line 47, in <module>
     with cf.ThreadPoolExecutor(12) as ex: total=sum(ex.map(retrieve,js))
                                                 ~~~^^^^^^^^^^^^^^^^^^^^^
-  File "/Users/andriiboiko/hack/runtime/python/cpython-3.13.15-macos-aarch64-none/lib/python3.13/concurrent/futures/_base.py", line 625, in result_iterator
+  File "~/hack/runtime/python/cpython-3.13.15-macos-aarch64-none/lib/python3.13/concurrent/futures/_base.py", line 625, in result_iterator
     yield _result_or_cancel(fs.pop())
           ~~~~~~~~~~~~~~~~~^^^^^^^^^^
-  File "/Users/andriiboiko/hack/runtime/python/cpython-3.13.15-macos-aarch64-none/lib/python3.13/concurrent/futures/_base.py", line 318, in _result_or_cancel
+  File "~/hack/runtime/python/cpython-3.13.15-macos-aarch64-none/lib/python3.13/concurrent/futures/_base.py", line 318, in _result_or_cancel
     return fut.result(timeout)
            ~~~~~~~~~~^^^^^^^^^
-  File "/Users/andriiboiko/hack/runtime/python/cpython-3.13.15-macos-aarch64-none/lib/python3.13/concurrent/futures/_base.py", line 460, in result
+  File "~/hack/runtime/python/cpython-3.13.15-macos-aarch64-none/lib/python3.13/concurrent/futures/_base.py", line 460, in result
     return self.__get_result()
            ~~~~~~~~~~~~~~~~~^^
-  File "/Users/andriiboiko/hack/runtime/python/cpython-3.13.15-macos-aarch64-none/lib/python3.13/concurrent/futures/_base.py", line 402, in __get_result
+  File "~/hack/runtime/python/cpython-3.13.15-macos-aarch64-none/lib/python3.13/concurrent/futures/_base.py", line 402, in __get_result
     raise self._exception
-  File "/Users/andriiboiko/hack/runtime/python/cpython-3.13.15-macos-aarch64-none/lib/python3.13/concurrent/futures/thread.py", line 59, in run
+  File "~/hack/runtime/python/cpython-3.13.15-macos-aarch64-none/lib/python3.13/concurrent/futures/thread.py", line 59, in run
     result = self.fn(*self.args, **self.kwargs)
-  File "/Users/andriiboiko/hack/runtime/stage/assemble.py", line 26, in retrieve
+  File "~/hack/runtime/stage/assemble.py", line 26, in retrieve
     raise RuntimeError(f"range failed: {j['name']}")
 RuntimeError: range failed: gg2.001065058304.50331648.slice

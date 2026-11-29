@@ -18,7 +18,7 @@
   "models": [
     {
       "label": "distil_iter1_qwen3_1_7b_q8",
-      "model_path": "/Users/ai3macstudio/bip_distil_work/merged_distil/distil_iter1_qwen3_1_7b/mlx/q8-g64",
+      "model_path": "~/bip_distil_work/merged_distil/distil_iter1_qwen3_1_7b/mlx/q8-g64",
       "all_passed": true,
       "load_ms": 493.79,
       "deepcopy_base_cache_ms": 0.117,
@@ -370,7 +370,7 @@
     },
     {
       "label": "qwen35_2b_4bit",
-      "model_path": "/Users/ai3macstudio/.cache/huggingface/hub/models--mlx-community--Qwen3.5-2B-4bit/snapshots/674aaa7240b91e8012fcad5d791b7dfe5ba90207",
+      "model_path": "~/.cache/huggingface/hub/models--mlx-community--Qwen3.5-2B-4bit/snapshots/674aaa7240b91e8012fcad5d791b7dfe5ba90207",
       "all_passed": true,
       "load_ms": 732.08,
       "deepcopy_base_cache_ms": 0.112,

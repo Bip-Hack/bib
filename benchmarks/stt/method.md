@@ -27,7 +27,7 @@ No boosting was benchmarked; do not assume advertised hotwords fix a given name.
 
 ```bash
 set -e
-cd /Users/andrii/Projects/career/big-berlin-hack-28-11
+cd ~/Projects/career/big-berlin-hack-28-11
 B=out/stt-bench; D=data/stt; P="$D/venv/bin/python"
 mkdir -p "$D"
 swiftc -parse-as-library "$B/AppleStatus.swift" -o "$D/apple-status" && "$D/apple-status"

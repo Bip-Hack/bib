@@ -48,7 +48,7 @@ Serve the tested 2B model on loopback (Ctrl-C to stop):
 ~/hack/runtime/bin/serve-2b
 ```
 
-The [launcher](serve-2b) sets offline mode, binds `127.0.0.1:8080` and disables thinking. `POST /v1/chat/completions` was checked with a real generation. To repeat the matrix without modifying these samples:
+The launcher (`~/hack/runtime/bin/serve-2b`) sets offline mode, binds `127.0.0.1:8080` and disables thinking. `POST /v1/chat/completions` was checked with a real generation. To repeat the matrix without modifying these samples:
 
 ```sh
 cd ~/hack/runtime

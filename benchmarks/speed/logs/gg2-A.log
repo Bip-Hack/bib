@@ -1,9 +1,9 @@
-/opt/homebrew/bin/llama-server -m /Users/andrii/Projects/career/big-berlin-hack-28-11/data/speed-models/gg2/Qwen3.5-2B-Q4_K_M.gguf --host 127.0.0.1 --port 57966 --jinja --chat-template-kwargs '{"enable_thinking":false}' --reasoning off -ngl all -np 1 -c 4096 -b 512 -ub 512 --cache-reuse 256 --no-warmup --no-cache-idle-slots --cache-ram 0
+/opt/homebrew/bin/llama-server -m ~/Projects/career/big-berlin-hack-28-11/data/speed-models/gg2/Qwen3.5-2B-Q4_K_M.gguf --host 127.0.0.1 --port 57966 --jinja --chat-template-kwargs '{"enable_thinking":false}' --reasoning off -ngl all -np 1 -c 4096 -b 512 -ub 512 --cache-reuse 256 --no-warmup --no-cache-idle-slots --cache-ram 0
 0.00.000.408 W Setting 'enable_thinking' via --chat-template-kwargs is deprecated. Use --reasoning on / --reasoning off instead.
 0.00.038.297 I srv  llama_server: initializing ...
 0.00.038.301 I cmn  common_param: common_params_print_info: verbosity = 3 (adjust with the `-lv N` CLI arg)
 0.00.038.653 W srv  server_setup: security: no API key is set and CORS allows all origins (see https://github.com/ggml-org/llama.cpp/pull/25655)
-0.00.040.293 I srv    load_model: loading model '/Users/andrii/Projects/career/big-berlin-hack-28-11/data/speed-models/gg2/Qwen3.5-2B-Q4_K_M.gguf'
+0.00.040.293 I srv    load_model: loading model '~/Projects/career/big-berlin-hack-28-11/data/speed-models/gg2/Qwen3.5-2B-Q4_K_M.gguf'
 0.00.653.899 I cmn          init: llama threadpool init, n_threads = 4
 0.00.653.915 W srv    load_model: cache_reuse is not supported by this context, it will be disabled
 0.00.680.643 I srv    load_model: initializing, n_slots = 1, n_ctx_slot = 4096, kv_unified = 'false'

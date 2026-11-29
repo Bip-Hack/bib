@@ -1,8 +1,8 @@
 Traceback (most recent call last):
-  File "/Users/andrii/Projects/career/big-berlin-hack-28-11/out/speed-bench/bench.py", line 32, in <module>
+  File "~/Projects/career/big-berlin-hack-28-11/out/speed-bench/bench.py", line 32, in <module>
     if not ready:waitfiles();continue
                  ~~~~~~~~~^^
-  File "/Users/andrii/Projects/career/big-berlin-hack-28-11/out/speed-bench/bench.py", line 11, in waitfiles
+  File "~/Projects/career/big-berlin-hack-28-11/out/speed-bench/bench.py", line 11, in waitfiles
     with select.kqueue() as q:
          ~~~~~~~~~~~~~^^
 TypeError: 'select.kqueue' object does not support the context manager protocol (missed __exit__ method)
@@ -47,14 +47,14 @@ OK mx2 B 10 [(925, 1197, 0, True), (393, 660, 1744, True)]
 START 2026-11-28T13:42:13.151577+00:00 mx2 A 10
 OK mx2 A 10 [(536, 1082, 0, True), (38, 566, 1744, True)]
 START 2026-11-28T13:42:18.121341+00:00 gg2 B 1
-ERROR gg2 B 1 AssertionError((1, '/Users/andrii/Projects/career/big-berlin-hack-28-11/out/speed-bench/logs/gg2-B-driver.log'))
+ERROR gg2 B 1 AssertionError((1, '~/Projects/career/big-berlin-hack-28-11/out/speed-bench/logs/gg2-B-driver.log'))
 Traceback (most recent call last):
-  File "/Users/andrii/Projects/career/big-berlin-hack-28-11/out/speed-bench/bench.py", line 38, in <module>
+  File "~/Projects/career/big-berlin-hack-28-11/out/speed-bench/bench.py", line 38, in <module>
     rows=trial(k,r);assert [x['phase'] for x in rows]==['cold','warm'];assert rows[0]['cached_tokens']==0 and 0<rows[1]['cached_tokens']<=PROMPTS[r]['prefix_n'],[(x['phase'],x['cached_tokens']) for x in rows]
-  File "/Users/andrii/Projects/career/big-berlin-hack-28-11/out/speed-bench/bench.py", line 22, in trial
+  File "~/Projects/career/big-berlin-hack-28-11/out/speed-bench/bench.py", line 22, in trial
     output,_=p.communicate(timeout=min(175,stop-time.monotonic()));assert p.returncode==0,(p.returncode,log.name);return json.loads(output)
                                                                           ^^^^^^^^^^^^^^^
-AssertionError: (1, '/Users/andrii/Projects/career/big-berlin-hack-28-11/out/speed-bench/logs/gg2-B-driver.log')
+AssertionError: (1, '~/Projects/career/big-berlin-hack-28-11/out/speed-bench/logs/gg2-B-driver.log')
 START 2026-11-28T13:43:23.811274+00:00 gg2 B 1
 OK gg2 B 1 [(1783, 2175, 0, True), (541, 867, 1744, True)]
 START 2026-11-28T13:43:28.042283+00:00 gg2 A 1
@@ -125,9 +125,9 @@ START 2026-11-28T13:46:46.898870+00:00 gg4 A 4
 OK gg4 A 4 [(1977, 3343, 0, True), (142, 1510, 1744, True)]
 START 2026-11-28T13:46:54.794206+00:00 mx4 A 4
 Traceback (most recent call last):
-  File "/Users/andrii/Projects/career/big-berlin-hack-28-11/out/speed-bench/bench.py", line 38, in <module>
+  File "~/Projects/career/big-berlin-hack-28-11/out/speed-bench/bench.py", line 38, in <module>
     rows=trial(k,r);assert [x['phase'] for x in rows]==['cold','warm'];assert rows[0]['cached_tokens']==0 and 0<rows[1]['cached_tokens']<=PROMPTS[r]['prefix_n'],[(x['phase'],x['cached_tokens']) for x in rows]
-  File "/Users/andrii/Projects/career/big-berlin-hack-28-11/out/speed-bench/bench.py", line 22, in trial
+  File "~/Projects/career/big-berlin-hack-28-11/out/speed-bench/bench.py", line 22, in trial
     output,_=p.communicate(timeout=min(175,stop-time.monotonic()));assert p.returncode==0,(p.returncode,log.name);return json.loads(output)
              ~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   File "/opt/homebrew/Cellar/python@3.15/3.15.2/Frameworks/Python.framework/Versions/3.15/lib/python3.15/subprocess.py", line 1395, in communicate

@@ -525,7 +525,7 @@ Use this matrix when your team brings candidate use cases so you lock in **high-
 | **MLX LLM** | `mlx-lm` | `0.32.2` (2026-10-16) | [ml-explore/mlx-lm](https://github.com/ml-explore/mlx-lm) (MIT) | Pure Python (`>=3.11`), auto-strips Qwen3.5 vision |
 | **LoRA Merge** | `peft`, `transformers`, `torch` | `0.22.0`, `5.24.1`, `2.15.0` | PyPI (Apache-2.0 / BSD) | arm64 wheels verified |
 | **Constrained Ref** | `xgrammar` *(retry fallback)* | `0.2.9` (2026-11-09) | PyPI (Apache-2.0) | `cp39–cp314 macosx_11_0_arm64` wheels |
-| **distil CLI** | `distil` | `0.43.0` | [distillabs.ai/docs](https://www.distillabs.ai/docs/) | Installed locally (`/Users/andrii/.local/bin/distil`) |
+| **distil CLI** | `distil` | `0.43.0` | [distillabs.ai/docs](https://www.distillabs.ai/docs/) | Installed locally (`~/.local/bin/distil`) |
 | **STT Runtime** | `mlx-audio` | `0.6.8` (2026-11-23) | [Blaizzy/mlx-audio](https://github.com/Blaizzy/mlx-audio) (MIT) | Pure Python (`>=3.11`); replaces stalled `mlx-whisper==0.4.3` |
 | **STT A/B Test** | `parakeet-mlx` / `FluidAudio` | `0.8.0` / `v0.18.4` | [senstella/parakeet-mlx](https://github.com/senstella/parakeet-mlx) / [FluidInference/FluidAudio](https://github.com/FluidInference/FluidAudio) (Apache-2.0) | arm64 / SwiftPM verified |
 | **VAD & Entity Fix** | `silero-vad`, `rapidfuzz` | `6.3`, `3.14.6` | PyPI (MIT) | Pure / arm64 wheels verified |
