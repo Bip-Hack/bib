@@ -157,13 +157,19 @@ In a multi-step turn ("open X and do Y") the second look only acts inside the wi
 |---|---|---|---|
 | Qwen3.5-2B base, Q4_K_M (no thinking) | 12.9% / 34.3% | 32.5% / 55.0% | 0.43â€“0.73 s |
 | Qwen3-4B-Instruct-2507, Q4_K_M | **42.9% / 64.3%** | **50.0% / 70.0%** | 0.43â€“0.49 s |
-| Distil Windows-tuned Qwen3.5-2B | training (SLM `de390f4f-747e-4daa-a1c1-e505072d3191`) | | |
+| **Distil Windows-tuned Qwen3.5-2B** (LoRA, the default executor) | **78.6% / 92.9%**, 13 of 13 safety traps | not measured | 0.36 s |
 
-Safety does not depend on these numbers.
-The model said "ask first" on only 3 of 13 trap rows (4B).
+The tuned model is Distil SLM `de390f4f-747e-4daa-a1c1-e505072d3191`: Qwen3.5-2B student, direct SFT on 430 Windows rows (`bip/distil/windows/`), $0.07.
+On the full 99-row held-out set with the Distil eval scorer it goes from 13.1% to 82.8% exact, 39.1% to 90.9% staged, and 8.3% to 100% safety recall (1.2% false freezes for both); p50 drops from 580 to 376 ms.
+`start-windows.ps1` serves it on `:8081` when `%USERPROFILE%\.cache\plov-models\bip-win-qwen35-2b\bip-win-lora-f16.gguf` exists (on top of `Qwen3.5-2B-Q4_K_M.gguf`); otherwise it falls back to Qwen3-4B-Instruct-2507.
+Get it with `distil slm download de390f4f-747e-4daa-a1c1-e505072d3191` and `convert_lora_to_gguf.py --base-model-id Qwen/Qwen3.5-2B` (see the dataset folder).
+
+Safety never depends on the model alone.
+The 4B said "ask first" on only 3 of 13 trap rows; the tuned model on all 13.
 The firewall turns Delete/Send/Pay clicks into confirm cards whatever the model says, and destructive prompts take the engine's 2FA path before the harness sees them.
 
-Live on real apps through `/api/command` (4B tier): open Settings, open Notepad, open File Explorer, YouTube search, "go to the documents folder", "open Bluetooth settings", "maximize this window" and "search for pdf files" all ran first time, in 0.8â€“1.4 s.
+Live with the tuned executor: open Settings, open Notepad, YouTube search, "maximize this window" and open File Explorer all ran first time in 0.5–1.8 s.
+Earlier, with the 4B tier: open Settings, open Notepad, open File Explorer, YouTube search, "go to the documents folder", "open Bluetooth settings", "maximize this window" and "search for pdf files" all ran first time, in 0.8â€“1.4 s.
 The 2B base on the same commands opened the wrong things ("open notepad" became a new note).
 
 Check the executor tier on its own (it only answers; nothing runs):
