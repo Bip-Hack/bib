@@ -1952,6 +1952,15 @@ async def _run_system_control_turn(
     return await _finish_executor_turn(req, event, success=ok)
 
 
+# Bip's own verdict wins: when its quick op checks the effect and says "Notes didn't come up, sorry.",
+# a tool event that reported `ok` must not become "Notes is up".
+_BIP_FAILURE_LINE_RE = re.compile(
+    r"\b(?:didn'?t|did not|couldn'?t|could not|can'?t|cannot|won'?t|wasn'?t|failed|sorry|unable|"
+    r"not (?:found|installed|working|open)|no \w+ here|nothing happened)\b",
+    re.IGNORECASE,
+)
+
+
 async def _run_bip_harness_turn(req: "CommandRequest", *, spicy: bool, started: float) -> dict[str, Any] | None:
     """Run one command through the Bip daemon (Distil Iter 5 2B executor + firewall + BipNative).
 
@@ -2010,6 +2019,9 @@ async def _run_bip_harness_turn(req: "CommandRequest", *, spicy: bool, started: 
         }
         summary = str(result.confirm.get("summary") or "do that").rstrip(".")
         speech = f"{summary}? Say yes and I'll do it." if not spicy else f"{summary}? Say yes and I'll do the damn thing."
+    elif executed and result.spoken and _BIP_FAILURE_LINE_RE.search(result.spoken[-1]):
+        speech = spicy_failure(result.spoken[-1], spicy_mode=spicy)
+        failed = failed or [executed[-1]]
     elif executed:
         speech = render_tool_chain_speech([(step.tool, step.args) for step in executed], spicy_mode=spicy)
         if failed:

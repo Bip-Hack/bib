@@ -350,3 +350,21 @@ def test_voice_action_request_goes_to_executor_not_chat(engine: dict[str, Any], 
     with TestClient(server.app) as client:
         body = client.post("/api/command", json={"prompt": "write a note saying hello jury", "voice_enabled": False}).json()
     assert body["routing_reason"] == "bip_executor" and ran == ["write a note saying hello jury"]
+
+
+def test_bip_failure_verdict_beats_an_ok_tool_event(engine: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    from bip_executor import BipToolStep, BipTurnResult
+
+    async def _not_up(_text: str, **_kw: Any) -> Any:
+        return BipTurnResult(
+            ok=True,
+            steps=[BipToolStep(tool="open_app", args={"app": "Notes"}, status="ok", detail="", ms=80.0)],
+            spoken=["Notes didn't come up, sorry."],
+        )
+
+    monkeypatch.setattr(server.bip_executor, "should_route", lambda _p: True)
+    monkeypatch.setattr(server.bip_executor, "run_turn", _not_up)
+    with TestClient(server.app) as client:
+        body = client.post("/api/command", json={"prompt": "write a note saying hello jury", "voice_enabled": False}).json()
+    assert "Notes didn't come up" in body["speech"] and "is up" not in body["speech"]
+    assert body["beam"] == "alert"
