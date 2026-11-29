@@ -19,7 +19,9 @@ from core.recipes import (
     RecipeStep,
     build_gmail_compose_url,
     default_builtin_recipes,
+    describe_step,
     detect_default_editor,
+    find_stage_deck,
     is_valid_email,
     validate_recipe_name,
 )
@@ -135,8 +137,9 @@ def test_recipe_roundtrip_and_tuple_step_coercion() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_stage_showtime_exact_quote_and_variants(tmp_path: pathlib.Path) -> None:
-    reg = RecipeRegistry(recipes_dir=tmp_path)
+def test_stage_showtime_exact_quote_and_variants(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("BIP_DECK_PATH", raising=False)
+    reg = RecipeRegistry(recipes_dir=tmp_path, deck_search_dirs=())  # no deck known -> plain open_app Keynote
     expected_calls = [
         {"tool": "system_toggle", "args": {"setting": "dnd", "state": "on"}},
         {"tool": "open_app", "args": {"app": "Keynote"}},
@@ -791,3 +794,89 @@ def test_sub_millisecond_matching_speed(tmp_path: pathlib.Path) -> None:
     p99_ms = latencies_ms[int(len(latencies_ms) * 0.99)]
     assert mean_ms < 0.1, f"Mean match latency too high: {mean_ms:.3f} ms"
     assert p99_ms < 0.5, f"p99 match latency exceeded 0.5 ms: {p99_ms:.3f} ms"
+
+
+
+# ---------------------------------------------------------------------------
+# G23: stage opener honesty (ack from outcomes) and "open the deck" opening the real deck
+# ---------------------------------------------------------------------------
+
+_STAGE_QUOTE = (
+    "BIP, I'm on in five. Turn on Do Not Disturb, open the deck, put Keynote on the left and Notes on the right, "
+    "and start a four-and-a-half minute timer."
+)
+
+
+def _stage(tmp_path: pathlib.Path, **kw: object) -> RecipeMatch:
+    reg = RecipeRegistry(recipes_dir=tmp_path / "recipes", **kw)  # type: ignore[arg-type]
+    m = reg.match(_STAGE_QUOTE)
+    assert m is not None and m.recipe_name == "stage-showtime"
+    return m
+
+
+def test_stage_outcome_ack_all_ok_keeps_recipe_ack(tmp_path: pathlib.Path) -> None:
+    m = _stage(tmp_path, deck_search_dirs=())
+    outcomes = [(s.tool, s.args_template, True) for s in m.steps]
+    assert m.outcome_ack(outcomes) == m.spoken_ack
+    assert "tiled" in m.outcome_ack(outcomes)
+
+
+def test_stage_outcome_ack_never_claims_a_failed_tile(tmp_path: pathlib.Path) -> None:
+    """01:18:11Z trace: arrange_window(Keynote) failed, Bip still said 'Keynote and Notes tiled'."""
+    m = _stage(tmp_path, deck_search_dirs=())
+    outcomes = [(s.tool, s.args_template, not (s.tool == "arrange_window" and s.args_template.get("app") == "Keynote"))
+                for s in m.steps]
+    ack = m.outcome_ack(outcomes)
+    assert "tiled" not in ack
+    assert "Didn't work: Keynote on the left." in ack
+    assert "Notes on the right" in ack.split("Didn't work")[0]
+    assert "4:30 Pitch timer" in ack
+
+
+def test_stage_outcome_ack_names_steps_that_never_ran(tmp_path: pathlib.Path) -> None:
+    m = _stage(tmp_path, deck_search_dirs=())
+    first_two = [(s.tool, s.args_template, True) for s in m.steps[:2]]
+    ack = m.outcome_ack(first_two)
+    assert ack.startswith("Done: Do Not Disturb on, Keynote open.")
+    assert "Not run: Keynote on the left, Notes open, Notes on the right, 4:30 Pitch timer." in ack
+
+
+def test_describe_step_phrases() -> None:
+    assert describe_step("system_toggle", {"setting": "dnd", "state": "on"}) == "Do Not Disturb on"
+    assert describe_step("arrange_window", {"app": "Notes", "layout": "right_half"}) == "Notes on the right"
+    assert describe_step("start_timer", {"duration_sec": 90}) == "1:30 timer"
+    assert describe_step("open_file", {"path": "/Users/a/Documents/BipDemo/Pitch.key"}) == "Pitch open"
+
+
+def test_open_the_deck_opens_the_newest_keynote_file(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))  # open_file is allowlisted to ~/Documents etc.
+    monkeypatch.delenv("BIP_DECK_PATH", raising=False)
+    demo = tmp_path / "Documents" / "BipDemo"
+    demo.mkdir(parents=True)
+    old_deck, new_deck = demo / "Old.key", demo / "Berlin Pitch.key"
+    old_deck.write_bytes(b"k")
+    new_deck.write_bytes(b"k")
+    os.utime(old_deck, (time.time() - 3600, time.time() - 3600))
+    (demo / "notes.pdf").write_bytes(b"%PDF")
+    m = _stage(tmp_path, deck_search_dirs=(demo,))
+    calls = m.as_tool_calls()
+    assert calls[1] == {"tool": "open_file", "args": {"path": str(new_deck.resolve())}}
+    assert {"tool": "arrange_window", "args": {"app": "Keynote", "layout": "left_half"}} in calls
+    assert m.elapsed_ms < 1.0
+
+
+def test_deck_preference_wins_and_bad_paths_fall_back(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("BIP_DECK_PATH", raising=False)
+    docs = tmp_path / "Documents"
+    docs.mkdir()
+    chosen = docs / "Final.key"
+    chosen.write_bytes(b"k")
+    assert find_stage_deck({"deck_path": str(chosen)}, ()) == str(chosen.resolve())
+    assert find_stage_deck({"deck_path": str(docs / "missing.key")}, ()) is None
+    assert find_stage_deck({"deck_path": str(docs / "slides.pdf")}, ()) is None
+    outside = tmp_path / "elsewhere"  # exists but outside the open_file allowlist -> keep open_app Keynote
+    outside.mkdir()
+    (outside / "X.key").write_bytes(b"k")
+    m = RecipeRegistry(recipes_dir=tmp_path / "r", deck_search_dirs=(outside,)).match(_STAGE_QUOTE)
+    assert m is not None and m.as_tool_calls()[1] == {"tool": "open_app", "args": {"app": "Keynote"}}

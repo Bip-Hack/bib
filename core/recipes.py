@@ -665,6 +665,47 @@ class Recipe:
         )
 
 
+_TOGGLE_NAMES: dict[str, str] = {
+    "dnd": "Do Not Disturb",
+    "dark_mode": "Dark Mode",
+    "wifi": "Wi-Fi",
+    "bluetooth": "Bluetooth",
+    "night_shift": "Night Shift",
+}
+_LAYOUT_PHRASES: dict[str, str] = {
+    "left_half": "on the left",
+    "right_half": "on the right",
+    "top_half": "on the top",
+    "bottom_half": "on the bottom",
+    "maximize": "full screen",
+    "center": "centered",
+    "next_display": "on the other display",
+}
+
+
+def describe_step(tool: str, args: Mapping[str, Any]) -> str:
+    """Short spoken phrase for one recipe step ("Keynote on the left", "4:30 Pitch timer")."""
+    a = dict(args or {})
+    if tool == "system_toggle":
+        name = _TOGGLE_NAMES.get(str(a.get("setting", "")), str(a.get("setting", "setting")).replace("_", " "))
+        return f"{name} {a.get('state', '')}".strip()
+    if tool == "open_app":
+        return f"{a.get('app', 'app')} open"
+    if tool == "open_file":
+        return f"{pathlib.Path(str(a.get('path', 'file'))).stem} open"
+    if tool == "arrange_window":
+        where = _LAYOUT_PHRASES.get(str(a.get("layout", "")), str(a.get("layout", "")).replace("_", " "))
+        return f"{a.get('app') or 'window'} {where}".strip()
+    if tool == "start_timer":
+        try:
+            mins, secs = divmod(int(a.get("duration_sec", 0)), 60)
+        except (TypeError, ValueError):
+            mins, secs = 0, 0
+        label = str(a.get("label") or "").strip()
+        return f"{mins}:{secs:02d} {label + ' ' if label else ''}timer"
+    return tool.replace("_", " ")
+
+
 @dataclass(frozen=True, slots=True)
 class RecipeMatch:
     """Resolved deterministic workflow ready for direct tool execution."""
@@ -683,6 +724,26 @@ class RecipeMatch:
     def as_tool_calls(self) -> list[dict[str, Any]]:
         """Return concrete tool-call dicts `[{'tool': ..., 'args': {...}}, ...]`."""
         return [{"tool": s.tool, "args": dict(s.args_template)} for s in self.steps]
+
+    def outcome_ack(self, outcomes: Sequence[tuple[str, Mapping[str, Any], bool]]) -> str:
+        """Spoken ack built from what actually happened, never from the plan.
+
+        `outcomes` = (tool, args, ok) per executed step. Every step ran and succeeded -> the recipe's own ack.
+        Otherwise name what worked, what failed and what never ran, so Bip never says "tiled" over a failure.
+        """
+        if outcomes and len(outcomes) >= len(self.steps) and all(ok for _, _, ok in outcomes):
+            return self.spoken_ack or "Done."
+        done = [describe_step(t, a) for t, a, ok in outcomes if ok]
+        failed = [describe_step(t, a) for t, a, ok in outcomes if not ok]
+        skipped = [describe_step(s.tool, s.args_template) for s in self.steps[len(outcomes):]]
+        parts: list[str] = []
+        if done:
+            parts.append("Done: " + ", ".join(done) + ".")
+        if failed:
+            parts.append("Didn't work: " + ", ".join(failed) + ".")
+        if skipped:
+            parts.append("Not run: " + ", ".join(skipped) + ".")
+        return " ".join(parts) or "Nothing ran."
 
 
 # ---------------------------------------------------------------------------
@@ -937,6 +998,58 @@ def default_builtin_recipes() -> tuple[Recipe, ...]:
 # ---------------------------------------------------------------------------
 
 
+DECK_PATH_ENV = "BIP_DECK_PATH"
+DEFAULT_DECK_DIRS: tuple[pathlib.Path, ...] = (pathlib.Path("~/Documents/BipDemo"),)
+_DECK_SUFFIX = ".key"
+
+
+def find_stage_deck(
+    preferences: Mapping[str, str] | None,
+    search_dirs: Sequence[str | os.PathLike[str]] = DEFAULT_DECK_DIRS,
+) -> str | None:
+    """The Keynote deck "open the deck" means: preference `deck_path`, then $BIP_DECK_PATH, then the newest
+    `.key` (file or package) directly inside `search_dirs`. Cheap (one scandir per dir); None when unknown."""
+    for raw in ((preferences or {}).get("deck_path"), os.environ.get(DECK_PATH_ENV)):
+        if raw:
+            cand = pathlib.Path(str(raw)).expanduser()
+            if cand.suffix.lower() == _DECK_SUFFIX and cand.exists():
+                return str(cand.resolve())
+    newest: tuple[float, str] | None = None
+    for d in search_dirs:
+        try:
+            entries = os.scandir(pathlib.Path(d).expanduser())
+        except OSError:
+            continue
+        with entries:
+            for e in entries:
+                if e.name.startswith(".") or not e.name.lower().endswith(_DECK_SUFFIX):
+                    continue
+                try:
+                    mtime = e.stat().st_mtime
+                except OSError:
+                    continue
+                if newest is None or mtime > newest[0]:
+                    newest = (mtime, str(pathlib.Path(e.path).resolve()))
+    return newest[1] if newest else None
+
+
+def _with_stage_deck(
+    steps: tuple[RecipeStep, ...],
+    preferences: Mapping[str, str] | None,
+    search_dirs: Sequence[str | os.PathLike[str]],
+) -> tuple[RecipeStep, ...]:
+    """Swap `open_app Keynote` for `open_file <deck>` so the window Bip tiles is the deck, not Keynote's chooser."""
+    deck = find_stage_deck(preferences, search_dirs)
+    if not deck or not validate_tool_call("open_file", {"path": deck}).ok:
+        return steps
+    out = list(steps)
+    for i, st in enumerate(out):
+        if st.tool == "open_app" and str(st.args_template.get("app", "")).lower() == "keynote":
+            out[i] = RecipeStep("open_file", {"path": deck})
+            break
+    return tuple(out)
+
+
 def _match_stage_showtime(
     _clean: str,
     low: str,
@@ -1120,7 +1233,11 @@ class RecipeRegistry:
         *,
         default_editor: str | None = None,
         auto_load: bool = True,
+        deck_search_dirs: Sequence[str | os.PathLike[str]] | None = None,
     ) -> None:
+        self._deck_dirs: tuple[str | os.PathLike[str], ...] = (
+            tuple(deck_search_dirs) if deck_search_dirs is not None else DEFAULT_DECK_DIRS
+        )
         raw_dir: str | pathlib.Path
         if recipes_dir is not None:
             raw_dir = recipes_dir
@@ -1342,6 +1459,8 @@ class RecipeRegistry:
                 steps = _render_and_validate_steps(recipe, variables)
                 if steps is None:
                     continue
+                if name == "stage-showtime":
+                    steps = _with_stage_deck(steps, preferences, self._deck_dirs)
                 elapsed_ms = (time.perf_counter() - t0) * 1000.0
                 return RecipeMatch(
                     recipe=recipe,
