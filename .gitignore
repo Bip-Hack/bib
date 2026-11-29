@@ -36,3 +36,7 @@ data/
 *.db
 *.wav
 *.pcm
+
+# Build and install outputs (scripts/fetch_release_assets.sh --app, editable install)
+dist/
+*.egg-info/
