@@ -125,7 +125,9 @@ async def test_plan_runs_through_the_runner_in_order_and_speaks_one_line() -> No
     res = await am.run(d, "find a good pizza place nearby and open it in maps", runner=runner_from({}, seen))
     assert seen == ["open google chrome", "search for best pizza near me on google maps", "click on the first result"]
     assert res is not None and res["status"] == "ok" and res["agent"]["model_calls"] == 1
-    assert d.spoken == ["Here's a top pizza place near you."]
+    # the plan's SAY ("Here's a top pizza place") is never trusted: the line is built from the steps that ran
+    assert d.spoken == [("I opened google chrome, searched for best pizza near me on google maps and clicked on the "
+                         "first result.")]
     assert d.statuses[0] == "thinking" and d.statuses[-1] == "idle"
     assert d.traces[-1][1]["agent_mode"]["plan"] == seen
     assert not am.is_running()
@@ -142,7 +144,7 @@ async def test_failure_replans_once_with_results_then_stops() -> None:
     results_msg = planner.calls[1][-1]["content"]
     assert "- open google chrome: ok" in results_msg and "FAILED - Hmm, I couldn't find that." in results_msg
     assert res["agent"]["replanned"] and res["agent"]["model_calls"] == 2
-    assert d.spoken == ["Opened Maps instead."]
+    assert d.spoken == ["The search didn't work, so I opened maps.google.com instead."]
 
     # a second failure after the one re-plan ends it honestly, no third model call
     planner2 = FakePlanner(PIZZA, replan="STEP: open maps.google.com\nSAY: Opened Maps instead.")
@@ -152,7 +154,7 @@ async def test_failure_replans_once_with_results_then_stops() -> None:
         {"open google chrome": fail, "open maps.google.com": fail}, seen2))
     assert seen2 == ["open google chrome", "open maps.google.com"]
     assert res2["status"] == "failed" and len(planner2.calls) == 2
-    assert d2.spoken == ["I got stuck at open maps.google.com."]
+    assert d2.spoken == ["Opening google chrome didn't work."]  # the FIRST failed step, in plain words
 
 
 async def test_caps_steps_and_time() -> None:
@@ -306,7 +308,7 @@ async def test_daemon_normal_command_makes_zero_smart_calls_and_failure_escalate
             res = await d.run_text_turn("show me the map thing")  # 2B emits an unsupported tool -> escalate once
             assert res.get("agent", {}).get("reason") == "failed", res
             assert len(planner.calls) == 1 and "open maps" in brain.commands
-            assert voice.spoken[-1] == "Opened Maps for you."
+            assert voice.spoken[-1] == "I opened maps."
             res = await d.run_text_turn("find a good pizza place nearby and open it in maps")  # trigger 1
             assert res.get("agent", {}).get("reason") == "request"
             assert not am.is_running()
@@ -341,3 +343,40 @@ async def test_daemon_stop_aborts_a_running_plan(tmp_path) -> None:
         finally:
             await d.stop()
             tel.close()
+
+
+# -- the final line comes from the step results, never from the plan's SAY ---------------------------------------
+
+@pytest.mark.parametrize(("outcomes", "status", "say", "expected"), [
+    ([("open Maps", True), ("search for pizza near me", False)], "failed", "Found pizza!",
+     "I opened Maps, but the search didn't work."),
+    ([("open System Settings", True), ("click on Accessibility", True), ("toggle Dark Mode on", False)], "failed",
+     "Dark Mode is now enabled.", "I clicked on Accessibility, but toggling Dark Mode on didn't work."),
+    ([("open System Settings", True), ("click on Appearance", True)], "ok", "Dark Mode is now enabled.",
+     "I opened System Settings and clicked on Appearance."),
+    ([("frobnicate the widget", True)], "ok", "Widget frobnicated!", "Done!"),
+    ([("open Safari", True)] * 2 + [("click on the first result", True)] * 3, "ok", "",
+     ("I opened Safari, opened Safari, clicked on the first result, clicked on the first result and clicked on the "
+      "first result.")),
+    ([("open Safari", True), ("open Notes", True)], "capped", "All set!", "I got through 2 steps, then ran out of time."),
+    ([], "ok", "Dark mode is a system-wide setting.", "I can't do that one yet."),
+    ([], "ok", "I can't send faxes from here.", "I can't send faxes from here."),
+    ([("type hello", False)], "failed", "", "The typing didn't work."),
+])
+def test_final_line_is_built_only_from_step_results(outcomes, status, say, expected) -> None:
+    outs = [am.StepOutcome(cmd, ok, "ok" if ok else "error") for cmd, ok in outcomes]
+    line = am._final_line(status, outs, say, [c for c, _ in outcomes])
+    assert line == expected
+    assert len(line.split()) <= am.FINAL_MAX_WORDS
+    if say and say != expected:
+        assert say not in line
+
+
+def test_final_line_word_cap_falls_back() -> None:
+    long = "open " + " ".join(["thing"] * 30)
+    assert am._final_line("ok", [am.StepOutcome(long, True, "ok")], "", [long]) == "Done!"
+    line = am._final_line("failed", [am.StepOutcome("open x", True, "ok"), am.StepOutcome("click " + "y " * 30, False,
+                                                                                         "error")], "", [])
+    assert line == "I opened x, but the click didn't work."
+    line = am._final_line("failed", [am.StepOutcome("open x", True, "ok"), am.StepOutcome(long, False, "error")], "", [])
+    assert line == "Opening it didn't work."

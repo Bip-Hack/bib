@@ -624,13 +624,22 @@ class SmallTalk:
         self.last_joke_ts = time.monotonic()
         return JOKES[self._deck.pop()]
 
-    def reply(self, utterance: str) -> str | None:
+    @staticmethod
+    def _key(utterance: str) -> str:
         s = _normalize(utterance)
         s = re.sub(r"^(?:(?:hey|hi|so|um|uh|ok|okay|well|bip|and)\s+)+", "", s).strip()
-        s = re.sub(r"\s+(?:please|bip|now|again)$", "", s).strip()
+        return re.sub(r"\s+(?:please|bip|now|again)$", "", s).strip()
+
+    def is_joke_request(self, utterance: str) -> bool:
+        """'tell me a joke' / 'another one' after a joke: the curated deck, never the chat model (instant, stage-safe)."""
+        s = self._key(utterance)
+        return bool(s) and bool(_JOKE_RE.fullmatch(s) or (self.recent_joke() and _JOKE_AGAIN_RE.fullmatch(s)))
+
+    def reply(self, utterance: str) -> str | None:
+        s = self._key(utterance)
         if not s:
             return None
-        if _JOKE_RE.fullmatch(s) or (self.recent_joke() and _JOKE_AGAIN_RE.fullmatch(s)):
+        if self.is_joke_request(utterance):
             return self.joke()
         for key, rx, variants in SMALL_TALK:
             if re.fullmatch(rf"(?:{rx})(?:\s+(?:bip|today|right\s+now))?", s):
@@ -2604,6 +2613,10 @@ class ConversationLane:
         if is_repetition_hallucination(utterance):
             self._log(f"[stt] dropped repetition: {utterance[:80]!r}")
             return self._finish(utterance, [SegmentResult(text=utterance, kind="dropped", args={}, route="control")], t0=t_in, stt_ms=stt_ms)
+        from core import chat_brain as _chat_brain
+
+        if not waiting and _chat_brain.ready() and _chat_brain.wants_chat(utterance) and not self.small_talk.is_joke_request(utterance):
+            return None  # the daemon's chat_brain hook answers with the local model; jokes stay on the curated deck
         chat = None if waiting else self.small_talk.reply(utterance)
         if chat:
             # Item 6: the user asked for an answer, so Bip always speaks it (both modes), verbatim, 0 model calls.

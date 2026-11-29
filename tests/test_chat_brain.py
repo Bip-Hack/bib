@@ -348,3 +348,55 @@ async def test_daemon_routes_chat_to_chat_brain_and_actions_to_the_action_model(
         finally:
             await daemon.stop()
             telemetry.close()
+
+
+# -- the lane hands chat to the model, but keeps the curated joke deck ------------------------------------------------
+
+def test_lane_hands_small_talk_to_the_model_but_keeps_jokes() -> None:
+    from core.conversation import ConversationLane, SmallTalk
+
+    st = SmallTalk(seed=3)
+    assert st.is_joke_request("tell me a joke") and st.is_joke_request("bip make a joke please")
+    assert not st.is_joke_request("how are you") and not st.is_joke_request("another one")  # no joke yet
+    st.joke()
+    assert st.is_joke_request("another one")
+    assert ConversationLane.handle  # the hook lives in handle(); exercised end to end below
+
+
+async def test_lane_handoff_end_to_end(tmp_path) -> None:
+    import tempfile
+    from pathlib import Path
+
+    from core.conversation import JOKES
+    from core.daemon import BipDaemon
+    from core.desktop_control import EpisodicContext
+    from core.telemetry import TelemetryStore
+    from core.voice import DEFAULT_GRADIUM_VOICE_ID, SpeakResult
+
+    class Voice:
+        def __init__(self) -> None:
+            self.spoken: list[str] = []
+
+        async def speak(self, text: str, *, offline: bool = True, wait: bool = True) -> SpeakResult:
+            self.spoken.append(text)
+            return SpeakResult(mode="ptts_offline", voice_id=DEFAULT_GRADIUM_VOICE_ID, ttfb_ms=2.0, chunks_played=1)
+
+    seen: list = []
+    cb.install(cb.ChatBrain(generate_fn=_fake("Fluffy and fully charged, thanks for asking.", seen=seen)))
+    with tempfile.TemporaryDirectory(dir="/tmp", prefix="bip_lane_") as short_dir:
+        tel = TelemetryStore(db_path=tmp_path / "tel.sqlite3")
+        voice = Voice()
+        d = BipDaemon(socket_path=Path(short_dir) / "ui.sock", telemetry=tel,
+                      episodic=EpisodicContext(tmp_path / "ep.json"), voice_out=voice, offline=True)
+        await d.start()
+        try:
+            res = await d.run_text_turn("how are you")  # canned table entry, but the model answers now
+            assert res.get("chat") == "chat_model" and len(seen) == 1
+            assert voice.spoken[-1] == "Fluffy and fully charged, thanks for asking."
+            await d.run_text_turn("tell me a joke")  # curated deck: instant, 0 model calls
+            assert len(seen) == 1 and voice.spoken[-1] in JOKES
+            await d.run_text_turn("another one")
+            assert len(seen) == 1 and voice.spoken[-1] in JOKES
+        finally:
+            await d.stop()
+            tel.close()

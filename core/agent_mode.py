@@ -277,19 +277,85 @@ async def run(daemon: Any, utterance: str, *, reason: str = "request", turn_id: 
                       "replanned": replanned, "model_calls": model_calls}}
 
 
+_PAST = {"open": "opened", "launch": "launched", "start": "started", "close": "closed", "quit": "quit",
+         "search": "searched", "look": "looked", "find": "found", "click": "clicked", "double-click": "double-clicked",
+         "type": "typed", "write": "wrote", "press": "pressed", "scroll": "scrolled", "go": "went", "take": "took",
+         "set": "set", "play": "played", "pause": "paused", "switch": "switched", "select": "selected",
+         "copy": "copied", "paste": "pasted", "save": "saved", "show": "showed", "move": "moved", "put": "put",
+         "turn": "turned", "toggle": "toggled", "create": "created", "make": "made", "add": "added", "send": "sent",
+         "mute": "muted", "unmute": "unmuted", "minimize": "minimized", "maximize": "maximized", "reload": "reloaded",
+         "refresh": "refreshed", "navigate": "navigated", "enter": "entered"}
+_NOUN = {"search": "the search", "look": "the search", "find": "the search", "click": "the click",
+         "double-click": "the click", "type": "the typing", "write": "the typing", "enter": "the typing",
+         "press": "the key press", "scroll": "the scroll", "save": "saving", "send": "sending"}
+_GERUND = {"open": "opening", "launch": "launching", "start": "starting", "close": "closing", "quit": "quitting",
+           "play": "playing", "go": "going", "take": "taking", "set": "setting", "switch": "switching",
+           "turn": "turning", "toggle": "toggling", "create": "creating", "make": "making", "show": "showing"}
+FINAL_MAX_WORDS = 25
+
+
+def _verb(cmd: str) -> tuple[str, str]:
+    parts = cmd.strip().split(None, 1)
+    return (parts[0].lower(), parts[1] if len(parts) > 1 else "") if parts else ("", "")
+
+
+def _done_phrase(cmd: str) -> str | None:
+    """'open google chrome' -> 'opened google chrome'; None for a verb we cannot phrase honestly."""
+    verb, rest = _verb(cmd)
+    past = _PAST.get(verb)
+    return f"{past} {rest}".strip() if past else None
+
+
+def _failed_phrase(cmd: str) -> str:
+    """'search for pizza on maps' -> 'the search'; 'open Maps' -> 'opening Maps'; else 'the next step'."""
+    verb, rest = _verb(cmd)
+    if verb in _NOUN:
+        return _NOUN[verb]
+    if verb in _GERUND:
+        return f"{_GERUND[verb]} {rest}".strip()
+    return "the next step"
+
+
+def _join(phrases: list[str]) -> str:
+    return phrases[0] if len(phrases) == 1 else ", ".join(phrases[:-1]) + " and " + phrases[-1]
+
+
+def _cap(line: str) -> str:
+    return line[:1].upper() + line[1:]
+
+
 def _final_line(status: str, outcomes: list[StepOutcome], say: str, plan: list[str]) -> str:
+    """The spoken end line, built ONLY from what the steps proved after they ran (the plan's SAY is never trusted
+    as a result: it was written before anything happened)."""
     if status == "aborted":
         return "Okay, stopped."
-    if not plan and not outcomes:
-        return say or "I can't do that one yet."
-    if status == "ok":
-        return say or "All done."
-    if status == "capped":
-        return say or "I did what I could in time."
-    failed = next((o for o in reversed(outcomes) if not o.ok), None)
-    if say and status == "failed" and outcomes and outcomes[-1].ok:
-        return say
-    return f"I got stuck at {failed.command}." if failed else (say or "That didn't work out.")
+    if not outcomes:
+        refusal = say if re.search(r"(?i)\b(?:can't|cannot|can not|don't|unable|not able)\b", say or "") else ""
+        return refusal or "I can't do that one yet."
+    done = [o for o in outcomes if o.ok]
+    first_fail = next((o for o in outcomes if not o.ok), None)
+    if first_fail is None:
+        if status == "capped":
+            return f"I got through {len(done)} steps, then ran out of time."
+        phrases = [_done_phrase(o.command) for o in done]
+        if all(phrases):
+            line = "I " + _join([p for p in phrases if p]) + "."
+            if len(line.split()) <= FINAL_MAX_WORDS:  # a sentence splitter would break 'maps.google.com'
+                return line
+        return "Done!"
+    failed = _failed_phrase(first_fail.command)
+    after = [o for o in outcomes[outcomes.index(first_fail) + 1:] if o.ok]
+    before = [p for p in (_done_phrase(o.command) for o in outcomes[: outcomes.index(first_fail)] if o.ok) if p]
+    if status == "ok" and after and _done_phrase(after[-1].command):  # the one re-plan recovered
+        line = f"{_cap(failed)} didn't work, so I {_done_phrase(after[-1].command)} instead."
+    elif before:
+        line = f"I {before[-1]}, but {failed} didn't work."
+    else:
+        line = f"{_cap(failed)} didn't work."
+    if len(line.split()) <= FINAL_MAX_WORDS:
+        return line
+    verb, _ = _verb(first_fail.command)  # a long object: name the kind of step only
+    return f"{_cap(_NOUN.get(verb) or (_GERUND[verb] + ' it' if verb in _GERUND else 'the next step'))} didn't work."
 
 
 async def escalate(daemon: Any, utterance: str, *, reason: str, turn_id: str | None = None,
