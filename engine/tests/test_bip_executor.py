@@ -348,8 +348,8 @@ def test_voice_action_request_goes_to_executor_not_chat(engine: dict[str, Any], 
     assert server._executor_takes("dump the messy notes into my inbox")
     assert not server._executor_takes("are you smarter than siri?")
     with TestClient(server.app) as client:
-        body = client.post("/api/command", json={"prompt": "write a note saying hello jury", "voice_enabled": False}).json()
-    assert body["routing_reason"] == "bip_executor" and ran == ["write a note saying hello jury"]
+        body = client.post("/api/command", json={"prompt": "dump the messy notes into my inbox", "voice_enabled": False}).json()
+    assert body["routing_reason"] == "bip_executor" and ran == ["dump the messy notes into my inbox"]
 
 
 def test_bip_failure_verdict_beats_an_ok_tool_event(engine: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
@@ -365,7 +365,7 @@ def test_bip_failure_verdict_beats_an_ok_tool_event(engine: dict[str, Any], monk
     monkeypatch.setattr(server.bip_executor, "should_route", lambda _p: True)
     monkeypatch.setattr(server.bip_executor, "run_turn", _not_up)
     with TestClient(server.app) as client:
-        body = client.post("/api/command", json={"prompt": "write a note saying hello jury", "voice_enabled": False}).json()
+        body = client.post("/api/command", json={"prompt": "dump the messy notes into my inbox", "voice_enabled": False}).json()
     assert "Notes didn't come up" in body["speech"] and "is up" not in body["speech"]
     assert body["beam"] == "alert"
 

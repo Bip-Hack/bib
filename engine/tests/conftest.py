@@ -47,3 +47,17 @@ def _strict_approval_policy_for_card_flow_tests(monkeypatch: pytest.MonkeyPatch)
     if server is None or not hasattr(server, "settings_store"):
         return
     monkeypatch.setattr(server.settings_store, "approval_policy", "always")
+
+
+
+@pytest.fixture(autouse=True)
+def _never_touch_real_notes(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Tests never run osascript against the real Notes app; tests that need a note patch their own."""
+    server = sys.modules.get("server")
+    if server is None or not hasattr(server, "create_note"):
+        return
+
+    async def _refuse(*_a: object, **_kw: object) -> tuple[bool, str]:
+        return False, "Notes disabled in tests"
+
+    monkeypatch.setattr(server, "create_note", _refuse)

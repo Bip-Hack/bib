@@ -51,6 +51,7 @@ try:
     from .bip_executor import BIP_EXECUTOR_LABEL, BipExecutor, BipTurnResult
     from .system_control import SystemControl, SystemControlOutcome
     from .screen_reader import SCREEN_READ_INSTRUCTION, ScreenRead, ScreenReader, is_screen_read_request
+    from .notes_lane import NoteRequest, clean_generated_line, create_note, fallback_line, note_generation_prompt, note_title, parse_note_request
     from .persona import (
         BIB_NAME,
         BIB_SPICY_SYSTEM_PROMPT,
@@ -136,6 +137,7 @@ except ImportError:
     from bip_executor import BIP_EXECUTOR_LABEL, BipExecutor, BipTurnResult
     from system_control import SystemControl, SystemControlOutcome
     from screen_reader import SCREEN_READ_INSTRUCTION, ScreenRead, ScreenReader, is_screen_read_request
+    from notes_lane import NoteRequest, clean_generated_line, create_note, fallback_line, note_generation_prompt, note_title, parse_note_request
     from persona import (
         BIB_NAME,
         BIB_SPICY_SYSTEM_PROMPT,
@@ -1866,6 +1868,68 @@ async def _answer_from_screen(prompt: str, read: ScreenRead, *, spicy: bool) -> 
     return reply, llm_ms, model_label
 
 
+async def _generate_note_line(note: NoteRequest, *, spicy: bool) -> tuple[str, str]:
+    """BIP's persona writes the funny audience line; returns (line, model label). Fallback list if empty or long."""
+    chat_url, chat_tier = await resolve_chat_endpoint()
+    model_label = (
+        Path(str(model_router.resolve_8b_model_path() or "Qwen3.5-4B")).stem if chat_tier == DEEP_TIER else DEFAULT_MODEL_NAME
+    )
+    payload: dict[str, Any] = {
+        "model": "local",
+        "temperature": 0.9,
+        "top_p": 0.95,
+        "top_k": 40,
+        "max_tokens": 90,
+        "stream": False,
+        "chat_template_kwargs": {"enable_thinking": False},
+        "messages": build_chat_messages(note_generation_prompt(note), spicy_mode=True),
+    }
+    client = http_client or httpx.AsyncClient(timeout=20.0)
+    try:
+        resp = await client.post(f"{chat_url.rstrip('/')}/v1/chat/completions", json=payload, timeout=20.0)
+        raw = str(resp.json()["choices"][0]["message"].get("content") or "") if resp.status_code == 200 else ""
+    except Exception as exc:  # noqa: BLE001 - a dead chat tier falls back to the line list
+        print(f"[notes] persona line failed: {exc}")
+        raw = ""
+    finally:
+        if client is not http_client:
+            await client.aclose()
+    line = clean_generated_line(clean_spoken_reply(_strip_think_block(raw)))
+    if line:
+        return line, model_label
+    return fallback_line(), "BIP fallback lines"
+
+
+async def _run_note_turn(req: "CommandRequest", note: NoteRequest, *, spicy: bool, started: float) -> dict[str, Any]:
+    """Write the note into Notes with one AppleScript call, show it, then one short spicy line."""
+    model = "Notes (AppleScript)"
+    body = note.body
+    if note.generate:
+        body, model = await _generate_note_line(note, spicy=spicy)
+    title = note_title(note, body)
+    ok, detail = await create_note(title, body)
+    if ok:
+        speech = spicy_done("It's in Notes and on your screen" if note.generate else "Note's up in Notes", spicy_mode=spicy)
+    else:
+        print(f"[notes] create failed: {detail}")
+        speech = spicy_failure("I couldn't write the note in Notes.", spicy_mode=spicy)
+    event = _executor_result_event(
+        req,
+        action="create_note",
+        speech=speech,
+        ok=ok,
+        executed=ok,
+        routing_reason="notes_lane",
+        latency_ms=round((time.perf_counter() - started) * 1000.0, 2),
+        exec_ms=0.0,
+        model=model,
+        tools=[{"tool": "create_note", "args": {"title": title}, "status": "ok" if ok else "error", "detail": detail[:120], "ms": 0.0}],
+        spicy=spicy,
+    )
+    event["note"] = {"title": title, "body": body}
+    return await _finish_executor_turn(req, event, success=ok)
+
+
 async def _run_screen_read_turn(req: "CommandRequest", *, spicy: bool, started: float) -> dict[str, Any] | None:
     """"Read the chat" / "what does this message say": Bip's Electron-aware AX snapshot, then BIP answers.
 
@@ -3333,6 +3397,17 @@ async def run_command_endpoint(req: CommandRequest) -> Any:
         if _should_route_to_teach(req.prompt, req.teach_mode)
         else (False if req.teach_mode is False else None)
     )
+
+    # Notes: "write a note saying hello jury", "a note with a funny message for the audience". Deterministic,
+    # before any model picks a tool (the executor only opened Notes for these).
+    note_request = parse_note_request(req.prompt) if req.lasso_rect is None else None
+    if note_request is not None and effective_teach_mode is not True and not (req.dry_run or settings_store.dry_run):
+        return await _run_note_turn(
+            req,
+            note_request,
+            spicy=persona_state.spicy_mode if req.spicy_mode is None else bool(req.spicy_mode),
+            started=time.perf_counter(),
+        )
 
     # Wi-Fi, Bluetooth, dark mode, volume and timers run on BipNative and are read back before BIP speaks.
     # They never reach a chat model, and "it's still on" re-checks and retries the last change.
@@ -6268,7 +6343,7 @@ async def _iter_voice_stream_turn(req: VoiceStreamTurnRequest):
         intent.kind in {"chat", "clarify"}
         and req.lasso_rect is None
         and not is_conversational_question(intent.prompt)
-        and _executor_takes(intent.prompt)
+        and (_executor_takes(intent.prompt) or parse_note_request(intent.prompt) is not None)
     ):
         # Voice and wake word take the same executor-first router as typed /api/command:
         # "dump the messy notes into my inbox" acts, it never gets a chat promise.
