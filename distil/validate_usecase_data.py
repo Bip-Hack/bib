@@ -32,7 +32,7 @@ DATA_DIR = DISTIL_DIR / "data"
 
 ALLOWED_INPUT_KEYS = {"app_name", "window_title", "elements", "user_goal", "skill"}
 REQUIRED_INPUT_KEYS = {"app_name", "window_title", "elements", "user_goal"}
-ALLOWED_SKILLS = {"general-buddy", "chess-coach", "creative-dj"}
+ALLOWED_SKILLS = {"general-buddy", "chess-coach", "creative-dj", "make-reel"}
 REQUIRED_ELEMENT_KEYS = {"id", "role", "title"}
 EXPECTED_OUTPUT_KEY_ORDER = ["action", "target_id", "text", "keys", "query", "risk"]
 EXPECTED_OUTPUT_KEYS = set(EXPECTED_OUTPUT_KEY_ORDER)

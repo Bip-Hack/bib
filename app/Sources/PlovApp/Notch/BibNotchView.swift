@@ -592,6 +592,14 @@ struct BibNotchView: View {
     }
 
     private var stageLabel: String {
+        if activity == .thinking, let progress = state.taskProgress {
+            let pct = Int((min(1.0, max(0.0, progress)) * 100.0).rounded())
+            let label = state.taskStageLabel?.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let label, !label.isEmpty {
+                return "\(label) · \(pct)%"
+            }
+            return "Cutting · \(pct)%"
+        }
         if activity == .thinking && state.activeModelTier.uppercased().contains("8B") {
             return "8B · One sec"
         }
@@ -703,13 +711,17 @@ struct BibNotchView: View {
 
     // MARK: Stage
 
+    private var stageIndicatorWidth: CGFloat {
+        state.taskProgress != nil ? 48 : 34
+    }
+
     @ViewBuilder
     private var stageContent: some View {
         if model.edge.isVertical {
             VStack(spacing: 10) {
                 ghost(size: 24, animates: true)
                 NotchStageIndicator(activity: activity, state: state)
-                    .frame(width: 30, height: 20)
+                    .frame(width: state.taskProgress != nil ? 44 : 30, height: 20)
             }
             .padding(contentInsets)
         } else if isTopPanelBridge {
@@ -720,14 +732,14 @@ struct BibNotchView: View {
                     wordmark.opacity(0.82)
                 } right: {
                     NotchStageIndicator(activity: activity, state: state)
-                        .frame(width: 34, height: 20)
+                        .frame(width: stageIndicatorWidth, height: 20)
                 }
             } else {
                 HStack(spacing: 7) {
                     wordmark.opacity(0.82)
                     Spacer(minLength: cameraGap)
                     NotchStageIndicator(activity: activity, state: state)
-                        .frame(width: 34, height: 20)
+                        .frame(width: stageIndicatorWidth, height: 20)
                 }
                 .padding(.horizontal, 22)
             }
@@ -738,7 +750,7 @@ struct BibNotchView: View {
                 ghost(size: 22, animates: true)
             } right: {
                 NotchStageIndicator(activity: activity, state: state)
-                    .frame(width: 34, height: 20)
+                    .frame(width: stageIndicatorWidth, height: 20)
             }
             .accessibilityElement(children: .combine)
             .accessibilityLabel(stageLabel)
@@ -754,7 +766,7 @@ struct BibNotchView: View {
                     .animation(NotchMotion.crossfade, value: stageLabel)
                 Spacer(minLength: cameraGap)
                 NotchStageIndicator(activity: activity, state: state)
-                    .frame(width: 34, height: 20)
+                    .frame(width: stageIndicatorWidth, height: 20)
             }
             .padding(contentInsets)
         }
@@ -1258,7 +1270,11 @@ struct NotchStageIndicator: View {
         case .listening, .speaking:
             waveform(time: time, tint: tint)
         case .thinking:
-            thinkingDots(time: time, tint: tint)
+            if let progress = state.taskProgress {
+                progressRing(progress: progress, tint: tint)
+            } else {
+                thinkingDots(time: time, tint: tint)
+            }
         case .awaitingApproval, .pointing:
             beacon(time: time, tint: tint)
         case .idle, .paused:
@@ -1297,6 +1313,29 @@ struct NotchStageIndicator: View {
             energy = 0.18 + 0.82 * primary * secondary
         }
         return minHeight + (maxHeight - minHeight) * CGFloat(energy * envelope)
+    }
+
+    private func progressRing(progress: Double, tint: Color) -> some View {
+        let clamped = min(1.0, max(0.02, progress))
+        let pct = Int((min(1.0, max(0.0, progress)) * 100.0).rounded())
+        return HStack(spacing: 4) {
+            ZStack {
+                Circle()
+                    .stroke(tint.opacity(0.24), lineWidth: 2.2)
+                Circle()
+                    .trim(from: 0, to: clamped)
+                    .stroke(tint, style: StrokeStyle(lineWidth: 2.2, lineCap: .round))
+                    .rotationEffect(.degrees(-90))
+                    .shadow(color: tint.opacity(0.65), radius: 3)
+            }
+            .frame(width: 14, height: 14)
+            Text("\(pct)%")
+                .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                .foregroundStyle(.white.opacity(0.92))
+                .lineLimit(1)
+                .fixedSize()
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private func thinkingDots(time: Double, tint: Color) -> some View {

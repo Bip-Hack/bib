@@ -298,4 +298,29 @@ struct PlovCoreTests {
         #expect(sb.baseAvgMs == 338)
         #expect(sb.bibAvgMs == 182)
     }
+
+    @Test("Decodes reel_progress wire payload with clamped progress and stage label")
+    func decodesReelProgressEvent() throws {
+        let payload = """
+        {
+          "type": "reel_progress",
+          "state": "working",
+          "beam": "active",
+          "action": "make_reel",
+          "progress": 0.64,
+          "stage": "Whisper captions",
+          "target_label": "Whisper captions 64%",
+          "speech": "Extracting word timestamps locally"
+        }
+        """
+
+        let event = try JSONDecoder().decode(PlovEvent.self, from: Data(payload.utf8))
+        #expect(event.eventType == "reel_progress")
+        #expect(event.state == .working)
+        #expect(event.beam == .active)
+        #expect(event.action == "make_reel")
+        #expect(event.progress == 0.64)
+        #expect(event.progressStage == "Whisper captions")
+        #expect(event.speech == "Extracting word timestamps locally")
+    }
 }

@@ -72,6 +72,9 @@ final class PlovAppState {
     var latencyMs: Int?
     var modelName: String?
     var lastDelivery: String?
+    /// Normalized 0...1 progress & stage label for long-running local skills (e.g. `make_reel`) shown in the notch.
+    var taskProgress: Double?
+    var taskStageLabel: String?
 
     var isBuddyVisible: Bool = true
     var isDemoPreviewActive: Bool = false
@@ -514,6 +517,24 @@ final class PlovAppState {
             return
         }
 
+        if event.eventType == "reel_progress" {
+            doneFadeTask?.cancel()
+            isPaused = false
+            buddyState = .working
+            beamMode = .active
+            taskProgress = event.progress
+            taskStageLabel = event.progressStage ?? event.targetLabel ?? "Cutting reel"
+            actionLabel = taskStageLabel
+            if let speechText = event.speech, !speechText.isEmpty {
+                speech = speechText
+            }
+            if let model = event.model, !model.isEmpty {
+                modelName = model
+            }
+            syncNotchActivity()
+            return
+        }
+
         // Interactive F13 / Local Drawing DSL streaming & part spotlight events
         if event.eventType == "draw_start" {
             drawingOverlay.beginStream()
@@ -669,6 +690,13 @@ final class PlovAppState {
 
         if event.state == .working {
             commandAnswer = nil
+            if let prog = event.progress {
+                taskProgress = prog
+                taskStageLabel = event.progressStage ?? event.targetLabel
+            }
+        } else if event.eventType == "result" || event.beam == .done || event.beam == .idle || event.beam == .alert {
+            taskProgress = nil
+            taskStageLabel = nil
         }
 
         if event.action == "teach_cleared" || event.action == "cancelled" {

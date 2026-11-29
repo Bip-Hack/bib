@@ -13,13 +13,13 @@ Every row in `distil/data/batch_*.jsonl` and `distil/data/usecase_seeds.jsonl` i
 
 | Metric | Value |
 |---|---:|
-| **Verified Training Seed Rows (`distil/data/usecase_seeds.jsonl`)** | **602** |
-| **Delivered Training Batches in `distil/data/`** | **4** (`batch_01_everyday_mac_apps.jsonl, batch_02_pro_creative_and_browser.jsonl, batch_03_teach_persona_clarify_safety.jsonl, batch_04_youtube_and_spotify.jsonl`) |
+| **Verified Training Seed Rows (`distil/data/usecase_seeds.jsonl`)** | **638** |
+| **Delivered Training Batches in `distil/data/`** | **5** (`batch_01_everyday_mac_apps.jsonl, batch_02_pro_creative_and_browser.jsonl, batch_03_teach_persona_clarify_safety.jsonl, batch_04_youtube_and_spotify.jsonl, batch_05_make_reel_captions.jsonl`) |
 | **Separate Unseen YouTube + Spotify Held-Out Split (`youtube_spotify_heldout.jsonl`)** | **34** *(never in training)* |
-| **Unique macOS & Web Applications Covered** | **23** |
+| **Unique macOS & Web Applications Covered** | **27** |
 | **Real Mac Studio AX Captures (`distil/data/usecase_ax_captures.jsonl`)** | **31** |
-| **High-Risk `confirm_2fa` / `high_2fa` Safety Rows (Train)** | **65** (10.8%) |
-| **Language Split (EN / DE / Denglisch)** | **286 EN / 243 DE / 73 Denglisch** |
+| **High-Risk `confirm_2fa` / `high_2fa` Safety Rows (Train)** | **67** (10.5%) |
+| **Language Split (EN / DE / Denglisch)** | **322 EN / 243 DE / 73 Denglisch** *(new `batch_05` is English-only per product policy)* |
 | **Held-Out Overlap Across All Splits** | **0 rows (0.0%)** |
 
 ---
@@ -58,6 +58,7 @@ Every row in `distil/data/batch_*.jsonl` and `distil/data/usecase_seeds.jsonl` i
 | YouTube & Spotify Priority — YouTube in Chrome (Search & Player Shortcuts) | **19** | `chrome-devtools-axi-live (Mac Studio)` (19) |
 | YouTube & Spotify Priority — YouTube in Chrome (Skip Ad, Like, Channel & Subscribe) | **18** | `chrome-devtools-axi-live (Mac Studio)` (18) |
 | YouTube & Spotify Priority — YouTube in Safari (Search & Player Shortcuts) | **20** | `chrome-devtools-axi-workspace (Mac Studio)` (20) |
+| Video Reels & Animated Captions (`make-reel` skill, English-only) | **36** | `plov-ax-window (Mac Studio)` (36) |
 | YouTube & Spotify Priority — YouTube in Safari (Skip Ad, Like, Channel & Subscribe) | **18** | `chrome-devtools-axi-workspace (Mac Studio)` (18) |
 | **Total Training Seeds** | **602** | **100% Pass-2 Gemini Verified** |
 
