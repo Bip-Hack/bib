@@ -292,3 +292,224 @@ def test_all_distil_drawing_dataset_rows_compile_to_valid_svg() -> None:
             assert len(compiled["parts"]) == len(dsl["parts"])
             total += 1
     assert total == 84
+
+
+@pytest.mark.anyio
+async def test_esp_key_probes_f13_once_caches_401_and_sets_fallback_badge(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    key_file = tmp_path / "hack.key"
+    fake_esp = "f13_esp_" + "z" * 88
+    key_file.write_text(fake_esp + "\n", encoding="utf-8")
+    monkeypatch.delenv("F13_API_KEY", raising=False)
+    monkeypatch.setenv("F13_KEY_PATH", str(key_file))
+
+    calls = 0
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        return httpx.Response(
+            401,
+            json={"message": "Invalid or expired access token", "error": "Unauthorized", "statusCode": 401},
+        )
+
+    mgr = F13DrawManager(feature_flag="auto")
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as mock_client:
+        events_first = [
+            ev
+            async for ev in mgr.stream_generate(
+                "Explain OAuth 2.0 with a diagram",
+                use_llm=False,
+                client=mock_client,
+            )
+        ]
+        events_second = [
+            ev
+            async for ev in mgr.stream_generate(
+                "Draw DNS lookup flow",
+                use_llm=False,
+                client=mock_client,
+            )
+        ]
+
+    # Probed once on first auto call, cached on second call without leaking secret
+    assert calls == 1
+    assert mgr.get_status()["f13_last_response_class"] == "f13_http_401"
+    serialized = json.dumps([events_first, events_second, mgr.get_status()])
+    assert fake_esp not in serialized
+
+    for events in (events_first, events_second):
+        final = [e["drawing"] for e in events if e["event"] == "complete"][0]
+        assert final["f13_fallback_reason"] == "f13_http_401"
+        strokes = [e for e in events if e["event"] == "stroke"]
+        assert len(strokes) >= 3
+        assert all("<svg" in (s.get("partial_svg") or "") and "</svg>" in (s.get("partial_svg") or "") for s in strokes)
+
+
+@pytest.mark.anyio
+async def test_f13_online_default_omits_accent_and_closes_partial_svg(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("F13_API_KEY", "f13_sk_live_" + "C" * 43)
+    sse_payload = (
+        'data: {"type":"delta","text":"<svg xmlns=\\"http://www.w3.org/2000/svg\\" viewBox=\\"0 0 640 380\\"><g id=\\"p1\\">"}\n\n'
+        'data: {"type":"delta","text":"<rect x=\\"40\\" y=\\"100\\" width=\\"140\\" height=\\"80\\"/>"}\n\n'
+        'data: {"type":"delta","text":"</g></svg>"}\n\n'
+        'data: {"type":"save_error","message":"Could not save to your workspace"}\n\n'
+        'data: {"type":"done"}\n\n'
+    )
+
+    seen_body: dict[str, Any] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen_body.update(json.loads(request.content.decode("utf-8")))
+        return httpx.Response(
+            200,
+            headers={"Content-Type": "text/event-stream"},
+            content=sse_payload.encode("utf-8"),
+        )
+
+    mgr = F13DrawManager(feature_flag="auto")
+    events: list[dict[str, Any]] = []
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as mock_client:
+        async for ev in mgr.stream_generate("Draw a box", client=mock_client):
+            events.append(ev)
+
+    assert "accent" not in seen_body
+    strokes = [e for e in events if e["event"] == "stroke"]
+    assert len(strokes) >= 1
+    assert strokes[0]["partial_svg"].endswith("</g></svg>")
+    complete = [e["drawing"] for e in events if e["event"] == "complete"][0]
+    assert complete["provider"] == "f13"
+
+
+@pytest.mark.anyio
+async def test_4b_drawing_discovery_and_16gb_mutual_exclusion(tmp_path: Path) -> None:
+    from router import (
+        ModelRouter,
+        discover_4b_drawing_adapter,
+        discover_4b_drawing_model,
+    )
+
+    models_dir = tmp_path / "models"
+    draw_dir = models_dir / "adapters" / "drawing"
+    draw_dir.mkdir(parents=True)
+
+    base_4b = models_dir / "Qwen3.5-4B-Q4_K_M.gguf"
+    base_8b = models_dir / "Qwen3-8B-Q4_K_M.gguf"
+    lora_r1 = draw_dir / "bip-qwen3.5-4b-drawing-r1-lora.gguf"
+    lora_r3 = draw_dir / "bip-qwen3.5-4b-drawing-r3-lora.gguf"
+    for p in (base_4b, base_8b, lora_r1, lora_r3):
+        p.write_bytes(b"GGUF")
+
+    assert discover_4b_drawing_model([models_dir]) == base_4b
+    assert discover_4b_drawing_adapter([models_dir]) == lora_r3
+
+    class _FakeProc:
+        def __init__(self, port: int) -> None:
+            self.port = port
+            self.returncode: int | None = None
+
+        def terminate(self) -> None:
+            self.returncode = 0
+
+        async def wait(self) -> int:
+            self.returncode = 0
+            return 0
+
+    running_ports: set[int] = set()
+    peak_concurrent = 0
+
+    async def fake_spawner(_model_path: Path, port: int) -> _FakeProc:
+        nonlocal peak_concurrent
+        proc = _FakeProc(port)
+        running_ports.add(port)
+        peak_concurrent = max(peak_concurrent, len(running_ports))
+        return proc
+
+    async def fake_health(_client: httpx.AsyncClient, url: str) -> bool:
+        port = int(url.rsplit(":", 1)[-1])
+        if port == 8081 and router._deep_proc is not None and router._deep_proc.returncode is not None:
+            running_ports.discard(8081)
+        if port == 8083 and router._draw_4b_proc is not None and router._draw_4b_proc.returncode is not None:
+            running_ports.discard(8083)
+        return port in running_ports
+
+    router = ModelRouter(
+        cache_dirs=[models_dir],
+        deep_port=8081,
+        draw_4b_port=8083,
+        enable_lazy_spawn=True,
+        draw_4b_auto_download=False,
+        spawner=fake_spawner,
+        health_checker=fake_health,
+    )
+
+    async with httpx.AsyncClient() as client:
+        ok_8b, _ = await router.ensure_deep_tier_ready(client)
+        assert ok_8b is True
+        assert 8081 in running_ports
+
+        # Spawning 4B Drawing must unload 8B first so 16 GB budget is never exceeded
+        draw_url, label, err = await router.ensure_draw_4b_ready(client)
+        if router._deep_proc is None or router._deep_proc.returncode is not None:
+            running_ports.discard(8081)
+        assert draw_url == "http://127.0.0.1:8083"
+        assert label == "BIP 4B · Distil"
+        assert err is None
+        assert router._deep_proc is None
+        assert 8081 not in running_ports
+
+        # Spawning 8B again unloads 4B Drawing first
+        ok_8b_again, _ = await router.ensure_deep_tier_ready(client)
+        assert ok_8b_again is True
+        assert router._draw_4b_proc is None
+
+
+def test_drawing_routing_never_leaks_to_plain_chat_or_teach(monkeypatch: pytest.MonkeyPatch) -> None:
+    from intent import classify_turn, is_conversational_question
+
+    monkeypatch.delenv("F13_API_KEY", raising=False)
+    monkeypatch.setenv("F13_KEY_PATH", "/nonexistent/f13.key")
+
+    async def _offline_llama(_client: Any) -> tuple[bool, dict[str, str]]:
+        return (False, {"model_name": "Qwen3.5-2B-Test", "model_file": "test.gguf", "model_tier": "2B", "model_quant": "Q4_K_M"})
+
+    monkeypatch.setattr(server, "check_llama_health", _offline_llama)
+
+    draw_prompts = [
+        "Draw how OAuth 2.0 works",
+        "Explain DNS resolution with a diagram",
+        "Show me how these tables relate with a flowchart",
+        "Explain this architecture visually",
+        "Walk me through the request pipeline with a diagram",
+        "Sketch a microservice data flow",
+    ]
+    for prompt in draw_prompts:
+        assert is_draw_prompt(prompt) is True, prompt
+        assert classify_turn(prompt).kind == "draw", prompt
+        assert is_conversational_question(prompt) is False, prompt
+
+    # Non-drawing UI commands and destructive prompts must NOT route to drawing
+    assert is_draw_prompt("Click the Chart tab") is False
+    assert is_draw_prompt("Open Sketch") is False
+    assert is_draw_prompt("What is OAuth 2.0?") is False
+
+    with TestClient(server.app) as client:
+        for prompt in draw_prompts[:3]:
+            res = client.post("/api/command", json={"prompt": prompt, "voice_enabled": False})
+            assert res.status_code == 200
+            assert res.json()["action"] == "draw", prompt
+
+        # Voice stream-turn ALSO routes drawing prompts to drawing, never plain chat
+        with client.stream(
+            "POST",
+            "/api/voice/stream-turn",
+            json={"prompt": "Explain OAuth 2.0 with a diagram", "voice_enabled": False, "play": False, "stream": True},
+        ) as vres:
+            assert vres.status_code == 200
+            vbody = "".join(vres.iter_text())
+            assert '"intent": "draw"' in vbody
+            assert server.f13_draw_manager.active_drawing is not None

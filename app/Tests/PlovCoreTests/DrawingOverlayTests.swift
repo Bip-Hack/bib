@@ -130,4 +130,59 @@ struct DrawingOverlayTests {
         #expect(!state.isVisible)
         #expect(state.activeDrawing == nil)
     }
+
+    @Test("Progressive stroke shapes, fallback badge, and F13 SVG vector parser work end to end")
+    func progressiveStrokesFallbackAndSVGParser() throws {
+        let strokeJSON = """
+        {
+          "type": "draw_stroke",
+          "state": "working",
+          "beam": "active",
+          "action": "draw",
+          "drawing_id": "draw-live-4b",
+          "provider": "local-dsl",
+          "stroke_index": 0,
+          "f13_fallback_reason": "f13_http_401",
+          "shape": { "type": "box", "color": "ocean", "x": 36, "y": 120, "w": 150, "h": 90, "title": "Client" },
+          "partial_svg": "<svg xmlns=\\"http://www.w3.org/2000/svg\\" viewBox=\\"0 0 640 380\\"><rect x=\\"36\\" y=\\"120\\" width=\\"150\\" height=\\"90\\" fill=\\"#4FD1FF\\"/></svg>"
+        }
+        """
+        let strokeEvent = try JSONDecoder().decode(PlovEvent.self, from: Data(strokeJSON.utf8))
+        #expect(strokeEvent.strokeShape?.type == "box")
+        #expect(strokeEvent.f13FallbackReason == "f13_http_401")
+
+        var state = DrawingOverlayState()
+        state.beginStream(provider: "local-dsl", fallbackReason: "f13_http_401")
+        #expect(state.hasFallbackBadge)
+
+        state.recordStroke(
+            index: strokeEvent.strokeIndex,
+            shape: strokeEvent.strokeShape,
+            partialSvg: strokeEvent.partialSvg,
+            provider: strokeEvent.drawingProvider,
+            fallbackReason: strokeEvent.f13FallbackReason
+        )
+        #expect(state.streamedShapes.count == 1)
+        #expect(state.streamedShapes.first?.title == "Client")
+        #expect(state.partialSvg?.contains("<svg") == true)
+
+        let f13SVG = """
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 380">
+          <rect x="0" y="0" width="640" height="380" fill="#0B101D"/>
+          <g id="p1" data-part-id="p1">
+            <rect x="40" y="110" width="160" height="90" rx="12" fill="rgba(79,209,255,0.16)" stroke="#4FD1FF" stroke-width="2"/>
+            <text x="120" y="160" text-anchor="middle" fill="#E8F9FF" font-size="13">Browser</text>
+          </g>
+          <g id="p2" data-part-id="p2">
+            <path d="M 200 155 Q 240 135 280 155" fill="none" stroke="#F5C443" stroke-width="2.2"/>
+            <circle cx="330" cy="155" r="42" fill="rgba(52,211,153,0.16)" stroke="#34D399" stroke-width="2"/>
+          </g>
+        </svg>
+        """
+        let scene = SimpleSVGScene.parse(f13SVG)
+        #expect(scene != nil)
+        #expect(scene?.viewBox.width == 640)
+        #expect((scene?.primitives.count ?? 0) >= 4)
+        #expect(scene?.primitives.first?.partId == "p1")
+    }
 }

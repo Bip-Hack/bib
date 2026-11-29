@@ -14,6 +14,7 @@ Two complementary drawing paths under one unified interactive SVG contract:
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -29,11 +30,14 @@ try:
     from .drawing_dsl import (
         DRAWING_DSL_JSON_SCHEMA,
         DRAWING_DSL_SYSTEM_PROMPT,
+        DrawingShapeSpec,
         DrawingSpec,
         IncrementalPartParser,
         build_instant_drawing_dsl,
+        close_partial_svg,
         compile_dsl_to_svg,
         compile_part_svg,
+        compile_partial_shapes_svg,
         compile_shape_svg,
         sanitize_and_index_svg,
     )
@@ -41,11 +45,14 @@ except ImportError:
     from drawing_dsl import (
         DRAWING_DSL_JSON_SCHEMA,
         DRAWING_DSL_SYSTEM_PROMPT,
+        DrawingShapeSpec,
         DrawingSpec,
         IncrementalPartParser,
         build_instant_drawing_dsl,
+        close_partial_svg,
         compile_dsl_to_svg,
         compile_part_svg,
+        compile_partial_shapes_svg,
         compile_shape_svg,
         sanitize_and_index_svg,
     )
@@ -277,6 +284,9 @@ class F13DrawManager:
         self.active_drawing: dict[str, Any] | None = None
         self.highlighted_part_id: str | None = None
         self.recent_metrics: list[dict[str, Any]] = []
+        self.last_f13_response_class: str | None = None
+        # SHA-256(key|base_url) -> (expires_monotonic, reason, detail); raw key is never stored.
+        self._auth_rejected_cache: dict[str, tuple[float, str, str]] = {}
 
     def get_status(self) -> dict[str, Any]:
         key, source = _read_f13_key_runtime()
@@ -303,6 +313,7 @@ class F13DrawManager:
             "f13_key_status": compat["key_status"],
             "f13_expected_key_format": compat["expected_key_format"],
             "f13_detail": compat["detail"],
+            "f13_last_response_class": self.last_f13_response_class,
             "active_drawing_id": self.active_drawing.get("drawing_id") if self.active_drawing else None,
             "highlighted_part_id": self.highlighted_part_id,
             "avg_f13_ttfs_ms": avg_f13_ttfs,
@@ -371,18 +382,31 @@ class F13DrawManager:
         window_title: str = "",
         elements: list[dict[str, Any]] | None = None,
         lasso_match: dict[str, Any] | None = None,
-        accent: str | None = "#4FD1FF",
+        accent: str | None = None,
+        allow_probe_non_sk: bool = False,
         timeout_sec: float = 28.0,
         client: httpx.AsyncClient | None = None,
     ) -> AsyncIterator[dict[str, Any]]:
         """Stream an interactive SVG directly from F13 (`POST /v1/generations`)."""
         key, _ = _read_f13_key_runtime()
         compat = inspect_f13_key_compatibility(key, base_url=self.base_url)
-        if not key or not compat["live_ready"]:
+        if not key or (not compat["live_ready"] and not allow_probe_non_sk):
+            self.last_f13_response_class = compat["key_status"]
             yield {
                 "event": "fallback",
                 "reason": compat["key_status"],
                 "detail": compat["detail"],
+            }
+            return
+
+        key_digest = hashlib.sha256(f"{self.base_url}|{key}".encode("utf-8")).hexdigest()
+        cached_reject = self._auth_rejected_cache.get(key_digest)
+        if cached_reject and time.monotonic() < cached_reject[0]:
+            self.last_f13_response_class = cached_reject[1]
+            yield {
+                "event": "fallback",
+                "reason": cached_reject[1],
+                "detail": cached_reject[2],
             }
             return
 
@@ -418,16 +442,6 @@ class F13DrawManager:
         saved_asset: dict[str, Any] | None = None
         stroke_count = 0
 
-        yield {
-            "event": "start",
-            "drawing_id": drawing_id,
-            "provider": "f13",
-            "source_mode": "online",
-            "source_label": "ONLINE · F13 VECTOR",
-            "prompt": prompt,
-            "bytes_sent_cloud": bytes_sent,
-        }
-
         owns_client = client is None
         http = client or httpx.AsyncClient(timeout=httpx.Timeout(timeout_sec, connect=6.0))
         try:
@@ -438,13 +452,36 @@ class F13DrawManager:
                 content=raw_body,
             ) as resp:
                 if resp.status_code != 200:
-                    err_text = (await resp.aread()).decode("utf-8", errors="ignore")[:240]
+                    err_text = (await resp.aread()).decode("utf-8", errors="ignore")
+                    if key and key in err_text:
+                        err_text = err_text.replace(key, "<REDACTED>")
+                    err_text = err_text[:200]
+                    reason = f"f13_http_{resp.status_code}"
+                    detail = f"F13 returned HTTP {resp.status_code}; switched to offline 4B Drawing DSL."
+                    self.last_f13_response_class = reason
+                    if resp.status_code == 401:
+                        self._auth_rejected_cache[key_digest] = (
+                            time.monotonic() + 120.0,
+                            reason,
+                            detail,
+                        )
                     yield {
                         "event": "fallback",
-                        "reason": f"f13_http_{resp.status_code}",
-                        "detail": f"F13 returned HTTP {resp.status_code}: {err_text}",
+                        "reason": reason,
+                        "detail": detail,
                     }
                     return
+
+                self.last_f13_response_class = "http_200_sse"
+                yield {
+                    "event": "start",
+                    "drawing_id": drawing_id,
+                    "provider": "f13",
+                    "source_mode": "online",
+                    "source_label": "ONLINE · F13 VECTOR",
+                    "prompt": prompt,
+                    "bytes_sent_cloud": bytes_sent,
+                }
 
                 sse_buf = ""
                 async for text_chunk in resp.aiter_text():
@@ -478,23 +515,29 @@ class F13DrawManager:
                                         "drawing_id": drawing_id,
                                         "provider": "f13",
                                         "stroke_index": stroke_count - 1,
-                                        "partial_svg": joined,
+                                        "partial_svg": close_partial_svg(joined) or joined,
                                         "ttfs_ms": ttfs_ms,
                                     }
                         elif ftype == "diagram":
                             diagram_meta = payload.get("diagram") or {}
                         elif ftype == "saved":
                             saved_asset = payload.get("asset") or {}
+                        elif ftype == "save_error":
+                            # Per docs.f13.com/streaming: SVG markup from deltas is still complete.
+                            saved_asset = saved_asset or {}
                         elif ftype == "error":
+                            reason = f"f13_stream_{payload.get('code', 'error')}"
+                            self.last_f13_response_class = reason
                             yield {
                                 "event": "fallback",
-                                "reason": f"f13_stream_{payload.get('code', 'error')}",
+                                "reason": reason,
                                 "detail": str(payload.get("message") or "F13 stream error"),
                             }
                             return
                         elif ftype == "done":
                             break
         except Exception as exc:
+            self.last_f13_response_class = "f13_network_error"
             yield {
                 "event": "fallback",
                 "reason": "f13_network_error",
@@ -546,14 +589,14 @@ class F13DrawManager:
         self,
         prompt: str,
         *,
-        llama_url: str = "http://127.0.0.1:8080",
-        model_label: str = "Qwen3.5-2B",
+        llama_url: str = "http://127.0.0.1:8083",
+        model_label: str = "BIP 4B · Distil",
         app_name: str = "",
         window_title: str = "",
         elements: list[dict[str, Any]] | None = None,
         lasso_match: dict[str, Any] | None = None,
         use_llm: bool = True,
-        timeout_sec: float = 12.0,
+        timeout_sec: float = 28.0,
         client: httpx.AsyncClient | None = None,
     ) -> AsyncIterator[dict[str, Any]]:
         """Stream Bib's compact Drawing DSL from local llama-server with <1 ms fallback."""
@@ -579,6 +622,7 @@ class F13DrawManager:
         spec: DrawingSpec | None = None
         parser = IncrementalPartParser()
         emitted_parts = 0
+        emitted_shape_specs: list[DrawingShapeSpec] = []
 
         if use_llm and llama_url:
             user_content = _serialize_local_dsl_user_input(
@@ -595,7 +639,7 @@ class F13DrawManager:
                     {"role": "user", "content": user_content},
                 ],
                 "temperature": 0.0,
-                "max_tokens": 580,
+                "max_tokens": 900,
                 "stream": True,
                 "cache_prompt": True,
                 "chat_template_kwargs": {"enable_thinking": False},
@@ -604,7 +648,7 @@ class F13DrawManager:
                 "response_format": {"type": "json_object"},
             }
             owns_client = client is None
-            http = client or httpx.AsyncClient(timeout=httpx.Timeout(timeout_sec, connect=2.0))
+            http = client or httpx.AsyncClient(timeout=httpx.Timeout(timeout_sec, connect=4.0))
             emitted_strokes = 0
             try:
                 async with http.stream(
@@ -634,19 +678,23 @@ class F13DrawManager:
                             for shape in parser.pop_shapes():
                                 if ttfs_ms is None:
                                     ttfs_ms = int(round((time.perf_counter() - t0) * 1000))
+                                emitted_shape_specs.append(shape)
                                 shape_svg = compile_shape_svg(
                                     shape,
                                     640.0,
                                     380.0,
                                     stroke_index=emitted_strokes,
                                 )
+                                partial_svg = compile_partial_shapes_svg(emitted_shape_specs, 640.0, 380.0)
                                 emitted_strokes += 1
                                 yield {
                                     "event": "stroke",
                                     "drawing_id": drawing_id,
                                     "provider": "local-dsl",
                                     "stroke_index": emitted_strokes - 1,
+                                    "shape": shape.model_dump(exclude_none=True),
                                     "part_svg": shape_svg,
+                                    "partial_svg": partial_svg,
                                     "ttfs_ms": ttfs_ms,
                                 }
                             for part in new_parts:
@@ -708,19 +756,30 @@ class F13DrawManager:
                 window_title=window_title,
             )
             provider = "local-instant-dsl"
+            instant_shapes: list[DrawingShapeSpec] = []
+            stroke_idx = 0
             for idx, part in enumerate(spec.parts):
                 if ttfs_ms is None:
                     ttfs_ms = int(round((time.perf_counter() - t0) * 1000))
                 part_svg, part_meta = compile_part_svg(part, float(spec.canvas.w), float(spec.canvas.h), part_index=idx)
-                yield {
-                    "event": "stroke",
-                    "drawing_id": drawing_id,
-                    "provider": provider,
-                    "stroke_index": idx,
-                    "part": part_meta,
-                    "part_svg": part_svg,
-                    "ttfs_ms": ttfs_ms,
-                }
+                for shape in part.shapes:
+                    instant_shapes.append(shape)
+                    yield {
+                        "event": "stroke",
+                        "drawing_id": drawing_id,
+                        "provider": provider,
+                        "stroke_index": stroke_idx,
+                        "shape": shape.model_dump(exclude_none=True),
+                        "part": part_meta,
+                        "part_svg": part_svg,
+                        "partial_svg": compile_partial_shapes_svg(
+                            instant_shapes,
+                            float(spec.canvas.w),
+                            float(spec.canvas.h),
+                        ),
+                        "ttfs_ms": ttfs_ms,
+                    }
+                    stroke_idx += 1
 
         compiled = compile_dsl_to_svg(spec, elements_by_id=elements_by_id)
         total_ms = int(round((time.perf_counter() - t0) * 1000))
@@ -752,22 +811,22 @@ class F13DrawManager:
         prompt: str,
         *,
         mode: str | None = None,
-        llama_url: str = "http://127.0.0.1:8080",
-        model_label: str = "Qwen3.5-2B",
+        llama_url: str = "http://127.0.0.1:8083",
+        model_label: str = "BIP 4B · Distil",
         app_name: str = "",
         window_title: str = "",
         elements: list[dict[str, Any]] | None = None,
         lasso_match: dict[str, Any] | None = None,
-        accent: str | None = "#4FD1FF",
+        accent: str | None = None,
         use_llm: bool = True,
         client: httpx.AsyncClient | None = None,
     ) -> AsyncIterator[dict[str, Any]]:
-        """Unified streaming entry point: tries F13 when enabled & live-ready, else fast local DSL."""
+        """Unified streaming entry point: tries F13 when enabled & configured, else trained 4B DSL."""
         effective_mode = (mode or self.mode).strip().lower()
         key, _ = _read_f13_key_runtime()
         compat = inspect_f13_key_compatibility(key, base_url=self.base_url)
 
-        try_f13 = effective_mode == "f13" or (effective_mode == "auto" and compat["live_ready"])
+        try_f13 = effective_mode == "f13" or (effective_mode == "auto" and compat["configured"])
         fallback_note: dict[str, Any] | None = None
 
         if try_f13:
@@ -779,6 +838,7 @@ class F13DrawManager:
                 elements=elements,
                 lasso_match=lasso_match,
                 accent=accent,
+                allow_probe_non_sk=True,
                 client=client,
             ):
                 if ev.get("event") == "fallback":
@@ -802,9 +862,12 @@ class F13DrawManager:
             use_llm=use_llm,
             client=client,
         ):
-            if ev.get("event") == "complete" and fallback_note:
-                ev["drawing"]["f13_fallback_reason"] = fallback_note.get("reason")
-                ev["drawing"]["f13_fallback_detail"] = fallback_note.get("detail")
+            if fallback_note:
+                ev["f13_fallback_reason"] = fallback_note.get("reason")
+                ev["f13_fallback_detail"] = fallback_note.get("detail")
+                if ev.get("event") == "complete":
+                    ev["drawing"]["f13_fallback_reason"] = fallback_note.get("reason")
+                    ev["drawing"]["f13_fallback_detail"] = fallback_note.get("detail")
             yield ev
 
     def _record_complete(self, drawing: dict[str, Any]) -> None:

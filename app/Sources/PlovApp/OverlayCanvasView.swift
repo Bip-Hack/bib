@@ -263,7 +263,7 @@ struct OverlayCanvasView: View {
                 .transition(.opacity)
             }
 
-            if isPrimaryScreen && state.drawingOverlay.isVisible {
+            if isPrimaryScreen && state.drawingOverlay.isVisible && !state.isGlassPanelOpen {
                 DrawingOverlayCardView(drawingState: state.drawingOverlay)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
                     .padding(.top, max(54, topSafeInset + 22))

@@ -227,6 +227,8 @@ export function ControlRoom({ engine, theme, eye, reducedMotion, onTheme }: Cont
               drawing={engine.activeDrawing}
               streaming={engine.drawingStreaming}
               streamingStrokeCount={engine.drawingStrokeCount}
+              streamingPartialSvg={engine.drawingPartialSvg}
+              fallbackReason={engine.drawingFallbackReason}
               highlightedPartId={engine.highlightedPartId}
               drawStatus={engine.drawStatus}
               reducedMotion={reducedMotion}

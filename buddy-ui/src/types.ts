@@ -215,6 +215,11 @@ export interface PlovWsEvent {
   part_narration?: string | null;
   part?: DrawingPartMeta | null;
   stroke_index?: number;
+  partial_svg?: string | null;
+  part_svg?: string | null;
+  provider?: string | null;
+  f13_fallback_reason?: string | null;
+  f13_fallback_detail?: string | null;
   ttfs_ms?: number;
   draw_mode?: 'auto' | 'f13' | 'local';
   f13_configured?: boolean;

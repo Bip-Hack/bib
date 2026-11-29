@@ -15,6 +15,7 @@ from __future__ import annotations
 import html
 import json
 import math
+from pathlib import Path
 import re
 import xml.etree.ElementTree as ET
 from typing import Any, Literal
@@ -160,15 +161,37 @@ DRAWING_DSL_JSON_SCHEMA: dict[str, Any] = {
     },
 }
 
-DRAWING_DSL_SYSTEM_PROMPT = (
-    "You are BIP, an ultra-fast on-device visual explainer running locally on Apple Silicon. "
-    "Output ONE compact single-line JSON object in BIP's Drawing DSL (canvas 640x380, no markdown fences, omit all null/unused keys). "
-    "Pick exact `kind`: 'chart' (spending/metrics), 'schema' (tables/ER), 'flow' (code/pipelines), 'callout' (circled lasso), 'annotate' (UI steps), or 'diagram'. "
-    "ALWAYS emit 3 to 5 separate objects in `parts` (p1, p2, p3, ...) with 1-2 shapes per part and <=10-word `narration` so strokes stream progressively. "
-    "Shape types: box(x,y,w,h,title,subtitle), bar(x,y,w,h,label,value), arrow(x1,y1,x2,y2,label), circle(cx,cy,r,label), step(x,y,num,label), callout(x,y,label), line(x1,y1,x2,y2,label). "
-    "Colors: ocean, amber, emerald, crimson, violet, slate. "
-    'Example: {"kind":"schema","title":"Shop Tables","summary":"Users own Orders and Items.","canvas":{"w":640,"h":380},"parts":[{"id":"p1","label":"users","narration":"Stores customer accounts.","anchor_id":null,"shapes":[{"type":"box","color":"ocean","x":30,"y":130,"w":150,"h":90,"title":"users","subtitle":"id PK"}]},{"id":"p2","label":"orders","narration":"Links via user_id FK.","anchor_id":null,"shapes":[{"type":"arrow","color":"amber","x1":180,"y1":175,"x2":235,"y2":175,"label":"1:N"},{"type":"box","color":"emerald","x":235,"y":130,"w":155,"h":90,"title":"orders","subtitle":"user_id FK"}]},{"id":"p3","label":"items","narration":"Breaks order into SKUs.","anchor_id":null,"shapes":[{"type":"arrow","color":"violet","x1":390,"y1":175,"x2":445,"y2":175,"label":"1:N"},{"type":"box","color":"violet","x":445,"y":130,"w":155,"h":90,"title":"items","subtitle":"order_id FK"}]}]}'
+_FALLBACK_DRAWING_DSL_SYSTEM_PROMPT = (
+    "You are Bib, an ultra-fast on-device visual explainer running locally on Apple Silicon. "
+    "Given screen context (`app_name`, `window_title`, `elements` from macOS Accessibility, optional `lasso_target`) and `user_goal`, "
+    "output ONE compact single-line JSON object in Bib's Drawing DSL with no markdown fences and no extra text.\n\n"
+    "Output schema:\n"
+    '{"kind":"diagram|chart|flow|schema|callout|annotate","title":str,"summary":str,"canvas":{"w":640,"h":380},'
+    '"parts":[{"id":"p1","label":str,"narration":str,"anchor_id":int|null,'
+    '"shapes":[{"type":"box|arrow|bar|circle|step|callout|line","color":"ocean|amber|emerald|crimson|violet|slate",...}]}]}\n\n'
+    "Rules:\n"
+    "1. Always use canvas 640x380 and keep all coordinates comfortably inside [16..624] x [16..364] with zero overlapping boxes.\n"
+    "2. Produce 3-6 ordered parts (`p1`, `p2`, ...) in natural reading / narration order so Bib can stream strokes progressively and point at each part while speaking its 1-sentence `narration`.\n"
+    "3. Use `anchor_id` ONLY with an exact integer `id` present in input `elements` (or `lasso_target.id`). Never invent an `anchor_id`; set `null` when conceptual.\n"
+    "4. Match visual kind to request: `schema` for table/ER relationships, `chart` for spending/metrics/numeric comparisons (with a baseline `line` + proportional `bar` heights), `flow` for code/request/auth pipelines, `callout` for circled `lasso_target` explanations, `annotate` for on-screen UI walkthrough maps, and `diagram` for general concepts.\n"
+    "5. Keep labels concise (<= 24 chars), summaries <= 120 chars, write all titles, summaries, labels, and narrations in English, and emit strictly valid single-line JSON."
 )
+
+
+def _load_drawing_dsl_system_prompt() -> str:
+    jd_path = Path(__file__).resolve().parents[1] / "distil" / "data" / "drawing" / "job_description.json"
+    try:
+        if jd_path.is_file():
+            raw = json.loads(jd_path.read_text(encoding="utf-8"))
+            task_desc = str(raw.get("task_description") or "").strip()
+            if task_desc:
+                return f"{task_desc}\n6. Always write all titles, summaries, labels, and narrations in English."
+    except Exception:
+        pass
+    return _FALLBACK_DRAWING_DSL_SYSTEM_PROMPT
+
+
+DRAWING_DSL_SYSTEM_PROMPT = _load_drawing_dsl_system_prompt()
 
 
 class DrawingCanvasSpec(BaseModel):
@@ -241,8 +264,10 @@ def _shape_bbox(shape: DrawingShapeSpec, cw: float, ch: float) -> tuple[float, f
         return (x, y, x + w, y + h)
     if t == "circle":
         r = _clamp(shape.r if shape.r is not None else 34.0, 14.0, min(cw, ch) * 0.35)
-        cx = _clamp(shape.cx if shape.cx is not None else cw * 0.5, r + 8.0, cw - r - 8.0)
-        cy = _clamp(shape.cy if shape.cy is not None else ch * 0.5, r + 8.0, ch - r - 8.0)
+        raw_cx = shape.cx if shape.cx is not None else shape.x
+        raw_cy = shape.cy if shape.cy is not None else shape.y
+        cx = _clamp(raw_cx if raw_cx is not None else cw * 0.5, r + 8.0, cw - r - 8.0)
+        cy = _clamp(raw_cy if raw_cy is not None else ch * 0.5, r + 8.0, ch - r - 8.0)
         return (cx - r, cy - r, cx + r, cy + r)
     if t in {"arrow", "line"}:
         x1 = _clamp(shape.x1 if shape.x1 is not None else 80.0, 8.0, cw - 8.0)
@@ -385,8 +410,10 @@ def compile_shape_svg(
 
     if t == "circle":
         r = _clamp(shape.r if shape.r is not None else 36.0, 16.0, min(cw, ch) * 0.34)
-        cx = _clamp(shape.cx if shape.cx is not None else cw * 0.5, r + 10.0, cw - r - 10.0)
-        cy = _clamp(shape.cy if shape.cy is not None else ch * 0.5, r + 10.0, ch - r - 10.0)
+        raw_cx = shape.cx if shape.cx is not None else shape.x
+        raw_cy = shape.cy if shape.cy is not None else shape.y
+        cx = _clamp(raw_cx if raw_cx is not None else cw * 0.5, r + 10.0, cw - r - 10.0)
+        cy = _clamp(raw_cy if raw_cy is not None else ch * 0.5, r + 10.0, ch - r - 10.0)
         circ = int(round(2 * math.pi * r))
         lbl = _esc(shape.label or shape.title or "", 18)
         out = [
@@ -900,16 +927,99 @@ def sanitize_and_index_svg(
     }
 
 
+def compile_partial_shapes_svg(
+    shapes: list[DrawingShapeSpec],
+    cw: float = float(CANVAS_DEFAULT_W),
+    ch: float = float(CANVAS_DEFAULT_H),
+) -> str:
+    """Wrap progressive DSL shapes emitted so far into a complete valid SVG frame."""
+    w_i = int(round(cw))
+    h_i = int(round(ch))
+    rendered = [
+        compile_shape_svg(shape, cw, ch, stroke_index=idx)
+        for idx, shape in enumerate(shapes)
+    ]
+    return (
+        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w_i} {h_i}" '
+        f'width="{w_i}" height="{h_i}" class="bib-interactive-svg">\n'
+        f'  <rect x="0" y="0" width="{w_i}" height="{h_i}" rx="14" fill="rgba(10, 14, 24, 0.72)"/>\n'
+        + "\n".join(rendered)
+        + "\n</svg>"
+    )
+
+
+def close_partial_svg(raw_svg: str) -> str:
+    """Close an in-flight streamed SVG fragment so live delta strokes render cleanly."""
+    idx = raw_svg.lower().find("<svg")
+    if idx == -1:
+        return ""
+    frag = raw_svg[idx:]
+    if "</svg>" in frag.lower():
+        return frag
+    # Drop any trailing incomplete `<tag ...` at the end of the delta buffer.
+    last_lt = frag.rfind("<")
+    last_gt = frag.rfind(">")
+    if last_lt > last_gt:
+        frag = frag[:last_lt]
+    # Balance unclosed container tags (`g`, `defs`, `style`, `clipPath`).
+    open_stack: list[str] = []
+    for m in re.finditer(r"<(/?)([a-zA-Z0-9:_-]+)([^>]*?)(/?)>", frag):
+        closing, tag, _, self_close = m.groups()
+        t_low = tag.lower()
+        if t_low == "svg" or self_close == "/":
+            continue
+        if closing == "/":
+            for rev_idx in range(len(open_stack) - 1, -1, -1):
+                if open_stack[rev_idx].lower() == t_low:
+                    del open_stack[rev_idx:]
+                    break
+        elif t_low in {"g", "defs", "style", "clippath", "mask", "lineargradient", "radialgradient", "pattern", "text"}:
+            open_stack.append(tag)
+    closers = "".join(f"</{tag}>" for tag in reversed(open_stack))
+    return f"{frag}{closers}</svg>"
+
+
 # ---------------------------------------------------------------------------
 # Intent Detection & Instant Deterministic Drawing Templates (< 1 ms TTFS)
 # ---------------------------------------------------------------------------
 
+_UI_MUTATION_ON_DRAW_NOUN_RE = re.compile(
+    r"^\s*(?:please\s+)?(?:click|double[\s-]?click|press|tap|open|launch|close|quit|kill|focus|switch\s+to|select|delete|remove)\s+"
+    r"(?:the\s+|on\s+)?(?:sketch|chart|graph|diagram|plot|canvas)(?:\s+(?:app|tab|button|window|panel|icon|view))?\s*[.!?]*$",
+    re.IGNORECASE,
+)
+
 _DRAW_INTENT_PATTERNS: tuple[re.Pattern[str], ...] = (
-    re.compile(r"\b(?:draw|sketch|diagram|visualize|visualise|chart|plot|graph|map\s+out)\b", re.IGNORECASE),
-    re.compile(r"\bexplain\s+how\s+(?:these|the)\s+(?:tables?|schemas?|components?|services?|modules?|files?)\s+(?:relate|connect|work)\b", re.IGNORECASE),
-    re.compile(r"\b(?:chart|graph|plot|break\s*down)\s+(?:my|our|the)\s+(?:spending|budget|expenses?|costs?|latency|usage)\b", re.IGNORECASE),
-    re.compile(r"\b(?:code\s+flow|data\s+flow|architecture\s+diagram|er\s+diagram|flowchart|sequence\s+diagram)\b", re.IGNORECASE),
-    re.compile(r"\b(?:zeichne|skizziere|diagramm|visualisiere|schaubild)\b", re.IGNORECASE),
+    re.compile(
+        r"\b(?:draw|sketch|diagram|visualize|visualise|illustrate|map\s+out|flowchart)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"^\s*(?:(?:please|can\s+you|could\s+you|would\s+you|hey\s+bip|bip)\s+)*(?:chart|plot|graph)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\b(?:explain|show|walk\s+me\s+through|break\s*down|describe|teach(?:\s+me)?|how\s+does|how\s+do)\b.{0,80}"
+        r"\b(?:with\s+a\s+(?:diagram|chart|flowchart|schema|graph|sketch|drawing|visual)|visually|in\s+a\s+(?:diagram|chart|flowchart))\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\b(?:show(?:\s+me)?|make|create|build|generate|give\s+me)\s+(?:a|an|the)?\s*"
+        r"(?:diagram|flowchart|chart|schema|er\s+diagram|architecture\s+diagram|sequence\s+diagram|graph|visual\s+map)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\bexplain\s+how\s+(?:these|the)\s+(?:tables?|schemas?|components?|services?|modules?|files?|models?|layers?)\s+(?:relate|connect|work|interact)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\b(?:chart|graph|plot|break\s*down)\s+(?:my|our|the)\s+(?:spending|budget|expenses?|costs?|latency|usage|revenue|metrics)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\b(?:code\s+flow|data\s+flow|architecture\s+diagram|er\s+diagram|sequence\s+diagram)\b",
+        re.IGNORECASE,
+    ),
 )
 
 
@@ -917,9 +1027,11 @@ def is_draw_prompt(prompt: str, *, has_lasso: bool = False) -> bool:
     text = (prompt or "").strip()
     if not text:
         return False
+    if _UI_MUTATION_ON_DRAW_NOUN_RE.match(text):
+        return False
     if any(p.search(text) for p in _DRAW_INTENT_PATTERNS):
         return True
-    if has_lasso and re.search(r"\b(explain|diagram|visual|break\s*down|how\s+does|was\s+ist|erkl[äa]r)\b", text, re.IGNORECASE):
+    if has_lasso and re.search(r"\b(explain|diagram|visual|break\s*down|how\s+does)\b", text, re.IGNORECASE):
         return True
     return False
 

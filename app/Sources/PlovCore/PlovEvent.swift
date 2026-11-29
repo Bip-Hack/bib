@@ -177,6 +177,10 @@ public struct PlovEvent: Sendable, Equatable, Decodable {
     public var partName: String?
     public var partNarration: String?
     public var strokeIndex: Int?
+    public var strokeShape: DrawingDSLShape?
+    public var partialSvg: String?
+    public var drawingProvider: String?
+    public var f13FallbackReason: String?
     public var cleared: Bool?
     public var sourceMode: String?
     public var sourceLabel: String?
@@ -248,6 +252,10 @@ public struct PlovEvent: Sendable, Equatable, Decodable {
         partName: String? = nil,
         partNarration: String? = nil,
         strokeIndex: Int? = nil,
+        strokeShape: DrawingDSLShape? = nil,
+        partialSvg: String? = nil,
+        drawingProvider: String? = nil,
+        f13FallbackReason: String? = nil,
         cleared: Bool? = nil,
         sourceMode: String? = nil,
         sourceLabel: String? = nil,
@@ -314,6 +322,10 @@ public struct PlovEvent: Sendable, Equatable, Decodable {
         self.partName = partName
         self.partNarration = partNarration
         self.strokeIndex = strokeIndex
+        self.strokeShape = strokeShape
+        self.partialSvg = partialSvg
+        self.drawingProvider = drawingProvider
+        self.f13FallbackReason = f13FallbackReason
         self.cleared = cleared
         self.sourceMode = sourceMode
         self.sourceLabel = sourceLabel
@@ -384,6 +396,10 @@ public struct PlovEvent: Sendable, Equatable, Decodable {
         case partName = "part_name"
         case partNarration = "part_narration"
         case strokeIndex = "stroke_index"
+        case strokeShape = "shape"
+        case partialSvg = "partial_svg"
+        case drawingProvider = "provider"
+        case f13FallbackReason = "f13_fallback_reason"
         case cleared
         case sourceMode = "source_mode"
         case sourceLabel = "source_label"
@@ -498,6 +514,10 @@ public struct PlovEvent: Sendable, Equatable, Decodable {
         self.partName = try container.decodeIfPresent(String.self, forKey: .partName)
         self.partNarration = try container.decodeIfPresent(String.self, forKey: .partNarration)
         self.strokeIndex = try container.decodeIfPresent(Int.self, forKey: .strokeIndex)
+        self.strokeShape = try? container.decodeIfPresent(DrawingDSLShape.self, forKey: .strokeShape)
+        self.partialSvg = try container.decodeIfPresent(String.self, forKey: .partialSvg)
+        self.drawingProvider = try container.decodeIfPresent(String.self, forKey: .drawingProvider)
+        self.f13FallbackReason = try container.decodeIfPresent(String.self, forKey: .f13FallbackReason)
         self.cleared = try container.decodeIfPresent(Bool.self, forKey: .cleared)
         self.sourceMode = try container.decodeIfPresent(String.self, forKey: .sourceMode)
         self.sourceLabel = try container.decodeIfPresent(String.self, forKey: .sourceLabel)

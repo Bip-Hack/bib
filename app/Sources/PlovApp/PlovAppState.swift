@@ -274,7 +274,7 @@ final class PlovAppState {
     }
 
     var hasActiveAnnotations: Bool {
-        !activeAnnotations.isEmpty
+        !activeAnnotations.isEmpty || drawingOverlay.isVisible
     }
 
     /// True while Bib is doing something the notch's voice stage shows.
@@ -542,7 +542,13 @@ final class PlovAppState {
 
         // Interactive F13 / Local Drawing DSL streaming & part spotlight events
         if event.eventType == "draw_start" {
-            drawingOverlay.beginStream()
+            drawingOverlay.beginStream(
+                provider: event.drawingProvider,
+                fallbackReason: event.f13FallbackReason
+            )
+            if let fallback = event.cloudFallback {
+                lastCloudFallback = fallback
+            }
             beamMode = .active
             buddyState = .working
             actionLabel = "Drawing"
@@ -550,7 +556,13 @@ final class PlovAppState {
             return
         }
         if event.eventType == "draw_stroke" {
-            drawingOverlay.recordStroke(index: event.strokeIndex)
+            drawingOverlay.recordStroke(
+                index: event.strokeIndex,
+                shape: event.strokeShape,
+                partialSvg: event.partialSvg,
+                provider: event.drawingProvider,
+                fallbackReason: event.f13FallbackReason
+            )
             return
         }
         if event.eventType == "draw_complete", let payload = event.drawing {
@@ -558,8 +570,26 @@ final class PlovAppState {
             beamMode = .done
             buddyState = .default
             actionLabel = payload.title
-            speech = event.speech ?? payload.summary
+            let summaryText = event.speech ?? payload.summary ?? payload.title
+            speech = summaryText
             latencyMs = event.latencyMs ?? payload.totalMs
+            if let model = event.model ?? payload.model, !model.isEmpty {
+                modelName = model
+            }
+            lastSourceMode = payload.sourceMode
+            lastSourceLabel = payload.sourceLabel
+            lastAnswerWasOnline = payload.isF13Live || payload.sourceMode.lowercased() == "online"
+            lastCloudFallback = payload.hasOnlineFallback || (event.cloudFallback == true)
+            commandAnswer = CommandAnswer(
+                prompt: event.prompt ?? payload.prompt ?? "",
+                action: "draw",
+                text: summaryText,
+                appName: event.appName ?? "BIP Canvas",
+                latencyMs: event.latencyMs ?? payload.totalMs,
+                llmMs: payload.totalMs,
+                modelName: event.model ?? payload.model,
+                sourceLabel: payload.sourceLabel
+            )
             if let target = event.targetRect ?? payload.parts.first?.anchorRect {
                 targetRect = target
                 flightNonce &+= 1
@@ -849,6 +879,7 @@ final class PlovAppState {
         teachSession = nil
         standaloneAnnotations = []
         activeComparison = nil
+        drawingOverlay.clear()
         lassoSession.reset()
         syncNotchActivity()
     }
