@@ -192,7 +192,8 @@ def test_low_confidence_2b_detection() -> None:
     assert reason == "ambiguous_done_fallback"
 
 
-def test_discover_8b_model_ignores_08b_and_finds_8b(tmp_path: Path) -> None:
+def test_discover_8b_model_ignores_08b_and_finds_8b(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PLOV_DEEP_ALLOW_OVER_4B", "1")  # an 8B base is opt-in under the <= 4B rule
     m08 = tmp_path / "Qwen3.5-0.8B-Q4_K_M.gguf"
     m2 = tmp_path / "Qwen3.5-2B-Q4_K_M.gguf"
     m08.write_bytes(b"08b")
@@ -226,8 +227,9 @@ async def test_lazy_spawn_idle_unload_disk_guard_and_fallback(
     assert fb is True
     assert reason is not None and "insufficient_disk_space" in reason
 
-    # 2. Cached 8B GGUF -> NOT spawned at init; lazily spawned on first 8B request; auto-unloads when idle
-    m8 = tmp_path / "Qwen3-8B-Q4_K_M.gguf"
+    # 2. Cached deep GGUF (our trained 4B base) -> NOT spawned at init; lazily spawned on first deep request;
+    #    auto-unloads when idle
+    m8 = tmp_path / "Qwen3.5-4B-Q4_K_M.gguf"
     m8.write_bytes(b"fake-8b-gguf")
 
     class _FakeProc:
@@ -561,3 +563,25 @@ def test_zero_trademarked_terms_in_prompts_and_persona_code() -> None:
         lower = blob.lower()
         for term in forbidden:
             assert term not in lower, "Forbidden trademarked term detected in prompt/code"
+
+
+
+def test_deep_tier_defaults_to_trained_4b_and_skips_over_4b(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("PLOV_DEEP_ALLOW_OVER_4B", raising=False)
+    monkeypatch.delenv("PLOV_8B_LORA_PATH", raising=False)
+    models = tmp_path / "models"
+    adapters = tmp_path / "adapters"
+    models.mkdir()
+    adapters.mkdir()
+    (models / "Qwen3-8B-Q4_K_M.gguf").write_bytes(b"8b")
+    (models / "Qwen3.5-9B-Q4_K_M.gguf").write_bytes(b"9b")
+    assert router.discover_8b_model([models], explicit_path="") is None  # never an untuned 8B/9B by default
+    base4b = models / "Qwen3.5-4B-Q4_K_M.gguf"
+    base4b.write_bytes(b"4b")
+    assert router.discover_8b_model([models], explicit_path="") == base4b
+    for name in ("bib-qwen3.5-4b-distil-lora.gguf", "bib-qwen3.5-4b-r3-lora.gguf", "bib-qwen3.5-9b-r5-lora.gguf", "bib-2b-r6-lora.gguf"):
+        (adapters / name).write_bytes(b"lora")
+    assert router.discover_deep_lora(base4b, [adapters]).name == "bib-qwen3.5-4b-r3-lora.gguf"
+    (adapters / "bib-4b-r6-lora.gguf").write_bytes(b"lora")
+    assert router.discover_deep_lora(base4b, [adapters]).name == "bib-4b-r6-lora.gguf"  # newest round wins
+    assert router.discover_deep_lora(models / "Qwen3-8B-Q4_K_M.gguf", [adapters]) is None  # adapters match their base

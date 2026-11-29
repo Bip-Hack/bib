@@ -112,6 +112,40 @@ _COMPLEX_GOAL_PATTERNS: tuple[re.Pattern[str], ...] = (
 )
 
 _DEEP_MODEL_TIER_RE = re.compile(r"(?:^|[^0-9.])([789]|1[0-4])b(?:[^a-z0-9]|$)", re.IGNORECASE)
+_FOUR_B_RE = re.compile(r"(?:^|[^0-9.])4b(?:[^a-z0-9]|$)", re.IGNORECASE)
+# Trained 4B adapters: "bib-qwen3.5-4b-r3-lora.gguf", "bib-4b-r6-lora.gguf", "bib-qwen3.5-4b-distil-lora.gguf".
+_FOUR_B_LORA_RE = re.compile(r"^bib-(?:qwen3\.5-)?4b-(?:r(?P<round>\d+)|distil)-lora\.gguf$", re.IGNORECASE)
+
+
+def allow_deep_over_4b() -> bool:
+    """Judging rule: every default model is <= 4B. A bigger deep tier needs an explicit opt-in."""
+    return _parse_bool_env("PLOV_DEEP_ALLOW_OVER_4B", False)
+
+
+def discover_deep_lora(model_path: Path | None, adapter_dirs: list[Path] | None = None) -> Path | None:
+    """The trained LoRA for the deep tier: `PLOV_8B_LORA_PATH`, else the newest BIP 4B round on a 4B base."""
+    explicit = os.environ.get("PLOV_8B_LORA_PATH", "").strip()
+    if explicit:
+        path = Path(explicit).expanduser()
+        return path if path.is_file() else None
+    if model_path is None or not _FOUR_B_RE.search(model_path.name.lower()):
+        return None
+    dirs = adapter_dirs if adapter_dirs is not None else [
+        Path.home() / ".cache" / "plov-models" / "adapters",
+        Path.home() / ".cache" / "plov-models",
+    ]
+    best: tuple[int, Path] | None = None
+    for directory in dirs:
+        if not directory.is_dir():
+            continue
+        for path in directory.glob("*.gguf"):
+            match = _FOUR_B_LORA_RE.match(path.name)
+            if not match or not path.is_file():
+                continue
+            rank = int(match.group("round")) if match.group("round") else 1
+            if best is None or rank > best[0]:
+                best = (rank, path)
+    return best[1] if best else None
 
 
 def _parse_bool_env(name: str, default: bool) -> bool:
@@ -211,7 +245,7 @@ def discover_8b_model(
             lower = path.name.lower()
             if "0.8b" in lower or "lora" in lower or "adapter" in lower:
                 continue
-            if _DEEP_MODEL_TIER_RE.search(lower):
+            if _FOUR_B_RE.search(lower) or (allow_deep_over_4b() and _DEEP_MODEL_TIER_RE.search(lower)):
                 candidates.append(path)
 
     if not candidates:
@@ -219,6 +253,10 @@ def discover_8b_model(
 
     def _priority(path: Path) -> tuple[int, str]:
         lower = path.name.lower()
+        if "qwen3.5-4b" in lower:
+            return (-2, lower)
+        if _FOUR_B_RE.search(lower):
+            return (-1, lower)
         if "qwen3.5-8b" in lower:
             return (0, lower)
         if "qwen3-8b" in lower:
@@ -495,11 +533,14 @@ class ModelRouter:
     async def _default_spawn_8b(self, model_path: Path, port: int) -> asyncio.subprocess.Process:
         log_path = Path("/tmp/plov-llama-8b.log")
         log_file = log_path.open("ab")
+        lora = discover_deep_lora(model_path)
+        lora_args = ["--lora", str(lora)] if lora is not None else []
         try:
             proc = await asyncio.create_subprocess_exec(
                 str(self.llama_bin),
                 "-m",
                 str(model_path),
+                *lora_args,
                 "--host",
                 "127.0.0.1",
                 "--port",
@@ -753,6 +794,7 @@ class ModelRouter:
                 "model_available": deep_model is not None,
                 "model_path": str(deep_model) if deep_model is not None else "",
                 "model_file": deep_model.name if deep_model is not None else DEFAULT_8B_MODEL_FILENAME,
+                "lora_file": (lambda lora: lora.name if lora is not None else "")(discover_deep_lora(deep_model)),
                 "idle_unload_sec": self.idle_unload_sec,
                 "disk_free_gb": disk["free_gb"],
                 "disk_guard_min_gb": disk["min_free_gb"],

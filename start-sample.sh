@@ -84,7 +84,9 @@ Starts the 100% local BIP Mac prototype stack on 127.0.0.1:
 Environment overrides:
   PLOV_MODEL_PATH          Explicit 2B GGUF file path
   PLOV_MODEL_DIR           Fast model cache directory (default: ~/.cache/plov-models)
-  PLOV_8B_MODEL_PATH       Explicit ~8B GGUF file path (loaded lazily on :8081)
+  PLOV_8B_MODEL_PATH       Explicit deep-tier GGUF (default: Qwen3.5-4B + newest BIP 4B LoRA, lazy on :8081)
+  PLOV_8B_LORA_PATH        Explicit deep-tier LoRA (default: newest bib-qwen3.5-4b-r*/bib-4b-r* adapter)
+  PLOV_DEEP_ALLOW_OVER_4B  0 (default: deep tier stays <= 4B) | 1 (allow an 8B/9B base)
   PLOV_8B_PORT             Lazy 8B llama-server port (default: 8081)
   PLOV_8B_IDLE_UNLOAD_SEC  Seconds before idle 8B tier unloads to free RAM (default: 300)
   PLOV_CHAT_TIER           auto (default: warm 8B for chat, instant 2B fallback) | 2b | 8b
@@ -153,8 +155,14 @@ fi
 
 # Auto-discover optional lazy 8B GGUF (never starts at boot; engine/router.py spawns on demand).
 # Explicitly exclude LoRA / adapter GGUFs so a trained 8B adapter is never launched as a base model.
+# Judging rule: every default model is <= 4B. The deep tier (chat, multi-step planner, Teach) is our
+# trained 4B: Qwen3.5-4B plus the newest BIP 4B Distil LoRA, which engine/router.py attaches on spawn.
+# An 8B/9B base is only used with PLOV_DEEP_ALLOW_OVER_4B=1 or an explicit PLOV_8B_MODEL_PATH.
 if [[ -z "$MODEL_8B_PATH" || ! -f "$MODEL_8B_PATH" ]]; then
-    FOUND_8B="$(find "$MODEL_8B_CACHE_DIR" "$MODEL_CACHE_DIR" -maxdepth 2 -type f \( -iname '*qwen3.5*8b*.gguf' -o -iname '*qwen3*8b*.gguf' -o -iname '*8b*.gguf' \) ! -iname '*0.8b*' ! -iname '*lora*' ! -iname '*adapter*' ! -name '*.part' 2>/dev/null | sort | head -n 1 || true)"
+    FOUND_8B="$(find "$MODEL_CACHE_DIR" "$MODEL_8B_CACHE_DIR" -maxdepth 2 -type f -iname '*qwen3.5*4b*.gguf' ! -iname '*lora*' ! -iname '*adapter*' ! -name '*.part' 2>/dev/null | sort | head -n 1 || true)"
+    if [[ -z "$FOUND_8B" && "${PLOV_DEEP_ALLOW_OVER_4B:-0}" == "1" ]]; then
+        FOUND_8B="$(find "$MODEL_8B_CACHE_DIR" "$MODEL_CACHE_DIR" -maxdepth 2 -type f \( -iname '*qwen3.5*8b*.gguf' -o -iname '*qwen3*8b*.gguf' -o -iname '*8b*.gguf' \) ! -iname '*0.8b*' ! -iname '*lora*' ! -iname '*adapter*' ! -name '*.part' 2>/dev/null | sort | head -n 1 || true)"
+    fi
     if [[ -n "$FOUND_8B" ]]; then
         MODEL_8B_PATH="$FOUND_8B"
     fi
@@ -454,7 +462,7 @@ else
 echo "  Fast Tier (2B warm): http://127.0.0.1:$LLAMA_PORT  ($MODEL_BASENAME · $MODEL_TIER)"
 fi
 if [[ -n "$MODEL_8B_PATH" && -f "$MODEL_8B_PATH" ]]; then
-echo "  Deep Tier (8B):      http://127.0.0.1:$MODEL_8B_PORT  ($(basename "$MODEL_8B_PATH") · chat=${PLOV_CHAT_TIER:-auto}, idle unload ${MODEL_8B_IDLE_UNLOAD_SEC}s)"
+echo "  Deep Tier (planner): http://127.0.0.1:$MODEL_8B_PORT  ($(basename "$MODEL_8B_PATH") + newest BIP 4B LoRA · chat=${PLOV_CHAT_TIER:-auto}, idle unload ${MODEL_8B_IDLE_UNLOAD_SEC}s)"
 else
 echo "  Deep Tier (8B lazy): not cached (graceful 2B fallback; download via ./start-sample.sh --download-8b)"
 fi

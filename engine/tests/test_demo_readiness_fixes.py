@@ -26,7 +26,8 @@ import server
 import teach
 
 
-def test_discover_8b_model_skips_lora_adapters(tmp_path: Path) -> None:
+def test_discover_8b_model_skips_lora_adapters(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PLOV_DEEP_ALLOW_OVER_4B", "1")  # an 8B base is opt-in under the <= 4B rule
     (tmp_path / "bib-qwen3-8b-distil-lora.gguf").write_bytes(b"lora")
     (tmp_path / "Qwen3-8B-Q4_K_M.gguf").write_bytes(b"base8b")
     found = router.discover_8b_model(cache_dirs=[tmp_path], explicit_path="")
