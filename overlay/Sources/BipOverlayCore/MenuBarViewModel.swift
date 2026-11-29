@@ -46,6 +46,13 @@ public enum BipMascotCatalog {
             menuDisplayName: "Loaf",
             isSwitchable: false
         ),
+        // Opt-in only (`BIP_MASCOT=notch`): the team's latest UI, a black notch with only the live eyes.
+        MascotCatalogDescriptor(
+            id: "notch",
+            displayName: "Notch eyes (team UI)",
+            menuDisplayName: "Notch",
+            isSwitchable: false
+        ),
     ]
 
     public static var switchableIDs: [String] {

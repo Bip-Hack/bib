@@ -171,6 +171,7 @@ extension BipMascotCatalog {
         MascotCatalogEntry(SwitchbackMascotRenderer.self),
         MascotCatalogEntry(PlaceholderMascotRenderer.self),
         MascotCatalogEntry(LoafMascotRenderer.self),
+        MascotCatalogEntry(NotchEyesMascotRenderer.self),
     ]
 
     static func entry(id: String?) -> MascotCatalogEntry {
