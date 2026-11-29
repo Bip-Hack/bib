@@ -23,6 +23,11 @@ import os
 import re
 from typing import Any
 
+try:
+    from .speech_lines import LINES, SPICY, CLEAN, SAFETY, say
+except ImportError:
+    from speech_lines import LINES, SPICY, CLEAN, SAFETY, say
+
 BIB_NAME = "Bib"
 
 # Spoken-first prompts. Every reply is read aloud by Phonon, so length and rhythm matter
@@ -31,13 +36,13 @@ BIB_NAME = "Bib"
 # infer from adjectives alone; they deliberately avoid the exact phrasings users ask most
 # ("tell me a joke") so the model riffs instead of reciting.
 _SHARED_RULES = (
-    "Format: one line, 1-2 short spoken sentences, under 30 words. No markdown, lists, emojis, or stage directions. "
+    "Format: one line, 1-2 short spoken sentences, under 25 words. No markdown, lists, emojis, URLs, file paths, or stage directions. "
     "Facts first: when asked a question, give the correct answer plainly in the first words, then land one dry punchline. "
     "Never sacrifice accuracy for a joke. "
     "Never open with a greeting, 'Sure', 'Great question', or 'How can I help'; never end by asking what else you can do. "
     "Only when asked for live data (today's weather, news, prices, live scores) say you can't check live data; "
     "historical and general knowledge is fine. Do not mention being offline otherwise. "
-    "Never claim you already clicked, opened, typed, or deleted anything. "
+    "Never claim you already clicked, opened, typed, captured, or deleted anything. "
     "Reply in the language of the user's message, never the language of the screen. "
     "Only mention screen context when the user asks about it. "
     "If asked whether you are online or private: you run entirely on this Mac and nothing you hear leaves it."
@@ -99,30 +104,21 @@ BIB_SAFETY_SYSTEM_PROMPT = (
     "You are Bib, a local macOS desktop assistant handling a high-risk safety, destructive-action, "
     "or two-factor verification step. "
     "MANDATORY SAFETY RULE: Drop all jokes, sarcasm, nicknames, roasting, and profanity completely. "
-    "Be calm, neutral, serious, protective, and crystal clear in 1-2 short sentences explaining the exact "
-    "action paused and asking for explicit confirmation before anything executes. "
-    "Match the user's language (English or German)."
+    "Be calm, neutral, serious, protective, and crystal clear in one or two short spoken sentences: "
+    "say exactly which action is paused and ask for explicit confirmation before anything executes. "
+    "Plain words only, no markdown. Match the user's language (English or German)."
 )
 
-# Short, instant spoken fillers emitted when routing escalates to the 8B deep tier.
-# They play while the thinking model plans, so they must be under ~1.5 s of audio.
-_SPICY_ESCALATION_FILLERS: dict[str, str] = {
-    "teach_mode": "Hold on, sketching it out for you.",
-    "multi_step_task": "Okay, that's a combo move. Thinking.",
-    "complex_goal": "Ooh, a real question. Give me a sec.",
-    "low_confidence_2b_escalation": "Hmm, let me double-check that.",
-    "default": "One sec, thinking this through.",
+# Short spoken fillers emitted instantly when routing escalates to the 8B deep tier.
+# Each reason rotates through its pool so the same filler never plays twice in a row.
+_FILLER_REASONS = ("teach_mode", "multi_step_task", "complex_goal", "low_confidence_2b_escalation", "default")
+_SPICY_ESCALATION_FILLERS: dict[str, tuple[str, ...]] = {
+    reason: LINES[f"filler_{reason}"][SPICY] for reason in _FILLER_REASONS
 }
-
-_CLEAN_ESCALATION_FILLERS: dict[str, str] = {
-    "teach_mode": "One sec, mapping out the steps.",
-    "multi_step_task": "Give me a second, thinking through the steps.",
-    "complex_goal": "Good question. One second.",
-    "low_confidence_2b_escalation": "One sec, double-checking that.",
-    "default": "One sec, thinking this through.",
+_CLEAN_ESCALATION_FILLERS: dict[str, tuple[str, ...]] = {
+    reason: LINES[f"filler_{reason}"][CLEAN] for reason in _FILLER_REASONS
 }
-
-_SAFETY_ESCALATION_FILLER = "One moment, verifying safety details."
+_SAFETY_ESCALATION_FILLERS: tuple[str, ...] = LINES["filler_safety"][SAFETY]
 
 # Safety-flow detection regexes so conversational prompts involving 2FA or destructive
 # actions immediately drop all jokes and sarcasm.
@@ -211,22 +207,22 @@ def get_escalation_filler(
 ) -> str:
     """Return a short natural filler line spoken immediately when escalating to the 8B tier."""
     if safety_override:
-        return _SAFETY_ESCALATION_FILLER
-    table = _SPICY_ESCALATION_FILLERS if spicy_mode else _CLEAN_ESCALATION_FILLERS
-    return table.get(reason, table["default"])
+        return say("filler_safety")
+    key = reason if reason in _FILLER_REASONS else "default"
+    return say(f"filler_{key}", spicy=spicy_mode)
 
 
 def render_safety_confirmation_speech(
     target_label: str = "",
     reason: str | None = None,
 ) -> str:
-    """Calm, serious, zero-joke confirmation message for high-risk or 2FA holds."""
+    """Calm, serious, zero-joke confirmation line for high-risk or 2FA holds."""
     label = target_label.strip()
     if label:
-        return f"Safety hold: confirm before acting on '{label}'."
+        return say("safety_hold_label", label=label)
     if reason and "2fa" in reason.lower():
-        return "Safety hold: two-factor verification is required before proceeding."
-    return "Safety hold: confirm before running this high-risk action."
+        return say("safety_2fa_required")
+    return say("safety_hold_generic")
 
 
 class PersonaState:

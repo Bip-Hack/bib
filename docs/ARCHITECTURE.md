@@ -31,10 +31,10 @@ Bib is four cooperating layers on one Mac.
 
 | Layer | Folder | Language | Role |
 |---|---|---|---|
-| Native shell | [`../app/`](../app/README.md) | Swift 6, AppKit, SwiftUI | Menu bar app, hotkeys, push-to-talk, click-through drawing overlay, notch dock, approval card. |
-| Engine | [`../engine/`](../engine/README.md) | Python 3.12, FastAPI | Orchestrates AX capture, model routing, the safety guard, voice, 2FA, telemetry. |
-| Accessibility helper | [`../engine/ax_helper.swift`](../engine/ax_helper.swift) | Swift (single file, compiled with `swiftc`) | Batched AX capture and AXPress or CGEvent execution, one process per call. |
-| Buddy UI | [`../buddy-ui/`](../buddy-ui/README.md) | React 19, Vite, TypeScript | The ghost buddy and HUD, rendered in a transparent `WKWebView` or in a browser tab. |
+| Native shell | [`../app/`](../app/README.md) | Swift 6, AppKit, SwiftUI | Menu bar app, hotkeys, push-to-talk, local Whisper dictation, click-through drawing overlay, notch dock, glass chat panel with the approval card, settings window. |
+| Engine | [`../engine/`](../engine/README.md) | Python 3.12, FastAPI | Orchestrates AX capture, model routing, intent and grounding, multi-step plans, browser mode, the safety guard, voice, 2FA, telemetry, runtime settings and the opt-in Cloud Brain. |
+| Accessibility helper | [`../engine/ax_helper.swift`](../engine/ax_helper.swift) | Swift (single file, compiled with `swiftc`) | Batched AX capture, AXPress or CGEvent execution, and browser page access, one process per call. |
+| Buddy UI | [`../buddy-ui/`](../buddy-ui/README.md) | React 19, Vite, TypeScript | The BIP mascot (a Loaf cat with lidded eyes) and HUD, rendered in a transparent `WKWebView` or in a browser tab. |
 
 Two supporting folders are not part of the runtime loop.
 [`../distil/`](../distil/README.md) holds the Distil Labs training configs, dataset, validator and scorer.
@@ -48,22 +48,25 @@ flowchart LR
 
   subgraph Mac["One Mac, everything bound to 127.0.0.1"]
     subgraph App["PlovApp (Swift, menu bar, no Dock icon)"]
-      HK["Hotkeys via NSEvent monitors: Option+Space, Ctrl+Option, Option+Cmd+letter"]
+      HK["Hotkeys: Carbon RegisterEventHotKey for Option+Space and Option+Cmd+P, NSEvent monitors for Ctrl+Option, Right Option and Option+Cmd+letter"]
       STT["Speech input: SFSpeechRecognizer on-device, whisper-cli fallback"]
-      HUD["Command HUD and Approval Card"]
-      OVL["Click-through overlay per screen: beam, arrows, rings, flying cursor, lasso ink"]
+      DICT["Dictation: whisper-server 127.0.0.1:8178, pastes into the front app"]
+      HUD["Glass chat panel and Approval Card"]
+      OVL["Click-through overlay per screen: red safety-freeze beam, target highlight, arrows, rings, flying cursor, lasso ink"]
       DOCK["Notch dock or floating panel"]
       WV["Shared WKWebView"]
       WSC["PlovEngineClient WebSocket"]
     end
 
     subgraph UI["buddy-ui (Vite dev server 127.0.0.1:5173)"]
-      REACT["React buddy: ghost, speech bubble, stats popover, 2FA modal"]
+      REACT["React buddy: BIP mascot, answer line, approval card, safety hold with 2FA, stats rail"]
     end
 
     subgraph Eng["Engine: FastAPI + uvicorn 127.0.0.1:8765"]
       API["REST + SSE + WebSocket /ws"]
       ROUTER["ModelRouter and decide_initial_route"]
+      INTENT["classify_turn, grounding, quick answers, multi-step plans"]
+      BROWSER["BrowserModeRunner: Safari and Chrome"]
       PRUNE["Pruner and serializer (60 elements max)"]
       GUARD["Host safety guard and pending actions"]
       TEACH["Teach planner and TeachSessionManager"]
@@ -74,7 +77,7 @@ flowchart LR
     end
 
     LLAMA2["llama-server 2B fast tier 127.0.0.1:8080, always warm"]
-    LLAMA8["llama-server 8B deep tier 127.0.0.1:8081, lazy spawn"]
+    LLAMA8["llama-server 8B deep tier 127.0.0.1:8081, prewarmed or on demand"]
     AXH["plov-ax (Swift CLI): dump, click, type, hotkey, scroll"]
     ADCLI["agent-desktop CLI (optional)"]
     WH["whisper-cli (optional)"]
@@ -83,6 +86,8 @@ flowchart LR
 
   subgraph Cloud["Opt-in only, never required"]
     TAV["Tavily search"]
+    GEM["Gemini: grounded research answers, Cloud Brain"]
+    ANT["Anthropic: Cloud Brain"]
     GRAD["Gradium realtime TTS and ASR"]
     VON["Vonage Verify v2"]
     CHC["ClickHouse Cloud"]
@@ -91,12 +96,17 @@ flowchart LR
   User -->|"hold or tap Option+Space"| HK
   HK --> STT
   HK --> HUD
+  HK -->|"hold Right Option"| DICT
+  DICT -->|"paste"| TARGET
   STT -->|"POST /api/voice/stream-turn (SSE)"| API
   HUD -->|"POST /api/command, /api/teach, approve, cancel"| API
+  API --> INTENT
+  API --> BROWSER
+  BROWSER -->|"web-dump, web-act, web-nav"| AXH
   API --> PRUNE
   API --> ROUTER
   ROUTER -->|"/v1/chat/completions, JSON schema"| LLAMA2
-  ROUTER -.->|"complex, multi-step, teach, low confidence"| LLAMA8
+  ROUTER -.->|"chat when warm, complex, multi-step, teach, low confidence"| LLAMA8
   API --> ADAPT
   ADAPT -->|"snapshot and execute"| AXH
   ADAPT -.->|"preferred when installed"| ADCLI
@@ -115,13 +125,15 @@ flowchart LR
   VOICE -->|"afplay WAV"| User
   API -.->|"POST /api/voice/transcribe"| WH
   API -.->|"opt-in research"| TAV
+  API -.->|"research answer from Tavily snippets, opt-in Cloud Brain"| GEM
+  API -.->|"opt-in Cloud Brain"| ANT
   VOICE -.->|"GRADIUM_API_KEY set and mode auto or online"| GRAD
   API -.->|"2FA start and verify"| VON
   TEL -.->|"POST /api/stats/sync"| CHC
 ```
 
 Solid arrows are the default offline loop.
-Dotted arrows are optional: the lazy 8B tier, the optional `agent-desktop` CLI, local `whisper-cli`, and the opt-in cloud integrations.
+Dotted arrows are optional: the 8B tier, the optional `agent-desktop` CLI, local `whisper-cli`, and the opt-in cloud integrations.
 
 ### 1.2 Design rules that shape the code
 
@@ -146,11 +158,12 @@ All servers bind to `127.0.0.1`.
 |---|---|---|---|---|
 | `llama-server` fast tier (2B, always warm) | `start-sample.sh` | `127.0.0.1:8080` | `PLOV_LLAMA_PORT`, `PLOV_LLAMA_BIN`, `PLOV_MODEL_PATH`, `PLOV_MODEL_DIR` | `/tmp/plov-llama.log` |
 | `llama-server` trained Bib model (compare mode only, lazy) | `CompareManager.ensure_trained_endpoint` in [`../engine/compare.py`](../engine/compare.py), only when compare mode is on and a trained GGUF or LoRA is configured | `127.0.0.1:8082` | `BIB_TRAINED_PORT`, `BIB_TRAINED_LLAMA_URL`, `BIB_TRAINED_MODEL_PATH`, `BIB_TRAINED_LORA_PATH` | `/tmp/bib-llama-trained.log` |
-| `llama-server` deep tier (8B, lazy) | `ModelRouter.ensure_deep_tier_ready` in [`../engine/router.py`](../engine/router.py), only when a request routes to it | `127.0.0.1:8081` | `PLOV_8B_PORT`, `PLOV_8B_URL`, `PLOV_8B_MODEL_PATH`, `PLOV_8B_IDLE_UNLOAD_SEC` | `/tmp/plov-llama-8b.log` |
+| `llama-server` deep tier (8B) | `ModelRouter.ensure_deep_tier_ready` in [`../engine/router.py`](../engine/router.py): prewarmed at engine start by `_schedule_deep_prewarm` in `server.py` when `PLOV_CHAT_TIER` is `auto` and the Mac has at least `PLOV_8B_PREWARM_MIN_RAM_GB` (24) GB RAM, otherwise when a request routes to it | `127.0.0.1:8081` | `PLOV_8B_PORT`, `PLOV_8B_URL`, `PLOV_8B_MODEL_PATH`, `PLOV_8B_IDLE_UNLOAD_SEC`, `PLOV_8B_REASONING_BUDGET` | `/tmp/plov-llama-8b.log` |
 | Engine (`uvicorn server:app`) | `start-sample.sh` (also `python server.py`) | `127.0.0.1:8765` | `PLOV_ENGINE_PORT` | `/tmp/plov-engine.log` |
 | `plov-ax` helper | Spawned per call by the engine, built by `start-sample.sh` with `swiftc -O` | no socket, stdin and stdout JSON | `PLOV_AX_BIN` | none |
 | `agent-desktop` CLI (optional) | Spawned per call by `AgentDesktopAdapter` | no socket | `PLOV_AGENT_DESKTOP_BIN`, `PLOV_AX_BACKEND` | none |
-| `whisper-cli` (optional) | Spawned per transcription by the engine and by the app | no socket | `PLOV_WHISPER_BIN`, `PLOV_WHISPER_MODEL` | none |
+| `whisper-cli` (optional) | Spawned per transcription by the engine and by the app | no socket | `PLOV_WHISPER_BIN`, `PLOV_WHISPER_MODEL`, `BIB_WHISPER_BIN` (app dictation) | none |
+| `whisper-server` (dictation) | `DictationWhisperEngine` in the app, pre-warmed when dictation recording starts and unloaded after `modelIdleUnloadSeconds` (300 by default); falls back to one-shot `whisper-cli` when not installed | `127.0.0.1:8178` (`whisperServerPort` in `DictationSettings`) | `BIB_WHISPER_SERVER_BIN`, `BIB_WHISPER_MODEL` or `PLOV_WHISPER_MODEL` | none (stdout and stderr discarded) |
 | `afplay` | Spawned per sentence by `HybridVoiceDaemon._play_wav_bytes` | no socket | none | none |
 | buddy-ui dev server (`npm run dev`) | `start-sample.sh` unless `--no-ui` | `127.0.0.1:5173` with `--strictPort` | `PLOV_UI_PORT`, `PLOV_LAUNCH_UI` | `/tmp/plov-buddy-ui.log` |
 | buddy-ui preview (`npm run preview`) | manual | `127.0.0.1:4173` | none | none |
@@ -159,12 +172,13 @@ All servers bind to `127.0.0.1`.
 | Landing page dev server | manual (`npm --prefix web run dev`) | `127.0.0.1:5174` | none | none |
 | Landing page preview | manual | `127.0.0.1:4174` | none | none |
 
-Both `llama-server` instances are started with the same flags: `-ngl 99 --flash-attn on --offline --reasoning off --reasoning-budget 0 --parallel 1 -c 4096 --log-disable`.
-The fast tier flags are in `start-sample.sh`, and the deep tier flags are in `ModelRouter._default_spawn_8b`.
+The fast tier is started by `start-sample.sh` with `-ngl 99 --flash-attn on --offline --reasoning off --reasoning-budget 0 --parallel 1 -c 4096 --log-disable`.
+The deep tier is started by `ModelRouter._default_spawn_8b` with `-ngl 99 --flash-attn on --offline --reasoning on --reasoning-format deepseek --reasoning-budget N --parallel 1 -c 6144 --log-disable`, where N is `PLOV_8B_REASONING_BUDGET` (default 384).
+Thinking stays available on the deep tier for planning, and each fast decision opts out per request with `enable_thinking: false`.
 
 Cross-origin and access control on the engine:
 
-- `CORSMiddleware` in `server.py` allows the origins `http://127.0.0.1:5173`, `http://localhost:5173`, `http://127.0.0.1:4173`, `http://localhost:4173` and `null` (the `WKWebView` origin), with methods `GET`, `POST`, `OPTIONS`.
+- `CORSMiddleware` in `server.py` allows the origins `http://127.0.0.1:5173`, `http://localhost:5173`, `http://127.0.0.1:4173`, `http://localhost:4173` and `null` (the `WKWebView` origin), plus any `http://127.0.0.1:<port>` or `http://localhost:<port>` through `allow_origin_regex`, with methods `GET`, `POST`, `DELETE`, `OPTIONS`.
 - The engine has no authentication layer.
   The loopback bind and the CORS allow-list are the only access controls.
 - The `/ws` WebSocket handler does not check the `Origin` header.
@@ -177,16 +191,20 @@ There are two entry paths from the native app, and it matters which one a reques
 
 | Path | Trigger | Engine endpoint | Reads the AX tree? | Can execute an action? |
 |---|---|---|---|---|
-| A. Voice turn | Hold `Option+Space` for at least 220 ms, click the mic, or hold `Ctrl+Option` | `POST /api/voice/stream-turn` (SSE) | Only when a lasso rectangle is present | No. It only answers and optionally points at a lassoed element. |
-| B. Typed command | Tap `Option+Space` (under 220 ms) or `Option+Cmd+P`, then type in the Command HUD | `POST /api/command` (or `POST /api/teach` when the HUD is in Teach mode) | Yes | Yes, after the host guard and the approval card. |
+| A. Voice turn | Hold `Option+Space` for at least 220 ms, click the mic, or hold `Ctrl+Option` | `POST /api/voice/stream-turn` (SSE) | For action, teach and undo turns, for questions about the screen, and when a lasso rectangle is present | Yes. `classify_turn` hands action and teach turns to the same grounded, guarded pipeline as path B, and a spoken "yes" or "no" answers a pending approval card (never a 2FA hold). |
+| B. Typed command | Tap `Option+Space` (under 220 ms) or `Option+Cmd+P`, then type in the glass chat panel | `POST /api/command` (or `POST /api/teach` when Teach mode is on) | Yes | Yes, after the host guard and the approval card. |
+
+Both hotkeys are configurable in Bib Settings (`BibSettings.pushToTalkHotkey`, `commandHUDHotkey`), and the `hotkeyBehavior` setting can turn `Option+Space` into a toggle.
+Local dictation (section 4.23) is a third, separate path: it types the transcript into the front app and does not call the engine unless the utterance starts with a Bib wake phrase.
 
 The browser buddy-ui also has a text field that calls `POST /api/command` (with `dry_run` defaulting to true in the UI) and a mic button that calls `POST /api/voice/transcribe` followed by `POST /api/voice/stream-turn`.
 
 ### 3.1 Path A: voice turn
 
 1. Hotkey down.
-   `MenuBarController.dispatchShortcut` sees `Option+Space` through `NSEvent` global and local monitors and calls `SpeechInputController.handleOptionSpaceDown`.
-   It captures the frontmost app PID before Bib takes focus (`captureForegroundTargetApp`).
+   `MenuBarController.installRegisteredHotkeys` registers `Option+Space` with Carbon `RegisterEventHotKey` through `CarbonHotKeyCenter`, which needs no Accessibility permission and reports press and release.
+   The `NSEvent` monitors in `dispatchShortcut` are a second path for the same combo.
+   Either path calls `SpeechInputController.handleOptionSpaceDown`, which captures the frontmost app PID before Bib takes focus (`captureForegroundTargetApp`).
 2. Tap versus hold.
    `PushToTalkStateMachine` (threshold `holdThresholdMs`, 220 ms by default, clamped to at least 80 ms) turns a short press into `.openCommandHUD` and a long press into `.startListening(source: .hotkeyHold)`.
 3. Barge-in.
@@ -198,23 +216,28 @@ The browser buddy-ui also has a text field that calls `POST /api/command` (with 
    Silence endpointing is 750 ms (`silenceEndpointMs`) and the release finalization cap is 140 ms.
 5. Submit.
    The final transcript goes to `PlovEngineHTTPClient.streamVoiceTurn`, which posts to `/api/voice/stream-turn` with `speech_end_epoch_ms` so the engine can compute end-of-speech to first-audio latency.
-6. Stream.
-   `_iter_voice_stream_turn` streams tokens from the fast tier (`iter_local_voice_tokens`, `stream: true`, system prompt `VOICE_CONVERSATION_SYSTEM_PROMPT`), splits them with `SentenceChunker`, and hands each sentence to a `StreamingSpeechSession`.
+6. Route.
+   `stream_voice_turn` first checks for a spoken browser command (`_resolve_browser_route`, section 4.21).
+   Otherwise `_iter_voice_stream_turn` calls `classify_turn` (section 4.20).
+   Chat turns get an exact `quick_answer` when one applies, else the chat stream below.
+   Action, teach, undo and clarify turns run through `_iter_voice_action_turn`, which uses the `/api/command` pipeline (path B), and approve or reject turns answer the newest pending action.
+7. Stream.
+   `_iter_voice_chat_turn` streams tokens from the chat endpoint chosen by `resolve_chat_endpoint` (the warm 8B when it is up, else the 2B, section 4.5) through `iter_local_voice_tokens` (`stream: true`, persona messages from `persona_chat_messages`), splits them with `SentenceChunker`, and hands each sentence to a `StreamingSpeechSession`.
    The first sentence is synthesized and played while later tokens are still arriving.
-7. Events.
-   The engine yields SSE events (`start`, `delta`, `sentence`, `audio_started`, `done`) to the app and mirrors state to every WebSocket client.
-8. Log.
-   `telemetry_store.log_action` writes one row with `ax_backend="voice_stream"`.
+8. Events.
+   The engine yields SSE events (`start`, `delta`, `sentence`, `audio_started`, `status`, `result`, `done`) to the app and mirrors state to every WebSocket client.
+9. Log.
+   `telemetry_store.log_action` writes one row with `ax_backend="voice_stream"` for a chat turn.
 
 ### 3.2 Path B: typed command
 
 1. Capture target.
-   `PlovAppDelegate.openAskPlovikHUD` records the frontmost PID and app name, and `CommandHUDController.openPrompt` shows a key-capable `NSPanel`.
+   `PlovAppDelegate.openAskPlovikHUD` records the frontmost PID and app name, and `BibGlassPanelController.openPrompt` shows the key-capable glass panel (`KeyableCommandPanel`).
 2. Submit.
-   `CommandHUDController.submitPrompt` posts `{prompt, dry_run: false, confirmed: false, require_approval: true, pid}` to `/api/command`, or posts to `/api/teach` when the HUD toggle is in Teach mode.
+   `BibGlassPanelController.submitPrompt` posts `{prompt, dry_run: false, confirmed: false, require_approval: true, pid, compare}` to `/api/command` through `PlovEngineHTTPClient.submitCommand`, or posts to `/api/teach` when Teach mode is on.
 3. Pre-routes in `run_command_endpoint`.
-   In order: stream redirect, Teach intent (`is_teach_prompt`), local chDB memory questions (`TelemetryStore.answer_memory_question`), and the opt-in Tavily path.
-   The memory and Tavily pre-routes are skipped for any prompt that matches the safety regexes or a destructive keyword.
+   In order: stream redirect, browser mode (`_resolve_browser_route`, section 4.21), Teach intent (`is_teach_prompt`), local chDB memory questions (`TelemetryStore.answer_memory_question`), exact local answers (`quick_answer`, section 4.20), the opt-in Tavily path (with a Gemini answer when configured, section 4.13), and the opt-in Cloud Brain (section 4.22).
+   The memory and Tavily pre-routes are skipped for any prompt that matches the safety regexes or a destructive keyword, and the quick-answer pre-route for the safety regexes.
 4. Route.
    `decide_initial_route` picks the fast 2B tier or the deep 8B tier from the prompt text alone.
    If the deep tier is chosen, the engine speaks a short filler line from `persona.py` while the model loads.
@@ -225,15 +248,19 @@ The browser buddy-ui also has a text field that calls `POST /api/command` (with 
    The launcher exports `PLOV_AX_BACKEND=plov-ax` by default, and a request that carries a `pid` without an app name also goes to `plov-ax`.
 7. Optional lasso.
    If the request has `lasso_rect`, `match_lasso_to_ax_elements` picks the circled element and prefixes the goal with `[circled: #id 'label' (Role)]`.
+   Without a lasso, a vague reference such as "click it" (`is_vague_reference`) gets a clarifying question with up to three visible options (`clarify_options_for_vague`), and nothing runs.
 8. Skill match.
    `SkillRegistry.match` picks a plugin by trigger words and app names.
 9. Prune and serialize.
    `prune_elements_contract_v2` keeps at most 60 elements, drops coordinates, caps titles at 120 characters and redacts secure fields.
    `serialize_screen_contract_v2` writes one compact JSON line with `elements` before `user_goal`.
 10. Decide.
-    `query_local_llm` posts to `/v1/chat/completions` with temperature 0, `max_tokens` 256, `enable_thinking: false` and a strict JSON-schema `response_format`.
+    A chained request goes to `_run_multistep_command` (section 4.20).
+    A browser search or a short command that exactly names one visible control skips the model (`browser_search_decision`, `direct_decision`).
+    Otherwise `query_local_llm` posts to `/v1/chat/completions` with temperature 0, `max_tokens` 256, `enable_thinking: false` and a strict JSON-schema `response_format`.
     If the output is invalid, truncated or points at an element that does not exist, `is_low_confidence_2b_output` triggers one escalation to the 8B tier.
     If the 8B tier is unavailable the 2B result stands, and the reason is reported as `fallback_reason`.
+    `ground_decision` then cross-checks the target against what the user named, and can repair it or turn it into a clarifying question (section 4.20).
 11. Resolve the target.
     The engine maps `target_id` to the real rectangle and click point from the captured element list.
     The model never supplies coordinates.
@@ -244,8 +271,9 @@ The browser buddy-ui also has a text field that calls `POST /api/command` (with 
     It can flag the action as high risk from the model output, the user prompt, the target label, a hotkey or the text to type.
 14. Branch.
     - Flagged and not confirmed: `requires_confirmation`, crimson beam, calm safety speech, and with `require_approval` a pending action with `requires_confirmation: true`.
-    - `dry_run`: nothing executes.
+    - `dry_run` (from the request or the Settings dry-run switch): nothing executes.
     - `require_approval` with a dispatchable or pointable target: a pending action and an Approval Card.
+      The Settings approval policy `risky_only` skips this branch, so only actions held by the guard still wait for a card.
     - Otherwise a dispatchable action executes immediately through `AgentDesktopAdapter.execute_async`.
 15. Approval.
     The native Approval Card calls `POST /api/actions/{id}/approve` (or `/cancel`).
@@ -256,6 +284,7 @@ The browser buddy-ui also has a text field that calls `POST /api/command` (with 
     `type` posts Unicode key events, `hotkey` posts modifier plus key events, and `scroll` posts a scroll-wheel event.
     The result carries a `delivery` field (`ax_press`, `cgevent_fallback` or `cgevent` from `plov-ax`).
     When an approved action ran through the `agent-desktop` backend and reported no delivery, the approve endpoint labels it `semantic`.
+    `plov-ax` also reports `pressed_label`, and if it does not match the announced target (`labels_match`), Bib says what it actually hit (`render_mishit_speech`) instead of claiming success.
 17. Voice and logs.
     The engine speaks the templated speech through `voice_daemon.speak_nonblocking` and writes `agent_actions`, `security_events` (when blocked) and `distil_traces` rows.
     The final `result` event is broadcast to every WebSocket client, which updates the overlay, the notch dock and the buddy-ui.
@@ -283,7 +312,7 @@ sequenceDiagram
   E->>L: chat completion, JSON schema, thinking off
   L-->>E: six-key decision JSON
   opt low confidence output
-    E->>L: retry on 8B tier (lazy spawn, falls back to 2B)
+    E->>L: retry on 8B tier (spawned if needed, falls back to 2B)
   end
   E->>E: resolve target_id to rect, run host safety guard
   alt flagged and not confirmed
@@ -309,7 +338,7 @@ sequenceDiagram
   actor U as User
   participant App as PlovApp
   participant E as Engine
-  participant L as llama-server 2B
+  participant L as llama-server 8B when warm or 2B
   participant V as Phonon via ptts
   participant DB as chDB
 
@@ -318,6 +347,7 @@ sequenceDiagram
   App->>App: On-device STT, partial transcripts
   U->>App: Release
   App->>E: POST /api/voice/stream-turn (SSE)
+  E->>E: classify_turn (action, teach and approval turns leave this diagram for the command pipeline)
   opt lasso rectangle present
     E->>E: snapshot AX, match lasso to element
     E-->>App: SSE lasso_matched with target_rect
@@ -355,21 +385,26 @@ Swift package defined in [`../app/Package.swift`](../app/Package.swift): macOS 1
 
 | File | Types | What it does |
 |---|---|---|
-| [`PlovAppMain.swift`](../app/Sources/PlovApp/PlovAppMain.swift) | `PlovAppMain`, `PlovAppDelegate` | Entry point and composition root. Creates one `PlovAppState`, then wires `OverlayWindowManager`, `SpeechInputController`, `CommandHUDController`, a single shared `BuddyWebViewBridge`, `BuddyPanelController`, `NotchDockController`, `MenuBarController` and `PlovEngineClient`. Installs a passive global `leftMouseDown` monitor so a click through the overlay onto a highlighted control advances the active Teach step (`handlePassiveGlobalClick`). Picks the notch dock when a hardware notch exists, otherwise the floating panel. |
-| [`PlovAppState.swift`](../app/Sources/PlovApp/PlovAppState.swift) | `PlovAppState`, `PendingApproval`, `CommandAnswer`, `EngineConnectionState` | `@Observable` main-actor state shared by every view. `apply(event:)` is the single place where an engine `PlovEvent` becomes UI state: beam mode, target rectangle, `flightNonce` (re-triggers the cursor flight), teach session, pending approval, answer card, voice and persona status, and auto-fade timers (1.8 s default, 3.6 s for point actions, 2.6 s for finished teach guides). Reads the endpoint overrides `PLOV_ENGINE_URL`, `PLOV_WS_URL`, `PLOV_UI_BASE_URL`, `PLOV_UI_URL` and `PLOV_SIMULATE_NOTCH`. |
+| [`PlovAppMain.swift`](../app/Sources/PlovApp/PlovAppMain.swift) | `PlovAppMain`, `PlovAppDelegate` | Entry point and composition root. Creates one `PlovAppState` and a `BibSettingsStore`, then wires `OverlayWindowManager`, `SpeechInputController`, `DictationController`, `BibGlassPanelController`, a single shared `BuddyWebViewBridge`, `BuddyPanelController`, `BibNotchController`, `BibSettingsWindowController`, `MenuBarController` and `PlovEngineClient`. Installs a passive global `leftMouseDown` monitor so a click through the overlay onto a highlighted control advances the active Teach step (`handlePassiveGlobalClick`). Applies the persisted placement setting: notch, screen edge (floating panel) or menu bar only. |
+| [`PlovAppState.swift`](../app/Sources/PlovApp/PlovAppState.swift) | `PlovAppState`, `PendingApproval`, `CommandAnswer`, `EngineConnectionState` | `@Observable` main-actor state shared by every view. `apply(event:)` is the single place where an engine `PlovEvent` becomes UI state: beam mode, target rectangle, `flightNonce` (re-triggers the cursor flight), teach session, pending approval, answer card, voice and persona status, and auto-fade timers (1.8 s default, 3.6 s for point actions, 2.6 s for finished teach guides, 6.5 s while a compare round is shown). Reads the endpoint overrides `PLOV_ENGINE_URL`, `PLOV_WS_URL`, `PLOV_UI_BASE_URL`, `PLOV_UI_URL`, `PLOV_SIMULATE_NOTCH` and `PLOV_DOCK_MODE`. |
 | [`PlovEngineClient.swift`](../app/Sources/PlovApp/PlovEngineClient.swift) | `PlovEngineClient` | Reconnecting `URLSessionWebSocketTask` client for `ws://127.0.0.1:8765/ws`. Sends a ping to confirm the handshake, decodes frames as `PlovEvent`, and reconnects with backoff of 1.0 s growing by 1.5x up to 3.0 s. The app can therefore start before the engine. |
-| [`MenuBarController.swift`](../app/Sources/PlovApp/MenuBarController.swift) | `MenuBarController` | `NSStatusItem` menu and all hotkeys. Uses `NSEvent` global and local monitors for `keyDown`, `keyUp` and `flagsChanged` (not a Carbon hotkey and not a CGEvent tap). Hotkeys: `Option+Space` (tap or hold), exact `Control+Option` (lasso plus voice), `Escape` (clear drawings when no card is open), and `Option+Cmd` plus `P` (Ask), `V` (voice output), `S` (Spicy or Clean), `B` (show or hide buddy), `N` (expand notch), `D` (cycle demo beam), `T` (teach preview), `L` (lasso preview), `H` (open full HUD in a browser), `R` (reload buddy). |
+| [`MenuBarController.swift`](../app/Sources/PlovApp/MenuBarController.swift) | `MenuBarController` | `NSStatusItem` menu (including a Dictation submenu) and all hotkeys. Push-to-talk and the Ask hotkey are registered with Carbon `RegisterEventHotKey` (`installRegisteredHotkeys`), which works without Accessibility permission. `NSEvent` global and local monitors for `keyDown`, `keyUp` and `flagsChanged` handle the rest (no CGEvent tap). Defaults, configurable in Settings: `Option+Space` (tap or hold), `Option+Cmd+P` (Ask), `Escape` (cancel dictation or clear drawings when no card is open). Others: exact `Control+Option` (lasso plus voice), the dictation hotkey (Right Option by default, chosen in the Dictation submenu, section 4.23), `Cmd+,` (Settings), and `Option+Cmd` plus `V` (voice output), `S` (Spicy or Clean), `C` (compare mode), `B` (show or hide buddy), `N` (expand notch), `D` (cycle demo beam), `T` (teach preview), `L` (lasso preview), `G` (glass panel preview), `H` (open full HUD in a browser), `R` (reload buddy). |
+| [`CarbonHotKeys.swift`](../app/Sources/PlovApp/CarbonHotKeys.swift) | `CarbonHotKeyCenter` | Wraps `RegisterEventHotKey`, delivers press and release on the main thread, and swallows the keystroke so `Option+Space` never types a non-breaking space. |
 | [`SpeechInputController.swift`](../app/Sources/PlovApp/SpeechInputController.swift) | `SpeechInputController`, `WhisperPCMBuffer` | Push-to-talk. Drives `PushToTalkStateMachine`, requests microphone and speech permissions, runs `SFSpeechRecognizer` or the `whisper-cli` fallback, tracks the cursor path while the lasso hotkey is held, and submits the final transcript to `/api/voice/stream-turn`. A lasso released with no speech asks "What is this?". |
-| [`CommandHUDPanel.swift`](../app/Sources/PlovApp/CommandHUDPanel.swift) | `PlovEngineHTTPClient`, `CommandHUDController`, `KeyableCommandPanel` | `PlovEngineHTTPClient` is the app's whole HTTP surface to the engine: `submitCommand`, `submitTeach`, `streamVoiceTurn` (parses SSE), `approveAction`, `cancelAction`, `advanceTeach`, `clearTeach`, `toggleVoice`, `toggleSpicyMode`, `stopVoicePlayback`, `fetchHealthVoiceState`. `CommandHUDController` hosts the Ask/Teach prompt, the answer card and the approval card in a `.statusBar` level `NSPanel`. The approval card shows "Safety Hold" styling when `requiresConfirmation` is set and sends `confirmed: true` on approve. |
+| [`PlovEngineHTTPClient.swift`](../app/Sources/PlovApp/PlovEngineHTTPClient.swift) | `PlovEngineHTTPClient` | The app's whole HTTP surface to the engine: `submitCommand`, `submitTeach`, `streamVoiceTurn` (parses SSE), `approveAction`, `cancelAction`, `advanceTeach`, `clearTeach`, `toggleVoice`, `toggleSpicyMode`, `toggleCompareMode`, `resetCompareScoreboard`, `previewCompare`, `stopVoicePlayback`, `fetchHealthVoiceState`, and for Settings `pushSettings`, `pushCloudAPIKey`, `clearCloudAPIKey`, `testCloudConnection`, `fetchModelsStatus`, `fetchHistory`, `clearClickHouseMemory`. |
+| [`BibGlassPanelController.swift`](../app/Sources/PlovApp/BibGlassPanelController.swift), [`BibGlassPanelView.swift`](../app/Sources/PlovApp/BibGlassPanelView.swift), [`BibPanelSession.swift`](../app/Sources/PlovApp/BibPanelSession.swift) | `BibGlassPanelController`, `KeyableCommandPanel`, `BibGlassPanelView`, `BibPanelSession` | The glass chat panel that replaced the Command HUD. A `.statusBar` level panel hanging under the menu bar or notch hosts the Ask/Teach prompt, the conversation, the answer and the approval card. The approval card offers "Do it" and "Nah", switches to danger styling and a "Confirm" button when `requiresConfirmation` is set, and always sends `confirmed: true` on approve. |
 | [`BuddyPanel.swift`](../app/Sources/PlovApp/BuddyPanel.swift) | `BuddyPanelController`, `KeyableBuddyPanel`, `BuddyWebViewBridge`, `TransparentBuddyWebView`, `BuddyContentSurfaceView` | The floating 380 by 420 borderless panel (`.floating` level, joins all Spaces). `BuddyWebViewBridge` owns the single persistent transparent `WKWebView` that loads `buddy-ui/?mode=overlay`, retries the load every 3 seconds until the dev server is up, and pushes events with `window.plovOverlay.pushEvent(...)`. The same web view is re-parented between the floating panel and the notch dock, so switching modes does not reload it. A native glass card is the fallback when the dev server is unreachable. |
 | [`Notch/`](../app/Sources/PlovApp/Notch/) | `BibNotchController`, `BibNotchPanel`, `BibNotchView`, `NotchShape`, `NotchPlanCard`, `NotchProofRunner` | Bib's notch, adapted from [codenotch](https://github.com/vinzdg/codenotch) (MIT). A non-activating panel at `mainMenu + 3` window level docked to any screen edge, or joined to the hardware notch when dragged near it; the edge, offset and display persist. Hover peeks with a hint card and folds 0.45 s after the pointer leaves; dragging the body moves it to any edge of any display. The body shows Bib's voice stage (listening waveform, thinking, speaking with a Clear pill) and docks the plan card (Do it, Adjust, No) and the mic permission card. A click opens the glass panel out of the notch through `BibChatPanelPresenting`. `PLOV_SIMULATE_NOTCH` simulates a hardware cutout, and `PLOV_NOTCH_PROOF_DIR` writes a snapshot of every edge and state. |
 | [`OverlayWindow.swift`](../app/Sources/PlovApp/OverlayWindow.swift) | `OverlayWindow`, `OverlayWindowManager` | One borderless, transparent, click-through window per `NSScreen` at `.screenSaver` level (`ignoresMouseEvents = true`, joins all Spaces). The manager rebuilds the windows when display parameters change. |
-| [`OverlayCanvasView.swift`](../app/Sources/PlovApp/OverlayCanvasView.swift) | `OverlayCanvasView`, `TargetAXHighlightView`, `TargetFocusRippleView` | The SwiftUI scene inside each overlay window. Draws at most two beams per screen (a screen or window perimeter beam, and a beam or ripple around the target AX rectangle), then layers the teach drawings, the flying cursor and the lasso ink on top. Coordinates are converted from global top-left CG space to each screen with `ScreenCoordinateMapper`. |
-| [`BorderBeamView.swift`](../app/Sources/PlovApp/BorderBeamView.swift) | `BorderBeamView`, `BeamPalette`, `PlovMotion`, `PlovGlass` | Shader-free 60 fps edge light made from `TimelineView` and `AngularGradient`. Palette per `BeamMode`: ocean (active), amber (base compare), crimson (alert), emerald (done). |
-| [`FlyingCursorBuddyView.swift`](../app/Sources/PlovApp/FlyingCursorBuddyView.swift) | `FlyingCursorBuddyView` | The ghost "flies" from its current on-screen position to the target rectangle along a quadratic Bezier arc with a comet trail. A new target mid-flight restarts the curve from the live position. The 60 fps timeline only runs while flying or speaking. Geometry is `BezierFlightPath` in `PlovCore`. |
+| [`OverlayCanvasView.swift`](../app/Sources/PlovApp/OverlayCanvasView.swift) | `OverlayCanvasView`, `TargetAXHighlightView`, `TargetFocusRippleView` | The SwiftUI scene inside each overlay window. The screen or window perimeter beam renders only for the red safety freeze (`beamMode == .alert`); listening, thinking and done are shown by the notch instead, and there is no screen-edge activation glow. Around the target AX rectangle it draws a focus ripple, a beam lock and a caption, or the compare markers, then layers the teach drawings, the flying cursor and the lasso ink on top. Coordinates are converted from global top-left CG space to each screen with `ScreenCoordinateMapper`. |
+| [`BorderBeamView.swift`](../app/Sources/PlovApp/BorderBeamView.swift) | `BorderBeamView`, `BeamPalette`, `PlovMotion`, `PlovGlass` | Shader-free 60 fps edge light made from `TimelineView` and `AngularGradient`, used for the safety-freeze perimeter and the target lock. Palette per `BeamMode`: ocean (active), amber (base compare), crimson (alert), emerald (done). |
+| [`FlyingCursorBuddyView.swift`](../app/Sources/PlovApp/FlyingCursorBuddyView.swift) | `FlyingCursorBuddyView` | BIP "flies" from its current on-screen position to the target rectangle along a quadratic Bezier arc with a comet trail. A new target mid-flight restarts the curve from the live position. The 60 fps timeline only runs while flying or speaking. Geometry is `BezierFlightPath` in `PlovCore`. |
 | [`LassoOverlayView.swift`](../app/Sources/PlovApp/LassoOverlayView.swift) | `LassoOverlayView` | Paints the ink ribbon while the lasso hotkey is held, shows a match pill, and fades out after the engine resolves the element. |
 | [`TeachOverlayViews.swift`](../app/Sources/PlovApp/TeachOverlayViews.swift) | `TeachOverlayLayerView`, `TeachProgressBannerView` | Draws spotlights, organic rings, curved Bezier arrows and numbered step badges anchored to real AX rectangles, with a top-center progress banner that shows the narration sentence of the current step. |
-| [`PlovGhostBuddyView.swift`](../app/Sources/PlovApp/PlovGhostBuddyView.swift) | `PlovGhostBuddyView`, `PlovGhostSilhouetteShape` | Native SwiftUI ghost used on the notch and in the fallback card, with gaze that follows the cursor or target rectangle. |
+| [`PlovGhostBuddyView.swift`](../app/Sources/PlovApp/PlovGhostBuddyView.swift) | `PlovGhostBuddyView`, `BipLoafShape`, `BipLoafBody` | Native SwiftUI BIP used by the flying cursor, the fallback card, compare markers and Settings. Despite the type name it now draws BIP: a black loaf cat body (`BipLoafBody`) carrying BIP's lidded eyes (`BipEyes`). |
+| [`BipEyes.swift`](../app/Sources/PlovApp/BipEyes.swift), [`BipTheme.swift`](../app/Sources/PlovApp/BipTheme.swift) | `BipEyes`, `BipEyePose`, `BipInk`, `BipMotion` | BIP's eyes as one animatable pose vector, so a mood change springs from any pose to any other, plus the shared colors and motion curves. Used by the notch, the glass panel and `PlovGhostBuddyView`. |
+| [`DictationController.swift`](../app/Sources/PlovApp/DictationController.swift) and the other `Dictation*.swift` files, [`ReliablePasteController.swift`](../app/Sources/PlovApp/ReliablePasteController.swift) | `DictationController`, `DictationAudioCapture`, `DictationWhisperEngine`, `DictationModelManager`, `DictationHUDPanelController`, `DictationHistoryStore`, `ReliablePasteController` | Local Whisper dictation (section 4.23). |
+| [`BibSettingsStore.swift`](../app/Sources/PlovApp/BibSettingsStore.swift), [`BibSettingsView.swift`](../app/Sources/PlovApp/BibSettingsView.swift), [`BibSettingsWindowController.swift`](../app/Sources/PlovApp/BibSettingsWindowController.swift), [`BibKeychainStore.swift`](../app/Sources/PlovApp/BibKeychainStore.swift), [`BibSystemServices.swift`](../app/Sources/PlovApp/BibSystemServices.swift) | `BibSettingsStore`, `BibSettingsView`, `BibKeychainStore`, `BibNetworkMonitor`, `BibAudioDeviceManager` | The Settings window (`Cmd+,`). Preferences persist in `UserDefaults` (`dev.plov.bib.settings.v1`) and are pushed to `POST /api/settings` with the live network state from `NWPathMonitor`. Cloud Brain keys are stored in the macOS Keychain and pushed only to `POST /api/cloud/key`. |
 
 #### 4.1.2 `PlovCore` sources
 
@@ -383,18 +418,24 @@ Swift package defined in [`../app/Package.swift`](../app/Package.swift): macOS 1
 | [`AnnotationGeometry.swift`](../app/Sources/PlovCore/AnnotationGeometry.swift) | `CurvedArrowGeometry`, `OrganicRingGeometry`, `StepBadgePlacement` | Pure geometry for arrows, rings and badge placement. |
 | [`ScreenCoordinateMapper.swift`](../app/Sources/PlovCore/ScreenCoordinateMapper.swift) | `ScreenCoordinateMapper` | Converts between AX and CGEvent global top-left coordinates, AppKit bottom-left coordinates, and per-screen SwiftUI local coordinates. |
 | [`NotchGeometry.swift`](../app/Sources/PlovCore/NotchGeometry.swift), [`NotchDockStateMachine.swift`](../app/Sources/PlovCore/NotchDockStateMachine.swift), [`PlanPreview.swift`](../app/Sources/PlovCore/PlanPreview.swift) | `NotchEdge`, `NotchPlacement`, `HardwareCutout`, `NotchLayout`, `NotchPresentation`, `BibNotchActivity`, `NotchDockStateMachine`, `PlanPreview` | Notch placement on every edge, hardware-notch join, drag maths and sizes per presentation, the hover and activity driven state machine, and the plan card's steps built from an approval. |
-| [`PlovGhostBuddyModel.swift`](../app/Sources/PlovCore/PlovGhostBuddyModel.swift) | `PlovGhostPosture`, `GhostEyeOffset`, `GhostAnimationSample` | Posture and gaze model for the ghost. |
+| [`PlovGhostBuddyModel.swift`](../app/Sources/PlovCore/PlovGhostBuddyModel.swift) | `PlovGhostPosture`, `GhostEyeOffset`, `GhostAnimationSample` | Posture and gaze model behind `PlovGhostBuddyView` (the names predate BIP). |
+| [`BipMood.swift`](../app/Sources/PlovCore/BipMood.swift) | `BipMood` | BIP's eye-state vocabulary: each mood maps to one eye shape and one body behavior. |
+| [`BibGlassPanelModel.swift`](../app/Sources/PlovCore/BibGlassPanelModel.swift) | glass panel phase | What the glass panel is doing right now, derived from voice and command state. |
+| [`BibSettings.swift`](../app/Sources/PlovCore/BibSettings.swift) | `BibSettings`, `BibHotkeyCombo`, `BibSettingsEnginePayload`, `BibSettingsStorage` | The Settings contract: hotkey defaults (`Option+Space`, `Option+Cmd+P`, `Control+Option+Space`, `Escape`), placement, models, Cloud Brain, personality, safety, privacy and browser profile, the payload for `POST /api/settings`, and `UserDefaults` persistence that never stores API keys. |
+| [`CompareModels.swift`](../app/Sources/PlovCore/CompareModels.swift) | `CompareSideResult`, compare scoreboard | Wire model for compare rounds (section 4.18). |
+| `Dictation*.swift`, [`SmoothedVoiceActivityDetector.swift`](../app/Sources/PlovCore/SmoothedVoiceActivityDetector.swift), [`PasteTransactionState.swift`](../app/Sources/PlovCore/PasteTransactionState.swift) | `DictationSettings`, `DictationCoordinatorStateMachine`, `DictationTextProcessor`, `DictationHistoryEntry`, `SmoothedVoiceActivityDetector`, `PasteTransactionState` | Pure dictation logic ported from Handy (MIT): settings, hotkey lifecycle, transcript cleanup and wake-phrase routing, history buffer, voice activity detection and paste timing (section 4.23). |
 
 #### 4.1.3 Native app behaviors worth knowing
 
 - The overlay and the dock are separate from the buddy-ui.
-  The overlay, the beam, the drawings, the flying cursor and the approval card are native SwiftUI.
-  The ghost inside the panel and the HUD popovers are buddy-ui, loaded from the Vite dev server.
+  The overlay, the beam, the drawings, the flying cursor, the notch, the glass panel and its approval card are native SwiftUI.
+  The BIP view inside the floating buddy panel is buddy-ui, loaded from the Vite dev server.
 - The app does not bundle buddy-ui.
   It loads `PLOV_UI_URL` (default `http://127.0.0.1:5173/?mode=overlay`), so the Vite server must be running for the web buddy.
 - The app talks to the engine in three ways: the WebSocket for events, HTTP for commands and approvals, and SSE for streaming voice turns.
-- The app never runs a model and never touches AX directly.
-  All AX reads and writes happen in the engine through the helper.
+- The app never runs the decision or chat models and never reads the AX tree.
+  All AX reads and actions on other apps happen in the engine through the helper.
+  The exceptions are speech to text (`whisper-cli`, and `whisper-server` for dictation) and the dictation paste, where `ReliablePasteController` posts `Cmd+V` (and optionally Return) as `CGEvent` key events.
 
 ### 4.2 Accessibility helper (`plov-ax`)
 
@@ -406,10 +447,14 @@ Each call prints one JSON document to stdout.
 |---|---|---|
 | `status` | none | Reports `AXIsProcessTrusted()` and the frontmost app. |
 | `dump` | `--max-nodes N` (clamped 10 to 500, default 150), `--max-elements N` (clamped 1 to 200, default 60), `--pid P` | Bounded breadth-first walk of the frontmost (or given) app. Returns `app`, `window`, `elements` (`id, role, title, x, y, w, h, enabled`), `capture_ms`, `nodes_visited`. |
-| `click` (alias `press`) | `x y`, `--double`, `--right`, `--confirmed`, `--label L`, `--pid P`, `--cgevent-only` | Tries `AXPress`, falls back to a `CGEvent` click. |
-| `type` | `text`, `--confirmed` | Posts Unicode key events, one scalar at a time, with newline mapped to Return. |
+| `click` (alias `press`) | `x y`, `--double`, `--right`, `--confirmed`, `--label L`, `--pid P`, `--cgevent-only` | Tries `AXPress` (on a row or cell without `AXPress`, the button inside it), falls back to a `CGEvent` click, and reports `pressed_label`. |
+| `type` | `text`, `--focus X Y`, `--pid P`, `--replace`, `--confirmed` | Optionally focuses the field first and selects its existing text, then posts Unicode key events one scalar at a time with explicit empty modifier flags and a short press duration, with newline mapped to Return. Reports the focused field as `pressed_label`. |
 | `hotkey` | `combo`, `--confirmed` | Parses modifiers (`cmd`, `shift`, `alt`/`opt`/`option`, `ctrl`) and a key from `keyCodeMap`. |
 | `scroll` | `x y dy dx` | Moves the cursor and posts a line-unit scroll-wheel event. |
+| `web-dump` | `--pid P`, `--max-nodes`, `--max-elements`, `--max-text-chars`, `--deadline-ms`, `--all` | Reads text and controls of a browser's `AXWebArea` (browser mode, section 4.21). |
+| `web-act` | `--action press\|focus\|set-value\|locate`, `--path`, `--expect-role`, `--expect-label`, `--value`, `--pid`, `--confirmed` | Acts on one web element found by path and verified by role and label. |
+| `web-nav`, `web-history`, `web-tabs` | `--pid P` plus `--url U [--new-tab]`, `--action back\|forward\|reload`, or `[--select N]` | Writes the address bar, presses the toolbar history buttons, lists or selects tabs. |
+| `browser-pick`, `app-front` | `--bundle ID`, `--pid P` | Picks the browser process to drive (skipping headless automation instances) and brings a process to the front. |
 
 Capture details in `dumpAccessibilityTree`:
 
@@ -427,6 +472,7 @@ Capture details in `dumpAccessibilityTree`:
 - Secrets.
   The value of an `AXSecureTextField` is never read, and a secure field with no title or description is labeled "Password".
 - Labels are single-line and at most 120 characters.
+  Unnamed list rows and cells are labeled from their text, and AppKit auto-generated identifiers such as `_NS:122` are not used as labels.
 
 Execution details:
 
@@ -451,7 +497,7 @@ Execution details:
 - Snapshot.
   `snapshot_async` runs `agent-desktop snapshot --timeout-ms N [--app A] [-i] [--compact] [--include-bounds]` and `parse_snapshot_tree` normalizes it to the same element schema as `plov-ax`, adding `ref` (snapshot-scoped references such as `@s...:e...`), `raw_role`, `name` and `available_actions`.
   A request that carries a `pid` without an app name goes to `plov-ax`, because the CLI addresses apps by name.
-  The native Command HUD sends the captured `pid`, so it normally uses `plov-ax`.
+  The native glass panel sends the captured `pid`, so it normally uses `plov-ax`.
   In `auto` mode any CLI failure falls back to `plov-ax` and records `fallback_reason`.
   In `agent-desktop` mode a failure is returned as an error.
 - Execute.
@@ -474,15 +520,20 @@ Execution details:
 | `voice_daemon` | `HybridVoiceDaemon` | TTS, STT helpers, playback and barge-in. |
 | `twofa_gate` | `Vonage2FAGate` | 2FA challenges. |
 | `tavily_client` | `TavilyResearchClient` | Opt-in web research. |
+| `gemini_client` | `GeminiAnswerClient` | Turns Tavily sources into the spoken research answer when a Gemini key is set (section 4.13). |
 | `ax_adapter` | `AgentDesktopAdapter` | AX snapshot and execute. |
-| `persona_state` | `PersonaState` | Spicy or Clean state. |
+| `persona_state` | `PersonaState` | Spicy or Clean state and roast level. |
 | `model_router` | `ModelRouter` | Fast and deep tier endpoints. |
+| `settings_store` | `EngineSettingsStore` | Runtime settings pushed by the app (section 4.22). |
+| `cloud_brain` | `CloudBrainClient` | Opt-in Cloud Brain, off by default (section 4.22). |
+| `compare_manager` | `CompareManager` | Base vs Bib compare mode (section 4.18). |
+| `browser_runner` | `BrowserModeRunner` | Safari and Chrome browser mode (section 4.21). |
 | `pending_actions` | `dict` | Actions waiting for approval (TTL 120 s). |
 | `teach_sessions` | `TeachSessionManager` | In-memory teach sessions (TTL 600 s). |
 
 Startup: `_load_dotenv(REPO_ROOT / ".env")` fills only variables that are not already set and skips empty values.
-`lifespan` creates one shared `httpx.AsyncClient` and starts a background Phonon preload (`maybe_preload_in_background`).
-On exit it stops the deep tier, and an `atexit` hook terminates the 8B process and closes telemetry.
+`lifespan` creates one shared `httpx.AsyncClient`, starts a background Phonon preload (`maybe_preload_in_background`), and, when `PLOV_CHAT_TIER` is `auto`, schedules the 8B prewarm (section 4.5).
+On exit it stops the compare trained server and the deep tier, and an `atexit` hook terminates both processes and closes telemetry.
 
 #### 4.4.1 HTTP endpoints
 
@@ -503,11 +554,14 @@ On exit it stops the deep tier, and an `atexit` hook terminates the 8B process a
 | POST | `/api/teach/clear`, `/api/teach/{session_id}/clear` | Clear drawings and the session. |
 | GET | `/api/stats` | chDB analytics. Query `recent_limit`. |
 | GET | `/api/memory` | User-facing subset of the same stats. |
+| POST | `/api/memory/clear` | Truncate `agent_actions` and `distil_traces` and broadcast `memory_cleared`. |
+| GET | `/api/history` | Recent actions for the Settings history tab. Query `limit` (1 to 200, default 40). |
 | POST | `/api/stats/sync` | Push recent rows to ClickHouse Cloud, if configured. |
 | GET | `/api/traces/export` | Stream `distil_traces` as chat JSONL. Query `approved_only`. |
 | GET | `/api/research/status` | Tavily mode and configuration. |
 | POST | `/api/research/mode` | Toggle or set online research. |
 | POST | `/api/research/search` | Explicit PII-scrubbed Tavily search. |
+| GET | `/api/browser/status` | Frontmost browser, connectivity, active page title and URL, and which browser features need the network. Query `pid`. |
 | GET | `/api/voice/status` | Voice daemon status. |
 | POST | `/api/voice/mode` | Set `auto`, `offline_phonon` or `online_gradium` (aliases accepted). Refuses to lock into online mode when no `GRADIUM_API_KEY` is set. |
 | POST | `/api/voice/toggle` | Mute or unmute. |
@@ -524,9 +578,16 @@ On exit it stops the deep tier, and an `atexit` hook terminates the 8B process a
 | POST | `/api/compare/preview` | Broadcast a stage preview round using real AX frames when available. |
 | POST | `/api/2fa/start` | Start a Verify challenge (`action_id` and `reason` are required). |
 | POST | `/api/2fa/verify` | Check a code (`request_id`, `code`). |
+| GET | `/api/settings` | Current runtime settings and Cloud Brain status. |
+| POST | `/api/settings` | Apply a settings patch live to voice, persona, Tavily, telemetry recording, the 2FA phone number and Cloud Brain, and broadcast `settings_updated`. |
+| GET | `/api/models/status` | Local model inventory (GGUF tiers and the Whisper dictation model) and Cloud Brain status. |
+| POST | `/api/cloud/key` | Hold a Cloud Brain API key in process memory. |
+| DELETE | `/api/cloud/key` | Drop it. Query `provider`. |
+| POST | `/api/cloud/network` | Online or offline notification for the Cloud Brain handoff. |
+| POST | `/api/cloud/test` | Test the configured Cloud Brain provider. |
 | WS | `/ws` | Event stream (below). |
 
-`CommandRequest` fields: `prompt` (1 to 1000 characters), `dry_run`, `confirmed`, `require_approval`, `teach_mode`, `max_steps` (1 to 4), `skill`, `mode` (`local`, `base`, `distil`), `max_nodes` (20 to 300, default 150), `pid`, `app`, `lasso_rect`, `voice_enabled`, `spicy_mode`, `online_research`, `twofa_request_id`, `stream`.
+`CommandRequest` fields: `prompt` (1 to 1000 characters), `dry_run`, `confirmed`, `require_approval`, `teach_mode`, `max_steps` (1 to 4), `skill`, `mode` (`local`, `base`, `distil`), `max_nodes` (20 to 300, default 150), `pid`, `app`, `lasso_rect`, `voice_enabled`, `spicy_mode`, `online_research`, `twofa_request_id`, `stream`, `compare`, and the compare ground-truth fields `expected_target_id`, `expected_target_label`, `expected_action`.
 The `mode` field is recorded in telemetry and echoed in events.
 It does not change which model answers.
 
@@ -547,12 +608,17 @@ Server to client (every payload has `type`):
 | `teach_beat` | A teach narration sentence starts playing. | `narration_beat`, `revealed_beat_count`, `target_rect`, `narration_sentence` |
 | `lasso_matched` | A lasso resolved to an element. | `target_label`, `target_rect`, `lasso_rect` |
 | `voice_listening` | A client reported listening state. | `listening`, `transcript` |
+| `compare_mode` | Compare mode toggled or its scoreboard reset. | `compare_mode`, `trained_available`, `trained_fallback_to_base`, `compare_scoreboard` |
+| `settings_updated` | `POST /api/settings` applied a patch. | `voice_enabled`, `voice_mode`, `spicy_mode`, `persona_mode`, `handoff_status`, `cloud_provider` |
+| `cloud_handoff` | The Cloud Brain handoff state changed (for example offline fallback or resumed online). | `handoff_status`, `cloud_provider`, `source_mode` |
+| `memory_cleared` | `POST /api/memory/clear` ran. | `timestamp` |
 | `pong` | Reply to `ping`. | `timestamp` |
 
-Client to server messages: `ping`, `voice_toggle`, `spicy_toggle`, `research_toggle`, `voice_stop`, `voice_listening`, `state`.
-Events broadcast with `update_last_event=False` (voice, persona, research, teach beats, lasso, listening) do not replace the state replayed to new clients.
+Client to server messages: `ping`, `voice_toggle`, `spicy_toggle`, `research_toggle`, `compare_toggle`, `compare_reset`, `voice_stop`, `voice_listening`, `state`.
+Events broadcast with `update_last_event=False` (voice, persona, research, compare mode, teach beats, lasso, streaming voice status, listening) do not replace the state replayed to new clients.
 
-The SSE events of `/api/voice/stream-turn` are `lasso_matched`, `start`, `delta`, `sentence`, `audio_started`, `error` and `done`.
+The SSE events of `/api/voice/stream-turn` are `lasso_matched`, `start`, `delta`, `sentence`, `audio_started`, `status`, `result`, `error` and `done`.
+A spoken browser command returns a single `done` event.
 The `done` event carries `first_token_ms`, `first_sentence_ms`, `first_audio_ms`, `end_of_speech_to_first_audio_ms`, `total_llm_ms`, `provider` and the sentence list.
 
 ### 4.5 Router tiers (`router.py`)
@@ -564,7 +630,17 @@ Tier endpoints:
 | Tier | Endpoint | Lifecycle |
 |---|---|---|
 | Fast, `2B` | `PLOV_LLAMA_URL`, default `http://127.0.0.1:8080` | Started by `start-sample.sh`, always warm. |
-| Deep, `8B` | `PLOV_8B_URL`, default `http://127.0.0.1:{PLOV_8B_PORT}` (8081) | Spawned on first use by `ensure_deep_tier_ready`, unloaded after `PLOV_8B_IDLE_UNLOAD_SEC` (default 300 s) by an idle watchdog, and terminated on engine exit. |
+| Deep, `8B` | `PLOV_8B_URL`, default `http://127.0.0.1:{PLOV_8B_PORT}` (8081) | Spawned by `ensure_deep_tier_ready`, either by the chat prewarm or on first use, unloaded after `PLOV_8B_IDLE_UNLOAD_SEC` (default 300 s) by an idle watchdog, and terminated on engine exit. |
+
+Chat tier.
+Conversation does not go through `decide_initial_route`.
+`resolve_chat_endpoint` in `server.py` reads `PLOV_CHAT_TIER`: `auto` (default) uses the 8B when it is already healthy and otherwise answers on the 2B while warming the 8B in the background, `2b` pins chat to the fast tier, and `8b` waits for a cold start.
+The background prewarm (`_deep_prewarm_allowed`) only runs when an 8B model is found and the Mac has at least `PLOV_8B_PREWARM_MIN_RAM_GB` (24) GB of RAM, and after the 8B is up `_prime_persona_cache` fills its KV cache with the persona prefix.
+`docs/QA.md` explains the choice: the 8B was better at jokes and facts for about 120 ms more to the first spoken sentence (median 373 ms versus 254 ms on an M1 Max).
+
+Thinking on the deep tier.
+Multi-step plans and Teach plans that run on the 8B set `enable_thinking: true` and a per-request `thinking_budget_tokens` of `PLOV_8B_THINKING_BUDGET` (default 96), capped by the server-wide `--reasoning-budget` (`PLOV_8B_REASONING_BUDGET`, default 384).
+Decisions and chat set `enable_thinking: false`.
 
 Initial route, `decide_initial_route(prompt, teach_mode, is_teach_intent)`, evaluated in this order:
 
@@ -593,7 +669,7 @@ Disk and RAM awareness:
 - `PLOV_8B_AUTO_DOWNLOAD` is off by default.
   When on, the router downloads `Qwen3-8B-Q4_K_M.gguf` with `curl` from `PLOV_8B_MODEL_URL` (a Hugging Face URL by default).
   This is the only place where the engine itself downloads a model.
-- Lazy spawn is disabled when `PYTEST_CURRENT_TEST` is set.
+- Lazy spawn and the chat prewarm are disabled when `PYTEST_CURRENT_TEST` is set.
 
 The model files themselves are whatever GGUF is found.
 `discover_local_model` in `server.py` prefers a `qwen3.5-2b` file, then `qwen3-1.7b`, any 2B, then 4B variants, then 0.8B, and `PLOV_MODEL_PATH` overrides all of it.
@@ -727,8 +803,9 @@ Two things follow from the implementation:
 
 | Client | Hold shown as | How a hold is released |
 |---|---|---|
-| Native Command HUD | "Safety Hold, Approval Required" card with a "Confirm and Press" button | One click calls `approve` with `confirmed: true`. There is no 2FA step in the native app. |
-| buddy-ui | Crimson `Vonage2FAModal` | `verifyVonage2FA` then `sendCommand(..., {confirmed: true})`. |
+| Native glass panel | Approval card in danger styling with a "Confirm" button (instead of "Do it") | One click calls `approve` with `confirmed: true`. There is no 2FA step in the native app. |
+| buddy-ui | `SafetyHold` card ([`SafetyHold.tsx`](../buddy-ui/src/components/SafetyHold.tsx)) inside the answer surface, with six-digit code entry | `verifyVonage2FA` then `sendCommand(..., {confirmed: true})`. |
+| Voice | A spoken "yes" while a hold is pending | Never released by voice. `_iter_voice_action_turn` answers that a spoken yes is not enough and the verification code is needed. |
 
 ### 4.8 Teach mode and drawing
 
@@ -742,8 +819,9 @@ Pipeline (`_run_teach_pipeline`):
 
 1. Route to the deep tier (`teach_mode`) and speak a filler line.
 2. Snapshot the AX tree, resolve the endpoint (8B if it can load, otherwise 2B with a recorded reason).
-3. `query_local_llm_teach` posts `serialize_teach_prompt` output with the strict `TEACH_PLAN_JSON_SCHEMA` (`max_tokens` 200).
-   The schema is `{goal_summary, steps[1..4]}` with each step `{target_id: integer, verb: Click|Open|Choose|Type|Toggle|Check|Select, label: string, kind: ring|spotlight|arrow}`.
+3. `query_local_llm_teach` posts `serialize_teach_prompt` output with the strict `TEACH_PLAN_JSON_SCHEMA` (`max_tokens` 1200 with thinking on the 8B, 240 otherwise).
+   The schema is `{goal_summary, tip, steps[1..4]}` with each step `{target_id: integer, verb: Click|Open|Choose|Type|Toggle|Check|Select, label: string, kind: ring|spotlight|arrow}`, where `tip` is one spoken sentence about what happens after the visible steps.
+   The planner sees `likely_targets` (elements whose titles match the goal, including EN/DE translations), never sees window close, minimize or zoom buttons unless the goal is about the window (`filter_teach_elements` in `teach.py`), and must start with the control that begins the task.
 4. Failure ladder: deep model, then 2B, then `plan_teach_steps_fallback`, a deterministic lexical planner over real AX titles that never invents rectangles.
    `planner_source` reports `local_slm` or `offline_ax_fallback`.
 5. `resolve_teach_steps` validates every `target_id` against the captured elements, drops duplicates, and attaches the real rectangle.
@@ -786,14 +864,26 @@ Use of the match:
 #### Persona (`persona.py`)
 
 [`../engine/persona.py`](../engine/persona.py) holds three prompt-only personas (no fine-tuning): `BIB_SPICY_SYSTEM_PROMPT`, `BIB_CLEAN_SYSTEM_PROMPT` and `BIB_SAFETY_SYSTEM_PROMPT`.
+Spicy and Clean share one rule block (`_SHARED_RULES`), and `persona_chat_messages` adds few-shot example turns for each mode.
+It also renders the templated action, clarify and mis-hit lines (`render_action_done_speech`, `render_action_pending_speech`, `render_clarify_question`, `render_mishit_speech`).
 
 - `PersonaState` holds the Spicy flag.
   Default is Spicy, read from `PLOV_SPICY_MODE` (`0`, `false`, `no`, `off`, `disabled`, `clean` mean off).
 - `is_safety_context` returns true for destructive-reason, 2FA actions, high risk values, or a prompt matching `_SAFETY_PROMPT_RE` (2FA, delete, wipe, format, force push, wire transfer, and similar).
   In that case `get_bib_system_prompt` returns the safety prompt: no jokes, no sarcasm, no profanity.
 - `get_escalation_filler` returns a one-line spoken filler per routing reason, in a Spicy and a Clean version, or a neutral line in a safety context.
-- Persona prompts are used by `generate_local_answer` (the `/api/command` answer path).
-  The streaming voice path uses the fixed `VOICE_CONVERSATION_SYSTEM_PROMPT`.
+- Persona messages are used by `generate_local_answer` (the `/api/command` answer path, trimmed to two sentences in host code) and by `iter_local_voice_tokens` (the streaming voice path), both through `build_chat_messages`, so both speak in the same voice and length.
+- `PersonaState` also holds a roast level from 1 to 3 (default 2), set from Settings.
+
+#### Spoken lines (`speech_lines.py`) and TTS text (`speech_text.py`)
+
+The full voice design is in [`VOICE.md`](VOICE.md).
+
+- [`../engine/speech_lines.py`](../engine/speech_lines.py) holds every line Bib speaks from host code (action confirmations, pointing, Teach Mode narration, errors, notices, safety holds, 2FA and memory answers) as static Spicy, Clean and Safety templates.
+  `say(key, spicy=..., **fields)` picks a random variant but never the one used last for that key.
+  The lines were drafted offline with Gemini, critiqued, and picked by hand; nothing calls a model at runtime.
+- [`../engine/speech_text.py`](../engine/speech_text.py) `normalize_for_speech` rewrites text right before synthesis: numbers, units and latencies ("320 ms"), shortcuts ("⌘⇧N", "cmd+shift+n"), terms like 2FA, AX, chDB and macOS, URLs (host only), file paths (file name only), markdown and emoji.
+  The UI keeps the written text.
 
 #### Voice (`voice.py`)
 
@@ -815,8 +905,9 @@ Playback is `afplay` on a temporary WAV, with a timeout of `max(120 s, duration 
 Streaming sentence pipeline:
 
 - `SentenceChunker.feed` emits a chunk at `.`, `!`, `?` or a newline.
-  It does not split on decimals, ellipses, or common abbreviations such as `dr.` and `e.g.`.
-  For the first chunk only, it may split at `,`, `;`, `:` or an em dash once the buffer has at least 48 characters and 6 words, so audio starts before the first sentence finishes.
+  It does not split on decimals, ellipses, or common abbreviations such as `dr.` and `e.g.`, and every boundary needs whitespace after it, so a word or number is never cut.
+  For the first chunk only, it splits at `,`, `;`, `:` or a dash once the clause has 3 words and 16 characters, or before a conjunction in a run-on first sentence, so audio starts before the first sentence finishes.
+  Later sentences shorter than 3 words are held and merged into the next one (or the tail at flush), so the voice never speaks a lone fragment.
 - `StreamingSpeechSession.enqueue` starts synthesis of each sentence immediately as an asyncio task, and a consumer plays results in order, so sentence N+1 is synthesized while sentence N plays.
   `on_audio_start` fires when a sentence's audio begins, which is also what drives `teach_beat` and the first-audio timing.
 - Barge-in: `stop_playback` increments `_playback_gen`.
@@ -835,7 +926,7 @@ Voice is enabled by default (`PLOV_VOICE_ENABLED` defaults to true in code).
 
 [`../engine/vonage_2fa.py`](../engine/vonage_2fa.py), class `Vonage2FAGate`.
 
-Live path, used when `VONAGE_API_KEY`, `VONAGE_API_SECRET` and a target number (`VONAGE_TEST_NUMBER`, else `VONAGE_DEMO_PHONE`) are all set and the channel is `sms`:
+Live path, used when `VONAGE_API_KEY`, `VONAGE_API_SECRET` and a target number (the Settings phone number held in memory by `set_target_number`, else `VONAGE_TEST_NUMBER`, else `VONAGE_DEMO_PHONE`) are all set and the channel is `sms`:
 
 - `start_verification` posts `{"brand": "Bib", "workflow": [{"channel": "sms", "to": number}]}` to `https://api.nexmo.com/v2/verify` with HTTP basic auth, and stores a `PendingVerification` keyed by Vonage's `request_id`.
 - `verify_code` posts `{"code": ...}` to `https://api.nexmo.com/v2/verify/{request_id}`.
@@ -886,6 +977,9 @@ What gets written:
 - `security_events`: `blocked` when the guard holds, `2fa_requested`, `approved`, `denied` from the 2FA endpoints.
 - `distil_traces`: one row per decision on the main `/api/command` path, not for memory answers, Tavily answers or Teach plans (skill, prompt, the first 60 raw AX elements, the decision JSON, and `approved` true when it was not held and succeeded).
 
+The Settings toggle `clickhouse_memory_enabled` calls `set_recording_enabled`, and while it is off `log_action` skips the `agent_actions` insert.
+`POST /api/memory/clear` (`clear_memory`) truncates `agent_actions` and `distil_traces` and keeps `security_events`.
+
 Analytics (`get_stats`, served at `/api/stats` and `/api/memory`) include total and today's action counts, p50 and p95 `total_ms`, average AX and LLM time, `online_actions` versus `offline_actions` (`bytes_sent_cloud > 0`), `bytes_sent_cloud` total, `blocked_high_risk` (security events with verdict `blocked`, `denied` or `hold`), `traces_collected`, `ax_backend_counts`, `top_apps` (grouped by app with success rate and top action), `action_breakdown` and `recent_actions`.
 
 Two values are estimates, not measurements:
@@ -918,8 +1012,13 @@ The names of the categories that were removed are returned as `pii_redacted`.
 The request is `POST https://api.tavily.com/search` (override `TAVILY_SEARCH_URL`) with `search_depth: basic`, `include_answer: true`, `max_results` 4 (1 to 6), and an optional `time_range` inferred from words like "today" or "latest".
 The UTF-8 length of the request body is recorded as `bytes_sent_cloud`.
 
-Answers are labeled `source_label: "Online · Tavily"` with `search_sources` (title, url, domain, snippet), and the buddy-ui renders them in `SpeechBubble`.
+Answers are labeled `source_label: "Online · Tavily"` with `search_sources` (title, url, domain, snippet), and the buddy-ui shows the source in `SourceLine` ([`Answer.tsx`](../buddy-ui/src/components/Answer.tsx)).
 Timeouts or HTTP errors return `ok: false` and the engine falls through to the local model.
+
+Gemini grounded answer.
+When Tavily succeeded, `GeminiAnswerClient.answer` in [`../engine/gemini_answer.py`](../engine/gemini_answer.py) turns the scrubbed query and up to 4 Tavily snippets (400 characters each) into a spoken answer of at most two sentences.
+It needs `GEMINI_API_KEY` (sent in the `x-goog-api-key` header) and is on by default when a key is set (`PLOV_GEMINI_ANSWERS`).
+It never receives screen contents, its request bytes are added to `bytes_sent_cloud`, it falls back through `GEMINI_FALLBACK_MODELS` on HTTP 503 and stays off for the session after HTTP 429, and on any failure Tavily's own answer is kept.
 
 ### 4.14 Skills
 
@@ -943,36 +1042,36 @@ The frozen decision prompt is never extended by a plugin.
 
 ### 4.15 buddy-ui (`buddy-ui/`)
 
-React 19, Vite 6 and TypeScript, using the `bot-avatars` and `border-beam` packages and `lucide-react` icons.
+React 19, Vite 6 and TypeScript, with `lucide-react` icons and `three` for the mascot renderer ([`../buddy-ui/package.json`](../buddy-ui/package.json)).
 The dev server binds to `127.0.0.1:5173` with `--strictPort`.
-`bot-avatars` and `border-beam` are declared with the version `latest` in [`../buddy-ui/package.json`](../buddy-ui/package.json).
+The user-visible mascot is BIP, a fluffy black Loaf cat whose lidded eyes do the acting.
 
 One entry, two modes, selected by the `mode` query parameter in [`App.tsx`](../buddy-ui/src/App.tsx):
 
 | Mode | URL | Component | Used by |
 |---|---|---|---|
-| Stage | `http://127.0.0.1:5173/` | `StageView` | A full browser preview with a prompt box, demo prompts, Bib versus Base compare-mode switch (calls `POST /api/compare/toggle`, see section 4.18), Dry-Run toggle, voice pills, stats pill, nap mode, wardrobe and buddy summoning. |
-| Overlay | `http://127.0.0.1:5173/?mode=overlay` | `OverlayView` | The transparent `WKWebView` inside the native panel or notch. Compact quick command, tier and memory pills, approval controls. |
+| Control room | `http://127.0.0.1:5173/` | `ControlRoom` | A full browser panel: BIP in the middle, the current line under it, the conversation below, demo prompts, and a `Rail` with engine status, settings rows (including the Base vs Bib compare switch, section 4.18), and local stats from `/api/stats`. |
+| Overlay | `http://127.0.0.1:5173/?mode=overlay` | `OverlayView` | The transparent `WKWebView` inside the native floating panel (380 by 420). Just BIP, what it is saying, a quick command field, and the approval or safety-hold card. |
 
 Key modules:
 
 | File | Role |
 |---|---|
-| [`usePlovEngine.ts`](../buddy-ui/src/usePlovEngine.ts) | The engine hook. Holds the WebSocket (reconnects with exponential backoff starting at 1.5 s), checks `/api/health` on connect, and exposes `sendCommand`, `sendVoiceStreamTurn`, `approvePendingAction`, `cancelPendingAction`, `startVonage2FA`, `verifyVonage2FA`, voice and persona toggles, and `injectOverlayEvent`. Endpoint overrides: `VITE_ENGINE_HTTP_BASE`, `VITE_ENGINE_WS_URL`. If the engine is unreachable it falls back to a local scripted simulation so the preview stays alive. |
-| [`App.tsx`](../buddy-ui/src/App.tsx) | Exposes `window.plovOverlay` with `pushEvent`, `setPreset`, `runPrompt`, `summonBuddy`, which the native `BuddyWebViewBridge` calls. |
-| [`components/PlovGhostBuddy.tsx`](../buddy-ui/src/components/PlovGhostBuddy.tsx), [`ghostPhysics.ts`](../buddy-ui/src/ghostPhysics.ts) | The ghost avatar with damped cursor tracking, point swoop and posture selection. |
-| [`components/SpeechBubble.tsx`](../buddy-ui/src/components/SpeechBubble.tsx) | Speech, the "Offline Local" versus "Online Tavily" source label, source links, PII-redaction chips and the cloud byte counter. |
-| [`components/ClickHouseStatsPopover.tsx`](../buddy-ui/src/components/ClickHouseStatsPopover.tsx) | Live view of `/api/stats`. |
-| [`components/Vonage2FAModal.tsx`](../buddy-ui/src/components/Vonage2FAModal.tsx) | Crimson 2FA modal: start, six-digit entry, cancel. |
-| [`components/OutfitPopover.tsx`](../buddy-ui/src/components/OutfitPopover.tsx), [`outfits.ts`](../buddy-ui/src/outfits.ts) | Wardrobe presets and the vector-buddy tab. Preferences are stored in `localStorage` (`plov.buddy.outfit.v2`, `plov.f13.buddies`, voice and persona keys). |
-| [`f13/`](../buddy-ui/src/f13/f13Client.ts) | Custom buddy silhouettes. `summonF13Buddy` accepts pasted SVG, matches one of five built-in vector presets, or synthesizes one offline. Only when `VITE_F13_API_URL` is set does it call that URL with the prompt. |
-| [`beamConfig.ts`](../buddy-ui/src/beamConfig.ts) | Maps the beam modes to `border-beam` color variants. |
+| [`usePlovEngine.ts`](../buddy-ui/src/usePlovEngine.ts) | The engine hook. Holds the WebSocket (reconnects with exponential backoff starting at 1.5 s, capped at 10 s), checks `/api/health` on connect, polls `/api/stats`, and exposes `sendCommand`, `sendVoiceStreamTurn`, `approvePendingAction`, `cancelPendingAction`, `startVonage2FA`, `verifyVonage2FA`, voice, persona, research and compare toggles, and `injectOverlayEvent`. Endpoint overrides: `VITE_ENGINE_HTTP_BASE`, `VITE_ENGINE_WS_URL`. If the engine is unreachable it falls back to a local scripted simulation so the preview stays alive. |
+| [`App.tsx`](../buddy-ui/src/App.tsx) | Exposes `window.plovOverlay` with `pushEvent` and `runPrompt`, which the native `BuddyWebViewBridge` calls. |
+| [`components/BipMascot.tsx`](../buddy-ui/src/components/BipMascot.tsx), [`components/BipEyes.tsx`](../buddy-ui/src/components/BipEyes.tsx), [`bip/`](../buddy-ui/src/bip/mood.ts) | The Loaf mascot (`bip/bipCat.js`, a `three` shader rig) with BIP's eyes drawn live in SVG on top. `bip/mood.ts` derives one `phase` from the engine snapshot that drives layout, copy and mascot, `bip/eyePoses.ts` holds the eye poses, and `bip/themes.ts` the eye-light themes. |
+| [`components/Answer.tsx`](../buddy-ui/src/components/Answer.tsx) | `RevealingText`, the `Waveform`, and `SourceLine`, which says where an answer came from (this Mac, local chDB memory, or the web via Tavily). |
+| [`components/Approval.tsx`](../buddy-ui/src/components/Approval.tsx), [`components/SafetyHold.tsx`](../buddy-ui/src/components/SafetyHold.tsx) | The approval card, and the safety hold with Vonage start, six-digit entry and cancel. Both replace the answer line in place instead of opening a modal. |
+| [`components/Compare.tsx`](../buddy-ui/src/components/Compare.tsx) | The compare scoreboard and per-round verdicts. |
+| [`components/Rail.tsx`](../buddy-ui/src/components/Rail.tsx), [`components/controls.tsx`](../buddy-ui/src/components/controls.tsx), [`components/Morph.tsx`](../buddy-ui/src/components/Morph.tsx) | The control-room rail, the shared switch and segmented controls, and the container that springs to the size of its content. |
+
+Preferences are stored in `localStorage` under `plov.voice.mode`, `plov.voice.muted`, `bib.persona.spicy`, `bib.compare.enabled` and `bip-eye-theme`.
 
 ### 4.16 Landing page (`web/`)
 
 [`../web/`](../web/README.md) is a static React 19, Vite and Tailwind CSS 4 site (dev server `127.0.0.1:5174`).
 [`../web/vercel.json`](../web/vercel.json) deploys it as a static single-page app with `nosniff`, `X-Frame-Options: DENY` and a strict referrer policy.
-The page has a hero with the ghost, a speed-race section, a safety-freeze demo, an architecture strip and a quickstart footer.
+The page has a menu bar with BIP's notch, a hero, a BIP object section, Teach, Safety, Offline and Voice sections, and an Install footer ([`../web/src/App.tsx`](../web/src/App.tsx)).
 It makes no network requests to the engine.
 Its demos are scripted animations, and the numbers shown in it are text written into the components.
 
@@ -1047,7 +1146,8 @@ Runtime to training loop: `GET /api/traces/export` produces chat-format JSONL fr
   A presenter can override a verdict with `POST /api/compare/verdict`.
 - `record_round` keeps the last 10 rounds and a running scoreboard (rounds, hit rate per side, average latency per side, Bib wins), returned in every result event as `compare_scoreboard`.
 - The native overlay ([`../app/Sources/PlovApp/CompareOverlayViews.swift`](../app/Sources/PlovApp/CompareOverlayViews.swift)) draws the base prediction as a grey ghost marker and the Bib prediction as a glowing marker on the real target rectangles, each with a green or red verdict badge, plus the scoreboard.
-  buddy-ui shows the same scoreboard in [`../buddy-ui/src/components/CompareScoreboard.tsx`](../buddy-ui/src/components/CompareScoreboard.tsx).
+  buddy-ui shows the same scoreboard in [`../buddy-ui/src/components/Compare.tsx`](../buddy-ui/src/components/Compare.tsx).
+- Compare mode skips Bib's deterministic shortcuts (direct grounding, browser search, multi-step plans) so it still scores the raw models.
 - Tests: [`../engine/tests/test_compare_mode.py`](../engine/tests/test_compare_mode.py).
 
 ### 4.19 CI and security
@@ -1056,7 +1156,7 @@ Runtime to training loop: `GET /api/traces/export` produces chat-format JSONL fr
 
 | Job | What it does |
 |---|---|
-| `local-security-checks` | Gitleaks over the working tree (`gitleaks/gitleaks-action@v2`, `dir . --redact`). A Python step that scans `engine/*.py` and `distil/*.py` for hard-coded key shapes (`tvly-`, `AQ.`, `sk-`, `AIza`) and for `host="0.0.0.0"` or `--host 0.0.0.0` binds, and fails the job on a match. `npm audit --omit=dev --audit-level=high` in `buddy-ui`, which is advisory because of `|| true`. |
+| `local-security-checks` | Gitleaks over the working tree (the free `zricethezav/gitleaks:v8.18.4` image, `detect --no-git --redact`). A Python step that scans `engine/*.py` and `distil/*.py` for hard-coded key shapes (`tvly-`, `AQ.`, `sk-`, `AIza`) and for `host="0.0.0.0"` or `--host 0.0.0.0` binds, and fails the job on a match. `npm audit --omit=dev --audit-level=high` in `buddy-ui`, which is advisory because of `|| true`. |
 | `aikido-local-scanner` | Runs the Aikido local scanner container against the repository when the `AIKIDO_API_KEY` secret is configured. |
 
 [`../.aikido`](../.aikido) excludes only generated and local paths (`engine/.venv`, `engine/.plov_chdb`, `engine/bin`, `app/.build`, `buddy-ui/dist`, `web/dist`, `video/raw`, `video/exports`, `slm-out`), so the source trees stay scanned.
@@ -1066,6 +1166,80 @@ The workflow is a security and hygiene gate.
 It does not run the Python, Swift or TypeScript test suites (section 6).
 
 Repository hygiene rules are in [`../.gitignore`](../.gitignore) (`.env`, key files, model weights, `slm-out/`) and [`../AGENTS.md`](../AGENTS.md).
+
+### 4.20 Experience layer (intent, grounding, quick answers, multi-step)
+
+These modules sit around the frozen decision contract and never change it.
+Measured results are in [`QA.md`](QA.md).
+
+- [`../engine/intent.py`](../engine/intent.py), `classify_turn`: a deterministic classifier that labels each voice or typed turn `chat`, `action`, `teach`, `approve`, `reject`, `undo` or `clarify`.
+  It prefers precision: anything that is not clearly an imperative UI request stays chat.
+  `approve` and `reject` are only returned while an approval or a recent safety hold is pending.
+  The same module has `is_vague_reference`, `needs_screen_context` and `detect_language`.
+- [`../engine/grounding.py`](../engine/grounding.py): `extract_target_phrase` and `rank_candidates` score visible elements against what the user named, with an English to German alias table ("wallpaper" finds "Hintergrundbild").
+  `ground_decision` keeps the model's pick when it agrees, repairs it when one element is an unambiguous exact match, and asks a clarifying question when several match equally or nothing does.
+  `direct_decision` skips the model when a short command names exactly one visible control, `browser_search_decision` turns "search for X" or "go to X" in a browser into typing into the address field plus Return, `command_shortcut` sends standard buttons such as Safari "Neuer Tab" as their keyboard shortcut, and `labels_match` checks `pressed_label` after a click.
+  "Undo that" is always the front app's `Cmd+Z`, without a model call.
+- [`../engine/quick_answers.py`](../engine/quick_answers.py), `quick_answer`: exact local answers for arithmetic, time and date, a curated joke bank in English and German, and an honest "no live data" reply for weather, news or prices while offline.
+- [`../engine/multistep.py`](../engine/multistep.py): `_run_multistep_command` in `server.py` asks the deep tier (thinking on) for at most four label-based steps under the strict `PLAN_JSON_SCHEMA`.
+  The host runs them one by one, re-reads the screen and re-grounds each target before every step, and `plan_is_destructive` freezes the whole plan behind the 2FA hold before any key is sent.
+  Planner text that reads like an instruction is reduced to the literal text to type.
+
+### 4.21 Browser mode (Safari and Chrome)
+
+[`../engine/browser.py`](../engine/browser.py) parses browser intents deterministically (open, search, summarize, read, scroll, back, forward, reload, new, switch and list tabs, find, click, fill, submit), and [`../engine/browser_mode.py`](../engine/browser_mode.py) (`BrowserModeRunner`) turns them into actions and events.
+The demo script is [`BROWSER_MODE.md`](BROWSER_MODE.md).
+
+- `_resolve_browser_route` runs before Teach routing on `/api/command` and before intent routing on `/api/voice/stream-turn`.
+- Page access goes through `plov-ax` on one browser process by pid: `web-dump` and `web-act` on the `AXWebArea`, `web-nav` for the address bar, `web-tabs`, `web-history`, and `browser-pick` to skip headless automation instances.
+  AppleScript is only used when exactly one instance of that browser runs.
+- Opening sites and searching need the network and are labeled online.
+  Reading, summarizing with the local model, finding, scrolling and tab switching work offline on loaded pages.
+  `NetworkProbe` decides connectivity, and `BIB_BROWSER_NETWORK` overrides it.
+- Clicks, fills and submits always wait for the approval card (`pending_actions` entries with `kind: "browser"`).
+  Payments, sending, destructive actions and credential submits also need 2FA.
+  Password, code and card fields are never typed into.
+- Profile values (name, email) come from Settings, then `BIB_USER_NAME` and `BIB_USER_EMAIL`, then the macOS account name, and only ever fill fields after approval.
+- `browser_mode_enabled` in Settings turns the mode off.
+
+### 4.22 Runtime settings and Cloud Brain
+
+[`../engine/settings_store.py`](../engine/settings_store.py), `EngineSettingsStore`, holds the settings the app pushes to `POST /api/settings` in process memory: hotkey behavior, placement, language, voice, local tier, Cloud Brain, Spicy mode and roast level, approval policy, the Vonage phone number, dry run, offline-only, Tavily, chDB recording, network state and the browser profile.
+`inspect_local_models` backs `GET /api/models/status` with the cached GGUF tiers and the Whisper dictation model.
+
+[`../engine/cloud_brain.py`](../engine/cloud_brain.py), `CloudBrainClient`, is an optional cloud model (Anthropic `claude-opus-5-5` by default, or Gemini), off by default (`cloud_enabled: false`).
+
+- Keys come from the macOS Keychain through `POST /api/cloud/key` and stay in process memory, or from `ANTHROPIC_API_KEY` and `GEMINI_API_KEY`.
+  They are never returned by a GET and never placed in a URL.
+- `should_route_to_cloud` keeps a turn local when offline-only is set, Cloud Brain is off, the turn is voice, a lasso or Teach turn, a computer-use request, or matches the private or personal-data regex (`_PRIVATE_OR_PII_RE`).
+  Otherwise it routes explicit asks ("ask Claude", "Gemini:") and, in `auto_reasoning` mode, long reasoning prompts.
+- Screen and AX context is only sent when `allow_screen_context_to_cloud` is enabled.
+- When the network drops or a call fails, Bib answers locally (`handoff_status: offline_fallback`) and resumes the cloud when the network returns (`resumed_online`), broadcasting `cloud_handoff`.
+
+### 4.23 Local Whisper dictation (`app/`)
+
+[`../app/Sources/PlovApp/DictationController.swift`](../app/Sources/PlovApp/DictationController.swift) is a speech-to-text path ported from Handy (MIT) that types into whatever app is in front.
+It runs in the app only and makes no LLM call unless the utterance starts with a Bib wake phrase.
+
+- Hotkey: Right Option by default, or Fn/Globe, Right Command, `Option+D`, `Control+Shift+Space` from the Dictation submenu, with push-to-talk, toggle or hold-or-toggle activation (`DictationSettings`).
+- Capture: `DictationAudioCapture` with the smoothed voice activity detector.
+- Transcription: `DictationWhisperEngine` supervises a loopback `whisper-server` (`127.0.0.1:8178`, Metal unless `useGPU` is off) running `ggml-large-v3-turbo-q5_0` by default, pre-warmed while the user speaks and unloaded after 300 idle seconds, with one-shot `whisper-cli` as the fallback.
+- Model: `DictationModelManager` uses a cached model, else downloads it from `huggingface.co/ggerganov/whisper.cpp` on first use, and falls back to any cached turbo variant when the download fails.
+- Cleanup and routing: `DictationTextProcessor` removes artifacts, stutters, optional filler words and applies custom words.
+  A transcript that starts with a wake phrase (`hey bib`, `bib` by default) is sent to Bib as a voice command instead of being typed.
+- Paste: `ReliablePasteController` puts the text on the pasteboard, posts `Cmd+V`, optionally Return, and restores the previous clipboard.
+- History: `DictationHistoryStore` keeps up to 200 entries locally.
+
+### 4.24 Live drawings (F13 and the local Drawing DSL)
+
+Added by [Bip-Hack/bib#16](https://github.com/Bip-Hack/bib/pull/16).
+- Routing: `is_draw_prompt` in [`../engine/drawing_dsl.py`](../engine/drawing_dsl.py) catches draw, diagram, chart and "explain how these tables relate" requests (and lasso-anchored explain requests), and `POST /api/command` hands them to `F13DrawManager` in [`../engine/f13_draw.py`](../engine/f13_draw.py) without bypassing the safety guard.
+- Live F13: with `F13_ENABLED=auto` (default) and an `f13_sk_live_*` key (`F13_API_KEY` or `F13_KEY_PATH`), the manager streams SVG from `POST {F13_API_BASE_URL}/v1/generations` over SSE and counts the bytes sent.
+- Local path: otherwise, or on any F13 error, local Qwen emits the compact Drawing DSL (box, arrow, bar, circle, step, callout, line), parsed shape by shape as it streams, with a deterministic template as the instant fallback.
+- Every SVG, from either path, goes through `sanitize_and_index_svg` (no scripts, `foreignObject`, event handlers or `javascript:` URLs) and gets `data-part-id` parts that the UI can highlight.
+- Endpoints: `GET /api/draw/status` (active mode), `POST /api/draw/mode` (`auto`, `f13`, `local`), `GET /api/draw/samples`, `POST /api/draw`, `POST /api/draw/stream` (SSE), `POST /api/draw/highlight`, `POST /api/draw/clear`.
+- Rendering: [`../buddy-ui/src/components/InteractiveDrawingCanvas.tsx`](../buddy-ui/src/components/InteractiveDrawingCanvas.tsx) in the web panel and `DrawingOverlayView.swift` in the native overlay.
+- Measured time-to-first-stroke per path: [`../distil/data/drawing/README.md`](../distil/data/drawing/README.md).
 
 ---
 
@@ -1082,7 +1256,7 @@ Because `start-sample.sh` exports several `PLOV_*` values explicitly, those win 
 | `PLOV_ENGINE_PORT` | `8765` | Engine port (script and `python server.py`). | `start-sample.sh`, `server.py` |
 | `PLOV_LLAMA_PORT` | `8080` | Fast-tier `llama-server` port. | `start-sample.sh` |
 | `PLOV_LLAMA_URL` | `http://127.0.0.1:8080` | Fast-tier base URL used by the engine and router. | `server.py`, `router.py` |
-| `PLOV_LLAMA_BIN` | `/opt/homebrew/bin/llama-server` | `llama-server` binary for the script and the lazy 8B spawn. | `start-sample.sh`, `router.py` |
+| `PLOV_LLAMA_BIN` | `/opt/homebrew/bin/llama-server` | `llama-server` binary for the script and the 8B spawn. | `start-sample.sh`, `router.py` |
 | `PLOV_MODEL_DIR` | `~/.cache/plov-models` | Directory searched for the fast-tier GGUF. | `start-sample.sh`, `server.py`, `router.py` |
 | `PLOV_MODEL_PATH` | auto-discovered | Explicit fast-tier GGUF (use this for the Distil student). | `start-sample.sh`, `server.py` |
 | `PLOV_MODEL_NAME` | derived from the file name | Display name when no path is known. | `server.py` |
@@ -1091,6 +1265,10 @@ Because `start-sample.sh` exports several `PLOV_*` values explicitly, those win 
 | `PLOV_8B_PORT` | `8081` | Deep-tier port. | `start-sample.sh`, `router.py` |
 | `PLOV_8B_URL` | `http://127.0.0.1:$PLOV_8B_PORT` | Deep-tier base URL. | `router.py` |
 | `PLOV_8B_IDLE_UNLOAD_SEC` | `300` | Idle seconds before the router stops the 8B process (0 disables). | `start-sample.sh`, `router.py` |
+| `PLOV_8B_REASONING_BUDGET` | `384` | Server-wide `--reasoning-budget` of the 8B process. | `router.py` |
+| `PLOV_8B_THINKING_BUDGET` | `96` | Per-request thinking budget for multi-step and Teach plans on the 8B. | `server.py` |
+| `PLOV_CHAT_TIER` | `auto` | `auto` (warm 8B for chat, 2B fallback), `2b` or `8b`. | `server.py` |
+| `PLOV_8B_PREWARM_MIN_RAM_GB` | `24` | Minimum RAM before the engine prewarms the 8B for chat. | `server.py` |
 | `PLOV_8B_MIN_FREE_GB` | `7.0` | Free-disk guard before an 8B download. | `router.py` |
 | `PLOV_8B_AUTO_DOWNLOAD` | off | Allow the router to download the 8B GGUF with `curl`. | `router.py` |
 | `PLOV_8B_MODEL_URL` | Hugging Face `Qwen3-8B-Q4_K_M.gguf` URL | Download URL for the 8B model. | `start-sample.sh`, `router.py` |
@@ -1109,8 +1287,9 @@ Because `start-sample.sh` exports several `PLOV_*` values explicitly, those win 
 | `PLOV_LAUNCH_APP` | `1` | Launch `PlovApp` from the script. | `start-sample.sh` |
 | `PLOV_LAUNCH_UI` | `1` | Launch the buddy-ui dev server from the script. | `start-sample.sh` |
 | `PLOV_UI_PORT` | `5173` | buddy-ui port in the script. | `start-sample.sh` |
-| `PYTEST_CURRENT_TEST` | set by pytest | Disables lazy 8B spawn and Phonon preload during tests. | `router.py`, `voice.py` |
-
+| `PYTEST_CURRENT_TEST` | set by pytest | Disables lazy 8B spawn, the 8B chat prewarm and Phonon preload during tests. | `router.py`, `server.py`, `voice.py` |
+| `BIB_BROWSER_NETWORK` | unset | `online` or `offline` overrides browser-mode connectivity detection (Settings offline-only still wins). | `browser.py` |
+| `BIB_USER_NAME`, `BIB_USER_EMAIL` | unset (name falls back to the macOS account) | Profile values browser mode may fill after approval, when Settings has none. | `browser.py` |
 | `BIB_COMPARE_MODE` | `0` | Start with Base vs Bib compare mode on (`--compare` sets it). | `start-sample.sh`, `compare.py` |
 | `BIB_COMPARE_PARALLEL` | `0` | Run the base and trained calls concurrently. | `compare.py` |
 | `BIB_BASE_LLAMA_URL` | `PLOV_LLAMA_URL` | Base endpoint for compare mode. | `compare.py` |
@@ -1133,13 +1312,17 @@ Script flags: `--no-app`, `--no-ui`, `--download-2b`, `--download-8b`, `--clean`
 | `VONAGE_DEMO_PHONE` | empty | Destination number if the test number is unset. |
 | `TAVILY_API_KEY` | empty | Enables Tavily research. |
 | `TAVILY_SEARCH_URL` | `https://api.tavily.com/search` | Search endpoint override. |
+| `GEMINI_API_KEY` | empty | Enables the Gemini research answer and the Gemini Cloud Brain provider. |
+| `GEMINI_MODEL`, `GEMINI_FALLBACK_MODELS` | `gemini-4-neon`, then `gemini-3.5-flash` and `gemini-3.1-flash-lite` | Gemini model and its fallback chain. |
+| `GEMINI_TIMEOUT_SEC`, `GEMINI_API_BASE` | `8`, Google Generative Language API | Gemini request timeout and endpoint override. |
+| `PLOV_GEMINI_ANSWERS` | on | Set to `0` to keep Tavily's own answer even when a Gemini key is set. |
+| `ANTHROPIC_API_KEY`, `ANTHROPIC_API_URL` | empty, `https://api.anthropic.com/v1/messages` | Anthropic Cloud Brain key (when none was pushed from the Keychain) and endpoint override. |
 | `CLICKHOUSE_URL` | empty | ClickHouse Cloud HTTP endpoint. Sync is a no-op without it and the password. |
 | `CLICKHOUSE_USER` | `default` | ClickHouse Cloud user. |
 | `CLICKHOUSE_PASSWORD` | empty | ClickHouse Cloud password. |
 | `CLICKHOUSE_DATABASE` | `default` | Target database for synced tables. |
 
-[`../.env.example`](../.env.example) also lists `GEMINI_API_KEY`, `GEMINI_MODEL` and `GEMINI_FALLBACK_MODELS`.
-No code in this repository reads those three variables.
+The Gemini variables are read by [`../engine/gemini_answer.py`](../engine/gemini_answer.py) and [`../engine/cloud_brain.py`](../engine/cloud_brain.py).
 
 ### 5.3 Native app
 
@@ -1151,8 +1334,11 @@ No code in this repository reads those three variables.
 | `BIB_WEB_HUD` | unset | `1` makes ⌥⌘H / "Open Control Room" open the web version in the browser instead of the native window. |
 | `BIB_OPEN_CONTROL_ROOM` | unset | `1` opens the native control room on launch. |
 | `PLOV_UI_URL` | `$PLOV_UI_BASE_URL/?mode=overlay` | Page loaded by the buddy `WKWebView`. |
-| `PLOV_SIMULATE_NOTCH` | off | `1` or `true` forces notch-dock mode with a simulated notch. |
+| `PLOV_SIMULATE_NOTCH` | off | `1` or `true` simulates a hardware notch. |
+| `PLOV_DOCK_MODE` | `notch` | `notch` or `floating`. The saved placement setting is applied after it at launch. |
+| `PLOV_NOTCH_PROOF_DIR` | unset | Writes a snapshot of every notch edge and state, for visual checks. |
 | `PLOV_WHISPER_BIN`, `PLOV_WHISPER_MODEL` | see above | Same variables as the engine, used for the app's whisper fallback. |
+| `BIB_WHISPER_SERVER_BIN`, `BIB_WHISPER_BIN`, `BIB_WHISPER_MODEL` | app bundle `bin/`, `/opt/homebrew/bin`, `/usr/local/bin`, and a cached model | Dictation binaries and an explicit Whisper model file (`BIB_WHISPER_MODEL` wins over `PLOV_WHISPER_MODEL`). |
 
 ### 5.4 buddy-ui and landing page build-time variables
 
@@ -1160,7 +1346,6 @@ No code in this repository reads those three variables.
 |---|---|---|
 | `VITE_ENGINE_HTTP_BASE` | `http://127.0.0.1:8765` | Engine HTTP base for buddy-ui. |
 | `VITE_ENGINE_WS_URL` | `ws://127.0.0.1:8765/ws` | Engine WebSocket for buddy-ui. |
-| `VITE_F13_API_URL`, `VITE_F13_API_KEY` | unset | Optional remote vector-buddy generator. When unset, summoning is fully local. |
 
 ---
 
@@ -1191,15 +1376,22 @@ Engine test files and focus:
 | `test_lasso_and_voice_sync.py` | Lasso scoring and voice-synced teach beats. |
 | `test_compare_mode.py` | Trained-model discovery, honest base fallback, correctness scoring, scoreboard and the compare endpoints. |
 | `test_voice_default.py`, `test_voice_streaming.py` | Voice defaults and env overrides, sentence chunking, streaming playback, barge-in and the `say` fallback rule. |
+| `test_experience.py` | Turn intent, target grounding, exact quick answers and persona output. |
+| `test_experience_server.py` | The voice-turn router (chat, action, approval), clarify instead of guess, undo and browser search, grounding repair, multi-step plan gating, and that a spoken "yes" never bypasses 2FA, with stubbed AX and a stubbed local model. |
+| `test_multistep.py` | Plan parsing: malformed steps are dropped and type text stays literal. |
+| `test_browser_mode.py` | Browser intent parsing, safety policy, runner sequencing and the server approval contract. |
+| `test_settings_and_cloud.py` | Settings API, local model inventory, Cloud Brain routing and the offline and online handoff. |
+| `test_gemini_answer.py` | Gemini grounded answers, with no network and no paid calls. |
 
 Notes:
 
 - `pytest`, `anyio` and `numpy` are used by the engine and its tests but are not listed in [`../engine/requirements.txt`](../engine/requirements.txt).
   [`../engine/README.md`](../engine/README.md) shows an install command that adds `pytest` and `anyio`.
 - Tests set `PLOV_CHDB_PATH` to a temporary directory and set `PYTEST_CURRENT_TEST`, so they do not touch `engine/.plov_chdb`, spawn an 8B server, or preload Phonon.
-- Native tests cover the pure models in `PlovCore` (event decoding, coordinate mapping, push-to-talk, notch docking and geometry, lasso and cursor flight, Teach annotations, ghost model).
+- Native tests cover the pure models in `PlovCore` (event decoding, coordinate mapping, push-to-talk, notch docking and geometry, lasso and cursor flight, Teach annotations, the buddy model, BIP moods, the glass panel model, settings, and dictation).
   The AppKit views and controllers have no automated tests.
-- The buddy-ui tests cover the F13 client and SVG normalization and the ghost physics.
+- The buddy-ui tests (`bip.test.ts`, `glassPanel.test.ts`) cover phase and mascot state derivation, eye-pose springs, themes, model-name formatting, the conversation log, teach payload parsing, the word-reveal schedule and the waveform.
+- [`QA.md`](QA.md) records end-to-end scenario runs on a real Mac, which are not part of these suites.
 
 ---
 
@@ -1209,19 +1401,19 @@ Notes:
 
 | Guarantee | Mechanism |
 |---|---|
-| All servers listen on loopback only | `start-sample.sh` passes `--host 127.0.0.1` to `llama-server` and `uvicorn` and to the Vite dev server. `ModelRouter._default_spawn_8b` passes `--host 127.0.0.1`. `server.py` `__main__` calls `uvicorn.run(host="127.0.0.1")`. The Vite config pins `host: '127.0.0.1'` and `strictPort: true`. CI fails on `0.0.0.0` binds in `engine/*.py` and `distil/*.py`. |
+| All servers listen on loopback only | `start-sample.sh` passes `--host 127.0.0.1` to `llama-server` and `uvicorn` and to the Vite dev server. `ModelRouter._default_spawn_8b` passes `--host 127.0.0.1`. `server.py` `__main__` calls `uvicorn.run(host="127.0.0.1")`. The Vite config pins `host: '127.0.0.1'` and `strictPort: true`. The app's dictation `whisper-server` is started with `--host 127.0.0.1`. CI fails on `0.0.0.0` binds in `engine/*.py` and `distil/*.py`. |
 | The model server cannot download anything | `llama-server` is started with `--offline` (script and router). |
 | Inference needs no network | Both tiers are local `llama-server` processes. The engine talks to them over loopback with `httpx`. |
-| Screen content stays local | AX data goes from `plov-ax` to the engine to loopback `llama-server`. Only element id, role and title (60 at most, no coordinates) are sent to the model. Secure text field values are never read by the helper, and the pruner replaces such titles with "Password". |
+| Screen content stays local | AX data goes from `plov-ax` to the engine to loopback `llama-server`. Only element id, role and title (60 at most, no coordinates) are sent to the model. Secure text field values are never read by the helper, and the pruner replaces such titles with "Password". The one opt-in exception is Cloud Brain with `allow_screen_context_to_cloud` enabled (section 4.22). |
 | No screenshots | Grounding uses the Accessibility tree. The app does not capture the screen, so Screen Recording permission is not part of the loop. |
 | Speech recognition is on-device when possible | `SFSpeechAudioBufferRecognitionRequest.requiresOnDeviceRecognition` is set whenever the recognizer supports it, with a local `whisper-cli` fallback. |
 | Voice is local by default | `PLOV_VOICE_MODE` defaults to `offline_phonon`. Phonon runs in process through `ptts`. Online Gradium is only attempted when `GRADIUM_API_KEY` is set and the mode is `auto` or `online_gradium`. |
-| Cloud egress is opt-in and labeled | Tavily needs a key and an explicit enable (default off) and is shown as "Online · Tavily". Gradium needs a key. Vonage needs keys and a high-risk hold. ClickHouse Cloud needs `CLICKHOUSE_URL` and `CLICKHOUSE_PASSWORD` and an explicit `POST /api/stats/sync`. |
-| Outgoing research queries are scrubbed | `scrub_query_pii` removes keys, emails, IBANs, card numbers, phone numbers and local paths and caps length at 12 words and 160 characters before the request is built. |
-| Egress is measured for research | Each Tavily request body length is stored as `bytes_sent_cloud` in `agent_actions`, and offline rows store 0. The stats endpoint sums it and splits online from offline actions. |
+| Cloud egress is opt-in and labeled | Tavily needs a key and an explicit enable (default off) and is shown as "Online · Tavily". The Gemini research answer only runs after such a Tavily call and needs `GEMINI_API_KEY`. Cloud Brain is off by default, needs a key and the Settings switch, and keeps voice, computer-use and private prompts local. Gradium needs a key. Vonage needs keys and a high-risk hold. ClickHouse Cloud needs `CLICKHOUSE_URL` and `CLICKHOUSE_PASSWORD` and an explicit `POST /api/stats/sync`. The Settings switch offline-only turns Tavily, Cloud Brain and browser-mode network use off. |
+| Outgoing research queries are scrubbed | `scrub_query_pii` removes keys, emails, IBANs, card numbers, phone numbers and local paths and caps length at 12 words and 160 characters before the request is built. Gemini receives only that scrubbed query and the public Tavily snippets. |
+| Egress is measured for research and Cloud Brain | Each Tavily and Gemini request body length, and each Cloud Brain prompt length, is stored as `bytes_sent_cloud` in `agent_actions`, and offline rows store 0. The stats endpoint sums it and splits online from offline actions. |
 | Destructive actions need an explicit confirmation | Three guard layers (section 4.7). |
 | Secrets stay out of git | `.gitignore` blocks `.env` and key files, keys are read from the environment, and CI scans for key patterns. |
-| Dependencies degrade, not crash | Every online integration returns a structured failure and the engine continues locally (Tavily, Gradium, Vonage, ClickHouse Cloud, 8B tier, `agent-desktop`). |
+| Dependencies degrade, not crash | Every online integration returns a structured failure and the engine continues locally (Tavily, Gemini, Cloud Brain, Gradium, Vonage, ClickHouse Cloud, 8B tier, `agent-desktop`). |
 
 To verify on a running machine, list listeners (`lsof -nP -iTCP -sTCP:LISTEN`) and check that Bib's processes show `127.0.0.1`, then turn Wi-Fi off and use `GET /api/stats`, whose `bytes_sent_cloud` total stays at zero for offline use.
 
@@ -1230,22 +1422,25 @@ To verify on a running machine, list listeners (`lsof -nP -iTCP -sTCP:LISTEN`) a
 | Destination | Trigger | What is sent | Counted in `bytes_sent_cloud` |
 |---|---|---|---|
 | Tavily | Research enabled, key set, eligible prompt or a `web_search` decision | The scrubbed query (at most 12 words) and fixed search options | Yes |
+| Gemini (research answer) | A Tavily search succeeded on `/api/command`, `GEMINI_API_KEY` set, `PLOV_GEMINI_ANSWERS` not off | The scrubbed query and up to 4 Tavily snippets | Yes |
+| Anthropic or Gemini (Cloud Brain) | Cloud Brain enabled in Settings, key present, online, and `should_route_to_cloud` true | The prompt, plus screen context only with `allow_screen_context_to_cloud` | Yes |
+| Websites in Safari or Chrome | A browser-mode open or search request, when online | The URL or search the user asked for, sent by the browser itself | No |
 | Gradium TTS | `GRADIUM_API_KEY` set and mode `auto` or `online_gradium` | The text of each sentence Bib speaks | No |
 | Gradium ASR | Local transcription failed and a key is set | The recorded audio | No |
 | Vonage | 2FA started with keys configured | Brand, destination number, then the entered code | No |
 | ClickHouse Cloud | `POST /api/stats/sync` with `CLICKHOUSE_URL` and `CLICKHOUSE_PASSWORD` set | Up to the requested number of rows from `agent_actions`, `security_events` and `distil_traces`, including prompts and logged AX elements | No |
-| Hugging Face | `PLOV_8B_AUTO_DOWNLOAD` on and no 8B model found, or Phonon weights not yet cached on first preload, or `start-sample.sh --download-2b` or `--download-8b` | Model download requests | No |
-| Remote vector-buddy API | `VITE_F13_API_URL` set and a prompt summoned | The buddy prompt text | No |
+| Hugging Face | `PLOV_8B_AUTO_DOWNLOAD` on and no 8B model found, or Phonon weights not yet cached on first preload, or `start-sample.sh --download-2b` or `--download-8b`, or first dictation with no cached Whisper model (`DictationModelManager`) | Model download requests | No |
 
-The `bytes_sent_cloud` counter therefore measures Tavily request bodies only.
+The `bytes_sent_cloud` counter therefore measures Tavily, Gemini research and Cloud Brain request sizes only.
 A voice turn is always logged with `bytes_sent_cloud = 0`, even if Gradium synthesized the audio.
 
 ### 7.3 Local data at rest
 
 - chDB files in `engine/.plov_chdb` (git-ignored) hold prompts, app names, latencies, 2FA audit rows, and for each decision the first 60 raw AX elements (titles and rectangles) and the decision JSON.
-- Pending approvals, Teach sessions and 2FA challenges are in process memory only.
+- Pending approvals, Teach sessions, 2FA challenges, engine settings and Cloud Brain keys are in process memory only.
 - Temporary WAV files for TTS and STT are created with `tempfile` and removed after use.
-- buddy-ui stores wardrobe and toggle preferences in `localStorage`.
+- buddy-ui stores toggle and theme preferences in `localStorage`.
+- The app stores its settings in `UserDefaults`, Cloud Brain keys in the macOS Keychain, and up to 200 dictation transcripts in `DictationHistoryStore`.
 
 ### 7.4 Known limits
 

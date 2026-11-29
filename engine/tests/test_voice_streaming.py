@@ -231,8 +231,9 @@ def test_sentence_chunker_splits_first_sentence_and_preserves_decimals() -> None
 
     assert emitted[0] == "Hey there!"
     assert emitted[1] == "Qwen3.5 runs at 3.5x speed with Dr. Smith."
-    assert emitted[2] == "Want more?"
-    assert emitted[3] == "Sure thing"
+    # Short sentences are held and merged so the voice never gets a two-word fragment alone.
+    assert emitted[2] == "Want more? Sure thing"
+    assert len(emitted) == 3
 
 
 @pytest.mark.anyio

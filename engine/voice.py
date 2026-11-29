@@ -42,6 +42,11 @@ try:
 except Exception:
     websockets = None  # type: ignore[assignment]
 
+try:
+    from .speech_text import normalize_for_speech
+except ImportError:
+    from speech_text import normalize_for_speech
+
 VoiceMode = Literal["auto", "offline_phonon", "online_gradium"]
 PlaybackOutcome = Literal["played", "cancelled", "failed"]
 
@@ -51,6 +56,10 @@ DEFAULT_GRADIUM_VOICE_ID = os.environ.get("GRADIUM_VOICE_ID", "YTpq7expH9539ERJ"
 DEFAULT_GRADIUM_MODEL = os.environ.get("GRADIUM_TTS_MODEL", "default")
 DEFAULT_PHONON_MODEL = "gradium/phonon-31m-en"
 DEFAULT_SAMPLE_RATE = 24000
+# Gradium TTS `pcm` output is 48 kHz 16-bit mono; `ready.sample_rate` confirms it per session.
+GRADIUM_TTS_SAMPLE_RATE = 48000
+# Raw 16-bit mono PCM rates Gradium ASR accepts (`pcm` = 24 kHz, others as `pcm_<rate>`).
+GRADIUM_ASR_PCM_RATES = (8000, 16000, 22050, 24000, 44100, 48000)
 MIN_AFPLAY_TIMEOUT_SEC = 120.0
 AFPLAY_TIMEOUT_MARGIN_SEC = 30.0
 
@@ -152,8 +161,8 @@ def _phonon_cache_present() -> bool:
     return any("phonon" in entry.name.lower() for entry in hf_hub.iterdir())
 
 
-def _clean_text_for_tts(text: str) -> str:
-    """Strip light markdown formatting so Phonon speaks naturally."""
+def _clean_display_text(text: str) -> str:
+    """Strip light markdown so streamed sentences read cleanly in the UI."""
     cleaned = re.sub(r"`([^`]+)`", r"\1", text or "")
     cleaned = re.sub(r"\*\*([^*]+)\*\*", r"\1", cleaned)
     cleaned = re.sub(r"\*([^*]+)\*", r"\1", cleaned)
@@ -161,25 +170,47 @@ def _clean_text_for_tts(text: str) -> str:
     return cleaned
 
 
+def _clean_text_for_tts(text: str) -> str:
+    """Spoken form of `text`: numbers, units, shortcuts, URLs and paths in words (see speech_text)."""
+    return normalize_for_speech(text or "")
+
+
+_CLAUSE_BREAK_RE = re.compile(r"[,;:—–](?=\s)")
+_RUN_ON_BREAK_RE = re.compile(r"\s(?=(?:and|but|so|because|which|then|while|or)\s)", re.IGNORECASE)
+
+
+def _word_count(text: str) -> int:
+    return len(text.split())
+
+
 class SentenceChunker:
     """Incremental sentence/clause chunker for ultra-low-latency streaming TTS.
 
-    Emits the first sentence as soon as a terminal boundary (`.`, `!`, `?`, `\\n`)
-    arrives, or on a natural clause boundary (`,`, `;`, `:`, `—`) once the first
-    buffer grows long enough, so Phonon audio can start while the LLM is still
-    generating subsequent tokens.
+    - First chunk: goes out at the first sentence end (`.`, `!`, `?`, newline), or at
+      the first clause break (`,` `;` `:` `—`) once it holds a few words, or before a
+      conjunction when a run-on first sentence has no punctuation yet. Phonon starts
+      speaking while the LLM is still generating. Every boundary needs the next
+      character to be whitespace, so a word or number ("1,000", "3.5") is never cut.
+    - Later chunks: whole sentences. A sentence shorter than `min_sentence_words` is
+      held and merged into the next one, and a short tail at flush joins the held
+      sentence, so the voice never gets a one- or two-word fragment on its own.
     """
 
     def __init__(
         self,
         *,
-        first_clause_min_chars: int = 48,
-        first_clause_min_words: int = 6,
+        first_clause_min_chars: int = 16,
+        first_clause_min_words: int = 3,
+        first_run_on_words: int = 10,
+        min_sentence_words: int = 3,
     ) -> None:
         self._buf: str = ""
+        self._pending: str = ""
         self._emitted_count: int = 0
         self._first_clause_min_chars = first_clause_min_chars
         self._first_clause_min_words = first_clause_min_words
+        self._first_run_on_words = first_run_on_words
+        self._min_sentence_words = min_sentence_words
 
     @property
     def emitted_count(self) -> int:
@@ -195,21 +226,35 @@ class SentenceChunker:
             split_idx = self._find_split_index()
             if split_idx is None:
                 break
-            chunk = _clean_text_for_tts(self._buf[:split_idx])
+            chunk = _clean_display_text(self._buf[:split_idx])
             self._buf = self._buf[split_idx:].lstrip()
-            if chunk:
-                self._emitted_count += 1
-                emitted.append(chunk)
+            if chunk and (ready := self._accept(chunk)):
+                emitted.append(ready)
 
         return emitted
 
     def flush(self) -> list[str]:
-        remaining = _clean_text_for_tts(self._buf)
+        tail = _clean_display_text(self._buf)
         self._buf = ""
-        if not remaining:
+        combined = " ".join(part for part in (self._pending, tail) if part)
+        self._pending = ""
+        if not combined:
             return []
         self._emitted_count += 1
-        return [remaining]
+        return [combined]
+
+    def _accept(self, chunk: str) -> str | None:
+        """Emit the first chunk at once; hold short later sentences to merge forward."""
+        if self._emitted_count == 0 and not self._pending:
+            self._emitted_count += 1
+            return chunk
+        combined = f"{self._pending} {chunk}" if self._pending else chunk
+        if _word_count(combined) < self._min_sentence_words:
+            self._pending = combined
+            return None
+        self._pending = ""
+        self._emitted_count += 1
+        return combined
 
     def _find_split_index(self) -> int | None:
         text = self._buf
@@ -251,17 +296,20 @@ class SentenceChunker:
                     if prefix:
                         return end
 
-        # For the very first chunk only: allow an early clause split if a long first
-        # sentence hasn't ended yet, keeping time-to-first-audio well under 1 second.
-        if self._emitted_count == 0 and n >= self._first_clause_min_chars:
-            for idx, ch in enumerate(text):
-                if ch in (",", ";", ":", "—") and idx + 1 < n and text[idx + 1].isspace():
-                    candidate = text[: idx + 1].strip()
-                    if (
-                        len(candidate) >= self._first_clause_min_chars
-                        and len(candidate.split()) >= self._first_clause_min_words
-                    ):
-                        return idx + 1
+        # First chunk only: break at an early clause so time-to-first-audio stays low.
+        if self._emitted_count == 0 and not self._pending and n >= self._first_clause_min_chars:
+            for match in _CLAUSE_BREAK_RE.finditer(text):
+                candidate = text[: match.end()].strip()
+                if (
+                    len(candidate) >= self._first_clause_min_chars
+                    and _word_count(candidate) >= self._first_clause_min_words
+                ):
+                    return match.end()
+            # Run-on first sentence with no punctuation yet: split before a conjunction.
+            if _word_count(text) >= self._first_run_on_words:
+                for match in _RUN_ON_BREAK_RE.finditer(text):
+                    if _word_count(text[: match.start()]) >= self._first_clause_min_words + 2:
+                        return match.start()
 
         return None
 
@@ -358,7 +406,8 @@ class StreamingSpeechSession:
         idx = self._sentence_count
         self._sentence_count += 1
         synth_task = asyncio.create_task(self._daemon._synthesize_with_routing(cleaned))
-        self._queue.put_nowait((idx, cleaned, synth_task))
+        # Callbacks get the written sentence for subtitles; only synthesis gets the spoken form.
+        self._queue.put_nowait((idx, _clean_display_text(sentence), synth_task))
         return True
 
     def finish(self) -> None:
@@ -758,20 +807,25 @@ class HybridVoiceDaemon:
             open_timeout=min(timeout_sec, 4.0),
             close_timeout=2.0,
         ) as ws:
+            # Raw `pcm` instead of `wav`: streamed WAV carries placeholder RIFF/data sizes
+            # (Python `wave` reads ~44,739 s), so we wrap the PCM in a correct header below.
             await ws.send(
                 json.dumps(
                     {
                         "type": "setup",
                         "model_name": model_name,
                         "voice_id": voice_id,
-                        "output_format": "wav",
+                        "output_format": "pcm",
                     }
                 )
             )
             ready_raw = await asyncio.wait_for(ws.recv(), timeout=timeout_sec)
-            ready_msg = json.loads(ready_raw) if isinstance(ready_raw, str) else {}
+            ready_msg = json.loads(ready_raw)
             if ready_msg.get("type") == "error":
                 raise RuntimeError(f"gradium_error: {ready_msg.get('message', ready_msg)}")
+            if ready_msg.get("type") != "ready":
+                raise RuntimeError(f"gradium_unexpected_message: {ready_msg.get('type')}")
+            sample_rate = int(ready_msg.get("sample_rate") or GRADIUM_TTS_SAMPLE_RATE)
 
             await ws.send(json.dumps({"type": "text", "text": text}))
             await ws.send(json.dumps({"type": "end_of_stream"}))
@@ -779,9 +833,6 @@ class HybridVoiceDaemon:
             chunks: list[bytes] = []
             while True:
                 raw_frame = await asyncio.wait_for(ws.recv(), timeout=timeout_sec)
-                if isinstance(raw_frame, bytes):
-                    chunks.append(raw_frame)
-                    continue
                 msg = json.loads(raw_frame)
                 msg_type = msg.get("type")
                 if msg_type == "audio" and msg.get("audio"):
@@ -790,13 +841,12 @@ class HybridVoiceDaemon:
                     break
                 elif msg_type == "error":
                     raise RuntimeError(f"gradium_stream_error: {msg.get('message', msg)}")
+                # `text` (word timing) and `log` messages carry no audio.
 
-        audio_bytes = b"".join(chunks)
-        if not audio_bytes:
+        pcm_bytes = b"".join(chunks)
+        if not pcm_bytes:
             raise RuntimeError("gradium_empty_audio")
-        if _is_wav_bytes(audio_bytes):
-            return audio_bytes
-        return _pcm16_to_wav_bytes(audio_bytes, sample_rate=DEFAULT_SAMPLE_RATE)
+        return _pcm16_to_wav_bytes(pcm_bytes, sample_rate=sample_rate)
 
     async def transcribe_local_whisper(
         self,
@@ -901,9 +951,10 @@ class HybridVoiceDaemon:
         audio_pcm_bytes: bytes,
         *,
         sample_rate: int = 24000,
+        language: str = "en",
         timeout_sec: float = 10.0,
     ) -> dict[str, Any]:
-        """Transcribe audio via Gradium Realtime ASR WebSocket (`wss://api.gradium.ai/api/speech/asr`)."""
+        """Transcribe raw 16-bit mono PCM via Gradium Realtime ASR (`wss://api.gradium.ai/api/speech/asr`)."""
         api_key = self.api_key
         if not api_key or websockets is None:
             return {
@@ -913,6 +964,20 @@ class HybridVoiceDaemon:
                 "text": "",
                 "error": "gradium_api_key_unconfigured",
             }
+        if sample_rate not in GRADIUM_ASR_PCM_RATES:
+            return {
+                "ok": False,
+                "provider": "gradium_realtime_asr",
+                "offline": True,
+                "text": "",
+                "error": f"gradium_unsupported_sample_rate: {sample_rate}",
+            }
+
+        # The sample rate travels in `input_format`; setup has no `sample_rate` field, and
+        # `json_config.language` is required (without it the server drops the socket).
+        input_format = "pcm" if sample_rate == 24000 else f"pcm_{sample_rate}"
+        asr_language = "any" if language in ("", "auto") else language
+        chunk_bytes = sample_rate * 2 * 80 // 1000  # 80 ms of 16-bit mono, as the docs recommend.
 
         t0 = time.perf_counter()
         try:
@@ -927,34 +992,43 @@ class HybridVoiceDaemon:
                         {
                             "type": "setup",
                             "model_name": "default",
-                            "input_format": "pcm",
-                            "sample_rate": sample_rate,
+                            "input_format": input_format,
+                            "json_config": {"language": asr_language},
                         }
                     )
                 )
-                await asyncio.wait_for(ws.recv(), timeout=timeout_sec)
+                ready_msg = json.loads(await asyncio.wait_for(ws.recv(), timeout=timeout_sec))
+                if ready_msg.get("type") == "error":
+                    raise RuntimeError(str(ready_msg.get("message", ready_msg)))
+                if ready_msg.get("type") != "ready":
+                    raise RuntimeError(f"gradium_unexpected_message: {ready_msg.get('type')}")
 
-                chunk_size = 3840
-                for idx in range(0, len(audio_pcm_bytes), chunk_size):
-                    chunk = audio_pcm_bytes[idx : idx + chunk_size]
-                    await ws.send(
-                        json.dumps({"type": "audio", "audio": base64.b64encode(chunk).decode("ascii")})
-                    )
-                await ws.send(json.dumps({"type": "end_of_stream"}))
+                async def _send_audio() -> None:
+                    for idx in range(0, len(audio_pcm_bytes), chunk_bytes):
+                        chunk = audio_pcm_bytes[idx : idx + chunk_bytes]
+                        await ws.send(
+                            json.dumps({"type": "audio", "audio": base64.b64encode(chunk).decode("ascii")})
+                        )
+                    await ws.send(json.dumps({"type": "end_of_stream"}))
 
+                # Read while sending: the server streams a `step` (VAD) message every 80 ms.
+                sender = asyncio.create_task(_send_audio())
                 pieces: list[str] = []
-                while True:
-                    raw_frame = await asyncio.wait_for(ws.recv(), timeout=timeout_sec)
-                    if isinstance(raw_frame, bytes):
-                        continue
-                    msg = json.loads(raw_frame)
-                    msg_type = msg.get("type")
-                    if msg_type == "text" and msg.get("text"):
-                        pieces.append(str(msg["text"]))
-                    elif msg_type == "end_of_stream":
-                        break
-                    elif msg_type == "error":
-                        raise RuntimeError(str(msg.get("message", msg)))
+                try:
+                    while True:
+                        msg = json.loads(await asyncio.wait_for(ws.recv(), timeout=timeout_sec))
+                        msg_type = msg.get("type")
+                        if msg_type == "text" and str(msg.get("text", "")).strip():
+                            pieces.append(str(msg["text"]).strip())
+                        elif msg_type == "end_of_stream":
+                            break
+                        elif msg_type == "error":
+                            raise RuntimeError(str(msg.get("message", msg)))
+                        # `step`, `end_text`, `flushed` and `log` carry no transcript text.
+                finally:
+                    if not sender.done():
+                        sender.cancel()
+                await sender
 
             return {
                 "ok": True,
