@@ -797,6 +797,7 @@ public enum KeyChordParser {
         "left": CGKeyCode(kVK_LeftArrow), "right": CGKeyCode(kVK_RightArrow),
         "home": CGKeyCode(kVK_Home), "end": CGKeyCode(kVK_End),
         "pageup": CGKeyCode(kVK_PageUp), "pagedown": CGKeyCode(kVK_PageDown),
+        "page_up": CGKeyCode(kVK_PageUp), "page_down": CGKeyCode(kVK_PageDown),
         "minus": CGKeyCode(kVK_ANSI_Minus), "-": CGKeyCode(kVK_ANSI_Minus),
         "equal": CGKeyCode(kVK_ANSI_Equal), "=": CGKeyCode(kVK_ANSI_Equal),
         "plus": CGKeyCode(kVK_ANSI_Equal),

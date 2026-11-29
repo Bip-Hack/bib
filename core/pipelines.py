@@ -2420,9 +2420,9 @@ async def execute_pipeline(
             consent_elements = settle.snapshot.get("elements", ())
             consent_ref = find_google_consent_ref(consent_elements)
             if consent_ref is None:
-                await _invoke_tool(execute_tool_fn, "press_keys", {"keys": "page_down"})
+                await _invoke_tool(execute_tool_fn, "press_keys", {"keys": "pagedown"})
                 await sleep_fn(0.25)
-                await _invoke_tool(execute_tool_fn, "press_keys", {"keys": "page_down"})
+                await _invoke_tool(execute_tool_fn, "press_keys", {"keys": "pagedown"})
                 await sleep_fn(0.35)
                 scrolled_snap = await _get_snapshot()
                 consent_elements = scrolled_snap.get("elements", ())
