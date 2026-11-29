@@ -170,32 +170,37 @@ _JOKE_RE = re.compile(
     re.IGNORECASE,
 )
 
-# Original, voice-length jokes in Bib's voice. A 2B model cannot reliably write a joke with a
-# working punchline, so joke requests come from this bank (rotating, no immediate repeats).
+# Original, voice-length jokes in BIP's English-only voice (rotating, no immediate repeats).
+# Spicy bank uses natural occasional swearing; Clean bank keeps the exact same bite with zero profanity.
 _JOKES_EN: tuple[str, ...] = (
-    "I tried to organize your Downloads folder. It filed a restraining order.",
-    "Your Mac has 16 gigs of RAM and 15 of them are holding browser tabs hostage.",
-    "I asked Spotlight to find your motivation. Zero results, but it found three copies of final_final_v2.",
-    "Why did the Mac go to therapy? Too many unresolved dependencies.",
-    "Your password manager and I agree on one thing: 'password123' is not a personality.",
-    "I don't need the cloud. I have something better: your unread notifications, all 412 of them.",
-    "The trash is the only folder you empty regularly, and that's only because it's full.",
-    "Your calendar called. It wants to know why every meeting is titled 'quick sync'.",
-    "I'd tell you a UDP joke, but you might not get it.",
-    "There are 10 kinds of people: those who understand binary, and those still waiting for this joke to load.",
-    "Your desktop wallpaper is lovely. I'd know, I've seen about four percent of it.",
-    "Screen time report says you spent six hours in Settings looking for one toggle. Respect.",
+    "Your Mac has 32 gigs of RAM and 31 of them are paying hostage ransom to Chrome tabs.",
+    "I looked through your Downloads folder. Even Spotlight refused to index that shit.",
+    "You named four files FINAL and still edited two of them today. Version control is weeping.",
+    "Your calendar has six meetings called quick sync. None of them were damn quick, and none of them synced.",
+    "You run a local AI on Apple Silicon just to ask me what time it is. Peak engineering, boss.",
+    "Your desktop wallpaper is gorgeous. I'd know, I caught a glimpse of four pixels between the screenshots.",
+    "Every time you say I'll refactor this later, an angel loses its fucking git history.",
+    "I tried to calculate your screen time efficiency. The answer came back NaN, which feels generous.",
+    "Your battery health is clinging to life like a demo running five minutes before judging.",
+    "You have three code editors open and zero tests passing. Bold strategy, chief.",
+    "Your password manager and I agree on one thing: reusing that password everywhere is an extreme sport.",
+    "I run 100% locally on this Mac, which means nobody in the cloud ever has to witness your search history.",
 )
-_JOKES_EN_CLEAN = _JOKES_EN
-_JOKES_DE: tuple[str, ...] = (
-    "Ich wollte deinen Downloads-Ordner aufräumen. Er hat einen Anwalt eingeschaltet.",
-    "Dein Mac hat 16 Gigabyte RAM, und 15 davon gehören deinen Browser-Tabs.",
-    "Warum ging der Mac zur Therapie? Zu viele ungelöste Abhängigkeiten.",
-    "Der Papierkorb ist der einzige Ordner, den du regelmäßig leerst. Und auch nur, weil er voll ist.",
-    "Dein Kalender fragt, warum jedes Meeting 'kurzer Sync' heißt und zwei Stunden dauert.",
-    "Ich würde dir einen UDP-Witz erzählen, aber vielleicht kommt er nicht an.",
+_JOKES_EN_CLEAN: tuple[str, ...] = (
+    "Your Mac has 32 gigs of RAM and 31 of them are paying hostage ransom to Chrome tabs.",
+    "I looked through your Downloads folder. Even Spotlight filed a restraining order.",
+    "You named four files FINAL and still edited two of them today. Version control is weeping.",
+    "Your calendar has six meetings called quick sync. None of them were quick, and none of them synced.",
+    "You run a local AI on Apple Silicon just to ask me what time it is. Peak engineering, boss.",
+    "Your desktop wallpaper is gorgeous. I'd know, I caught a glimpse of four pixels between the screenshots.",
+    "Every time you say I'll refactor this later, a senior engineer wakes up in a cold sweat.",
+    "I tried to calculate your screen time efficiency. The answer came back NaN, which feels generous.",
+    "Your battery health is clinging to life like a demo running five minutes before judging.",
+    "You have three code editors open and zero tests passing. Bold strategy, chief.",
+    "Your password manager and I agree on one thing: reusing that password everywhere is an extreme sport.",
+    "I run 100% locally on this Mac, which means nobody in the cloud ever has to witness your search history.",
 )
-_joke_cursor = {"en": 0, "de": 0}
+_joke_cursor = {"en": 0}
 
 
 def is_joke_request(prompt: str) -> bool:
@@ -203,11 +208,9 @@ def is_joke_request(prompt: str) -> bool:
 
 
 def next_joke(prompt: str, *, spicy: bool = True) -> str:
-    german = bool(re.search(r"\b(?:witz|erzähl|erzaehl|sag mir)\b", prompt or "", re.IGNORECASE))
-    bank = _JOKES_DE if german else (_JOKES_EN if spicy else _JOKES_EN_CLEAN)
-    key = "de" if german else "en"
-    joke = bank[_joke_cursor[key] % len(bank)]
-    _joke_cursor[key] += 1
+    bank = _JOKES_EN if spicy else _JOKES_EN_CLEAN
+    joke = bank[_joke_cursor["en"] % len(bank)]
+    _joke_cursor["en"] += 1
     return joke
 
 

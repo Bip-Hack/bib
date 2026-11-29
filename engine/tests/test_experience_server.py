@@ -272,9 +272,9 @@ async def _deep_endpoint(_client: Any, _tier: Any) -> tuple[str, Any, bool, str 
 
 
 def test_persona_messages_reach_the_chat_model(monkeypatch: pytest.MonkeyPatch) -> None:
-    messages = server.build_chat_messages("Erzähl mir was über Bienen", spicy_mode=False)
+    messages = server.build_chat_messages("Tell me something about bees", spicy_mode=False)
     assert messages[0]["content"] == persona.BIB_CLEAN_SYSTEM_PROMPT
-    assert messages[-1]["content"].endswith("[Antwortsprache: Deutsch]")
+    assert messages[-1]["content"].endswith("[reply language: English]")
     english = server.build_chat_messages("Hey big, who won the World Cup 2014?", spicy_mode=True)
     assert english[-1]["content"].startswith("who won the World Cup 2014?")
     assert server.clean_spoken_reply('BIP: "**Done** 😄"') == "Done"

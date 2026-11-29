@@ -389,9 +389,9 @@ public enum BibRoastLevel: Int, CaseIterable, Codable, Sendable, Equatable, Iden
 
     public var sampleLine: String {
         switch self {
-        case .mild: "\"Export is right there, boss. Two clicks, zero cloud.\""
-        case .medium: "\"47 browser tabs and you still can't find Export? It's right here, champ.\""
-        case .extraSpicy: "\"Holy crap, that desktop is a war zone — relax, I found Export in 140 ms.\""
+        case .mild: "\"File, Export, done. Two clicks, zero cloud, try to keep up.\""
+        case .medium: "\"File, Export, done. Bold damn strategy calling it v14_FINAL when we both know v15 is coming.\""
+        case .extraSpicy: "\"Read the first compiler error, not the last fifty. Chill, I've seen worse shit ship to production.\""
         }
     }
 }

@@ -1118,8 +1118,8 @@ struct BibSettingsView: View {
                 BibSettingsToggleRow(
                     title: "Spicy Mode",
                     subtitle: store.settings.spicyMode
-                        ? "Cocky-genius sidekick with playful teasing & dry sarcasm"
-                        : "Jury-Safe Clean mode: sharp wit with zero profanity",
+                        ? "Cocky-genius sidekick with playful roasts and natural swearing"
+                        : "Clean mode: same sharp wit and roasting, zero profanity",
                     symbolName: "flame.fill",
                     symbolTint: store.settings.spicyMode
                         ? Color(red: 1.0, green: 0.48, blue: 0.28)
@@ -1131,7 +1131,7 @@ struct BibSettingsView: View {
 
                 BibSettingsRow(
                     title: "Roast Level",
-                    subtitle: "How hard BIP teases messy desktops and chaotic tabs",
+                    subtitle: "How hard BIP roasts your bugs, builds, and bad habits",
                     symbolName: "gauge.with.needle.fill",
                     symbolTint: Color(red: 1.0, green: 0.62, blue: 0.24)
                 ) {
@@ -1158,13 +1158,13 @@ struct BibSettingsView: View {
                         animateContinuously: false
                     )
                     VStack(alignment: .leading, spacing: 4) {
-                        Text(store.settings.spicyMode ? "BIP · \(store.settings.roastLevel.title)" : "BIP · Jury-Safe Clean")
+                        Text(store.settings.spicyMode ? "BIP · \(store.settings.roastLevel.title)" : "BIP · Clean Mode")
                             .font(.system(size: 11.5, weight: .semibold))
                             .foregroundStyle(.white.opacity(0.55))
                         Text(
                             store.settings.spicyMode
                                 ? store.settings.roastLevel.sampleLine
-                                : "\"Export is right there on the toolbar — 160 ms, zero cloud bytes.\""
+                                : "\"File, Export, done. Calling it v14_FINAL is an ambitious lie, we both know v15 is coming.\""
                         )
                         .font(.system(size: 13.5, weight: .medium))
                         .foregroundStyle(.white.opacity(0.92))
