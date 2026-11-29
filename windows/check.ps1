@@ -74,6 +74,11 @@ else { Report FAIL "Model" "$Model not found" }
 $lora = if ($env:BIB_TRAINED_LORA_PATH) { $env:BIB_TRAINED_LORA_PATH } else { Join-Path $env:USERPROFILE ".cache\plov-models\bib-distil-qwen35-2b\bib-qwen35-2b-lora-f16.gguf" }
 if (Test-Path $lora) { Report PASS "Distil LoRA" (Split-Path -Leaf $lora) }
 else { Report WARN "Distil LoRA" "$lora not found; the base model runs without the trained adapter" }
+$execModel = if ($env:BIP_WIN_EXECUTOR_MODEL) { $env:BIP_WIN_EXECUTOR_MODEL } else {
+    @("bip-windows-qwen35-2b-Q4_K_M.gguf", "Qwen3-4B-Instruct-2507-Q4_K_M.gguf") | ForEach-Object { Join-Path $env:USERPROFILE ".cache\plov-models\$_" } |
+        Where-Object { Test-Path $_ } | Select-Object -First 1 }
+if ($execModel -and (Test-Path $execModel)) { Report PASS "Bip executor model" ("{0} ({1:N2} GB)" -f (Split-Path -Leaf $execModel), ((Get-Item $execModel).Length / 1GB)) }
+else { Report WARN "Bip executor model" "no Qwen3-4B-Instruct-2507-Q4_K_M.gguf in .cache\plov-models; the 21-tool harness stays off" }
 
 $smi = Get-Command nvidia-smi -ErrorAction SilentlyContinue
 if ($smi) {
@@ -94,7 +99,7 @@ else { Report WARN "Gradium Realtime voice" "no GRADIUM_API_KEY in .env; voice f
 $ram = [math]::Round($os.FreePhysicalMemory / 1MB, 1)
 if ($ram -ge 2) { Report PASS "Free RAM" "$ram GB" } else { Report WARN "Free RAM" "$ram GB free; close apps if BIP feels slow" }
 
-foreach ($port in 8080, 8765) {
+foreach ($port in 8080, 8081, 8765) {
     $owner = Get-NetTCPConnection -State Listen -LocalPort $port -ErrorAction SilentlyContinue | Select-Object -First 1
     if ($owner) { Report WARN "Port $port" "already in use by PID $($owner.OwningProcess)" } else { Report PASS "Port $port" "free" }
 }
@@ -134,6 +139,13 @@ if (-not $SkipSmoke -and $script:failures -eq 0) {
         $sw.Restart()
         $cmd = Invoke-Engine "/api/command" @{ prompt = "where is the search box?"; dry_run = $true } -Timeout 60
         Report PASS "Decision (dry run)" ("action={0} target='{1}' in {2} ms (ax {3}, llm {4})" -f $cmd.action, $cmd.target_label, $sw.ElapsedMilliseconds, $cmd.ax_ms, $cmd.llm_ms)
+
+        if ($execModel -and (Test-Path $execModel)) {
+            # The executor only answers here (no tool runs): one Bip contract row, expect open_app(Notepad).
+            $probe = & $Python (Join-Path $PSScriptRoot "eval_bip_contract.py") --probe 2>$null
+            if ($probe -match "open_app" -and $probe -match "(?i)notepad") { Report PASS "Bip executor (21 tools)" $probe }
+            else { Report FAIL "Bip executor (21 tools)" "expected open_app(Notepad), got: $probe" }
+        }
 
         $wavPath = Join-Path $env:TEMP "bib-check.wav"
         & $Python -c @"
