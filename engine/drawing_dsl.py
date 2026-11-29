@@ -31,40 +31,40 @@ CANVAS_DEFAULT_H = 380
 
 PALETTE: dict[str, dict[str, str]] = {
     "ocean": {
-        "stroke": "#4FD1FF",
-        "fill": "rgba(79, 209, 255, 0.14)",
-        "glow": "rgba(79, 209, 255, 0.42)",
-        "text": "#E8F9FF",
+        "stroke": "#FFC98F",
+        "fill": "rgba(255, 201, 143, 0.14)",
+        "glow": "rgba(255, 201, 143, 0.42)",
+        "text": "#FFF4E6",
     },
     "amber": {
-        "stroke": "#F5C443",
-        "fill": "rgba(245, 196, 67, 0.15)",
-        "glow": "rgba(245, 196, 67, 0.42)",
+        "stroke": "#FFB547",
+        "fill": "rgba(255, 181, 71, 0.15)",
+        "glow": "rgba(255, 181, 71, 0.42)",
         "text": "#FFF8E1",
     },
     "emerald": {
-        "stroke": "#34D399",
-        "fill": "rgba(52, 211, 153, 0.15)",
-        "glow": "rgba(52, 211, 153, 0.42)",
+        "stroke": "#5BF2A6",
+        "fill": "rgba(91, 242, 166, 0.15)",
+        "glow": "rgba(91, 242, 166, 0.42)",
         "text": "#E6FFF6",
     },
     "crimson": {
-        "stroke": "#FB7185",
-        "fill": "rgba(251, 113, 133, 0.16)",
-        "glow": "rgba(251, 113, 133, 0.42)",
+        "stroke": "#FF3B4A",
+        "fill": "rgba(255, 59, 74, 0.16)",
+        "glow": "rgba(255, 59, 74, 0.42)",
         "text": "#FFEAF0",
     },
     "violet": {
-        "stroke": "#A78BFA",
-        "fill": "rgba(167, 139, 250, 0.16)",
-        "glow": "rgba(167, 139, 250, 0.42)",
-        "text": "#F3EEFF",
+        "stroke": "#F2EFE8",
+        "fill": "rgba(242, 239, 232, 0.16)",
+        "glow": "rgba(242, 239, 232, 0.42)",
+        "text": "#F2EFE8",
     },
     "slate": {
-        "stroke": "#94A3B8",
-        "fill": "rgba(148, 163, 184, 0.12)",
-        "glow": "rgba(148, 163, 184, 0.30)",
-        "text": "#E2E8F0",
+        "stroke": "#8E8B85",
+        "fill": "rgba(142, 139, 133, 0.12)",
+        "glow": "rgba(142, 139, 133, 0.30)",
+        "text": "#CFCAC1",
     },
 }
 
@@ -374,7 +374,7 @@ def compile_shape_svg(
             ly = _clamp(cpy - 12.0, 8.0, ch - 26.0)
             parts_svg.append(
                 f'<rect class="bib-draw-label" x="{lx:.1f}" y="{ly:.1f}" width="{pill_w:.1f}" height="20" rx="10" '
-                f'fill="rgba(12, 16, 26, 0.88)" stroke="{stroke}" stroke-opacity="0.55" stroke-width="1" '
+                f'fill="rgba(12, 12, 15, 0.88)" stroke="{stroke}" stroke-opacity="0.55" stroke-width="1" '
                 f'style="--draw-delay:{delay_ms + 85}ms"/>'
             )
             parts_svg.append(
@@ -443,7 +443,7 @@ def compile_shape_svg(
                 f'<circle class="bib-draw-label" cx="{x + 16:.1f}" cy="{y + 16:.1f}" r="11" fill="{stroke}" '
                 f'style="--draw-delay:{delay_ms + 40}ms"/>',
                 f'<text class="bib-draw-label" x="{x + 16:.1f}" y="{y + 20:.1f}" text-anchor="middle" '
-                f'fill="#090D16" font-size="11" font-weight="700" style="--draw-delay:{delay_ms + 50}ms">{num}</text>',
+                f'fill="#050506" font-size="11" font-weight="700" style="--draw-delay:{delay_ms + 50}ms">{num}</text>',
                 f'<text class="bib-draw-label" x="{x + 34:.1f}" y="{y + 20:.1f}" '
                 f'fill="{text_col}" font-size="11.5" font-weight="600" style="--draw-delay:{delay_ms + 65}ms">{lbl}</text>',
             ]
@@ -594,7 +594,7 @@ def compile_dsl_to_svg(
         f'      <circle cx="1" cy="1" r="0.8" fill="rgba(255,255,255,0.08)"/>\n'
         f"    </pattern>\n"
         f"  </defs>\n"
-        f'  <rect x="0" y="0" width="{int(cw)}" height="{int(ch)}" rx="14" fill="rgba(10, 14, 24, 0.72)"/>\n'
+        f'  <rect x="0" y="0" width="{int(cw)}" height="{int(ch)}" rx="14" fill="rgba(12, 12, 15, 0.72)"/>\n'
         f'  <rect x="0" y="0" width="{int(cw)}" height="{int(ch)}" rx="14" fill="url(#bib-grid)"/>\n'
         + "\n".join(group_svgs)
         + "\n</svg>"
@@ -717,8 +717,61 @@ class IncrementalPartParser:
 # XSS-safe F13 SVG Sanitizer & Interactive Part Indexer
 # ---------------------------------------------------------------------------
 
-_FORBIDDEN_TAGS = {"script", "foreignobject", "iframe", "object", "embed"}
-_JS_URI_RE = re.compile(r"^\s*javascript:", re.IGNORECASE)
+# Allow-lists, not block-lists: F13 output is untrusted model output that ends up in the
+# buddy-ui WebView, where script would reach the engine API. Anything not listed is dropped
+# (with its subtree for elements). Keep in sync with buddy-ui/src/f13/interactiveDrawing.ts.
+MAX_SVG_CHARS = 400_000
+_SVG_NS = "http://www.w3.org/2000/svg"
+_XLINK_NS = "http://www.w3.org/1999/xlink"
+_ALLOWED_SVG_TAGS = frozenset(
+    {
+        "svg", "g", "defs", "title", "desc", "path", "rect", "circle", "ellipse", "line",
+        "polyline", "polygon", "text", "tspan", "lineargradient", "radialgradient", "stop",
+        "pattern", "marker", "clippath", "mask", "symbol", "use",
+    }
+)
+_ALLOWED_SVG_ATTRS = frozenset(
+    {
+        "id", "class", "viewbox", "width", "height", "x", "y", "x1", "y1", "x2", "y2",
+        "cx", "cy", "r", "rx", "ry", "fx", "fy", "fr", "d", "points", "transform",
+        "fill", "fill-opacity", "fill-rule", "stroke", "stroke-width", "stroke-opacity",
+        "stroke-linecap", "stroke-linejoin", "stroke-dasharray", "stroke-dashoffset",
+        "stroke-miterlimit", "opacity", "style", "font-size", "font-family", "font-weight",
+        "font-style", "text-anchor", "dominant-baseline", "alignment-baseline",
+        "letter-spacing", "dx", "dy", "rotate", "textlength", "lengthadjust", "offset",
+        "stop-color", "stop-opacity", "gradientunits", "gradienttransform", "spreadmethod",
+        "patternunits", "patterncontentunits", "patterntransform", "preserveaspectratio",
+        "markerwidth", "markerheight", "markerunits", "refx", "refy", "orient", "clip-path",
+        "clip-rule", "clippathunits", "mask", "maskunits", "maskcontentunits", "marker-start",
+        "marker-mid", "marker-end", "visibility", "display", "paint-order", "vector-effect",
+        "shape-rendering", "role", "tabindex", "href",
+    }
+)
+_SAFE_ATTR_NAME_RE = re.compile(r"^(?:data|aria)-[a-z0-9_.-]+$")
+_LOCAL_REF_RE = re.compile(r"^#[\w.:-]+$")
+_LOCAL_URL_RE = re.compile(r"url\(\s*['\"]?#[\w.:-]+['\"]?\s*\)", re.IGNORECASE)
+_DTD_RE = re.compile(r"<!\s*(?:doctype|entity|element|attlist)", re.IGNORECASE)
+_UNSAFE_STYLE_RE = re.compile(r"expression|@import|javascript|behavior|binding|\\|position\s*:", re.IGNORECASE)
+
+
+def _svg_attr_allowed(key: str, value: str) -> bool:
+    """True when an attribute can stay: listed name, local-only references, tame inline style."""
+    ns = key[1:].split("}", 1)[0] if key.startswith("{") else ""
+    name = _strip_ns(key).lower()
+    if ns and not (ns == _XLINK_NS and name == "href"):
+        return False
+    if name not in _ALLOWED_SVG_ATTRS and not _SAFE_ATTR_NAME_RE.match(name):
+        return False
+    if name == "href" and not _LOCAL_REF_RE.match(value.strip()):
+        return False
+    # CSS escapes could spell url( or javascript; only free-text data-/aria- values may hold them.
+    if "\\" in value and not _SAFE_ATTR_NAME_RE.match(name):
+        return False
+    if "url(" in re.sub(r"\s", "", _LOCAL_URL_RE.sub("", value)).lower():
+        return False
+    if name == "style" and _UNSAFE_STYLE_RE.search(value):
+        return False
+    return True
 
 
 def _strip_ns(tag: str) -> str:
@@ -788,34 +841,47 @@ def sanitize_and_index_svg(
     if svg_match:
         cleaned = svg_match.group(0)
 
-    ET.register_namespace("", "http://www.w3.org/2000/svg")
+    def _fallback() -> dict[str, Any]:
+        return compile_dsl_to_svg(build_instant_drawing_dsl(title))
+
+    # No DTDs (entity expansion) and no unbounded input.
+    if len(cleaned) > MAX_SVG_CHARS or _DTD_RE.search(cleaned):
+        return _fallback()
+
+    ET.register_namespace("", _SVG_NS)
     try:
         root = ET.fromstring(cleaned)
     except ET.ParseError:
         # Fallback: return minimal safe wrapper if upstream SVG was truncated
-        fallback_spec = build_instant_drawing_dsl(title)
-        return compile_dsl_to_svg(fallback_spec)
+        return _fallback()
 
-    # Remove forbidden tags and event-handler attributes recursively
+    def _tag_allowed(tag: Any) -> bool:
+        if not isinstance(tag, str):
+            return False
+        if tag.startswith("{") and not tag.startswith("{" + _SVG_NS + "}"):
+            return False
+        return _strip_ns(tag).lower() in _ALLOWED_SVG_TAGS
+
+    def _clean_attrs(elem: ET.Element) -> None:
+        for attr_key in list(elem.attrib.keys()):
+            value = elem.attrib.pop(attr_key)
+            if _svg_attr_allowed(attr_key, value):
+                # xlink:href -> href, so no foreign namespace prefix is ever serialized.
+                elem.attrib[_strip_ns(attr_key)] = value
+
     def _scrub(parent: ET.Element) -> None:
-        to_remove: list[ET.Element] = []
         for child in list(parent):
-            local = _strip_ns(child.tag).lower()
-            if local in _FORBIDDEN_TAGS:
-                to_remove.append(child)
+            if not _tag_allowed(child.tag):
+                parent.remove(child)
                 continue
-            for attr_key in list(child.attrib.keys()):
-                attr_local = _strip_ns(attr_key).lower()
-                attr_val = child.attrib.get(attr_key, "")
-                if attr_local.startswith("on") or _JS_URI_RE.match(attr_val):
-                    del child.attrib[attr_key]
+            _clean_attrs(child)
             _scrub(child)
-        for child in to_remove:
-            parent.remove(child)
 
-    for attr_key in list(root.attrib.keys()):
-        if _strip_ns(attr_key).lower().startswith("on"):
-            del root.attrib[attr_key]
+    if not _tag_allowed(root.tag) or _strip_ns(root.tag).lower() != "svg":
+        return _fallback()
+    _clean_attrs(root)
+    # Inline style on the root could pin the drawing over the whole overlay (safety hold included).
+    root.attrib.pop("style", None)
     _scrub(root)
 
     vx, vy, vw, vh = _parse_svg_viewbox(root)

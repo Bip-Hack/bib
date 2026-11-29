@@ -103,6 +103,13 @@ struct LassoOverlayView: View {
                 .blur(radius: 9)
                 .opacity(0.75 * pulse)
 
+            // Dark casing under the ink so the light ribbon still reads on white pages.
+            strokeShape
+                .stroke(
+                    Color.black.opacity(0.28),
+                    style: StrokeStyle(lineWidth: 6.4, lineCap: .round, lineJoin: .round)
+                )
+
             // Layer 2: Vivid Glacier Cyan ink ribbon
             strokeShape
                 .stroke(
@@ -131,6 +138,7 @@ struct LassoOverlayView: View {
                         .blur(radius: 4)
                     Circle()
                         .fill(aurora.highlight)
+                        .overlay(Circle().strokeBorder(Color.black.opacity(0.35), lineWidth: 1))
                         .frame(width: 8, height: 8)
                         .shadow(color: aurora.secondary, radius: 6)
                 }

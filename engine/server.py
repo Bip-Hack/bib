@@ -13,6 +13,7 @@ import inspect
 import json
 import os
 import re
+import sys
 import time
 import uuid
 from contextlib import asynccontextmanager
@@ -108,9 +109,12 @@ try:
         parse_reel_prompt,
         run_make_reel,
     )
+    from .speech_lines import say
+    from .speech_text import spoken_shortcut, trim_to_sentences
     from .telemetry import TelemetryStore
     from .voice import HybridVoiceDaemon, SentenceChunker, VoiceMode
-    from .vonage_2fa import TwoFAChannel, Vonage2FAGate
+    from .vonage_2fa import SETTINGS_CHANGE_ACTION_ID, TwoFAChannel, Vonage2FAGate
+    from .local_guard import ALLOW_NULL_ORIGIN, LoopbackGuardMiddleware
 except ImportError:
     from agent_desktop import AgentDesktopAdapter
     from app_launcher import AppLauncher, AppLaunchResolution
@@ -192,9 +196,12 @@ except ImportError:
         parse_reel_prompt,
         run_make_reel,
     )
+    from speech_lines import say
+    from speech_text import spoken_shortcut, trim_to_sentences
     from telemetry import TelemetryStore
     from voice import HybridVoiceDaemon, SentenceChunker, VoiceMode
-    from vonage_2fa import TwoFAChannel, Vonage2FAGate
+    from vonage_2fa import SETTINGS_CHANGE_ACTION_ID, TwoFAChannel, Vonage2FAGate
+    from local_guard import ALLOW_NULL_ORIGIN, LoopbackGuardMiddleware
 
 # ---------------------------------------------------------------------------
 # Paths & Runtime Config (strictly loopback / offline)
@@ -412,6 +419,18 @@ DESTRUCTIVE_HOTKEYS = {
     "command+option+esc",
 }
 
+if sys.platform == "win32":
+    # Windows: "recycle bin" is the Trash; Alt+F4 quits; Del / Shift+Del / Ctrl+D delete in File Explorer.
+    DESTRUCTIVE_KEYWORDS = (*DESTRUCTIVE_KEYWORDS, "recycle bin")
+    DESTRUCTIVE_HOTKEYS |= {"alt+f4", "delete", "del", "shift+delete", "shift+del", "ctrl+d", "ctrl+shift+delete"}
+if sys.platform.startswith("linux"):
+    # Linux: Ctrl+Q quits, Alt+F4 closes, Del / Shift+Del delete in Files, Ctrl+Alt+Del logs out.
+    DESTRUCTIVE_KEYWORDS = (*DESTRUCTIVE_KEYWORDS, "move to trash")
+    DESTRUCTIVE_HOTKEYS |= {
+        "ctrl+q", "alt+f4", "delete", "del", "shift+delete", "shift+del",
+        "ctrl+alt+delete", "ctrl+alt+del", "ctrl+alt+backspace",
+    }
+
 # Strict Contract v2 JSON Schema sent to local llama-server (enable_thinking=false, ~16 tokens)
 DECISION_JSON_SCHEMA: dict[str, Any] = {
     "type": "object",
@@ -565,7 +584,7 @@ class DrawRequest(BaseModel):
     app: str | None = None
     max_nodes: int = Field(default=80, ge=20, le=200)
     lasso_rect: TargetRect | None = None
-    elements: list[dict[str, Any]] | None = None
+    elements: list[dict[str, Any]] | None = Field(default=None, max_length=300)
     app_name: str | None = None
     window_title: str | None = None
     voice_enabled: bool | None = None
@@ -791,7 +810,7 @@ class EventHub:
             "action": "noop",
             "target_rect": None,
             "latency_ms": 0,
-            "speech": "BIP offline engine ready.",
+            "speech": say("engine_ready", spicy=False),
             "model": model_info["model_name"],
             "model_file": model_info["model_file"],
             "model_tier": model_info["model_tier"],
@@ -849,6 +868,20 @@ def _find_destructive_keyword(text: str | None) -> str | None:
 
 
 async def run_ax_command(args: list[str], timeout_sec: float = 5.0) -> tuple[int, dict[str, Any]]:
+    if sys.platform == "win32":
+        # Windows UI Automation serves the same plov-ax CLI contract in-process.
+        try:
+            from . import ax_windows
+        except ImportError:
+            import ax_windows
+        return await ax_windows.run_command(args, timeout_sec=timeout_sec)
+    if sys.platform.startswith("linux"):
+        # Linux AT-SPI serves the same plov-ax CLI contract in-process.
+        try:
+            from . import ax_linux
+        except ImportError:
+            import ax_linux
+        return await ax_linux.run_command(args, timeout_sec=timeout_sec)
     if not AX_BIN_PATH.exists():
         return 1, {"ok": False, "error": f"plov-ax binary missing at {AX_BIN_PATH}"}
 
@@ -939,36 +972,41 @@ def render_decision_template(
     keys: str | None = None,
     query: str | None = None,
     risk: str = "safe",
+    *,
+    spicy: bool = True,
 ) -> tuple[str, str]:
-    """Generate concise speech and mood from Contract v2 decisions in host code."""
+    """Generate short spoken speech and mood from Contract v2 decisions in host code."""
     label = target_label.strip()
-    quoted = f"'{label}'" if label else "target control"
     if action in {"confirm_2fa", "confirm_required"} or risk in {"high", "high_2fa"}:
-        return (f"Safety hold: confirm before acting on {quoted}." if label else "Safety hold: confirm before running this high-risk action.", "alert")
+        return (render_safety_confirmation_speech(label), "alert")
     if action in {"point", "highlight"}:
-        return (f"Pointing to {quoted}.", "focused")
+        return (say("point", spicy=spicy, label=label or "it"), "focused")
     if action in {"click", "double_click"}:
-        return (f"Ready to press {quoted}.", "focused")
+        return (say("press_ready", spicy=spicy, label=label or "that button"), "focused")
     if action == "type":
         snippet = (text or "").strip()[:36]
-        return (f"Ready to type '{snippet}' into {quoted}." if snippet else f"Ready to type into {quoted}.", "focused")
+        field = label or "the field"
+        if snippet:
+            return (say("type_ready", spicy=spicy, snippet=f'"{snippet}"', label=field), "focused")
+        return (say("type_ready_notext", spicy=spicy, label=field), "focused")
     if action == "hotkey":
-        return (f"Ready to send shortcut {keys or ''}.", "focused")
+        return (say("hotkey_ready", spicy=spicy, keys=spoken_shortcut(keys or "") or "that shortcut"), "focused")
     if action == "scroll":
-        direction = (text or "down").strip()
-        return (f"Ready to scroll {direction} on {quoted}.", "focused")
+        direction = (text or "down").strip() or "down"
+        return (say("scroll_ready", spicy=spicy, direction=direction, label=label or "the page"), "focused")
     if action == "open_app":
         app_target = (text or label or "application").strip()
         return (f"Opening {app_target}.", "happy")
     if action == "web_search":
-        return (f"Needs web search: {query or 'external lookup'}.", "focused")
+        return (say("needs_web", spicy=spicy, query=(query or "").strip() or "that"), "focused")
     if action in {"answer", "speak"}:
         cleaned = clean_spoken_reply((text or "").strip())
+        # Exact placeholder string: the Swift app and buddy UI match on it.
         return (cleaned if cleaned else "Answering locally from screen context.", "happy")
     if action == "done":
         cleaned = clean_spoken_reply((text or "").strip())
-        return (cleaned if cleaned else "Already done on screen.", "happy")
-    return ("Ready.", "happy")
+        return (cleaned if cleaned else say("already_done", spicy=spicy), "happy")
+    return (say("ready", spicy=spicy), "happy")
 
 
 def _build_local_answer_event(
@@ -1144,6 +1182,8 @@ async def generate_local_answer(
     if use_factual_thinking:
         raw_content = _strip_think_block(raw_content)
     content = ChatHonestyGuard(spicy_mode=persona_state.spicy_mode).filter_text(clean_spoken_reply(raw_content))
+    # Small local models sometimes run long; BIP speaks at most two sentences.
+    content = trim_to_sentences(content, 2)
     return content, elapsed_ms
 
 
@@ -1393,7 +1433,9 @@ async def query_local_llm_teach(
     payload: dict[str, Any] = {
         "model": "local",
         "temperature": 0.0 if not use_thinking else 0.6,
-        "max_tokens": 1200 if use_thinking else 280,
+        # Windows and Linux run teach plans on the 2B tier (no 8B cache), which pretty-prints and
+        # overruns 280 tokens; a truncated plan would drop to the offline fallback.
+        "max_tokens": 1200 if use_thinking else (450 if sys.platform != "darwin" else 280),
         "stream": False,
         "cache_prompt": True,
         "chat_template_kwargs": {"enable_thinking": use_thinking},
@@ -2168,7 +2210,13 @@ browser_runner = BrowserModeRunner(
     guide_picker=_pick_web_guide_target,
     profile_loader=_browser_profile,
 )
-app_launcher = AppLauncher()
+_default_app_launcher = AppLauncher()
+app_launcher = _default_app_launcher
+
+
+def _app_launcher_active() -> bool:
+    """macOS NSWorkspace fast path; also active when a test injects a custom AppLauncher."""
+    return sys.platform == "darwin" or app_launcher is not _default_app_launcher
 
 
 def _should_route_to_teach(prompt: str, teach_mode: bool | None) -> bool:
@@ -2656,7 +2704,7 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-# Restrict CORS to local loopback origins + WKWebView null origin
+# Restrict CORS to local loopback origins ("null" only where the guard allows it, see local_guard).
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[
@@ -2664,13 +2712,15 @@ app.add_middleware(
         "http://localhost:5173",
         "http://127.0.0.1:4173",
         "http://localhost:4173",
-        "null",
+        *(["null"] if ALLOW_NULL_ORIGIN else []),
     ],
     allow_origin_regex=r"^http://(127\.0\.0\.1|localhost):\d+$",
     allow_credentials=False,
     allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
     allow_headers=["*"],
 )
+# Added last so it runs first: rejects DNS-rebinding Hosts and cross-site writes / WebSockets.
+app.add_middleware(LoopbackGuardMiddleware)
 
 
 @app.get("/health")
@@ -2724,7 +2774,7 @@ async def get_health() -> dict[str, Any]:
         "ax_backend_configured": ax_backend_status["configured_backend"],
         "agent_desktop_available": ax_backend_status["agent_desktop_available"],
         "agent_desktop_version": ax_backend_status["agent_desktop_version"],
-        "ax_bin_ready": AX_BIN_PATH.exists(),
+        "ax_bin_ready": sys.platform == "win32" or sys.platform.startswith("linux") or AX_BIN_PATH.exists(),
         "ax_trusted": bool(ax_status.get("trusted", False)),
         "frontmost_app": ax_status.get("app"),
         "skills_count": len(skills),
@@ -2988,7 +3038,7 @@ async def _run_teach_pipeline(
 
     total_ms = round((time.perf_counter() - total_start) * 1000.0, 2)
     model_meta = parse_model_metadata(model_used)
-    beat_sentences = build_step_narration_sentences(steps, goal_summary, tip=teach_tip)
+    beat_sentences = build_step_narration_sentences(steps, goal_summary, tip=teach_tip, spicy=effective_spicy)
     progressive_reveal = len(steps) > 1
     first_sentence = beat_sentences[0] if beat_sentences else None
     session_fields = session.to_event_fields(
@@ -2996,6 +3046,7 @@ async def _run_teach_pipeline(
         narration_beat=0,
         revealed_beat_count=1 if progressive_reveal else len(steps),
         narration_sentence=first_sentence,
+        spicy=effective_spicy,
     )
     active_step = session.active_step
     center_x, center_y = active_step.rect.center() if active_step is not None else (None, None)
@@ -3323,7 +3374,8 @@ async def run_command_endpoint(req: CommandRequest) -> Any:
     # when its daemon is active, else report cleanly in one line.
     pending_uninstalled_launch: AppLaunchResolution | None = None
     if (
-        req.draw_mode is not True
+        _app_launcher_active()
+        and req.draw_mode is not True
         and req.lasso_rect is None
         and not (req.compare if req.compare is not None else compare_manager.enabled)
         and not is_safety_context(req.prompt)
@@ -3434,7 +3486,7 @@ async def run_command_endpoint(req: CommandRequest) -> Any:
 
     # 0a. Local ClickHouse chDB action memory Q&A (100% offline, ~2 ms, zero LLM hallucination)
     if not pre_safety and _find_destructive_keyword(req.prompt) is None:
-        memory_reply = telemetry_store.answer_memory_question(req.prompt)
+        memory_reply = telemetry_store.answer_memory_question(req.prompt, spicy=effective_spicy)
         if memory_reply is not None:
             total_ms = round((time.perf_counter() - total_start) * 1000.0, 2)
             mem_event: dict[str, Any] = {
@@ -3535,7 +3587,7 @@ async def run_command_endpoint(req: CommandRequest) -> Any:
                 "action": "web_search",
                 "target_rect": None,
                 "latency_ms": 0,
-                "speech": "Searching online with Tavily...",
+                "speech": say("searching_online", spicy=effective_spicy),
                 "source_mode": "online",
                 "source_label": "Online · Tavily",
                 "online_search": True,
@@ -3848,7 +3900,7 @@ async def run_command_endpoint(req: CommandRequest) -> Any:
             "action": "thinking",
             "target_rect": None,
             "latency_ms": 0,
-            "speech": filler_speech or "Reading screen...",
+            "speech": filler_speech or say("reading_screen", spicy=effective_spicy),
             "filler_speech": filler_speech,
             "routed_tier": routed_tier,
             "active_tier": routed_tier,
@@ -4102,7 +4154,7 @@ async def run_command_endpoint(req: CommandRequest) -> Any:
                     "action": "error",
                     "target_rect": None,
                     "latency_ms": round((time.perf_counter() - total_start) * 1000.0, 2),
-                    "speech": "Could not reach local llama-server.",
+                    "speech": say("model_offline", spicy=effective_spicy),
                     "model": DEFAULT_MODEL_NAME,
                     "risk": "low",
                     "error": err_msg,
@@ -4228,7 +4280,7 @@ async def run_command_endpoint(req: CommandRequest) -> Any:
                             "action": "error",
                             "target_rect": None,
                             "latency_ms": round((time.perf_counter() - total_start) * 1000.0, 2),
-                            "speech": "Local model server offline.",
+                            "speech": say("model_offline", spicy=effective_spicy),
                             "model": DEFAULT_MODEL_NAME,
                             "risk": "low",
                             "error": str(exc.detail),
@@ -4252,7 +4304,7 @@ async def run_command_endpoint(req: CommandRequest) -> Any:
                             "action": "error",
                             "target_rect": None,
                             "latency_ms": round((time.perf_counter() - total_start) * 1000.0, 2),
-                            "speech": "Could not reach local llama-server.",
+                            "speech": say("model_offline", spicy=effective_spicy),
                             "model": DEFAULT_MODEL_NAME,
                             "risk": "low",
                             "error": str(exc),
@@ -4542,6 +4594,7 @@ async def run_command_endpoint(req: CommandRequest) -> Any:
         keys=hotkey_combo,
         query=search_query,
         risk=risk,
+        spicy=effective_spicy,
     )
     speech = str(decision.get("speech") or default_speech)
     if (
@@ -4554,7 +4607,7 @@ async def run_command_endpoint(req: CommandRequest) -> Any:
             online_search_used
             or not decision.get("speech")
             or speech.strip() == "Answering locally from screen context."
-            or speech.startswith("Needs web search:")
+            or action == "web_search"
         ):
             speech = text_to_type
     mood = str(decision.get("mood") or default_mood)
@@ -4740,7 +4793,7 @@ async def run_command_endpoint(req: CommandRequest) -> Any:
                 risk = "high"
                 mood = "alert"
                 beam = "alert"
-                speech = "Safety guard blocked destructive action — confirm to proceed."
+                speech = say("safety_blocked")
             else:
                 executed = bool(exec_result.get("ok", False))
                 beam = "done" if executed else "alert"
@@ -5066,7 +5119,7 @@ async def cancel_pending_action(action_id: str) -> dict[str, Any]:
         "target_rect": None,
         "window_rect": None,
         "latency_ms": 0,
-        "speech": "Action cancelled.",
+        "speech": say("cancelled", spicy=persona_state.spicy_mode),
         "requires_approval": False,
         "requires_confirmation": False,
         "model": DEFAULT_MODEL_NAME,
@@ -5083,7 +5136,7 @@ async def cancel_pending_action(action_id: str) -> dict[str, Any]:
 
 @app.post("/api/teach")
 async def start_teach_guide(req: TeachRequest) -> dict[str, Any]:
-    if not is_safety_context(req.prompt) and _find_destructive_keyword(req.prompt) is None:
+    if _app_launcher_active() and not is_safety_context(req.prompt) and _find_destructive_keyword(req.prompt) is None:
         launch_res = app_launcher.resolve_prompt(req.prompt)
         if launch_res is not None:
             return await _run_app_launch_fast_path(
@@ -5129,7 +5182,7 @@ async def get_active_teach_session() -> dict[str, Any]:
         }
     return {
         "active": True,
-        **session.to_event_fields(),
+        **session.to_event_fields(spicy=persona_state.spicy_mode),
     }
 
 
@@ -5142,7 +5195,7 @@ async def _advance_teach_impl(
     if session is None:
         raise HTTPException(status_code=404, detail="No active teach session found.")
 
-    fields = session.to_event_fields()
+    fields = session.to_event_fields(spicy=persona_state.spicy_mode)
     active_step = session.active_step
     center_x, center_y = active_step.rect.center() if active_step is not None else (None, None)
     event_payload: dict[str, Any] = {
@@ -5189,7 +5242,7 @@ async def _clear_teach_impl(session_id: str | None) -> dict[str, Any]:
         "teach_steps": [],
         "annotations": [],
         "latency_ms": 0,
-        "speech": "Annotations cleared.",
+        "speech": say("annotations_cleared", spicy=persona_state.spicy_mode),
         "model": DEFAULT_MODEL_NAME,
         "timestamp": _utc_now(),
     }
@@ -5300,6 +5353,15 @@ async def _resolve_draw_llm_target(*, use_llm: bool) -> tuple[str, str, bool]:
     return LLAMA_BASE_URL, model_label, llama_ready
 
 
+def _draw_cloud_policy() -> dict[str, bool]:
+    """F13 drawing is a cloud call: Offline only (or no network) keeps it local, and screen
+    context needs the same opt-in as Cloud Brain (`allow_screen_context_to_cloud`)."""
+    return {
+        "allow_cloud": not settings_store.offline_only and settings_store.network_online,
+        "share_screen_context": settings_store.allow_screen_context_to_cloud,
+    }
+
+
 async def _run_draw_pipeline(req: DrawRequest) -> dict[str, Any]:
     global _active_draw_walkthrough_task
     assert http_client is not None
@@ -5308,11 +5370,11 @@ async def _run_draw_pipeline(req: DrawRequest) -> dict[str, Any]:
 
     app_name, window_title, elements, lasso_match, ax_ms = await _prepare_draw_screen_context(req)
     should_speak = req.voice_enabled if req.voice_enabled is not None else voice_daemon.enabled
+    cloud_policy = _draw_cloud_policy()
 
     # Only spin up the lazy 4B server if we are not going to complete purely online via F13.
-    effective_draw_mode = (req.mode or f13_draw_manager.mode).strip().lower()
-    if settings_store.offline_only:
-        effective_draw_mode = "local"
+    requested_mode = (req.mode or f13_draw_manager.mode).strip().lower()
+    effective_draw_mode = "local" if not cloud_policy["allow_cloud"] else requested_mode
     draw_status = f13_draw_manager.get_status()
     likely_local = effective_draw_mode == "local" or not draw_status.get("f13_live_ready")
     if likely_local and req.use_llm:
@@ -5325,36 +5387,38 @@ async def _run_draw_pipeline(req: DrawRequest) -> dict[str, Any]:
 
     async def _stream_with_lazy_4b():
         nonlocal draw_llama_url, model_label, llm_ready, fallback_seen
-        resolved_mode = (
-            "local"
-            if settings_store.offline_only
-            else (req.mode or f13_draw_manager.mode).strip().lower()
+        try_online = requested_mode == "f13" or (
+            requested_mode == "auto" and draw_status.get("f13_configured")
         )
-        if resolved_mode != "local":
+        if try_online and not cloud_policy["allow_cloud"]:
+            fallback_seen = {
+                "event": "fallback",
+                "reason": "cloud_blocked",
+                "detail": "Offline only is on (or there is no network), so the drawing stayed on this Mac.",
+            }
+            yield fallback_seen
+        elif try_online and requested_mode != "local":
             completed_online = False
-            try_online = resolved_mode == "f13" or (
-                resolved_mode == "auto" and draw_status.get("f13_configured")
-            )
-            if try_online:
-                async for online_ev in f13_draw_manager.stream_f13_online(
-                    req.prompt,
-                    app_name=app_name,
-                    window_title=window_title,
-                    elements=elements,
-                    lasso_match=lasso_match,
-                    accent=req.accent,
-                    allow_probe_non_sk=True,
-                    client=http_client,
-                ):
-                    if online_ev.get("event") == "fallback":
-                        fallback_seen = online_ev
-                        yield online_ev
-                        break
-                    if online_ev.get("event") == "complete":
-                        completed_online = True
+            share_ctx = cloud_policy["share_screen_context"]
+            async for online_ev in f13_draw_manager.stream_f13_online(
+                req.prompt,
+                app_name=app_name if share_ctx else "",
+                window_title=window_title if share_ctx else "",
+                elements=elements if share_ctx else None,
+                lasso_match=lasso_match if share_ctx else None,
+                accent=req.accent,
+                allow_probe_non_sk=True,
+                client=http_client,
+            ):
+                if online_ev.get("event") == "fallback":
+                    fallback_seen = online_ev
                     yield online_ev
-                if completed_online:
-                    return
+                    break
+                if online_ev.get("event") == "complete":
+                    completed_online = True
+                yield online_ev
+            if completed_online:
+                return
 
         if req.use_llm and not likely_local:
             draw_llama_url, model_label, llm_ready = await _resolve_draw_llm_target(use_llm=True)
@@ -5708,7 +5772,8 @@ async def stream_drawing(req: DrawRequest) -> StreamingResponse:
     """True SSE stream emitting progressive strokes (`start` -> `stroke`* -> `complete`)."""
     assert http_client is not None
     app_name, window_title, elements, lasso_match, _ = await _prepare_draw_screen_context(req)
-    effective_mode = "local" if settings_store.offline_only else req.mode
+    cloud_policy = _draw_cloud_policy()
+    effective_mode = "local" if not cloud_policy["allow_cloud"] else req.mode
     draw_status = f13_draw_manager.get_status()
     likely_local = (effective_mode or f13_draw_manager.mode) == "local" or not draw_status.get("f13_live_ready")
     if likely_local and req.use_llm:
@@ -5719,7 +5784,7 @@ async def stream_drawing(req: DrawRequest) -> StreamingResponse:
     async def _gen():
         async for ev in f13_draw_manager.stream_generate(
             req.prompt,
-            mode=effective_mode,
+            mode=req.mode,
             llama_url=draw_llama_url,
             model_label=model_label,
             app_name=app_name,
@@ -5729,6 +5794,7 @@ async def stream_drawing(req: DrawRequest) -> StreamingResponse:
             accent=req.accent,
             use_llm=bool(req.use_llm and llm_ready),
             client=http_client,
+            **cloud_policy,
         ):
             if ev.get("event") == "start":
                 await hub.broadcast(
@@ -6499,7 +6565,7 @@ async def _iter_voice_chat_turn(req: VoiceStreamTurnRequest):
             "action": "voice_streaming",
             "target_rect": None,
             "latency_ms": 0,
-            "speech": "BIP is thinking...",
+            "speech": say("thinking", spicy=persona_state.spicy_mode),
             "model": model_used,
             "risk": "safe",
             "prompt": req.prompt,
@@ -6546,7 +6612,11 @@ async def _iter_voice_chat_turn(req: VoiceStreamTurnRequest):
                             "target_rect": matched_target_rect,
                             "lasso_rect": req.lasso_rect.model_dump(),
                             "lasso_matched_label": matched_target_label,
-                            "speech": f"Looking at {matched_target_label}...",
+                            "speech": say(
+                                "looking_at",
+                                spicy=persona_state.spicy_mode,
+                                label=matched_target_label or "that",
+                            ),
                             "app": app_name,
                             "timestamp": _utc_now(),
                         }
@@ -6689,7 +6759,7 @@ async def _iter_voice_chat_turn(req: VoiceStreamTurnRequest):
                 "action": "error",
                 "target_rect": None,
                 "latency_ms": round((time.perf_counter() - turn_start) * 1000.0, 2),
-                "speech": "Local model server offline.",
+                "speech": say("model_offline", spicy=persona_state.spicy_mode),
                 "model": model_used,
                 "risk": "low",
                 "error": str(exc.detail),
@@ -6708,7 +6778,7 @@ async def _iter_voice_chat_turn(req: VoiceStreamTurnRequest):
                 "action": "error",
                 "target_rect": None,
                 "latency_ms": round((time.perf_counter() - turn_start) * 1000.0, 2),
-                "speech": "Could not stream reply from local llama-server.",
+                "speech": say("stream_failed", spicy=persona_state.spicy_mode),
                 "model": model_used,
                 "risk": "low",
                 "error": str(exc),
@@ -6829,7 +6899,8 @@ async def stream_voice_turn(req: VoiceStreamTurnRequest) -> Any:
     # Spoken browser commands ("open Gmail", "scroll down") act instead of chatting,
     # unless the turn is a native app-launch command ("open Spotify", "go to Chrome").
     is_app_launch_turn = (
-        req.lasso_rect is None
+        _app_launcher_active()
+        and req.lasso_rect is None
         and not is_safety_context(req.prompt)
         and _find_destructive_keyword(req.prompt) is None
         and app_launcher.resolve_prompt(req.prompt) is not None
@@ -7052,7 +7123,7 @@ async def start_twofa(req: TwoFAStartRequest) -> dict[str, Any]:
     except Exception as exc:
         print(f"[plov-telemetry] failed to log 2fa start: {exc}")
 
-    speech = f"2FA verification started for high-risk action ({req.reason})."
+    speech = say("twofa_started")
     await hub.broadcast(
         {
             "type": "twofa",
@@ -7100,11 +7171,7 @@ async def verify_twofa(req: TwoFAVerifyRequest) -> dict[str, Any]:
     except Exception as exc:
         print(f"[plov-telemetry] failed to log 2fa verify: {exc}")
 
-    speech = (
-        "2FA verified. Destructive action approved."
-        if verified
-        else "2FA verification failed. Destructive action remains blocked."
-    )
+    speech = say("twofa_verified") if verified else say("twofa_failed")
     await hub.broadcast(
         {
             "type": "twofa",
@@ -7167,6 +7234,9 @@ class SettingsUpdateRequest(BaseModel):
     browser_mode_enabled: bool | None = None
     browser_profile_name: str | None = Field(default=None, max_length=120)
     browser_profile_email: str | None = Field(default=None, max_length=254)
+    # Verified /api/2fa request id (started with action_id "settings_change"); unlocks re-pointing
+    # vonage_phone or loosening approval_policy.
+    twofa_request_id: str | None = None
 
 
 class CloudKeyRequest(BaseModel):
@@ -7196,7 +7266,17 @@ async def get_settings() -> dict[str, Any]:
 @app.post("/api/settings")
 async def update_settings(req: SettingsUpdateRequest) -> dict[str, Any]:
     patch = req.model_dump(exclude_none=True)
-    updated = settings_store.update(patch)
+    twofa_request_id = patch.pop("twofa_request_id", None)
+    # Re-pointing the 2FA phone or loosening approvals needs a fresh code from the current phone.
+    # Other fields still apply, because the app always pushes its whole settings payload.
+    requires_2fa = settings_store.changes_needing_2fa(patch, env_phone=twofa_gate.env_target_number)
+    if requires_2fa and twofa_gate.consume_verified_request(twofa_request_id, action_id=SETTINGS_CHANGE_ACTION_ID):
+        requires_2fa = []
+    for field_name in requires_2fa:
+        patch.pop(field_name, None)
+    if requires_2fa:
+        print(f"[plov-guard] settings change to {requires_2fa} ignored: needs a verified 2FA request")
+    updated = settings_store.update(patch, env_phone=twofa_gate.env_target_number)
 
     # Apply live changes across engine subsystems.
     voice_daemon.offline_only = settings_store.offline_only
@@ -7261,6 +7341,7 @@ async def update_settings(req: SettingsUpdateRequest) -> dict[str, Any]:
         "ok": True,
         "settings": updated,
         "cloud_brain": cloud_status,
+        "requires_2fa": requires_2fa,
     }
 
 

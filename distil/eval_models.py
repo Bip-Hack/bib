@@ -547,6 +547,23 @@ def load_offline_predictions(
     lines = [json.loads(ln) for ln in pred_path.read_text(encoding="utf-8").splitlines() if ln.strip()]
     if len(lines) < len(test_rows):
         raise ValueError(f"Predictions file has {len(lines)} rows, expected {len(test_rows)}")
+
+    # Distil prediction files carry `prompt` as chat messages and are not guaranteed to keep
+    # test-file order, so align each row by its user message when that field is present.
+    def user_prompt_of(item: dict[str, Any]) -> str | None:
+        prompt = item.get("prompt")
+        if isinstance(prompt, list):
+            users = [m.get("content") for m in prompt if isinstance(m, dict) and m.get("role") == "user"]
+            return str(users[-1]) if users else None
+        return None
+
+    by_prompt = {p: item for item in lines if (p := user_prompt_of(item)) is not None}
+    if by_prompt:
+        missing = [r["index"] for r in test_rows if r["user_content"] not in by_prompt]
+        if missing:
+            raise ValueError(f"Predictions file lacks test rows {missing[:5]} (of {len(missing)})")
+        lines = [by_prompt[r["user_content"]] for r in test_rows]
+
     out: list[tuple[str, float | None, str | None, int | None]] = []
     for item in lines[: len(test_rows)]:
         pred = item.get("prediction")
@@ -721,7 +738,8 @@ def main() -> int:
                 predictions=preds,
                 label=label,
                 model_name=args.trained_model,
-                source=f"predictions:{Path(args.trained_predictions).name}",
+                # File name only: an absolute path would leak the local user directory into committed reports.
+                source=f"distil-predictions:{Path(args.trained_predictions).name}",
                 schema_enforced=False,
             )
             (out_dir / "eval_trained_offline.json").write_text(json.dumps(rep, indent=2) + "\n", encoding="utf-8")

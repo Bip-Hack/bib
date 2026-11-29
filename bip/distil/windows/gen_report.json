@@ -1,0 +1,18 @@
+{
+  "stage1": {
+    "train": 480,
+    "test": 70
+  },
+  "local_drops": {},
+  "verified": {
+    "train": 480,
+    "test": 70
+  },
+  "train_dropped_for_test_overlap": 12,
+  "final": {
+    "train": 430,
+    "test": 70
+  },
+  "errors": [],
+  "stopped_on_429": false
+}

@@ -11,6 +11,15 @@ import pytest
 # local port, so a developer's (or another worktree's) llama-server on :8080 can never answer a
 # test. Tests that need a model response fake it explicitly; the deep tier is pinned off below.
 os.environ["PLOV_LLAMA_URL"] = "http://127.0.0.1:9"
+# Starlette's TestClient sends `Host: testserver`; the engine's loopback guard rejects any other
+# non-loopback Host, so let the test harness name through.
+os.environ.setdefault("PLOV_ENGINE_EXTRA_HOSTS", "testserver")
+
+
+@pytest.fixture
+def anyio_backend() -> str:
+    # trio is not an engine dependency; run `@pytest.mark.anyio` tests on asyncio only.
+    return "asyncio"
 
 # The Bip harness (bip/) acts through BipNative and the Bip daemon over Unix sockets. Point both at
 # paths that never exist, so a Bib running on this Mac can never execute a test's command for real.

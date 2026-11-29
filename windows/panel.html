@@ -1,0 +1,194 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>BIP</title>
+<style>
+  /* BIP tokens: design/BIP_DESIGN.md. Warm blacks, porcelain text, one light (BIP's eyes). */
+  :root {
+    --ink-0: #050506; --ink-1: #0C0C0F; --ink-2: #141418;
+    --line: rgba(255, 255, 255, 0.07); --line-strong: rgba(255, 255, 255, 0.14);
+    --bone: #F2EFE8; --mute: #8E8B85; --faint: #55534F;
+    --eye: #FFF4E6; --eye-glow: #FFE7C8;
+    --think: #FFB547; --danger: #FF3B4A; --ok: #5BF2A6;
+  }
+  html, body { margin: 0; height: 100%; background: var(--ink-0); overflow: hidden;
+    font: 15px/1.45 "Segoe UI Variable Text", "Segoe UI", sans-serif; color: var(--bone); }
+  .card { position: absolute; inset: 0; border-radius: 22px; background: var(--ink-1);
+    border: 1px solid var(--line); display: flex; flex-direction: column; padding: 16px 18px; gap: 12px;
+    -webkit-app-region: drag; transition: border-color 250ms cubic-bezier(.2,.9,.3,1.04); }
+  .card.alert { border-color: var(--danger); box-shadow: inset 0 0 0 1px var(--danger); }
+  .card.busy { border-color: var(--line-strong); }
+  .card.done { border-color: var(--line-strong); }
+  header { display: flex; align-items: center; gap: 12px; }
+  /* BIP: a black glass squircle with two vertical capsule eyes. */
+  .orb { position: relative; width: 44px; height: 36px; border-radius: 13px; flex: none;
+    background: var(--ink-0); box-shadow: inset 0 0 0 1px var(--line-strong); }
+  .orb::before, .orb::after { content: ""; position: absolute; top: 9px; width: 7px; height: 18px;
+    border-radius: 4px; background: var(--eye); box-shadow: 0 0 10px var(--eye-glow);
+    transition: height 250ms cubic-bezier(.2,.9,.3,1.04), top 250ms, background 150ms;
+    animation: blink 5.2s infinite; }
+  .orb::before { left: 12px; } .orb::after { right: 12px; }
+  @keyframes blink { 0%, 95%, 100% { transform: scaleY(1); } 97% { transform: scaleY(0.1); } }
+  .card.busy .orb::before, .card.busy .orb::after { height: 9px; top: 14px; background: var(--think); box-shadow: 0 0 10px var(--think); }
+  .card.listening .orb::before, .card.listening .orb::after { height: 22px; top: 7px; }
+  .card.done .orb::before, .card.done .orb::after { height: 7px; top: 15px; border-radius: 7px 7px 2px 2px; }
+  /* Danger: flat red bars, and nothing moves. */
+  .card.alert .orb::before, .card.alert .orb::after { height: 4px; top: 16px; width: 10px; background: var(--danger);
+    box-shadow: 0 0 10px var(--danger); animation: none; }
+  .card.alert .orb::before { left: 10px; } .card.alert .orb::after { right: 10px; }
+  @media (prefers-reduced-motion: reduce) { .orb::before, .orb::after { animation: none; transition: none; } }
+  .name { font-weight: 650; letter-spacing: 0.04em; }
+  .meta { color: var(--mute); font-size: 12px; font-family: "Cascadia Mono", Consolas, monospace; font-variant-numeric: tabular-nums; }
+  #speech { flex: 1; overflow: auto; font-size: 17px; letter-spacing: -0.01em; -webkit-app-region: no-drag; }
+  form, .freeze { -webkit-app-region: no-drag; }
+  input { width: 100%; box-sizing: border-box; border-radius: 999px; border: 1px solid var(--line);
+    background: var(--ink-2); color: var(--bone); padding: 10px 16px; font: inherit; outline: none; }
+  input::placeholder { color: var(--faint); }
+  input:focus { border-color: var(--line-strong); }
+  .freeze { display: none; flex-direction: column; gap: 8px; }
+  .card.alert .freeze { display: flex; }
+  .freeze strong { color: var(--danger); }
+  .row { display: flex; gap: 8px; }
+  button { border: 1px solid var(--line); border-radius: 999px; padding: 8px 14px; font: inherit; cursor: pointer;
+    background: var(--ink-2); color: var(--bone); }
+  button.primary { background: var(--danger); border-color: var(--danger); color: var(--ink-0); font-weight: 600; }
+  .hint { color: var(--mute); font-size: 12px; }
+</style>
+</head>
+<body>
+<div class="card" id="card">
+  <header>
+    <div class="orb" aria-hidden="true"></div>
+    <div>
+      <div class="name">BIP</div>
+      <div class="meta" id="meta">connecting to engine…</div>
+    </div>
+  </header>
+  <div id="speech" aria-live="polite">Hold Ctrl+Alt+Space and ask about anything on screen.</div>
+  <div class="freeze" role="alertdialog" aria-label="Safety freeze">
+    <div><strong>Safety freeze.</strong> This action is destructive. Enter the verification code to continue.</div>
+    <div class="row">
+      <input id="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="6-digit code" aria-label="Verification code">
+      <button type="button" id="verify" class="primary">Verify</button>
+    </div>
+    <div class="row">
+      <button type="button" id="send">Send code</button>
+      <button type="button" id="cancel">Cancel</button>
+    </div>
+    <div class="hint" id="twofa-hint"></div>
+  </div>
+  <form id="ask">
+    <input id="prompt" placeholder="Or type a question…" aria-label="Ask BIP">
+  </form>
+</div>
+<script>
+// Fallback panel for machines without the buddy-ui dev server: shows BIP's speech,
+// the red safety freeze with Vonage 2FA code entry, and a typed prompt box.
+const ENGINE = (window.BIB_CONFIG || {}).engine || 'http://127.0.0.1:8765';
+const card = document.getElementById('card');
+const speechEl = document.getElementById('speech');
+const metaEl = document.getElementById('meta');
+const hintEl = document.getElementById('twofa-hint');
+let pending = null;      // { action_id, prompt, reason }
+let requestId = null;
+let ws = null;
+
+function setState(cls) {
+  card.classList.remove('alert', 'busy', 'done', 'listening');
+  if (cls) card.classList.add(cls);
+}
+
+async function post(path, body) {
+  const res = await fetch(ENGINE + path, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.detail || res.statusText);
+  return data;
+}
+
+function onEvent(evt) {
+  if (evt.type === 'voice_listening') {
+    setState(evt.listening ? 'listening' : null);
+    if (evt.speech) speechEl.textContent = evt.speech;
+    return;
+  }
+  if (['voice', 'persona', 'research', 'compare_mode', 'pong'].includes(evt.type)) return;
+  if (evt.speech) speechEl.textContent = evt.speech;
+  const ms = evt.latency_ms ?? evt.total_ms;
+  const bits = [evt.model, evt.app, ms ? `${Math.round(ms)} ms` : null].filter(Boolean);
+  if (bits.length) metaEl.textContent = bits.join(' · ');
+  if (evt.type === 'twofa') {
+    if (evt.verified) { setState('done'); pending = null; }
+    return;
+  }
+  if (evt.requires_confirmation) {
+    pending = { action_id: evt.action_id || 'pending', prompt: evt.prompt || evt.last_prompt || '',
+                reason: evt.safety_reason || 'destructive action' };
+    requestId = null;
+    hintEl.textContent = '';
+    setState('alert');
+  } else if (evt.beam === 'active' || evt.state === 'working') {
+    setState('busy');
+  } else if (evt.beam === 'done') {
+    setState('done');
+  } else if (evt.beam === 'idle') {
+    setState(null);
+  }
+}
+
+function connect() {
+  ws = new WebSocket(ENGINE.replace(/^http/, 'ws') + '/ws');
+  ws.onopen = () => { metaEl.textContent = 'offline · 127.0.0.1'; };
+  ws.onmessage = (m) => { try { onEvent(JSON.parse(m.data)); } catch (_) {} };
+  ws.onclose = () => { metaEl.textContent = 'engine offline, retrying…'; setTimeout(connect, 1500); };
+  ws.onerror = () => ws.close();
+}
+connect();
+
+document.getElementById('ask').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const input = document.getElementById('prompt');
+  const prompt = input.value.trim();
+  if (!prompt) return;
+  input.value = '';
+  setState('busy');
+  speechEl.textContent = 'Looking at your screen…';
+  try {
+    const res = await post('/api/command', { prompt });
+    if (res.requires_confirmation) pending = { action_id: res.action_id, prompt, reason: res.safety_reason || 'destructive action' };
+  } catch (err) { speechEl.textContent = `Engine error: ${err.message}`; setState(null); }
+});
+
+document.getElementById('send').addEventListener('click', async () => {
+  if (!pending) return;
+  try {
+    const res = await post('/api/2fa/start', { action_id: pending.action_id, reason: pending.reason, prompt: pending.prompt });
+    requestId = res.request_id;
+    hintEl.textContent = res.sandbox_hint || `Code sent via ${res.channel || 'SMS'}.`;
+  } catch (err) { hintEl.textContent = `Could not start 2FA: ${err.message}`; }
+});
+
+document.getElementById('verify').addEventListener('click', async () => {
+  const code = document.getElementById('code').value.replace(/\s+/g, '');
+  if (!pending || !requestId) { hintEl.textContent = 'Send the code first.'; return; }
+  try {
+    const res = await post('/api/2fa/verify', { request_id: requestId, code });
+    if (res.verified === false || res.ok === false) { hintEl.textContent = res.error || 'Invalid code.'; return; }
+    const prompt = pending.prompt;
+    pending = null;
+    if (prompt) await post('/api/command', { prompt, twofa_request_id: requestId });
+  } catch (err) { hintEl.textContent = `Verification failed: ${err.message}`; }
+});
+
+document.getElementById('cancel').addEventListener('click', () => {
+  pending = null; requestId = null;
+  speechEl.textContent = 'Safety freeze respected. Nothing was changed.';
+  setState(null);
+  if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: 'state', state: 'default', beam: 'idle',
+    speech: 'Safety freeze respected. Nothing was changed.' }));
+});
+</script>
+</body>
+</html>

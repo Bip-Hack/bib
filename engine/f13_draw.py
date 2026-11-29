@@ -30,6 +30,7 @@ try:
     from .drawing_dsl import (
         DRAWING_DSL_JSON_SCHEMA,
         DRAWING_DSL_SYSTEM_PROMPT,
+        MAX_SVG_CHARS,
         DrawingShapeSpec,
         DrawingSpec,
         IncrementalPartParser,
@@ -45,6 +46,7 @@ except ImportError:
     from drawing_dsl import (
         DRAWING_DSL_JSON_SCHEMA,
         DRAWING_DSL_SYSTEM_PROMPT,
+        MAX_SVG_CHARS,
         DrawingShapeSpec,
         DrawingSpec,
         IncrementalPartParser,
@@ -71,36 +73,36 @@ _SVG_STROKE_TAG_RE = re.compile(
 HANDCRAFTED_ER_SVG = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 380" width="640" height="380">
   <rect x="0" y="0" width="640" height="380" rx="14" fill="#0B101D"/>
   <g id="users_tbl" data-part-name="users table" data-part-narration="users stores unique customer accounts keyed by user_id.">
-    <rect x="36" y="116" width="164" height="122" rx="12" fill="rgba(79,209,255,0.14)" stroke="#4FD1FF" stroke-width="2"/>
-    <line x1="46" y1="148" x2="190" y2="148" stroke="#4FD1FF" stroke-opacity="0.4"/>
-    <text x="52" y="138" fill="#E8F9FF" font-size="13" font-weight="700">users</text>
-    <text x="52" y="172" fill="#BAE6FD" font-size="11">PK  id (uuid)</text>
-    <text x="52" y="194" fill="#CBD5E1" font-size="11">email (unique)</text>
-    <text x="52" y="216" fill="#CBD5E1" font-size="11">plan (tier)</text>
+    <rect x="36" y="116" width="164" height="122" rx="12" fill="rgba(255,201,143,0.14)" stroke="#FFC98F" stroke-width="2"/>
+    <line x1="46" y1="148" x2="190" y2="148" stroke="#FFC98F" stroke-opacity="0.4"/>
+    <text x="52" y="138" fill="#FFF4E6" font-size="13" font-weight="700">users</text>
+    <text x="52" y="172" fill="#FFE7C8" font-size="11">PK  id (uuid)</text>
+    <text x="52" y="194" fill="#CFCAC1" font-size="11">email (unique)</text>
+    <text x="52" y="216" fill="#CFCAC1" font-size="11">plan (tier)</text>
   </g>
   <g id="rel_user_orders" data-part-name="1:N relation" data-part-narration="One user can have many orders via orders.user_id.">
-    <path d="M 200 176 Q 226 156 254 176" fill="none" stroke="#F5C443" stroke-width="2.4" stroke-linecap="round"/>
-    <path d="M 244 170 L 254 176 L 244 182" fill="none" stroke="#F5C443" stroke-width="2.4" stroke-linecap="round"/>
-    <rect x="206" y="142" width="42" height="20" rx="10" fill="#101829" stroke="#F5C443" stroke-width="1"/>
+    <path d="M 200 176 Q 226 156 254 176" fill="none" stroke="#FFB547" stroke-width="2.4" stroke-linecap="round"/>
+    <path d="M 244 170 L 254 176 L 244 182" fill="none" stroke="#FFB547" stroke-width="2.4" stroke-linecap="round"/>
+    <rect x="206" y="142" width="42" height="20" rx="10" fill="#141418" stroke="#FFB547" stroke-width="1"/>
     <text x="227" y="156" text-anchor="middle" fill="#FFF8E1" font-size="10.5" font-weight="600">1 : N</text>
   </g>
   <g id="orders_tbl" data-part-name="orders table" data-part-narration="orders links each purchase back to users and holds total cents.">
-    <rect x="256" y="116" width="166" height="122" rx="12" fill="rgba(52,211,153,0.14)" stroke="#34D399" stroke-width="2"/>
-    <line x1="266" y1="148" x2="412" y2="148" stroke="#34D399" stroke-opacity="0.4"/>
+    <rect x="256" y="116" width="166" height="122" rx="12" fill="rgba(91,242,166,0.14)" stroke="#5BF2A6" stroke-width="2"/>
+    <line x1="266" y1="148" x2="412" y2="148" stroke="#5BF2A6" stroke-opacity="0.4"/>
     <text x="272" y="138" fill="#E6FFF6" font-size="13" font-weight="700">orders</text>
     <text x="272" y="172" fill="#A7F3D0" font-size="11">PK  id (uuid)</text>
     <text x="272" y="194" fill="#FDE68A" font-size="11">FK  user_id → users.id</text>
-    <text x="272" y="216" fill="#CBD5E1" font-size="11">total_cents · status</text>
+    <text x="272" y="216" fill="#CFCAC1" font-size="11">total_cents · status</text>
   </g>
   <g id="items_tbl" data-part-name="line_items table" data-part-narration="line_items breaks an order into individual products and quantities.">
-    <path d="M 422 176 Q 446 156 468 176" fill="none" stroke="#A78BFA" stroke-width="2.4" stroke-linecap="round"/>
-    <path d="M 458 170 L 468 176 L 458 182" fill="none" stroke="#A78BFA" stroke-width="2.4" stroke-linecap="round"/>
-    <rect x="470" y="116" width="144" height="122" rx="12" fill="rgba(167,139,250,0.15)" stroke="#A78BFA" stroke-width="2"/>
-    <line x1="480" y1="148" x2="604" y2="148" stroke="#A78BFA" stroke-opacity="0.4"/>
-    <text x="486" y="138" fill="#F3EEFF" font-size="13" font-weight="700">line_items</text>
-    <text x="486" y="172" fill="#DDD6FE" font-size="11">FK  order_id</text>
-    <text x="486" y="194" fill="#DDD6FE" font-size="11">FK  sku_id</text>
-    <text x="486" y="216" fill="#CBD5E1" font-size="11">qty · unit_price</text>
+    <path d="M 422 176 Q 446 156 468 176" fill="none" stroke="#F2EFE8" stroke-width="2.4" stroke-linecap="round"/>
+    <path d="M 458 170 L 468 176 L 458 182" fill="none" stroke="#F2EFE8" stroke-width="2.4" stroke-linecap="round"/>
+    <rect x="470" y="116" width="144" height="122" rx="12" fill="rgba(242,239,232,0.15)" stroke="#F2EFE8" stroke-width="2"/>
+    <line x1="480" y1="148" x2="604" y2="148" stroke="#F2EFE8" stroke-opacity="0.4"/>
+    <text x="486" y="138" fill="#F2EFE8" font-size="13" font-weight="700">line_items</text>
+    <text x="486" y="172" fill="#CFCAC1" font-size="11">FK  order_id</text>
+    <text x="486" y="194" fill="#CFCAC1" font-size="11">FK  sku_id</text>
+    <text x="486" y="216" fill="#CFCAC1" font-size="11">qty · unit_price</text>
   </g>
 </svg>"""
 
@@ -437,7 +439,8 @@ class F13DrawManager:
 
         t0 = time.perf_counter()
         ttfs_ms: int | None = None
-        svg_chunks: list[str] = []
+        svg_text = ""
+        scan_from = 0
         diagram_meta: dict[str, Any] | None = None
         saved_asset: dict[str, Any] | None = None
         stroke_count = 0
@@ -503,21 +506,40 @@ class F13DrawManager:
                         if ftype == "delta":
                             delta_text = str(payload.get("text") or "")
                             if delta_text:
-                                svg_chunks.append(delta_text)
-                                joined = "".join(svg_chunks)
-                                matches = list(_SVG_STROKE_TAG_RE.finditer(joined))
-                                if len(matches) > stroke_count:
+                                svg_text += delta_text
+                                if len(svg_text) > MAX_SVG_CHARS:
+                                    yield {
+                                        "event": "fallback",
+                                        "reason": "f13_svg_too_large",
+                                        "detail": "F13 sent more SVG than Bib renders; falling back locally.",
+                                    }
+                                    return
+                                # Count only new tags, so a long stream stays linear.
+                                new_matches = list(_SVG_STROKE_TAG_RE.finditer(svg_text, scan_from))
+                                if new_matches:
+                                    scan_from = new_matches[-1].end()
                                     if ttfs_ms is None:
                                         ttfs_ms = int(round((time.perf_counter() - t0) * 1000))
-                                    stroke_count = len(matches)
-                                    yield {
+                                    stroke_count += len(new_matches)
+                                    # Sanitize closed progressive preview before emitting so raw F13 markup never leaks.
+                                    closed_partial = close_partial_svg(svg_text)
+                                    safe_partial = (
+                                        sanitize_and_index_svg(closed_partial)["svg"]
+                                        if closed_partial
+                                        else ""
+                                    )
+                                    stroke_ev: dict[str, Any] = {
                                         "event": "stroke",
                                         "drawing_id": drawing_id,
                                         "provider": "f13",
                                         "stroke_index": stroke_count - 1,
-                                        "partial_svg": close_partial_svg(joined) or joined,
                                         "ttfs_ms": ttfs_ms,
                                     }
+                                    if safe_partial:
+                                        stroke_ev["partial_svg"] = safe_partial
+                                    yield stroke_ev
+                                else:
+                                    scan_from = max(scan_from, len(svg_text) - 4096)
                         elif ftype == "diagram":
                             diagram_meta = payload.get("diagram") or {}
                         elif ftype == "saved":
@@ -548,7 +570,7 @@ class F13DrawManager:
             if owns_client:
                 await http.aclose()
 
-        raw_svg = "".join(svg_chunks).strip()
+        raw_svg = svg_text.strip()
         if "<svg" not in raw_svg.lower():
             yield {
                 "event": "fallback",
@@ -820,8 +842,15 @@ class F13DrawManager:
         accent: str | None = None,
         use_llm: bool = True,
         client: httpx.AsyncClient | None = None,
+        allow_cloud: bool = True,
+        share_screen_context: bool = False,
     ) -> AsyncIterator[dict[str, Any]]:
-        """Unified streaming entry point: tries F13 when enabled & configured, else trained 4B DSL."""
+        """Unified streaming entry point: tries F13 when enabled & configured, else trained 4B DSL.
+
+        `allow_cloud=False` (Offline only, or no network) keeps every request on this Mac, even
+        when `mode="f13"`. Screen context (app, window title, visible labels, circled control)
+        goes to F13 only with `share_screen_context=True`; the local DSL always gets it.
+        """
         effective_mode = (mode or self.mode).strip().lower()
         key, _ = _read_f13_key_runtime()
         compat = inspect_f13_key_compatibility(key, base_url=self.base_url)
@@ -829,14 +858,23 @@ class F13DrawManager:
         try_f13 = effective_mode == "f13" or (effective_mode == "auto" and compat["configured"])
         fallback_note: dict[str, Any] | None = None
 
+        if try_f13 and not allow_cloud:
+            try_f13 = False
+            fallback_note = {
+                "event": "fallback",
+                "reason": "cloud_blocked",
+                "detail": "Offline only is on (or there is no network), so the drawing stayed on this Mac.",
+            }
+            yield fallback_note
+
         if try_f13:
             completed = False
             async for ev in self.stream_f13_online(
                 prompt,
-                app_name=app_name,
-                window_title=window_title,
-                elements=elements,
-                lasso_match=lasso_match,
+                app_name=app_name if share_screen_context else "",
+                window_title=window_title if share_screen_context else "",
+                elements=elements if share_screen_context else None,
+                lasso_match=lasso_match if share_screen_context else None,
                 accent=accent,
                 allow_probe_non_sk=True,
                 client=client,
