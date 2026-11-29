@@ -1,86 +1,42 @@
-# Secrets & credentials (NEVER commit keys or tokens)
+# Environments & secrets (NEVER commit)
 .env
 .env.*
-!.env.example
 *.key
 *.pem
 *.p12
-*.p8
-*.secret
-*.credentials
-hackathon.key
-secrets/
-
-# Model weights, LoRA artifacts & large archives
-*.gguf
-*.ggml
-*.bin
-*.safetensors
-*.pt
-*.pth
-*.onnx
-*.mlmodelc/
-*.tar
-*.tar.gz
-*.zip
-slm-out/
-models/
-checkpoints/
-
-# Local databases & runtime data
-chdb_data/
-*.chdb
-*.sqlite
-*.sqlite3
-*.db
+*.cert
 
 # Python
 .venv/
-venv/
 __pycache__/
 *.py[cod]
-*.egg-info/
 .pytest_cache/
-.ruff_cache/
 .mypy_cache/
+.ruff_cache/
 
-# Swift / Xcode / macOS
+# Swift / macOS
 .build/
 .swiftpm/
+*.xcodeproj/
+*.xcworkspace/
 DerivedData/
-build/
-releases/
-engine/bin/
-*.xcuserstate
-*.xcuserdatad/
-*.xcscmblueprint
-*.xccheckout
-*.moved-aside
-*.hmap
-*.ipa
-*.dSYM.zip
-*.dSYM
-
-# Web / Node
-node_modules/
-dist/
-.next/
-.turbo/
-.cache/
-*.tsbuildinfo
-
-# Media / Video scratch exports
-video/raw/
-video/exports/
-*.mov
-*.mp4
-*.mkv
-
-# OS & editor clutter
 .DS_Store
-Thumbs.db
-.vscode/
-.idea/
-.claude/
-.agy/
-*.log
+
+# Models, datasets, telemetry & runtime state
+models/
+slm-out/
+runs/
+data/
+*.gguf
+*.safetensors
+*.bin
+*.mlpackage
+*.chdb
+*.chdb-*
+*.db
+*.wav
+*.pcm
+
+# Build and install outputs (scripts/fetch_release_assets.sh --app, editable install)
+dist/
+*.egg-info/
