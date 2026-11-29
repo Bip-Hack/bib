@@ -1327,6 +1327,17 @@ def _norm_words(text: str) -> list[str]:
     return re.findall(r"[a-z0-9]+", text.lower().replace("'", ""))
 
 
+def _spotify_title_matches(words: list[str], q: list[str]) -> bool:
+    """A result titled like the query: the title starts with the query, or the title sits inside the query and
+    covers at least half of it (29.11: "AC DC Back in Black" -> the top result is titled "Back In Black")."""
+    if words[: len(q)] == q and len(words) <= len(q) + 6:
+        return True
+    n = len(words)
+    if n * 2 < len(q):
+        return False
+    return any(q[i : i + n] == words for i in range(len(q) - n + 1))
+
+
 def find_spotify_top_result_play_ref(elements: Sequence[Any], query: str) -> str | None:
     """Ref of the Play button that belongs to the first search result titled like `query`.
 
@@ -1342,7 +1353,7 @@ def find_spotify_top_result_play_ref(elements: Sequence[Any], query: str) -> str
             continue
         title = " ".join(_el_field(el, k) for k in ("title", "label", "description")).strip()
         words = _norm_words(title)
-        if not words or words[: len(q)] != q or len(words) > len(q) + 6:
+        if not words or not _spotify_title_matches(words, q):
             continue
         for nxt in items[i + 1 : i + 9]:
             n_role = _el_field(nxt, "role").lower()
@@ -2711,6 +2722,10 @@ async def execute_pipeline(
             executed_steps.append(
                 {"tool": "click", "args": click_args, "ok": ok_click, "result": res_click}
             )
+            # Replace the old query, never append to it (29.11: "ACDC Back in SlackACDC AC DC Back in Black").
+            select_args = {"keys": "cmd+a"}
+            ok_sel, res_sel = await _invoke_tool(execute_tool_fn, "press_keys", select_args)
+            executed_steps.append({"tool": "press_keys", "args": select_args, "ok": ok_sel, "result": res_sel})
             type_args = {"ref": search_ref, "text": query, "submit": True}
             ok_type, res_type = await _invoke_tool(
                 execute_tool_fn,
