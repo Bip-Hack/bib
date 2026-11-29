@@ -1310,6 +1310,43 @@ def find_spotify_search_ref(
     return best_ref
 
 
+def _el_field(el: Any, key: str) -> str:
+    if isinstance(el, Mapping):
+        return str(el.get(key) or "")
+    return str(getattr(el, key, "") or "")
+
+
+def _norm_words(text: str) -> list[str]:
+    return re.findall(r"[a-z0-9]+", text.lower().replace("'", ""))
+
+
+def find_spotify_top_result_play_ref(elements: Sequence[Any], query: str) -> str | None:
+    """Ref of the Play button that belongs to the first search result titled like `query`.
+
+    Spotify's AX order puts a result's row or link first and its own "Play" button right after it.
+    """
+    q = _norm_words(query)
+    if not q:
+        return None
+    items = list(elements or ())
+    for i, el in enumerate(items):
+        role = _el_field(el, "role").lower()
+        if not any(r in role for r in ("row", "link", "cell", "button", "statictext", "heading")):
+            continue
+        title = " ".join(_el_field(el, k) for k in ("title", "label", "description")).strip()
+        words = _norm_words(title)
+        if not words or words[: len(q)] != q or len(words) > len(q) + 6:
+            continue
+        for nxt in items[i + 1 : i + 9]:
+            n_role = _el_field(nxt, "role").lower()
+            n_title = " ".join(_el_field(nxt, k) for k in ("title", "label")).strip().lower()
+            if "button" in n_role and (n_title == "play" or n_title.startswith(f"play {q[0]}")):
+                ref = _el_field(nxt, "ref")
+                if re.fullmatch(r"e[1-9][0-9]*", ref):
+                    return ref
+    return None
+
+
 def _detect_spotify_search_pipeline(clean_case: str) -> PipelineSpec | None:
     if _SPOTIFY_FORBIDDEN_RE.search(clean_case):
         return None
@@ -2342,8 +2379,12 @@ async def execute_pipeline(
     now: datetime | None = None,
     sleep_fn: SleepFn = asyncio.sleep,
     clock_fn: ClockFn = time.monotonic,
+    resnapshot_fn: Callable[[str, int], Awaitable[Sequence[Any] | None]] | None = None,
 ) -> PipelineRunResult:
-    """Execute a validated `PipelineSpec` with settle, escalation, and extraction."""
+    """Execute a validated `PipelineSpec` with settle, escalation, and extraction.
+
+    `resnapshot_fn(goal, max_elements)`: a goal-ranked, larger snapshot (Spotify's top search result).
+    """
     start = clock_fn()
     strat = escalator if escalator is not None else StrategyEscalator()
     progress_events: list[PipelineProgress] = []
@@ -2683,17 +2724,36 @@ async def execute_pipeline(
             )
             extracted_data["spotify_web_fallback_url"] = web_url
 
-        # Step 3: media_control("play") — always ensures Spotify plays (never Apple Music).
+        # Step 3: play the searched song itself. 29.11 live: media_control("play") only resumed whatever was
+        # loaded, so "play Never Gonna Give You Up" kept the old track. Press the top result's own Play button.
         play_step = spec.steps[2]
         await _emit_progress(
             on_progress_fn,
             progress_events,
             PipelineProgress(spec.name, 3, total_steps, play_step.caption, strat.current_tier),
         )
-        ok3, res3 = await _invoke_tool(execute_tool_fn, play_step.tool, play_step.args)
-        executed_steps.append(
-            {"tool": play_step.tool, "args": dict(play_step.args), "ok": ok3, "result": res3}
-        )
+        ok3 = False
+        res3: Any = None
+        if typed_in_spotify and resnapshot_fn is not None:
+            for attempt in range(4):  # results render within ~0.3-1.5 s
+                try:
+                    els = await resnapshot_fn(f"play {query}", 200)
+                except Exception:  # noqa: BLE001
+                    els = None
+                play_ref = find_spotify_top_result_play_ref(els or (), query)
+                if play_ref is not None:
+                    play_args = {"ref": play_ref}
+                    ok3, res3 = await _invoke_tool(execute_tool_fn, "click", play_args)
+                    executed_steps.append({"tool": "click", "args": play_args, "ok": ok3, "result": res3})
+                    extracted_data["spotify_top_result_play_ref"] = play_ref
+                    break
+                if attempt < 3:
+                    await sleep_fn(0.4)
+        if not ok3:
+            ok3, res3 = await _invoke_tool(execute_tool_fn, play_step.tool, play_step.args)
+            executed_steps.append(
+                {"tool": play_step.tool, "args": dict(play_step.args), "ok": ok3, "result": res3}
+            )
         extracted_data["search_query"] = query
         extracted_data["typed_in_spotify"] = typed_in_spotify
 

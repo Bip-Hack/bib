@@ -119,3 +119,21 @@ def test_whisper_loop_of_a_screen_label_is_dropped_but_real_commands_stay():
     assert not _is_prompt_loop("click more options for Tino Pi", prompt)  # 'click' is not from the prompt
     assert not _is_prompt_loop("Directions", prompt)
     assert not _is_prompt_loop("open Slack, open Notes, open Slack again please", prompt)
+
+
+def test_spotify_top_result_play_button_is_found_after_its_row():
+    from core.pipelines import find_spotify_top_result_play_ref
+
+    els = [
+        {"ref": "e1", "role": "AXButton", "title": "Play"},  # the player bar: resumes the old track
+        {"ref": "e6", "role": "AXComboBox", "title": "What do you want to play?"},
+        {"ref": "e20", "role": "AXLink", "title": "Playlists"},
+        {"ref": "e39", "role": "AXRow", "title": "Never Gonna Give You Up"},
+        {"ref": "e40", "role": "AXStaticText", "title": "Playlists"},
+        {"ref": "e43", "role": "AXLink", "title": "Never Gonna Give You Up"},
+        {"ref": "e44", "role": "AXButton", "title": "Play"},
+        {"ref": "e56", "role": "AXRow", "title": "Never, Never Gonna Give Ya Up"},
+    ]
+    assert find_spotify_top_result_play_ref(els, "Never Gonna Give You Up") == "e44"
+    assert find_spotify_top_result_play_ref(els, "Bohemian Rhapsody") is None
+    assert find_spotify_top_result_play_ref([], "x") is None

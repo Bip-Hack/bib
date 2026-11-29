@@ -4098,6 +4098,7 @@ class BipDaemon:
             refresh_screen_fn=_refresh_screen,
             on_progress_fn=_on_progress,
             escalator=escalator,
+            resnapshot_fn=self._ui_resnapshot,
         )
         if run_res.status in {"ok", "partial", "fallback"} and turn_status == "ok":
             turn_status = "ok"
