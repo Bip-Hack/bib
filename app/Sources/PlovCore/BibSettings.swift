@@ -18,7 +18,7 @@ public enum BibSettingsTab: String, CaseIterable, Identifiable, Sendable, Equata
         switch self {
         case .general: "General"
         case .voice: "Voice"
-        case .models: "Models"
+        case .models: "Brain & Models"
         case .personality: "Personality"
         case .safety: "Safety"
         case .privacyPartners: "Privacy & Partners"
@@ -202,6 +202,59 @@ public enum BibLanguage: String, CaseIterable, Codable, Sendable, Equatable, Ide
     }
 }
 
+// MARK: - Top-Level Brain Mode (Offline / Gemini / Auto)
+
+public enum BibBrainMode: String, CaseIterable, Codable, Sendable, Equatable, Identifiable {
+    case offline
+    case gemini
+    case auto
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .offline: "Offline"
+        case .gemini: "Gemini"
+        case .auto: "Auto"
+        }
+    }
+
+    public var subtitle: String {
+        switch self {
+        case .offline: "Local 2B/8B only"
+        case .gemini: "Online · 3.5 Flash + Neon"
+        case .auto: "Local first · Gemini on hard tasks"
+        }
+    }
+
+    public var detailDescription: String {
+        switch self {
+        case .offline:
+            "Local 2B/8B models on this Mac only (default, zero cloud egress)."
+        case .gemini:
+            "Online: Gemini 3.5 Flash for decisions & answers, Gemini 4 Neon for hard cases. Falls back to Offline automatically without network."
+        case .auto:
+            "Local first on 2B/8B; escalates to Gemini when Wi-Fi is on and the task is hard or local confidence is low."
+        }
+    }
+
+    public var menuTitle: String {
+        switch self {
+        case .offline: "Offline — Local 2B/8B only"
+        case .gemini: "Gemini — Online (Flash + Neon)"
+        case .auto: "Auto — Local first, Gemini when hard"
+        }
+    }
+
+    public var symbolName: String {
+        switch self {
+        case .offline: "lock.fill"
+        case .gemini: "sparkles"
+        case .auto: "wand.and.stars"
+        }
+    }
+}
+
 // MARK: - Local & Cloud Models
 
 public enum BibLocalModelTier: String, CaseIterable, Codable, Sendable, Equatable, Identifiable {
@@ -252,7 +305,7 @@ public enum BibCloudProvider: String, CaseIterable, Codable, Sendable, Equatable
     public var defaultModel: String {
         switch self {
         case .anthropic: "claude-opus-5-5"
-        case .gemini: "gemini-4-neon"
+        case .gemini: "gemini-3.5-flash"
         }
     }
 
@@ -265,10 +318,21 @@ public enum BibCloudProvider: String, CaseIterable, Codable, Sendable, Equatable
             ]
         case .gemini:
             [
+                ("gemini-3.5-flash", "Gemini 3.5 Flash + Neon"),
                 ("gemini-4-neon", "Gemini 4 Neon"),
-                ("gemini-3.5-flash", "Gemini 3.5 Flash"),
                 ("gemini-3.1-flash-lite", "Gemini 3.1 Flash-Lite")
             ]
+        }
+    }
+
+    public func shortLabel(forModel modelId: String) -> String {
+        switch modelId {
+        case "gemini-3.5-flash": "Gemini 3.5 Flash"
+        case "gemini-4-neon": "Gemini 4 Neon"
+        case "gemini-3.1-flash-lite": "Gemini 3.1 Flash-Lite"
+        case "claude-opus-5-5": "Claude Opus 5.5"
+        case "claude-sonnet-4-5": "Claude Sonnet 4.5"
+        default: label(forModel: modelId)
         }
     }
 
@@ -436,11 +500,12 @@ public struct BibSettings: Codable, Equatable, Sendable {
     public var voiceVolume: Double = 0.85
     public var muteDuringRecording: Bool = true
 
-    // Models (Local offline default + Optional Cloud Brain OFF by default)
+    // Models (Brain picker: Offline default, Gemini online, or Auto)
+    public var brainMode: BibBrainMode = .offline
     public var localModelTier: BibLocalModelTier = .distil2B
     public var cloudBrainEnabled: Bool = false
-    public var cloudProvider: BibCloudProvider = .anthropic
-    public var cloudModel: String = BibCloudProvider.anthropic.defaultModel
+    public var cloudProvider: BibCloudProvider = .gemini
+    public var cloudModel: String = BibCloudProvider.gemini.defaultModel
     public var cloudRoutingMode: BibCloudRoutingMode = .autoReasoning
     public var allowScreenContextToCloud: Bool = false
 
@@ -488,7 +553,13 @@ public struct BibSettings: Codable, Equatable, Sendable {
         voiceVolume = value(.voiceVolume, defaults.voiceVolume)
         muteDuringRecording = value(.muteDuringRecording, defaults.muteDuringRecording)
         localModelTier = value(.localModelTier, defaults.localModelTier)
-        cloudBrainEnabled = value(.cloudBrainEnabled, defaults.cloudBrainEnabled)
+        let decodedCloudEnabled = value(.cloudBrainEnabled, defaults.cloudBrainEnabled)
+        if let decodedBrain = try? container.decodeIfPresent(BibBrainMode.self, forKey: .brainMode) {
+            brainMode = decodedBrain
+        } else {
+            brainMode = decodedCloudEnabled ? .auto : .offline
+        }
+        cloudBrainEnabled = decodedCloudEnabled || brainMode != .offline
         cloudProvider = value(.cloudProvider, defaults.cloudProvider)
         cloudModel = value(.cloudModel, defaults.cloudModel)
         cloudRoutingMode = value(.cloudRoutingMode, defaults.cloudRoutingMode)
@@ -506,12 +577,17 @@ public struct BibSettings: Codable, Equatable, Sendable {
         browserProfileEmail = value(.browserProfileEmail, defaults.browserProfileEmail)
     }
 
+    public var effectiveBrainMode: BibBrainMode {
+        offlineOnly ? .offline : brainMode
+    }
+
     public var effectiveCloudModelLabel: String {
-        cloudProvider.label(forModel: cloudModel)
+        cloudProvider.shortLabel(forModel: cloudModel)
     }
 
     public func toEnginePayload(networkOnline: Bool) -> BibSettingsEnginePayload {
-        BibSettingsEnginePayload(
+        let activeBrain = effectiveBrainMode
+        return BibSettingsEnginePayload(
             hotkey_behavior: hotkeyBehavior.rawValue,
             placement: placement.rawValue,
             launch_at_login: launchAtLogin,
@@ -521,8 +597,9 @@ public struct BibSettings: Codable, Equatable, Sendable {
             mute_during_recording: muteDuringRecording,
             mic_device_uid: micDeviceUID,
             output_device_uid: outputDeviceUID,
+            brain_mode: activeBrain.rawValue,
             local_tier: localModelTier.rawValue,
-            cloud_enabled: cloudBrainEnabled && !offlineOnly,
+            cloud_enabled: (activeBrain != .offline || cloudBrainEnabled) && !offlineOnly,
             cloud_provider: cloudProvider.rawValue,
             cloud_model: cloudModel,
             cloud_routing_mode: cloudRoutingMode.rawValue,
@@ -554,6 +631,7 @@ public struct BibSettingsEnginePayload: Codable, Equatable, Sendable {
     public let mute_during_recording: Bool
     public let mic_device_uid: String
     public let output_device_uid: String
+    public let brain_mode: String
     public let local_tier: String
     public let cloud_enabled: Bool
     public let cloud_provider: String
@@ -657,6 +735,7 @@ public struct BibLocalModelInfo: Codable, Equatable, Sendable, Identifiable {
 }
 
 public struct BibCloudBrainStatus: Codable, Equatable, Sendable {
+    public let brain_mode: String?
     public let enabled: Bool
     public let effective_enabled: Bool
     public let offline_only: Bool

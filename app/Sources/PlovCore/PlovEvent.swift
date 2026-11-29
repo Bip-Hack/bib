@@ -184,6 +184,7 @@ public struct PlovEvent: Sendable, Equatable, Decodable {
     public var cloudFallback: Bool?
     public var cloudProvider: String?
     public var handoffStatus: String?
+    public var brainMode: String?
     public var bytesSentCloud: Int?
     /// Normalized 0...1 task progress emitted by long-running local skills (e.g. `make_reel`).
     public var progress: Double?
@@ -254,6 +255,7 @@ public struct PlovEvent: Sendable, Equatable, Decodable {
         cloudFallback: Bool? = nil,
         cloudProvider: String? = nil,
         handoffStatus: String? = nil,
+        brainMode: String? = nil,
         bytesSentCloud: Int? = nil,
         progress: Double? = nil,
         progressStage: String? = nil
@@ -319,6 +321,7 @@ public struct PlovEvent: Sendable, Equatable, Decodable {
         self.cloudFallback = cloudFallback
         self.cloudProvider = cloudProvider
         self.handoffStatus = handoffStatus
+        self.brainMode = brainMode
         self.bytesSentCloud = bytesSentCloud
         self.progress = progress
         self.progressStage = progressStage
@@ -388,6 +391,7 @@ public struct PlovEvent: Sendable, Equatable, Decodable {
         case cloudFallback = "cloud_fallback"
         case cloudProvider = "cloud_provider"
         case handoffStatus = "handoff_status"
+        case brainMode = "brain_mode"
         case bytesSentCloud = "bytes_sent_cloud"
         case progress
         case progressStage = "progress_stage"
@@ -501,6 +505,7 @@ public struct PlovEvent: Sendable, Equatable, Decodable {
         self.cloudFallback = try container.decodeIfPresent(Bool.self, forKey: .cloudFallback)
         self.cloudProvider = try container.decodeIfPresent(String.self, forKey: .cloudProvider)
         self.handoffStatus = try container.decodeIfPresent(String.self, forKey: .handoffStatus)
+        self.brainMode = try container.decodeIfPresent(String.self, forKey: .brainMode)
         self.bytesSentCloud = Self.decodeOptionalRoundedInt(from: container, forKey: .bytesSentCloud)
         if let rawProgress = try container.decodeIfPresent(Double.self, forKey: .progress) {
             self.progress = min(1.0, max(0.0, rawProgress))

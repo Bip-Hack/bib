@@ -29,7 +29,7 @@ from pydantic import BaseModel, Field
 
 try:
     from .agent_desktop import AgentDesktopAdapter
-    from .cloud_brain import CloudBrainClient, CloudProvider
+    from .cloud_brain import BrainMode, CloudBrainClient, CloudProvider
     from .browser import BrowserIntent, LocalProfile, NetworkProbe, load_local_profile, parse_browser_intent
     from .browser_mode import BrowserModeRunner, BrowserOutcome
     from .compare import (
@@ -104,7 +104,7 @@ try:
     from .vonage_2fa import TwoFAChannel, Vonage2FAGate
 except ImportError:
     from agent_desktop import AgentDesktopAdapter
-    from cloud_brain import CloudBrainClient, CloudProvider
+    from cloud_brain import BrainMode, CloudBrainClient, CloudProvider
     from browser import BrowserIntent, LocalProfile, NetworkProbe, load_local_profile, parse_browser_intent
     from browser_mode import BrowserModeRunner, BrowserOutcome
     from compare import (
@@ -1646,7 +1646,9 @@ telemetry_store = TelemetryStore()
 voice_daemon = HybridVoiceDaemon(on_speaking_change=_schedule_voice_state_broadcast)
 twofa_gate = Vonage2FAGate()
 tavily_client = TavilyResearchClient()
-gemini_client = GeminiAnswerClient()
+gemini_client = GeminiAnswerClient(
+    api_key_provider=lambda: cloud_brain._resolve_api_key("gemini")
+)
 f13_draw_manager = F13DrawManager()
 ax_adapter = AgentDesktopAdapter(plov_ax_bin=AX_BIN_PATH, fallback_runner=_plov_ax_fallback_runner)
 persona_state = PersonaState()
@@ -3048,12 +3050,19 @@ async def run_command_endpoint(req: CommandRequest) -> Any:
                 voice_daemon.speak_nonblocking(answer_text, play=True)
             return {"ok": True, **online_event, "exec_result": None}
 
-    # 0c. Optional Cloud Brain (Anthropic Claude Opus 5.5 / Gemini) — OFF by default.
-    #     Only handles explicit cloud asks or long reasoning; private/PII, voice, and fast
-    #     computer-use stay 100% local. Screen/AX data NEVER leaves the Mac unless opted in.
+    # 0c. Optional Cloud Brain (Gemini / Anthropic) — Offline by default.
+    #     In `gemini` mode: Gemini 3.5 Flash for answers (Neon for hard cases).
+    #     In `auto` mode: local first; Gemini when Wi-Fi is on and task is hard or explicit ask.
+    #     Private/PII, voice, lasso, Teach Mode, and destructive prompts ALWAYS stay local / guarded.
     #     Auto-falls back seamlessly to local Qwen if Wi-Fi is offline or unreachable.
     cloud_fallback_used = False
     cloud_fallback_reason: str | None = None
+    pre_routing = decide_initial_route(req.prompt, teach_mode=req.teach_mode, is_teach_intent=False)
+    is_hard_prompt = cloud_brain.is_hard_task(
+        req.prompt,
+        routed_tier=pre_routing.tier,
+        routing_reason=pre_routing.reason,
+    )
     if (
         not settings_store.offline_only
         and cloud_brain.enabled
@@ -3065,6 +3074,7 @@ async def run_command_endpoint(req: CommandRequest) -> Any:
             is_voice_turn=False,
             has_lasso=req.lasso_rect is not None,
             teach_mode=bool(req.teach_mode),
+            is_hard=is_hard_prompt,
         )
         if cloud_decision.should_use_cloud:
             screen_ctx: str | None = None
@@ -3083,6 +3093,12 @@ async def run_command_endpoint(req: CommandRequest) -> Any:
                 except Exception:
                     screen_ctx = None
 
+            selected_cloud_model = (
+                cloud_brain.select_gemini_model(is_hard=is_hard_prompt)
+                if cloud_brain.provider == "gemini"
+                else cloud_brain.resolved_model
+            )
+            cb_status = cloud_brain.get_status()
             await hub.broadcast(
                 {
                     "type": "status",
@@ -3091,11 +3107,12 @@ async def run_command_endpoint(req: CommandRequest) -> Any:
                     "action": "cloud_reasoning",
                     "target_rect": None,
                     "latency_ms": 0,
-                    "speech": f"Asking {cloud_brain.get_status()['model_label']}...",
-                    "model": cloud_brain.resolved_model,
+                    "speech": f"Asking {cb_status['model_label']}...",
+                    "model": selected_cloud_model,
                     "source_mode": "online",
-                    "source_label": f"Online · {cloud_brain.get_status()['model_label']}",
-                    "handoff_status": cloud_brain.get_status()["handoff_status"],
+                    "source_label": f"Online · {cb_status['model_label']}",
+                    "handoff_status": cb_status["handoff_status"],
+                    "brain_mode": cb_status["brain_mode"],
                     "risk": "safe",
                     "prompt": req.prompt,
                     "timestamp": _utc_now(),
@@ -3109,6 +3126,7 @@ async def run_command_endpoint(req: CommandRequest) -> Any:
                 req.prompt,
                 system_prompt=cloud_sys,
                 screen_context=screen_ctx,
+                is_hard=is_hard_prompt,
                 client=http_client,
             )
             if cloud_res.ok and cloud_res.answer:
@@ -3169,6 +3187,7 @@ async def run_command_endpoint(req: CommandRequest) -> Any:
                     "cloud_fallback": False,
                     "cloud_provider": cloud_res.provider,
                     "handoff_status": cloud_res.handoff_status,
+                    "brain_mode": cloud_brain.get_status()["brain_mode"],
                     "online_search": False,
                     "search_provider": None,
                     "search_sources": [],
@@ -3201,6 +3220,7 @@ async def run_command_endpoint(req: CommandRequest) -> Any:
                         "state": "working",
                         "beam": "active",
                         "handoff_status": cloud_res.handoff_status,
+                        "brain_mode": cloud_brain.get_status()["brain_mode"],
                         "cloud_fallback": True,
                         "cloud_provider": cloud_res.provider,
                         "source_mode": "local",
@@ -3210,7 +3230,7 @@ async def run_command_endpoint(req: CommandRequest) -> Any:
                     }
                 )
 
-    routing = decide_initial_route(req.prompt, teach_mode=req.teach_mode, is_teach_intent=False)
+    routing = pre_routing
     routed_tier: TierName = routing.tier
     routing_reason = routing.reason
     filler_speech: str | None = None
@@ -3430,6 +3450,10 @@ async def run_command_endpoint(req: CommandRequest) -> Any:
             error=error_text,
         )
 
+    decision_from_cloud = False
+    decision_cloud_label: str | None = None
+    decision_cloud_bytes = 0
+
     if run_compare:
         active_url = compare_manager.base_url
         effective_tier = FAST_TIER
@@ -3538,113 +3562,193 @@ async def run_command_endpoint(req: CommandRequest) -> Any:
         model_used = bib_side.model
         active_url = trained_url
     else:
-        active_url, effective_tier, fallback_to_2b, fallback_reason = await model_router.resolve_endpoint(
-            http_client, routed_tier
+        gemini_dec_route = (
+            cloud_brain.should_use_gemini_for_decision(
+                req.prompt,
+                is_hard=(routed_tier == DEEP_TIER or is_hard_prompt),
+                low_local_confidence=False,
+                has_lasso=req.lasso_rect is not None,
+                teach_mode=bool(req.teach_mode),
+            )
+            if (browser_decision is None and turn_intent.kind != "undo")
+            else None
         )
-
-        try:
-            decision, llm_ms, model_used = await _invoke_decision_llm(active_url)
-        except HTTPException as exc:
-            if effective_tier == DEEP_TIER:
-                # Seamless fallback to always-warm 2B if 8B returned an HTTP error.
-                effective_tier = FAST_TIER
+        if gemini_dec_route is not None and gemini_dec_route.should_use_cloud:
+            gemini_dec_res = await cloud_brain.decide(
+                system_prompt=BASE_SYSTEM_PROMPT,
+                ax_summary=ax_summary,
+                is_hard=(routed_tier == DEEP_TIER or is_hard_prompt),
+                client=http_client,
+            )
+            if gemini_dec_res.ok and gemini_dec_res.decision is not None:
+                decision = gemini_dec_res.decision
+                llm_ms = gemini_dec_res.latency_ms
+                model_used = gemini_dec_res.model_label
+                effective_tier = "Cloud"
                 active_url = model_router.fast_url
-                fallback_to_2b = True
-                fallback_reason = fallback_reason or f"8b_http_error:{exc.status_code}"
-                decision, llm_ms, model_used = await _invoke_decision_llm(active_url)
+                routing_reason = gemini_dec_route.reason
+                decision_from_cloud = True
+                decision_cloud_label = gemini_dec_res.source_label
+                decision_cloud_bytes = gemini_dec_res.bytes_sent_cloud
             else:
-                await hub.broadcast(
-                    {
-                        "type": "error",
-                        "state": "default",
-                        "beam": "alert",
-                        "action": "error",
-                        "target_rect": None,
-                        "latency_ms": round((time.perf_counter() - total_start) * 1000.0, 2),
-                        "speech": "Local model server offline.",
-                        "model": DEFAULT_MODEL_NAME,
-                        "risk": "low",
-                        "error": str(exc.detail),
-                        "timestamp": _utc_now(),
-                    }
-                )
-                raise
-        except Exception as exc:
-            if effective_tier == DEEP_TIER:
-                effective_tier = FAST_TIER
-                active_url = model_router.fast_url
-                fallback_to_2b = True
-                fallback_reason = fallback_reason or f"8b_request_error:{exc}"
+                cloud_fallback_used = True
+                cloud_fallback_reason = gemini_dec_res.error or "offline_fallback"
+                if gemini_dec_res.handoff_status == "offline_fallback":
+                    await hub.broadcast(
+                        {
+                            "type": "cloud_handoff",
+                            "state": "working",
+                            "beam": "active",
+                            "handoff_status": gemini_dec_res.handoff_status,
+                            "brain_mode": cloud_brain.get_status()["brain_mode"],
+                            "cloud_fallback": True,
+                            "cloud_provider": "gemini",
+                            "source_mode": "local",
+                            "source_label": "On this Mac · Offline fallback",
+                            "speech": "Offline — falling back to local BIP.",
+                            "timestamp": _utc_now(),
+                        }
+                    )
+
+        if not decision_from_cloud:
+            active_url, effective_tier, fallback_to_2b, fallback_reason = await model_router.resolve_endpoint(
+                http_client, routed_tier
+            )
+
+            try:
                 decision, llm_ms, model_used = await _invoke_decision_llm(active_url)
-            else:
-                await hub.broadcast(
-                    {
-                        "type": "error",
-                        "state": "default",
-                        "beam": "alert",
-                        "action": "error",
-                        "target_rect": None,
-                        "latency_ms": round((time.perf_counter() - total_start) * 1000.0, 2),
-                        "speech": "Could not reach local llama-server.",
-                        "model": DEFAULT_MODEL_NAME,
-                        "risk": "low",
-                        "error": str(exc),
-                        "timestamp": _utc_now(),
-                    }
-                )
-                raise HTTPException(status_code=503, detail=f"Local llama-server unavailable: {exc}")
-
-        # 4b. Low-confidence 2B output check -> escalate automatically to 8B with instant filler line.
-        if effective_tier == FAST_TIER and routed_tier == FAST_TIER and not _is_plain_greeting(req.prompt):
-            low_conf, low_conf_reason = is_low_confidence_2b_output(decision, elements_by_id, req.prompt)
-            if low_conf:
-                escalated_from_2b = True
-                routed_tier = DEEP_TIER
-                routing_reason = f"low_confidence_2b:{low_conf_reason}"
-                filler_speech = persona_state.escalation_filler(
-                    spicy_override=effective_spicy,
-                    safety_override=pre_safety,
-                    reason="low_confidence_2b_escalation",
-                )
-                await hub.broadcast(
-                    {
-                        "type": "status",
-                        "state": "working",
-                        "beam": "active",
-                        "action": "escalating_8b",
-                        "target_rect": None,
-                        "latency_ms": round((time.perf_counter() - total_start) * 1000.0, 2),
-                        "speech": filler_speech,
-                        "filler_speech": filler_speech,
-                        "routed_tier": DEEP_TIER,
-                        "active_tier": DEEP_TIER,
-                        "routing_reason": routing_reason,
-                        "model": model_used,
-                        "risk": "low",
-                        "prompt": req.prompt,
-                        "timestamp": _utc_now(),
-                    }
-                )
-                if should_speak and filler_speech:
-                    voice_daemon.speak_nonblocking(filler_speech, play=True)
-
-                deep_url, resolved_tier, fb_used, fb_reason = await model_router.resolve_endpoint(
-                    http_client, DEEP_TIER
-                )
-                if resolved_tier == DEEP_TIER:
-                    try:
-                        deep_decision, deep_ms, deep_model = await _invoke_decision_llm(deep_url)
-                        decision = deep_decision
-                        llm_ms = round(llm_ms + deep_ms, 2)
-                        model_used = deep_model
-                        effective_tier = DEEP_TIER
-                        active_url = deep_url
-                    except Exception as exc:
-                        fallback_to_2b = True
-                        fallback_reason = f"8b_escalation_error:{exc}"
+            except HTTPException as exc:
+                if effective_tier == DEEP_TIER:
+                    # Seamless fallback to always-warm 2B if 8B returned an HTTP error.
+                    effective_tier = FAST_TIER
+                    active_url = model_router.fast_url
+                    fallback_to_2b = True
+                    fallback_reason = fallback_reason or f"8b_http_error:{exc.status_code}"
+                    decision, llm_ms, model_used = await _invoke_decision_llm(active_url)
                 else:
-                    fallback_to_2b = fb_used
-                    fallback_reason = fb_reason
+                    await hub.broadcast(
+                        {
+                            "type": "error",
+                            "state": "default",
+                            "beam": "alert",
+                            "action": "error",
+                            "target_rect": None,
+                            "latency_ms": round((time.perf_counter() - total_start) * 1000.0, 2),
+                            "speech": "Local model server offline.",
+                            "model": DEFAULT_MODEL_NAME,
+                            "risk": "low",
+                            "error": str(exc.detail),
+                            "timestamp": _utc_now(),
+                        }
+                    )
+                    raise
+            except Exception as exc:
+                if effective_tier == DEEP_TIER:
+                    effective_tier = FAST_TIER
+                    active_url = model_router.fast_url
+                    fallback_to_2b = True
+                    fallback_reason = fallback_reason or f"8b_request_error:{exc}"
+                    decision, llm_ms, model_used = await _invoke_decision_llm(active_url)
+                else:
+                    await hub.broadcast(
+                        {
+                            "type": "error",
+                            "state": "default",
+                            "beam": "alert",
+                            "action": "error",
+                            "target_rect": None,
+                            "latency_ms": round((time.perf_counter() - total_start) * 1000.0, 2),
+                            "speech": "Could not reach local llama-server.",
+                            "model": DEFAULT_MODEL_NAME,
+                            "risk": "low",
+                            "error": str(exc),
+                            "timestamp": _utc_now(),
+                        }
+                    )
+                    raise HTTPException(status_code=503, detail=f"Local llama-server unavailable: {exc}")
+
+            # 4b. Low-confidence 2B output check -> in Auto mode with Wi-Fi + Gemini key, escalate
+            #     to Gemini Neon first (with instant local 8B/2B fallback); otherwise escalate to 8B.
+            if effective_tier == FAST_TIER and routed_tier == FAST_TIER and not _is_plain_greeting(req.prompt):
+                low_conf, low_conf_reason = is_low_confidence_2b_output(decision, elements_by_id, req.prompt)
+                if low_conf:
+                    escalated_from_2b = True
+                    auto_gemini_route = cloud_brain.should_use_gemini_for_decision(
+                        req.prompt,
+                        is_hard=True,
+                        low_local_confidence=True,
+                        has_lasso=req.lasso_rect is not None,
+                        teach_mode=bool(req.teach_mode),
+                    )
+                    gemini_escalated = False
+                    if auto_gemini_route.should_use_cloud:
+                        gemini_esc_res = await cloud_brain.decide(
+                            system_prompt=BASE_SYSTEM_PROMPT,
+                            ax_summary=ax_summary,
+                            is_hard=True,
+                            client=http_client,
+                        )
+                        if gemini_esc_res.ok and gemini_esc_res.decision is not None:
+                            decision = gemini_esc_res.decision
+                            llm_ms = round(llm_ms + gemini_esc_res.latency_ms, 2)
+                            model_used = gemini_esc_res.model_label
+                            effective_tier = "Cloud"
+                            routing_reason = f"auto_gemini:low_confidence_2b:{low_conf_reason}"
+                            decision_from_cloud = True
+                            decision_cloud_label = gemini_esc_res.source_label
+                            decision_cloud_bytes = gemini_esc_res.bytes_sent_cloud
+                            gemini_escalated = True
+                        else:
+                            cloud_fallback_used = True
+                            cloud_fallback_reason = gemini_esc_res.error or "offline_fallback"
+
+                    if not gemini_escalated:
+                        routed_tier = DEEP_TIER
+                        routing_reason = f"low_confidence_2b:{low_conf_reason}"
+                        filler_speech = persona_state.escalation_filler(
+                            spicy_override=effective_spicy,
+                            safety_override=pre_safety,
+                            reason="low_confidence_2b_escalation",
+                        )
+                        await hub.broadcast(
+                            {
+                                "type": "status",
+                                "state": "working",
+                                "beam": "active",
+                                "action": "escalating_8b",
+                                "target_rect": None,
+                                "latency_ms": round((time.perf_counter() - total_start) * 1000.0, 2),
+                                "speech": filler_speech,
+                                "filler_speech": filler_speech,
+                                "routed_tier": DEEP_TIER,
+                                "active_tier": DEEP_TIER,
+                                "routing_reason": routing_reason,
+                                "model": model_used,
+                                "risk": "low",
+                                "prompt": req.prompt,
+                                "timestamp": _utc_now(),
+                            }
+                        )
+                        if should_speak and filler_speech:
+                            voice_daemon.speak_nonblocking(filler_speech, play=True)
+
+                        deep_url, resolved_tier, fb_used, fb_reason = await model_router.resolve_endpoint(
+                            http_client, DEEP_TIER
+                        )
+                        if resolved_tier == DEEP_TIER:
+                            try:
+                                deep_decision, deep_ms, deep_model = await _invoke_decision_llm(deep_url)
+                                decision = deep_decision
+                                llm_ms = round(llm_ms + deep_ms, 2)
+                                model_used = deep_model
+                                effective_tier = DEEP_TIER
+                                active_url = deep_url
+                            except Exception as exc:
+                                fallback_to_2b = True
+                                fallback_reason = f"8b_escalation_error:{exc}"
+                        else:
+                            fallback_to_2b = fb_used
+                            fallback_reason = fb_reason
 
     model_router.record_tier_usage(effective_tier, routing_reason, fallback_reason)
 
@@ -3769,12 +3873,12 @@ async def run_command_endpoint(req: CommandRequest) -> Any:
             "h": int(raw_window.get("h", 0) or 0),
         }
 
-    source_mode = "offline"
-    source_label = "Offline · Local"
+    source_mode = "online" if decision_from_cloud else "offline"
+    source_label = decision_cloud_label if (decision_from_cloud and decision_cloud_label) else "Offline · Local"
     online_search_used = False
     search_provider: str | None = None
     search_sources: list[dict[str, Any]] = []
-    bytes_sent_cloud = 0
+    bytes_sent_cloud = decision_cloud_bytes if decision_from_cloud else 0
     pii_redacted: list[str] = []
 
     # If the local model explicitly requested `web_search` and Online Research is enabled,
@@ -4143,17 +4247,28 @@ async def run_command_endpoint(req: CommandRequest) -> Any:
         "requires_approval": requires_approval,
         "requires_confirmation": requires_confirmation,
         "safety_reason": destructive_reason,
-        "source_mode": "local" if cloud_fallback_used else source_mode,
-        "source_label": (
-            f"On this Mac · {model_used} (Offline fallback)"
-            if cloud_fallback_used
-            else source_label
+        "source_mode": (
+            "online"
+            if decision_from_cloud
+            else ("local" if cloud_fallback_used else source_mode)
         ),
-        "cloud_used": False,
+        "source_label": (
+            decision_cloud_label or f"Online · {model_used}"
+            if decision_from_cloud
+            else (
+                f"On this Mac · {model_used} (Offline fallback)"
+                if cloud_fallback_used
+                else source_label
+            )
+        ),
+        "cloud_used": decision_from_cloud,
         "cloud_fallback": cloud_fallback_used,
         "cloud_fallback_reason": cloud_fallback_reason,
-        "cloud_provider": cloud_brain.provider if cloud_fallback_used else None,
+        "cloud_provider": (
+            cloud_brain.provider if (decision_from_cloud or cloud_fallback_used) else None
+        ),
         "handoff_status": cloud_brain.get_status()["handoff_status"],
+        "brain_mode": cloud_brain.get_status()["brain_mode"],
         "online_search": online_search_used,
         "search_provider": search_provider,
         "search_sources": search_sources,
@@ -6234,6 +6349,7 @@ class SettingsUpdateRequest(BaseModel):
     mic_device_uid: str | None = None
     output_device_uid: str | None = None
     local_tier: str | None = None
+    brain_mode: BrainMode | None = None
     cloud_enabled: bool | None = None
     cloud_provider: CloudProvider | None = None
     cloud_model: str | None = None
@@ -6261,6 +6377,11 @@ class CloudKeyRequest(BaseModel):
 class CloudNetworkRequest(BaseModel):
     online: bool
     reason: str = "macos_nwpath_monitor"
+
+
+class CloudTestRequest(BaseModel):
+    provider: CloudProvider | None = None
+    model: str | None = None
 
 
 @app.get("/api/settings")
@@ -6295,6 +6416,7 @@ async def update_settings(req: SettingsUpdateRequest) -> dict[str, Any]:
         twofa_gate.set_target_number(settings_store.vonage_phone)
 
     cloud_status, handoff_changed = cloud_brain.configure(
+        brain_mode=settings_store.brain_mode if ("brain_mode" in patch or "cloud_enabled" in patch) else None,
         enabled=settings_store.cloud_enabled,
         provider=settings_store.cloud_provider,
         model=settings_store.cloud_model,
@@ -6315,6 +6437,7 @@ async def update_settings(req: SettingsUpdateRequest) -> dict[str, Any]:
             "spicy_mode": persona_state.spicy_mode,
             "persona_mode": persona_state.mode_label,
             "handoff_status": cloud_status["handoff_status"],
+            "brain_mode": cloud_status["brain_mode"],
             "cloud_provider": cloud_status["provider"],
             "timestamp": _utc_now(),
         }
@@ -6327,6 +6450,7 @@ async def update_settings(req: SettingsUpdateRequest) -> dict[str, Any]:
                 "state": hub.last_event.get("state", "default"),
                 "beam": hub.last_event.get("beam", "idle"),
                 "handoff_status": cloud_status["handoff_status"],
+                "brain_mode": cloud_status["brain_mode"],
                 "cloud_provider": cloud_status["provider"],
                 "source_mode": "online" if cloud_status["network_online"] and cloud_status["effective_enabled"] else "local",
                 "timestamp": _utc_now(),
@@ -6401,9 +6525,13 @@ async def update_cloud_network(req: CloudNetworkRequest) -> dict[str, Any]:
 
 
 @app.post("/api/cloud/test")
-async def test_cloud_connection() -> dict[str, Any]:
+async def test_cloud_connection(req: CloudTestRequest | None = None) -> dict[str, Any]:
     assert http_client is not None
-    return await cloud_brain.test_connection(client=http_client)
+    return await cloud_brain.test_connection(
+        provider=req.provider if req else None,
+        model=req.model if req else None,
+        client=http_client,
+    )
 
 
 @app.get("/api/history")
@@ -6488,6 +6616,7 @@ async def websocket_endpoint(ws: WebSocket) -> None:
             "tavily_configured": r_status["configured"],
             "research_ready": r_status["ready"],
             "handoff_status": cb_status["handoff_status"],
+            "brain_mode": cb_status["brain_mode"],
             "cloud_provider": cb_status["provider"],
         },
     )

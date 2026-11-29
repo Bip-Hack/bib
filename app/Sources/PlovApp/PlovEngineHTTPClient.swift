@@ -512,11 +512,26 @@ enum PlovEngineHTTPClient {
         return try? JSONDecoder().decode(CloudNetworkResponse.self, from: data)
     }
 
-    static func testCloudConnection(baseURL: URL) async -> CloudTestResponse? {
+    struct CloudTestPayload: Encodable {
+        let provider: String?
+        let model: String?
+    }
+
+    static func testCloudConnection(
+        baseURL: URL,
+        provider: BibCloudProvider? = nil,
+        model: String? = nil
+    ) async -> CloudTestResponse? {
         let url = baseURL.appendingPathComponent("api/cloud/test")
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.timeoutInterval = 12.0
+        if provider != nil || model != nil {
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = try? JSONEncoder().encode(
+                CloudTestPayload(provider: provider?.rawValue, model: model)
+            )
+        }
         guard let (data, response) = try? await URLSession.shared.data(for: request),
               let http = response as? HTTPURLResponse,
               (200..<300).contains(http.statusCode) else {

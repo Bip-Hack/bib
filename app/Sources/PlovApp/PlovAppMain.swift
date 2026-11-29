@@ -55,6 +55,7 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
         state.isVoiceEnabled = settingsStore.settings.speakReplies
         state.isSpicyMode = settingsStore.settings.spicyMode
         state.isScreenEdgeGlowEnabled = settingsStore.settings.screenEdgeGlowEnabled
+        state.brainMode = settingsStore.settings.effectiveBrainMode
         switch settingsStore.settings.placement {
         case .notch:
             state.dockMode = .notch
@@ -215,6 +216,15 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
                 },
                 onStopSpeaking: { [weak self] in
                     self?.glassPanelController?.stopSpeaking()
+                },
+                currentBrainMode: { [weak settingsStore] in
+                    settingsStore?.settings.effectiveBrainMode ?? .offline
+                },
+                currentBrainStatusSummary: { [weak settingsStore] in
+                    settingsStore?.brainStatusSummary ?? "Offline (Local 2B/8B)"
+                },
+                onSelectBrainMode: { [weak settingsStore] mode in
+                    settingsStore?.selectBrainMode(mode)
                 }
             )
         )
@@ -283,6 +293,9 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
         }
         settingsStore.onScreenEdgeGlowChanged = { [weak self] enabled in
             self?.state.isScreenEdgeGlowEnabled = enabled
+        }
+        settingsStore.onBrainModeChanged = { [weak self] mode in
+            self?.state.brainMode = mode
         }
         state.onScreenEdgeGlowPreferenceDidChange = { [weak settingsStore] enabled in
             settingsStore?.absorbExternalScreenEdgeGlowState(enabled: enabled)
@@ -410,6 +423,9 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
             onResetBuddyPosition: { [weak self] in
                 self?.resetBuddyPosition()
             },
+            onSelectBrainMode: { [weak settingsStore] mode in
+                settingsStore?.selectBrainMode(mode)
+            },
             settingsProvider: { [weak settingsStore] in
                 settingsStore?.settings ?? BibSettings()
             }
@@ -485,8 +501,13 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
         if let settingsFlag = ProcessInfo.processInfo.environment["BIB_OPEN_SETTINGS"], !settingsFlag.isEmpty {
             let tab = BibSettingsTab(rawValue: settingsFlag) ?? .general
             let snapshotPath = ProcessInfo.processInfo.environment["BIB_SETTINGS_SNAPSHOT_PATH"]
+            let brainPreview = ProcessInfo.processInfo.environment["BIB_SETTINGS_BRAIN_MODE"]
+                .flatMap(BibBrainMode.init(rawValue:))
             Task { @MainActor [weak self] in
                 try? await Task.sleep(for: .milliseconds(350))
+                if let brainPreview {
+                    self?.settingsStore?.selectBrainMode(brainPreview)
+                }
                 self?.openSettings(tab: tab)
                 if let snapshotPath, !snapshotPath.isEmpty {
                     try? await Task.sleep(for: .milliseconds(650))

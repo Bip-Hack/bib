@@ -1190,26 +1190,44 @@ struct BibNotchView: View {
                 .replacingOccurrences(of: "-Q4_K_M", with: "")
                 .prefix(22))
         }()
+        let isOnline = state.lastAnswerWasOnline
+        let isFallback = !isOnline && state.lastCloudFallback
+        let iconName = isOnline ? "cloud.fill" : (isFallback ? "wifi.slash" : "lock.fill")
+        let onlineLabel = (state.lastSourceLabel?.isEmpty == false)
+            ? (state.lastSourceLabel ?? "Online · \(model)")
+            : "Online · \(model)"
+        let tintColor: Color = isOnline
+            ? Color(red: 0.62, green: 0.86, blue: 1.0)
+            : (isFallback ? BipInk.think : Color.white.opacity(0.84))
+        let fillColor: Color = isOnline
+            ? Color(red: 0.28, green: 0.62, blue: 1.0).opacity(0.22)
+            : (isFallback ? BipInk.think.opacity(0.16) : Color.black.opacity(0.32))
+
         return HStack(spacing: 5) {
-            Image(systemName: "lock.fill")
+            Image(systemName: iconName)
                 .font(.system(size: 8.5, weight: .bold))
-            Text("On this Mac")
-                .font(.system(size: 11.5))
-            Text(model)
-                .font(.system(size: 11, weight: .medium, design: .monospaced))
+            if isOnline {
+                Text(verbatim: onlineLabel)
+                    .font(.system(size: 11.5, weight: .semibold))
+            } else {
+                Text(isFallback ? "Offline fallback" : "On this Mac")
+                    .font(.system(size: 11.5))
+                Text(model)
+                    .font(.system(size: 11, weight: .medium, design: .monospaced))
+            }
             if let latency = state.latencyMs {
                 Text(BibAnswerText.latencyLabel(milliseconds: latency))
                     .font(.system(size: 11, weight: .medium, design: .monospaced))
                     .foregroundStyle(Color.white.opacity(0.56))
             }
         }
-        .foregroundStyle(Color.white.opacity(0.84))
+        .foregroundStyle(tintColor)
         .lineLimit(1)
         .padding(.horizontal, 10)
         .frame(height: 24)
         .background(
             Capsule(style: .continuous)
-                .fill(Color.black.opacity(0.32))
+                .fill(fillColor)
                 .overlay(Capsule(style: .continuous).strokeBorder(Color.white.opacity(0.16), lineWidth: 0.6))
         )
     }

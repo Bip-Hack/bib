@@ -38,11 +38,14 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     private let onOpenSettings: @MainActor () -> Void
     private let onReloadBuddy: @MainActor () -> Void
     private let onResetBuddyPosition: @MainActor () -> Void
+    private let onSelectBrainMode: @MainActor (BibBrainMode) -> Void
     private let settingsProvider: @MainActor () -> BibSettings
 
     private var statusItem: NSStatusItem?
     private let menu = NSMenu()
     private var statusSummaryItem: NSMenuItem?
+    private var brainRootItem: NSMenuItem?
+    private var brainModeItems: [BibBrainMode: NSMenuItem] = [:]
     private var talkToBibItem: NSMenuItem?
     private var dictationToggleItem: NSMenuItem?
     private var dictationSubmenuRootItem: NSMenuItem?
@@ -107,6 +110,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         onOpenSettings: @escaping @MainActor () -> Void = {},
         onReloadBuddy: @escaping @MainActor () -> Void,
         onResetBuddyPosition: @escaping @MainActor () -> Void,
+        onSelectBrainMode: @escaping @MainActor (BibBrainMode) -> Void = { _ in },
         settingsProvider: @escaping @MainActor () -> BibSettings = { BibSettings() }
     ) {
         self.state = state
@@ -142,6 +146,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         self.onOpenSettings = onOpenSettings
         self.onReloadBuddy = onReloadBuddy
         self.onResetBuddyPosition = onResetBuddyPosition
+        self.onSelectBrainMode = onSelectBrainMode
         self.settingsProvider = settingsProvider
         super.init()
     }
@@ -269,6 +274,23 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         dictationRoot.submenu = dictationSubmenu
         menu.addItem(dictationRoot)
         dictationSubmenuRootItem = dictationRoot
+
+        let brainMenu = NSMenu()
+        for mode in BibBrainMode.allCases {
+            let item = NSMenuItem(
+                title: mode.menuTitle,
+                action: #selector(handleSelectBrainMode(_:)),
+                keyEquivalent: ""
+            )
+            item.target = self
+            item.representedObject = mode.rawValue
+            brainMenu.addItem(item)
+            brainModeItems[mode] = item
+        }
+        let brainRoot = NSMenuItem(title: "Brain: Offline", action: nil, keyEquivalent: "")
+        brainRoot.submenu = brainMenu
+        menu.addItem(brainRoot)
+        brainRootItem = brainRoot
 
         let toggleVoice = NSMenuItem(
             title: "Voice Output: ON (Phonon)",
@@ -539,6 +561,12 @@ final class MenuBarController: NSObject, NSMenuDelegate {
             : "Dictate (\(modeVerb) \(dSettings.hotkey.shortBadge) · \(dSettings.language.shortBadge))"
         dictationToggleItem?.state = state.isDictationRecording ? .on : .off
         rebuildDictationSubmenu()
+
+        let activeBrain = settingsProvider().effectiveBrainMode
+        brainRootItem?.title = "Brain: \(activeBrain.title)"
+        for (mode, item) in brainModeItems {
+            item.state = (mode == activeBrain) ? .on : .off
+        }
 
         if state.isVoiceEnabled {
             let speakingSuffix = state.isVoiceSpeaking ? " · Speaking..." : ""
@@ -1207,6 +1235,11 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     @objc private func handlePreviewCompare() { onPreviewCompare() }
     @objc private func handleResetCompareScoreboard() { onResetCompareScoreboard() }
     @objc private func handleToggleBuddy() { onToggleBuddy() }
+    @objc private func handleSelectBrainMode(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String,
+              let mode = BibBrainMode(rawValue: raw) else { return }
+        onSelectBrainMode(mode)
+    }
     @objc private func handleSelectNotchDock() { onSelectDockMode(.notch) }
     @objc private func handleFloatBuddyOutsideNotch() { onFloatBuddyOutsideNotch() }
     @objc private func handleSelectFloatingWindow() { onSelectDockMode(.floating) }

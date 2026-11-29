@@ -4,13 +4,15 @@ import Testing
 
 @Suite("BibSettings")
 struct BibSettingsTests {
-    @Test("Default settings are offline-first with Cloud Brain and screen context OFF")
+    @Test("Default settings are offline-first with Brain=Offline, Gemini 3.5 Flash default, and screen context OFF")
     func offlineFirstDefaults() {
         let defaults = BibSettings()
+        #expect(defaults.brainMode == .offline)
+        #expect(defaults.effectiveBrainMode == .offline)
         #expect(defaults.cloudBrainEnabled == false)
         #expect(defaults.allowScreenContextToCloud == false)
-        #expect(defaults.cloudProvider == .anthropic)
-        #expect(defaults.cloudModel == "claude-opus-5-5")
+        #expect(defaults.cloudProvider == .gemini)
+        #expect(defaults.cloudModel == "gemini-3.5-flash")
         #expect(defaults.localModelTier == .distil2B)
         #expect(defaults.placement == .notch)
         #expect(defaults.speakReplies == true)
@@ -54,17 +56,47 @@ struct BibSettingsTests {
         #expect(reset == BibSettings())
     }
 
-    @Test("Offline-only master switch disables Cloud Brain and Tavily in engine payload")
+    @Test("Offline-only master switch disables Cloud Brain, Brain mode, and Tavily in engine payload")
     func offlineOnlyPayloadGuard() {
         var settings = BibSettings()
+        settings.brainMode = .gemini
         settings.cloudBrainEnabled = true
         settings.tavilyEnabled = true
         settings.offlineOnly = true
 
         let payload = settings.toEnginePayload(networkOnline: true)
         #expect(payload.offline_only == true)
+        #expect(payload.brain_mode == "offline")
         #expect(payload.cloud_enabled == false)
         #expect(payload.tavily_enabled == false)
+    }
+
+    @Test("Brain mode picker encodes Offline, Gemini, and Auto cleanly and migrates legacy settings")
+    func brainModePayloadAndLegacyMigration() throws {
+        var geminiSettings = BibSettings()
+        geminiSettings.brainMode = .gemini
+        geminiSettings.cloudProvider = .gemini
+        geminiSettings.cloudModel = "gemini-3.5-flash"
+        let gemPayload = geminiSettings.toEnginePayload(networkOnline: true)
+        #expect(gemPayload.brain_mode == "gemini")
+        #expect(gemPayload.cloud_enabled == true)
+        #expect(gemPayload.cloud_provider == "gemini")
+        #expect(gemPayload.cloud_model == "gemini-3.5-flash")
+
+        var autoSettings = BibSettings()
+        autoSettings.brainMode = .auto
+        let autoPayload = autoSettings.toEnginePayload(networkOnline: true)
+        #expect(autoPayload.brain_mode == "auto")
+        #expect(autoPayload.cloud_enabled == true)
+
+        // Legacy settings JSON without `brainMode` key: `cloudBrainEnabled: true` migrates to `.auto`.
+        var legacy = BibSettings()
+        legacy.cloudBrainEnabled = true
+        var object = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(legacy)) as? [String: Any])
+        object.removeValue(forKey: "brainMode")
+        let decoded = try JSONDecoder().decode(BibSettings.self, from: JSONSerialization.data(withJSONObject: object))
+        #expect(decoded.brainMode == .auto)
+        #expect(decoded.cloudBrainEnabled == true)
     }
 
     @Test("Cloud handoff state machine handles Wi-Fi drop and automatic online resume")
@@ -182,8 +214,9 @@ struct BibSettingsTests {
           "source_label": "Online · Claude Opus 5.5",
           "cloud_used": true,
           "cloud_fallback": false,
-          "cloud_provider": "anthropic",
+          "cloud_provider": "gemini",
           "handoff_status": "cloud_online",
+          "brain_mode": "gemini",
           "bytes_sent_cloud": 240,
           "latency_ms": 480
         }
@@ -194,6 +227,7 @@ struct BibSettingsTests {
         #expect(onlineEvent.cloudUsed == true)
         #expect(onlineEvent.cloudFallback == false)
         #expect(onlineEvent.handoffStatus == "cloud_online")
+        #expect(onlineEvent.brainMode == "gemini")
         #expect(onlineEvent.bytesSentCloud == 240)
 
         let fallbackJSON = """
