@@ -37,6 +37,7 @@ _VALID_ACTIONS = frozenset(
         "scroll",
         "point",
         "highlight",
+        "open_app",
         "answer",
         "speak",
         "web_search",
@@ -407,6 +408,10 @@ def evaluate_prediction_correctness(
         if isinstance(target_id, int) and elements_by_id and target_id not in elements_by_id:
             return False, "auto_ax", "Hallucinated target_id for type"
         return (bool(text), "auto_ax", "Valid text input" if text else "Empty text for type")
+
+    if action == "open_app":
+        app_text = str(decision.get("text") or "").strip()
+        return (bool(app_text), "auto_ax", f"Open app '{app_text[:32]}'" if app_text else "Empty open_app name")
 
     if action == "web_search":
         query = str(decision.get("query") or "").strip()

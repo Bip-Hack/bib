@@ -349,3 +349,56 @@ public enum BibAnswerText {
         return "\(tenths / 10).\(tenths % 10) s"
     }
 }
+
+/// Aligns Notch / Glass Panel typed routing with `POST /api/command` so simple single-step
+/// commands (`open spotify`, `switch to finder`, `click Save`, `scroll down`, greetings)
+/// never force the 8B multi-step walkthrough pipeline even when the Teach toggle is enabled.
+public enum BibCommandRouting {
+    private static let wakeAndPolitePrefixPattern =
+        #"^\s*(?:(?:hey|hi|hallo|ok|okay|yo)[\s,]+)?(?:(?:bib|big|bip|bibb|bob|pip|beep)\b[\s,.!?:]*)?(?:(?:please|pls|can\s+you|could\s+you|would\s+you|will\s+you|kannst\s+du(?:\s+bitte)?|bitte)\s+)*"#
+
+    private static let explicitTeachPattern =
+        #"\b(?:how\s+(?:do|can|would|should)\s+i|how\s+to|teach\s+me|walk\s+me\s+through|guide\s+me|show\s+me\s+how|step[\s-]?by[\s-]?step|wie\s+(?:mache|kann|ändere|aendere|exportiere|schalte|erstelle|füge|fuege|speichere|öffne|oeffne|stelle|aktiviere|deaktiviere)\s+ich|zeig\s+mir\s+wie|erkl(?:ä|ae)r\s+mir\s+wie|f(?:ü|ue)hr\s+mich\s+durch|schritt\s+f(?:ü|ue)r\s+schritt)\b"#
+
+    private static let multiStepConnectorPattern =
+        #"\b(?:first\b.+\bthen|and\s+then|after\s+that|followed\s+by|und\s+dann|danach|anschließend|then\s+(?:click|open|select|choose|type|write|search|go\s+to|navigate|save|export|send|press|rename|move|copy|close))\b|->|→"#
+
+    private static let greetingPattern =
+        #"^(?:hey|hi|hello|hallo|servus|moin|yo|sup|heya|good\s+(?:morning|afternoon|evening)|guten\s+(?:morgen|tag|abend))(?:[\s,!?.]+(?:bip|bib|plov|plovik|buddy|there))?[\s,!?.]*$"#
+
+    private static let simpleSingleActionPattern =
+        #"^(?:click|double[\s-]?click|press|tap|hit|open(?:\s+up)?|opne|oepn|opeen|opn|openup|launch|lauch|luanch|lanuch|lunch|launc|lanch|start(?:\s+up)?|strat|satrt|strt|startup|run|fire\s+up|boot\s+up|bring\s+up|brign\s+up|pull\s+up|spin\s+up|activate|actviate|focus(?:\s+on)?|focs|switch(?:\s+over)?\s+to|swich(?:\s+over)?\s+to|swtich(?:\s+over)?\s+to|swith(?:\s+over)?\s+to|swithc(?:\s+over)?\s+to|scitch(?:\s+over)?\s+to|go(?:\s+over)?\s+to|goto|got\s+o|go\s+ot|jump\s+to|jmp\s+to|hop\s+to|change\s+to|swap\s+to|move\s+to|bring\b.+\bto\s+(?:the\s+)?front|scroll|type|hotkey|undo|mute|unmute|öffne|oeffne|starte|wechsle\s+zu|wechsel\s+zu|geh(?:e)?\s+zu|klick(?:e)?|mach(?:e)?\b.+\bauf)\b"#
+
+    public static func isSimpleCommand(_ prompt: String) -> Bool {
+        let raw = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !raw.isEmpty else { return false }
+        if raw.range(of: explicitTeachPattern, options: [.regularExpression, .caseInsensitive]) != nil {
+            return false
+        }
+        if raw.range(of: multiStepConnectorPattern, options: [.regularExpression, .caseInsensitive]) != nil {
+            return false
+        }
+        if raw.range(of: greetingPattern, options: [.regularExpression, .caseInsensitive]) != nil {
+            return true
+        }
+        let stripped = raw.replacingOccurrences(
+            of: wakeAndPolitePrefixPattern,
+            with: "",
+            options: [.regularExpression, .caseInsensitive]
+        ).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !stripped.isEmpty else { return false }
+        let wordCount = stripped.split(whereSeparator: \.isWhitespace).count
+        guard wordCount <= 12 else { return false }
+        return stripped.range(of: simpleSingleActionPattern, options: [.regularExpression, .caseInsensitive]) != nil
+    }
+
+    /// Returns the `teach_mode` wire flag for `POST /api/command`.
+    /// Simple commands always send `nil` so `/api/command` runs its fast path / 2B router.
+    public static func effectiveTeachMode(for prompt: String, isTeachModeEnabled: Bool) -> Bool? {
+        guard isTeachModeEnabled else { return nil }
+        if isSimpleCommand(prompt) {
+            return nil
+        }
+        return true
+    }
+}

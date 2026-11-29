@@ -51,6 +51,7 @@ ALLOWED_ACTIONS = {
     "hotkey",
     "scroll",
     "point",
+    "open_app",
     "answer",
     "web_search",
     "confirm_2fa",
@@ -73,6 +74,7 @@ DECISION_JSON_SCHEMA: dict[str, Any] = {
                 "hotkey",
                 "scroll",
                 "point",
+                "open_app",
                 "answer",
                 "web_search",
                 "confirm_2fa",
@@ -322,7 +324,7 @@ def evaluate_predictions(
                             and len(p_query.split()) <= MAX_QUERY_WORDS
                             and not PII_RE.search(p_query)
                         )
-                    elif gold["action"] in {"type", "scroll"}:
+                    elif gold["action"] in {"type", "scroll", "open_app"}:
                         full_match = _normalize_text(parsed.get("text")) == _normalize_text(
                             gold.get("text")
                         )

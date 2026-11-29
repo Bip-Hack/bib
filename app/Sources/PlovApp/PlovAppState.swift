@@ -792,12 +792,13 @@ final class PlovAppState {
         }
 
         let lowerAction = event.action?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
-        // Browser mode results (page summaries, tab lists, guides) reuse the answer card with their online/offline label.
+        // Browser mode results (page summaries, tab lists, guides) and deterministic app launches reuse the answer card.
         let isBrowserResult = lowerAction.hasPrefix("browser_")
-        if lowerAction == "answer" || lowerAction == "speak" || lowerAction == "web_search" || isBrowserResult {
-            let replyText = (event.text?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
-                ? event.text
-                : event.speech)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if lowerAction == "answer" || lowerAction == "speak" || lowerAction == "web_search" || lowerAction == "open_app" || isBrowserResult {
+            let preferred = lowerAction == "open_app"
+                ? (event.speech?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? event.speech : event.text)
+                : (event.text?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? event.text : event.speech)
+            let replyText = preferred?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             if !replyText.isEmpty {
                 commandAnswer = CommandAnswer(
                     prompt: event.prompt ?? "",

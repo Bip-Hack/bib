@@ -54,6 +54,7 @@ ALLOWED_ACTIONS = {
     "hotkey",
     "scroll",
     "point",
+    "open_app",
     "answer",
     "web_search",
     "confirm_2fa",
@@ -312,6 +313,9 @@ def normalize_and_validate_pair(
         elif action == "type":
             if target_id is None or not text or keys is not None or query is not None:
                 return None, "type_field_mismatch"
+        elif action == "open_app":
+            if target_id is not None or not text or keys is not None or query is not None:
+                return None, "open_app_field_mismatch"
         elif action == "hotkey":
             if target_id is not None or text is not None or not keys or query is not None:
                 return None, "hotkey_field_mismatch"

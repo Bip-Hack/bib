@@ -53,6 +53,7 @@ _VALID_ACTIONS = frozenset(
         "scroll",
         "point",
         "highlight",
+        "open_app",
         "answer",
         "speak",
         "web_search",
@@ -71,11 +72,32 @@ _GREETING_RE = re.compile(
 )
 
 _SIMPLE_SINGLE_ACTION_RE = re.compile(
-    r"^\s*(?:click|press|tap|open|focus|scroll|highlight|point\s+(?:at|to)|where\s+is|"
+    r"^\s*(?:(?:please|pls|can\s+you|could\s+you|would\s+you|will\s+you|bitte)\s+)?"
+    r"(?:click|double[\s-]?click|press|tap|open(?:\s+up)?|launch|start(?:\s+up)?|run|fire\s+up|boot\s+up|"
+    r"bring\s+up|pull\s+up|activate|focus(?:\s+on)?|switch(?:\s+over)?\s+to|go\s+to|goto|jump\s+to|"
+    r"scroll|highlight|point\s+(?:at|to)|where\s+is|type|hotkey|undo|"
     r"show\s+me\s+(?:the\s+)?(?:button|tab|field|icon|search|downloads|menu)|"
-    r"hit|send\s+shortcut|hotkey)\b",
+    r"hit|send\s+shortcut|öffne|oeffne|starte|wechsle\s+zu|wechsel\s+zu|geh(?:e)?\s+zu|klick(?:e)?)\b",
     re.IGNORECASE,
 )
+
+
+def is_simple_single_action_prompt(prompt: str) -> bool:
+    """Return True for concise single-step imperative commands that never need an 8B walkthrough."""
+    cleaned = (prompt or "").strip()
+    if not cleaned:
+        return False
+    if _GREETING_RE.match(cleaned):
+        return True
+    if len(cleaned.split()) > 12:
+        return False
+    for pat in _MULTI_STEP_PATTERNS:
+        if pat.search(cleaned):
+            return False
+    for pat in _COMPLEX_GOAL_PATTERNS:
+        if pat.search(cleaned):
+            return False
+    return bool(_SIMPLE_SINGLE_ACTION_RE.match(cleaned))
 
 _MULTI_STEP_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"\b(?:first\b.+\bthen|and\s+then|after\s+that|followed\s+by|und\s+dann|danach|anschließend)\b", re.IGNORECASE),
@@ -394,6 +416,11 @@ def is_low_confidence_2b_output(
     if action in _TARGET_REQUIRED_ACTIONS and elements_by_id:
         if not isinstance(target_id, int) or target_id not in elements_by_id:
             return True, "target_id_miss"
+
+    if action == "open_app":
+        app_text = decision.get("text")
+        if not (isinstance(app_text, str) and app_text.strip()):
+            return True, "empty_open_app_name"
 
     if action == "type" and isinstance(target_id, int) and elements_by_id:
         if target_id not in elements_by_id:

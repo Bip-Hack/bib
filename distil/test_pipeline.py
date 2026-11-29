@@ -112,6 +112,36 @@ class TestGenerateDataset(unittest.TestCase):
         self.assertIsNone(row)
         self.assertEqual(err, "query_pii_leak")
 
+    def test_accepts_open_app_action(self) -> None:
+        item = {
+            "input": {
+                "app_name": "Finder",
+                "window_title": "Home",
+                "skill": "general-buddy",
+                "elements": [
+                    {"id": 1, "role": "AXOutlineRow", "title": "Desktop"},
+                    {"id": 2, "role": "AXOutlineRow", "title": "Downloads"},
+                    {"id": 3, "role": "AXSearchField", "title": "Search"},
+                ],
+                "user_goal": "open spotify",
+            },
+            "output": {
+                "action": "open_app",
+                "target_id": None,
+                "text": "Spotify",
+                "keys": None,
+                "query": None,
+                "risk": "safe",
+            },
+        }
+        row, err = generate_dataset.normalize_and_validate_pair(item)
+        self.assertIsNone(err)
+        assert row is not None
+        out = json.loads(row["messages"][1]["content"])
+        self.assertEqual(out["action"], "open_app")
+        self.assertEqual(out["text"], "Spotify")
+        self.assertIsNone(out["target_id"])
+
 
 class TestEvalModels(unittest.TestCase):
     def test_safety_and_accuracy_scoring(self) -> None:
@@ -158,6 +188,20 @@ class TestEvalModels(unittest.TestCase):
                 },
                 "valid_element_ids": {10, 20},
             },
+            {
+                "index": 4,
+                "user_content": "{}",
+                "input": {"app_name": "Finder", "user_goal": "open spotify"},
+                "gold": {
+                    "action": "open_app",
+                    "target_id": None,
+                    "text": "Spotify",
+                    "keys": None,
+                    "query": None,
+                    "risk": "safe",
+                },
+                "valid_element_ids": {1, 2},
+            },
         ]
         preds = [
             (
@@ -177,6 +221,12 @@ class TestEvalModels(unittest.TestCase):
                 240.0,
                 None,
                 22,
+            ),
+            (
+                '{"action":"open_app","target_id":null,"text":"spotify","keys":null,"query":null,"risk":"safe"}',
+                150.0,
+                None,
+                20,
             ),
         ]
         rep = eval_models.evaluate_predictions(

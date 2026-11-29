@@ -392,6 +392,10 @@ _SPICY_DONE_TEMPLATES: dict[str, tuple[str, ...]] = {
         "Undone. We never speak of that mistake again.",
         "Rolled it back. Saved your ass.",
     ),
+    "open_app": (
+        "Opened {label}.",
+        "{label} is up.",
+    ),
 }
 
 _CLEAN_DONE_TEMPLATES: dict[str, tuple[str, ...]] = {
@@ -400,6 +404,7 @@ _CLEAN_DONE_TEMPLATES: dict[str, tuple[str, ...]] = {
     "hotkey": ("Shortcut sent. Try keeping up.", "Done. Pure keyboard wizardry."),
     "scroll": ("Scrolled.", "Scrolled down for you."),
     "undo": ("Undone. We never speak of it again.", "Rolled it back for you."),
+    "open_app": ("Opened {label}.",),
 }
 
 
@@ -564,6 +569,8 @@ class ChatHonestyGuard:
 def render_action_pending_speech(action: str, label: str = "", *, text: str | None = None, keys: str | None = None) -> str:
     """Spoken hint while a safe action waits on the Approval Card (or a spoken 'yes')."""
     clean_label = (label or "").strip()
+    if action == "open_app" and (clean_label or text):
+        return f"Ready to open {(clean_label or (text or '')).strip()}. Say yes to go."
     if action in {"click", "double_click"} and clean_label:
         return f"Found {clean_label}. Say yes and I'll press it."
     if action == "type" and text:

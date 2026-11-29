@@ -88,6 +88,17 @@ struct StatusOutput: Codable {
     let app: AppInfo?
 }
 
+struct AppOpenOutput: Codable {
+    let ok: Bool
+    let action: String
+    let app: AppInfo?
+    let path: String?
+    let already_running: Bool
+    let duration_ms: Double
+    let delivery: String?
+    let error: String?
+}
+
 // MARK: - Safety Guardrails
 
 let destructiveKeywords: [String] = [
@@ -1888,6 +1899,165 @@ private func bringAppToFront(pid: Int32) -> AppFrontOutput {
     )
 }
 
+/// Opens or activates an installed macOS application bundle via NSWorkspace, raising it via AX
+/// when Accessibility permission is granted so background helper invocations always focus cleanly.
+private func openOrActivateApp(bundlePath: String?, bundleIDs: [String], resolveOnly: Bool = false) -> AppOpenOutput {
+    let startTime = CFAbsoluteTimeGetCurrent()
+    func elapsed() -> Double { ((CFAbsoluteTimeGetCurrent() - startTime) * 1000.0 * 100).rounded() / 100 }
+
+    var resolvedURL: URL? = nil
+    var matchedBundleID: String? = bundleIDs.first
+    if let bundlePath, !bundlePath.isEmpty {
+        let candidate = URL(fileURLWithPath: bundlePath)
+        if FileManager.default.fileExists(atPath: candidate.path),
+           !candidate.path.lowercased().contains("/.trash/") {
+            resolvedURL = candidate
+        }
+    }
+    if resolvedURL == nil {
+        for bid in bundleIDs where !bid.isEmpty {
+            if let candidate = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bid),
+               FileManager.default.fileExists(atPath: candidate.path),
+               !candidate.path.lowercased().contains("/.trash/") {
+                resolvedURL = candidate
+                matchedBundleID = bid
+                break
+            }
+        }
+    }
+
+    guard let appURL = resolvedURL else {
+        return AppOpenOutput(
+            ok: false,
+            action: "open_app",
+            app: nil,
+            path: bundlePath,
+            already_running: false,
+            duration_ms: elapsed(),
+            delivery: nil,
+            error: "application_not_found"
+        )
+    }
+
+    let bundle = Bundle(url: appURL)
+    let resolvedBundleID = bundle?.bundleIdentifier ?? matchedBundleID ?? ""
+    let displayName = (bundle?.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String)
+        ?? (bundle?.object(forInfoDictionaryKey: "CFBundleName") as? String)
+        ?? appURL.deletingPathExtension().lastPathComponent
+
+    let existingRunning: NSRunningApplication? = {
+        if !resolvedBundleID.isEmpty,
+           let match = NSRunningApplication.runningApplications(withBundleIdentifier: resolvedBundleID).first(where: { !$0.isTerminated }) {
+            return match
+        }
+        return NSWorkspace.shared.runningApplications.first(where: {
+            !$0.isTerminated && $0.bundleURL?.standardizedFileURL == appURL.standardizedFileURL
+        })
+    }()
+
+    if resolveOnly {
+        let info = AppInfo(
+            name: existingRunning?.localizedName ?? displayName,
+            bundle_id: resolvedBundleID,
+            pid: existingRunning?.processIdentifier ?? 0
+        )
+        return AppOpenOutput(
+            ok: true,
+            action: "open_app",
+            app: info,
+            path: appURL.path,
+            already_running: existingRunning != nil,
+            duration_ms: elapsed(),
+            delivery: "nsworkspace_resolve",
+            error: nil
+        )
+    }
+
+    // Fast path (~5-15 ms): if the app is already running with at least one standard window
+    // and Accessibility is trusted, raise and focus it directly without LaunchServices IPC wait.
+    if let running = existingRunning, AXIsProcessTrusted() {
+        let appElement = AXUIElementCreateApplication(running.processIdentifier)
+        if standardWindowCount(appElement) > 0 {
+            _ = running.activate()
+            if let windowsObj = copySingleAttribute(appElement, kAXWindowsAttribute as CFString),
+               let firstWin = extractElements(windowsObj).first {
+                AXUIElementSetAttributeValue(firstWin, kAXMainAttribute as CFString, kCFBooleanTrue)
+                AXUIElementPerformAction(firstWin, kAXRaiseAction as CFString)
+            }
+            AXUIElementSetAttributeValue(appElement, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
+            let info = AppInfo(
+                name: running.localizedName ?? displayName,
+                bundle_id: running.bundleIdentifier ?? resolvedBundleID,
+                pid: running.processIdentifier
+            )
+            return AppOpenOutput(
+                ok: true,
+                action: "open_app",
+                app: info,
+                path: appURL.path,
+                already_running: true,
+                duration_ms: elapsed(),
+                delivery: "nsworkspace",
+                error: nil
+            )
+        }
+    }
+
+    let config = NSWorkspace.OpenConfiguration()
+    config.activates = true
+
+    var openedApp: NSRunningApplication? = nil
+    var openError: Error? = nil
+    var finished = false
+
+    NSWorkspace.shared.openApplication(at: appURL, configuration: config) { running, err in
+        openedApp = running
+        openError = err
+        finished = true
+    }
+
+    let deadline = Date(timeIntervalSinceNow: 3.0)
+    while !finished && Date() < deadline {
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.008))
+    }
+
+    let targetApp = openedApp ?? existingRunning
+    if let targetApp {
+        _ = targetApp.activate()
+        if AXIsProcessTrusted() {
+            let appElement = AXUIElementCreateApplication(targetApp.processIdentifier)
+            AXUIElementSetAttributeValue(appElement, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
+        }
+        let info = AppInfo(
+            name: targetApp.localizedName ?? displayName,
+            bundle_id: targetApp.bundleIdentifier ?? resolvedBundleID,
+            pid: targetApp.processIdentifier
+        )
+        return AppOpenOutput(
+            ok: true,
+            action: "open_app",
+            app: info,
+            path: appURL.path,
+            already_running: existingRunning != nil,
+            duration_ms: elapsed(),
+            delivery: "nsworkspace",
+            error: nil
+        )
+    }
+
+    let errMsg = openError?.localizedDescription ?? (finished ? "open_failed" : "open_timeout")
+    return AppOpenOutput(
+        ok: false,
+        action: "open_app",
+        app: nil,
+        path: appURL.path,
+        already_running: existingRunning != nil,
+        duration_ms: elapsed(),
+        delivery: nil,
+        error: errMsg
+    )
+}
+
 private func browserTabs(pid: Int32?, select: Int?) -> BrowserTabsOutput {
     guard AXIsProcessTrusted() else {
         return BrowserTabsOutput(ok: false, pid: pid, tabs: [], selected_index: nil, pressed: false, error: "accessibility_not_trusted")
@@ -2316,6 +2486,33 @@ case "app-front":
     printJSON(output)
     exit(output.ok ? 0 : 1)
 
+case "app-open":
+    var openPath: String? = nil
+    var openBundles: [String] = []
+    var idx = 1
+    while idx < args.count {
+        if args[idx] == "--path", idx + 1 < args.count {
+            openPath = args[idx + 1]
+            idx += 2
+        } else if args[idx] == "--bundle", idx + 1 < args.count {
+            openBundles.append(args[idx + 1])
+            idx += 2
+        } else {
+            idx += 1
+        }
+    }
+    if openPath == nil && openBundles.isEmpty {
+        fputs("Usage: plov-ax app-open [--path <app-path>] [--bundle <bundle-id> ...] [--resolve-only]\n", stderr)
+        exit(1)
+    }
+    let output = openOrActivateApp(
+        bundlePath: openPath,
+        bundleIDs: openBundles,
+        resolveOnly: args.contains("--resolve-only")
+    )
+    printJSON(output)
+    exit(output.ok ? 0 : 1)
+
 case "web-tabs":
     var tabsPID: Int32? = nil
     var selectIndex: Int? = nil
@@ -2412,6 +2609,6 @@ case "web-act":
     exit(result.ok ? 0 : (result.blocked ? 2 : 1))
 
 default:
-    fputs("Usage: plov-ax <dump|status|click|type|hotkey|scroll|web-dump|web-act|web-nav|web-history|web-tabs|browser-pick|app-front> [args...]\n", stderr)
+    fputs("Usage: plov-ax <dump|status|click|type|hotkey|scroll|web-dump|web-act|web-nav|web-history|web-tabs|browser-pick|app-front|app-open> [args...]\n", stderr)
     exit(1)
 }

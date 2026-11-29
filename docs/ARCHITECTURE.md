@@ -638,9 +638,9 @@ Pruning rules (`prune_elements_contract_v2`):
 
 | Key | Type | Allowed values |
 |---|---|---|
-| `action` | string | `click`, `type`, `hotkey`, `scroll`, `point`, `answer`, `web_search`, `confirm_2fa`, `done` |
+| `action` | string | `click`, `type`, `hotkey`, `scroll`, `point`, `open_app`, `answer`, `web_search`, `confirm_2fa`, `done` |
 | `target_id` | integer or null | An element id from the input list. |
-| `text` | string or null | Text to type, scroll direction (`up` or `down`), or answer text. |
+| `text` | string or null | Text to type, canonical app name (`open_app`), scroll direction (`up` or `down`), or answer text. |
 | `keys` | string or null | A lowercase shortcut such as `cmd+l`, for `hotkey`. |
 | `query` | string or null | A search query of at most 12 words, only for `web_search`. |
 | `risk` | string | `safe` or `high_2fa` |
