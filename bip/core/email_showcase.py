@@ -47,7 +47,7 @@ INBOX_WAIT_SEC = 6.0
 OPEN_WAIT_SEC = 2.5
 POLL_SEC = 0.25
 SNAPSHOT_TIMEOUT_SEC = 1.5
-MAX_ELEMENTS = 160
+MAX_ELEMENTS = 200  # BipNative's ceiling; it capped at 40 before c682701+1, which starved Gmail's rows
 LOCK_MS = 8000  # the overlay's crimson lock; the turn leaves the mascot red this long, then resets it
 SECURITY_SUMMARY = "Prompt injection in the latest email quarantined. Nothing in it was run."
 
@@ -110,12 +110,28 @@ def normalize_utterance(utterance: str) -> str:
     return " ".join(text.split())
 
 
+# The same phrases followed by any chatter ("open my last email, I wanna get myself a Steam Deck").
+_CHATTER_PATTERNS: tuple[re.Pattern[str], ...] = tuple(
+    re.compile(p.pattern[:-1] + r"(?:\s.*)?$", re.IGNORECASE) for p in _SHOWCASE_PATTERNS[:3]
+)  # not "open my gmail ...": "open Gmail and read my last email" stays the gmail_read_last pipeline
+
+
 def match_email_showcase(utterance: str) -> bool:
-    """True when the user asks Bip to check / open / read the newest email."""
+    """True when the user asks Bip to check / open / read the newest email (trailing chatter allowed)."""
     text = normalize_utterance(utterance)
-    if not text or len(text) > 120 or _GUARD_RE.search(text):
+    if not text or len(text) > 200:
         return False
-    return any(p.match(text) for p in _SHOWCASE_PATTERNS)
+    head = text.split(" i ", 1)[0] if " i " in f" {text} " else text  # the guard reads the request, not the chatter
+    if _GUARD_RE.search(head if head != text else text):
+        return False
+    return any(p.match(text) for p in _SHOWCASE_PATTERNS) or any(p.match(text) for p in _CHATTER_PATTERNS)
+
+
+def raw_or(utterance: str, daemon: Any) -> str:
+    """The lane's raw words when they claim the showcase (the daemon's typo repair may have rewritten them)."""
+    lane = getattr(daemon, "conversation", None)
+    raw = getattr(lane, "turn_utterance", "") if lane is not None else ""
+    return raw if isinstance(raw, str) and raw.strip() and match_email_showcase(raw) else utterance
 
 
 # ---------------------------------------------------------------------------------------------- profile
@@ -406,6 +422,14 @@ class _Run:
         self.steps: list[dict[str, Any]] = []
         self.tools: list[str] = []
         self.timings: dict[str, float] = {}
+        self._main_pid: int | None = None
+
+    def main_pid(self) -> int | None:
+        if self._main_pid is None:
+            from core import chrome_profile
+
+            self._main_pid = chrome_profile.main_chrome_pid(chrome_profile.read_ps()) or 0
+        return self._main_pid or None
 
     def mark(self, name: str) -> None:
         self.timings[name] = round((_clock() - self.t0) * 1000.0, 1)
@@ -418,14 +442,26 @@ class _Run:
     async def snapshot(self, goal: str) -> dict[str, Any]:
         if self.native is None:
             return {}
-        try:
-            snap = await self.native.snapshot(None, goal=goal, max_elements=MAX_ELEMENTS, timeout=SNAPSHOT_TIMEOUT_SEC)
-        except Exception:  # noqa: BLE001
-            return {}
+        snap: Any = None
+        pid = self.main_pid()
+        call = getattr(self.native, "call", None)
+        if pid is not None and callable(call):
+            # The main Chrome by pid: never the frontmost overlay, never a --user-data-dir twin with the same name.
+            with contextlib.suppress(Exception):
+                snap = await call("snapshot", {"pid": pid, "goal": goal, "max_elements": MAX_ELEMENTS},
+                                  timeout=SNAPSHOT_TIMEOUT_SEC)
+            if isinstance(snap, Mapping) and int(snap.get("pid") or pid) != pid:
+                snap = None  # an older BipNative ignored the pid: use the front-window path below
+        if not isinstance(snap, Mapping) or not snap.get("elements"):
+            try:
+                snap = await self.native.snapshot(None, goal=goal, max_elements=MAX_ELEMENTS,
+                                                  timeout=SNAPSHOT_TIMEOUT_SEC)
+            except Exception:  # noqa: BLE001
+                return {}
         if not isinstance(snap, Mapping) or not snap.get("ok", True):
             return {}
         snap = dict(snap)
-        if "chrome" not in str(snap.get("front_app") or "").lower():
+        if "chrome" not in str(snap.get("front_app") or "").lower() and pid is None:
             # Bip's own overlay (or a stale front) answered: ask Chrome by name. A preview Chrome can't fool
             # is_gmail_snapshot, which still needs Gmail's URL or title.
             with contextlib.suppress(Exception):

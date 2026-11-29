@@ -461,6 +461,7 @@ public enum AXRowLabelFallback {
 
 public enum AXPruner {
     public static let maxElementsDefault = 40
+    public static let maxElementsCeiling = 200
 
     private static let skippedRoles: Set<String> = [
         "AXMenuBar",
@@ -581,7 +582,8 @@ public enum AXPruner {
         sheetNodeIds: Set<Int> = [],
         sidebarNodeIds: Set<Int> = []
     ) -> PrunedResult {
-        let cap = max(1, min(maxElements, 40))
+        // Default 40; a caller may ask for up to 200 (Gmail's chrome alone fills 40 and starves the message rows).
+        let cap = max(1, min(maxElements, AXPruner.maxElementsCeiling))
         var redactedCount = 0
         var quarantinedCount = 0
 
@@ -2050,14 +2052,26 @@ public final class AXReader: @unchecked Sendable {
     public func captureSnapshot(
         appName: String? = nil,
         goal: String? = nil,
-        maxElements: Int = AXPruner.maxElementsDefault
+        maxElements: Int = AXPruner.maxElementsDefault,
+        pid: Int32? = nil
     ) -> AXSnapshotResponse {
         let start = CFAbsoluteTimeGetCurrent()
         let snapshotId = "snap_\(UUID().uuidString.prefix(12).lowercased())"
 
         let explicitName = appName?.trimmingCharacters(in: .whitespacesAndNewlines)
         let resolved: ResolvedUserApp?
-        if let name = explicitName, !name.isEmpty {
+        if let pid, pid > 0, let match = NSRunningApplication(processIdentifier: pid) {
+            // An exact process (the main Chrome, never a --user-data-dir twin with the same name).
+            let win = FrontmostUserAppFilter.selectTopmostWindow(
+                for: match.processIdentifier,
+                in: Self.copyOnScreenWindowEntries()
+            )
+            resolved = ResolvedUserApp(
+                app: match,
+                windowBounds: win.map { RectDTO(cgRect: $0.bounds) },
+                windowId: win?.windowNumber
+            )
+        } else if let name = explicitName, !name.isEmpty {
             if let match = resolveTargetApp(named: name) {
                 let win = FrontmostUserAppFilter.selectTopmostWindow(
                     for: match.processIdentifier,

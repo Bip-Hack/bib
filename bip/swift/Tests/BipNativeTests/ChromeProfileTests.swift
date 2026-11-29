@@ -47,4 +47,14 @@ final class ChromeProfileTests: XCTestCase {
         for c in ["cmd+n", "CMD+T", "cmd+w", "cmd+shift+n"] { XCTAssertTrue(ChromeProfile.isWindowChord(c), c) }
         for c in ["cmd+c", "return", "cmd+l"] { XCTAssertFalse(ChromeProfile.isWindowChord(c), c) }
     }
+
+    func testPrunerHonoursALargerRequestUpToTheCeiling() {
+        let nodes = (0..<260).map { i in
+            RawAXNode(id: i, role: "AXButton", label: "Button \(i)", enabled: true,
+                      rect: RectDTO(x: 10, y: Double(i * 3), w: 40, h: 20), depth: 4, actions: ["AXPress"])
+        }
+        XCTAssertEqual(AXPruner.prune(nodes: nodes, maxElements: 40).items.count, 40)
+        XCTAssertEqual(AXPruner.prune(nodes: nodes, maxElements: 160).items.count, 160)
+        XCTAssertEqual(AXPruner.prune(nodes: nodes, maxElements: 999).items.count, AXPruner.maxElementsCeiling)
+    }
 }

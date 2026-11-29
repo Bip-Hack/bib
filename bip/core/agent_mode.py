@@ -30,7 +30,7 @@ from core import chat_brain as _chat
 
 MAX_STEPS = 5
 TOTAL_BUDGET_S = 20.0
-PLAN_THINK_BUDGET = 48
+PLAN_THINK_BUDGET = 0  # live: no thought before the plan (~0.5-0.8 s saved per agent turn)
 PLAN_MAX_TOKENS = 110
 PLAN_TIMEOUT_S = 6.0
 REPLAN_TIMEOUT_S = 4.0

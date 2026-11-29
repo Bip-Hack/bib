@@ -39,7 +39,7 @@ CHAT_MODEL_CANDIDATES: tuple[str, ...] = (
     "models/chat/qwen3-4b-4bit",
     "models/chat/qwen35-4b-mlx-4bit",
 )
-THINK_BUDGET = 64  # thinking tokens at most; then "</think>" is forced and the answer starts
+THINK_BUDGET = 0  # live: thinking off (64 thought tokens cost ~0.6-1 s on the M5 Pro for no audible gain)
 ANSWER_MAX_TOKENS = 64
 ANSWER_MAX_WORDS = 25  # the lane gate speaks <= 2 sentences / 25 words; longer loses the punchline
 ANSWER_MAX_SENTENCES = 2

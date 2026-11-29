@@ -843,7 +843,7 @@ class WakeWordEngine:
         on_log: Callable[[str], None] | None = None,
         clock: Callable[[], float] | None = None,
         always_listen: bool = False,
-        followup_window_sec: float = 15.0,
+        followup_window_sec: float = 6.0,
         post_tts_guard_ms: float = 450.0,
         min_speech_ms: float = 320.0,
         echo_guard_fn: Callable[[], bool] | None = None,
@@ -1380,7 +1380,7 @@ class WakeWordEngine:
         on_log: Callable[[str], None] | None = None,
         clock: Callable[[], float] | None = None,
         always_listen: bool = False,
-        followup_window_sec: float = 15.0,
+        followup_window_sec: float = 6.0,
         post_tts_guard_ms: float = 450.0,
         min_speech_ms: float = 320.0,
         echo_guard_fn: Callable[[], bool] | None = None,
@@ -1478,6 +1478,9 @@ def create_silero_vad() -> tuple[
 
 
 MAX_STT_INITIAL_PROMPT_TOKENS = 120
+# v1.0.4 (10:54): the hands-free follow-up window after Bip's last speech/action (was 15 s: it caught people talking
+# near Bip on stage). Rapid chains ("one more", "close it") land well inside 6 s.
+FOLLOWUP_WINDOW_SEC = 6.0
 # v1.0.4: the apps Bip opens most, always first in the prompt (Whisper heard "Slack" as "swag" live). 22 words;
 # about 35 BPE tokens. The live hints (front app, installed apps, screen labels) follow it, deduped.
 STT_VOCABULARY: tuple[str, ...] = (
@@ -4082,6 +4085,8 @@ class LiveAudioController:
         self._capture_speech_frames: int = 0
         self._capture_silence_frames: int = 0
         self._capture_source: str = "wake"
+        self.last_capture_source: str = ""
+        self.last_raw_transcript: str = ""
         self._last_rms_emit_frame: int = 0
         self._suppress_until_ts: float = -1e9
         self._barge_in_triggered: bool = False
@@ -4112,6 +4117,10 @@ class LiveAudioController:
     def note_tts_finished(self) -> None:
         """Extend echo suppression cooldown explicitly after speaker playback finishes."""
         self._suppress_until_ts = max(self._suppress_until_ts, self._clock() + self.echo_cooldown_sec)
+        # The follow-up window counts from the end of Bip's speech, never from before it (v1.0.4).
+        engine = self.wake_engine
+        if engine.in_followup_window() and hasattr(engine, "open_followup_window"):
+            engine.open_followup_window(self.echo_cooldown_sec + FOLLOWUP_WINDOW_SEC)
 
     def is_echo_suppressed(self) -> bool:
         """True while Bip's speakers are active or within post-TTS cooldown."""
@@ -4272,6 +4281,10 @@ class LiveAudioController:
             return
 
         cleaned = strip_leading_wake_phrase(stt_res.text)
+        # v1.0.4: the daemon gates hands-free (no wake word, no push-to-talk) transcripts against ambient speech;
+        # it needs the raw text ("Bip, ..." before the wake phrase is stripped) and how the capture started.
+        self.last_capture_source = self._capture_source
+        self.last_raw_transcript = stt_res.text
         try:
             if cleaned:
                 self._log(f'[heard] "{cleaned}" ({stt_res.stt_ms:.0f} ms)')
