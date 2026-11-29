@@ -4,8 +4,12 @@
 
 <h1 align="center">Bip</h1>
 
-<p align="center"><b>Apple kept Siri AI out of Europe. Meet Bip.</b><br>
-A voice agent that runs your Mac with Wi-Fi off, on a 2B model we distilled with Distil Labs for $7.10.</p>
+<p align="center"><b>Computer use today is slow, and it isn't private. Bip fixes both.</b><br>
+Cloud agents send your screen to a server and take 2 to 6 seconds per action.<br>
+Bip runs on your Mac with Wi-Fi off and acts in 259 ms.</p>
+
+<p align="center"><b>A 2B model distilled on Distil Labs for $7.10 that beats its teacher, Gemini 4 Neon<br>
+(85.9% vs 83.9% on held-out tests), and runs 23x faster.</b></p>
 
 <p align="center">
   <img src="https://img.shields.io/badge/track-Distil%20Labs%3A%20Going%20Offline-6f42c1" alt="Track: Distil Labs, Going Offline">
