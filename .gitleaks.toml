@@ -1,5 +1,5 @@
 # Gitleaks config for CI (.github/workflows/aikido-security.yml passes it with --config).
-# Keeps every default rule; the only exception is the synthetic Distil datasets below.
+# Keeps every default rule; the only exception is one synthetic Distil dataset below.
 
 title = "Bib gitleaks config"
 
@@ -7,8 +7,8 @@ title = "Bib gitleaks config"
 useDefault = true
 
 [allowlist]
-description = "Synthetic Distil training/eval rows. Their AX screens hold made-up tokens (for example a fake ghp_ token) on purpose, to teach redaction and refusal. No real credentials."
-# gitleaks reports paths as <source>/distil/data/..., so match from a path separator, not from ^.
+description = "Distil synthgen training set (4,404 generated rows). Its AX screens hold made-up tokens (for example a fake ghp_ token) on purpose, to teach redaction and refusal. No real credentials. Real captures (ax_captures.jsonl, usecase_ax_captures.jsonl) and every other file stay scanned."
+# CI mounts the repo at /repo; the optional prefix also lets a local run from the repo root match.
 paths = [
-  '''(?:^|/)distil/data/[^/]+\.jsonl$''',
+  '''^(?:/repo/)?distil/data/train_distil_clean\.jsonl$''',
 ]
