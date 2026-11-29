@@ -20,7 +20,7 @@ Bip runs on your Mac with Wi-Fi off and acts in 259 ms.</p>
   <img src="https://img.shields.io/badge/tests-2090-blue" alt="2090 tests">
 </p>
 
-Bip is a voice agent for the Mac. Say "Hey Bip" or hold a key, speak, and Bip acts on your apps through macOS
+Bip is a voice agent for the Mac. Hold ⌥B, speak, let go, and Bip acts on your apps through macOS
 Accessibility. The model that picks the actions is Qwen3.5-2B, distilled with Distil Labs and run on the laptop with
 MLX. Your voice and your screen never leave the machine.
 
@@ -186,7 +186,7 @@ The counts below come from the code, not estimates.
 ## Try saying
 
 ```text
-"Hey Bip, dark mode, volume twenty-five, five minute timer"     (three actions, one breath)
+"dark mode, volume twenty-five, five minute timer"              (three actions, one breath)
 "open a chrome window, one more, close all of them"             (working memory: "one more", "all of them")
 "take a photo, crop it, save it, make it my wallpaper"          then "put the wallpaper back"
 "open bluetooth settings"         "go to downloads"         "open discord in chrome"
@@ -195,7 +195,7 @@ The counts below come from the code, not estimates.
 "stop"                            (aborts a running chain)
 ```
 
-Bip is quiet by default. It speaks to answer a question, to say what failed, or to ask you to confirm. One spoken
+Bip listens only while you hold ⌥B, so people talking nearby never trigger it. It is quiet by default. It speaks to answer a question, to say what failed, or to ask you to confirm. One spoken
 sentence can hold several commands; a 13-step chain runs with 0 model calls ([`docs/CHAINS.md`](docs/CHAINS.md)).
 
 ## Results
