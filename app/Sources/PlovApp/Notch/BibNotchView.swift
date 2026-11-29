@@ -8,16 +8,43 @@ import SwiftUI
 @Observable
 final class BibNotchModel {
     var edge: NotchEdge = .top
-    /// The hardware (or simulated) notch this body is joined to, if any.
+    /// The hardware (or simulated) notch this body is joined to when docked, if any.
     var joinedCutout: HardwareCutout?
-    /// True while the notch is carried along the screen edge.
+    /// Active display's hardware (or simulated) cutout used during smooth 0...1 drag morphs.
+    var targetCutout: HardwareCutout?
+    /// True while the pointer is actively dragging BIP.
     var isDragging = false
+    /// True while `CADisplayLink` is stepping 60/120 fps drag or settle springs.
+    var isSpringDrivingMorph = false
+    /// True when BIP's settled resting posture is free-floating outside the notch.
+    var isFloating = false
+    /// Continuous morph progress: `1.0` = welded in notch/edge, `0.0` = free-floating buddy.
+    var dockBlend: CGFloat = 1.0
+    /// `0...1` proximity to the top-center magnetic notch field while dragging.
+    var magneticProximity: CGFloat = 0
+    /// Volume-preserving `(scaleX, scaleY)` squash/stretch factor (`1x1` at rest and under Reduce Motion).
+    var squashScale = CGSize(width: 1, height: 1)
+    /// Extra downward liquid elongation (pt) while top edge stays welded to `screen.maxY`.
+    var tetherExtraDepth: CGFloat = 0
+    /// True when BIP rests in the lower ~35% of the screen so cards open above it without clipping.
+    var floatingCardsOpenUpward = false
+    /// Horizontal room (pt) from `buddyGlobalCenter` to the left/right visible screen margins.
+    var floatingScreenRoomLeft: CGFloat = 2000
+    var floatingScreenRoomRight: CGFloat = 2000
+    /// Global AppKit center of BIP's body so floating eyes can glance subtly toward the pointer.
+    var buddyGlobalCenter: CGPoint?
     /// The hover hint card, shown after the pointer rests on the peeked notch.
     var showsHint = false
     /// BIP's settings card, docked under the open deck.
     var showsSettings = false
 
-    var panelSize: CGSize { NotchLayout.panelSize(for: edge) }
+    var usesFloatingCanvas: Bool {
+        isFloating || isSpringDrivingMorph || dockBlend < 0.999
+    }
+
+    var panelSize: CGSize {
+        NotchLayout.panelSize(for: usesFloatingCanvas ? .top : edge)
+    }
 }
 
 /// Everything the notch can ask the app to do.
@@ -58,10 +85,11 @@ enum BibNotchScene {
         )
     }
 
-    /// The short answer the notch itself is holding, if any (top edge only; side and bottom
-    /// edges hand answers to the attached panel).
+    /// The short answer the notch itself is holding, if any (top edge only; side/bottom edges
+    /// and free-floating buddy hand answers to the glass panel).
     static func notchAnswer(state: PlovAppState, model: BibNotchModel) -> BibPanelTurn? {
-        guard state.isNotchAnswerVisible, model.edge == .top, !model.isDragging,
+        guard state.isNotchAnswerVisible, model.edge == .top, !model.isFloating,
+              !model.isDragging, !model.isSpringDrivingMorph,
               !state.isGlassPanelOpen, state.pendingApproval == nil, !state.isVoiceListening,
               let turn = state.panelSession.turns.last, turn.role == .bib,
               NotchAnswerLayout.fits(turn.text)
@@ -70,8 +98,8 @@ enum BibNotchScene {
     }
 
     static func presentation(state: PlovAppState, model: BibNotchModel) -> NotchPresentation {
-        if model.isDragging { return .folded }
-        if state.isGlassPanelOpen && model.edge == .top {
+        if model.isDragging || model.isSpringDrivingMorph { return .folded }
+        if state.isGlassPanelOpen && model.edge == .top && !model.isFloating {
             return activity(for: state).isLive ? .stage : .folded
         }
         if notchAnswer(state: state, model: model) != nil { return .open }
@@ -109,12 +137,15 @@ enum BibNotchScene {
     /// Side edges have no room for words inside the body, so the stage label
     /// rides in a small card beside it.
     static func showsStageCaption(state: PlovAppState, model: BibNotchModel) -> Bool {
-        guard model.edge.isVertical, !model.isDragging, state.pendingApproval == nil, !state.isGlassPanelOpen else { return false }
+        guard model.edge.isVertical, !model.isFloating, model.dockBlend > 0.5,
+              !model.isDragging, !model.isSpringDrivingMorph,
+              state.pendingApproval == nil, !state.isGlassPanelOpen
+        else { return false }
         return presentation(state: state, model: model) == .stage
     }
 
     static func showsHintCard(state: PlovAppState, model: BibNotchModel) -> Bool {
-        model.showsHint && !model.isDragging && !state.isGlassPanelOpen
+        model.showsHint && !model.isDragging && !model.isSpringDrivingMorph && !state.isGlassPanelOpen
             && presentation(state: state, model: model) == .peek
     }
 
@@ -189,35 +220,122 @@ enum BibNotchScene {
         var settings: CGRect?
         var bodySize: NotchLayout.BodySize
         var presentation: NotchPresentation
+        var morph: BipFloatingMorphMetrics
+        var cardDirection: NotchCardDirection
     }
 
     static func regions(state: PlovAppState, model: BibNotchModel) -> Regions {
         let edge = model.edge
         let panel = model.panelSize
         let presentation = presentation(state: state, model: model)
-        var bodySize = NotchLayout.bodySize(edge: edge, presentation: presentation, cutout: model.joinedCutout)
-        if state.isGlassPanelOpen, edge == .top, !model.isDragging {
-            // Match the attached glass panel's exact width so the notch cap flares once from the
-            // top bezel and flows down into the panel with zero stair-step.
+        let isTopBridge = state.isGlassPanelOpen && edge == .top && !model.isDragging && !model.isFloating && !model.isSpringDrivingMorph
+        let attachedWidth: CGFloat? = {
+            guard isTopBridge else { return nil }
             let metrics = BibGlassPanelMetrics()
             let isBar = !state.panelSession.hasTurns
                 && !state.panelSession.isAwaitingAnswer
                 && !state.isVoiceListening
-            let attachedWidth = isBar ? metrics.compactWidth : metrics.width(isExpanded: state.panelSession.isExpanded)
+            return isBar ? metrics.compactWidth : metrics.width(isExpanded: state.panelSession.isExpanded)
+        }()
+        let answerTurn = notchAnswer(state: state, model: model)
+        let answerDepth = answerTurn.map {
+            NotchAnswerLayout.depth(for: $0.text, headerBand: model.joinedCutout?.height ?? 0)
+        }
+
+        let cutoutForMorph = model.isSpringDrivingMorph ? (model.targetCutout ?? model.joinedCutout) : model.joinedCutout
+        let morph = BipFloatingMorphMetrics.resolve(
+            edge: edge,
+            presentation: presentation,
+            cutout: cutoutForMorph,
+            dockBlend: model.dockBlend,
+            extraTetherDepth: model.tetherExtraDepth,
+            isTopPanelBridge: isTopBridge,
+            attachedPanelWidth: attachedWidth,
+            notchAnswerDepth: answerDepth,
+            notchAnswerWidth: NotchAnswerLayout.width
+        )
+
+        if model.usesFloatingCanvas {
+            let bodyW = morph.bodyWidth
+            let bodyH = morph.bodyHeight
+            let floatingMargin: CGFloat = 28
+            let opensUpward = model.floatingCardsOpenUpward && model.dockBlend < 0.05 && !model.isSpringDrivingMorph
+            let localY: CGFloat = opensUpward
+                ? (panel.height - bodyH - floatingMargin).rounded()
+                : (floatingMargin * (1 - model.dockBlend)).rounded()
+            let freeWeight = 1 - model.dockBlend
+
+            func clampedCenterOffset(for width: CGFloat) -> CGFloat {
+                let half = width / 2
+                var shift: CGFloat = 0
+                if half > model.floatingScreenRoomRight {
+                    shift = -(half - model.floatingScreenRoomRight)
+                } else if half > model.floatingScreenRoomLeft {
+                    shift = half - model.floatingScreenRoomLeft
+                }
+                return shift * freeWeight
+            }
+
+            let localX = ((panel.width - bodyW) / 2 + clampedCenterOffset(for: bodyW)).rounded()
+            let body = CGRect(x: localX, y: localY, width: bodyW, height: bodyH)
+            let bodySize = NotchLayout.BodySize(length: bodyW, depth: bodyH)
+            let direction: NotchCardDirection = opensUpward ? .up : .down
+
+            func floatingCardRect(_ card: NotchLayout.BodySize) -> CGRect {
+                let cx = ((panel.width - card.length) / 2 + clampedCenterOffset(for: card.length)).rounded()
+                let cy = opensUpward
+                    ? (body.minY - NotchLayout.cardGap - card.depth).rounded()
+                    : (body.maxY + NotchLayout.cardGap).rounded()
+                return CGRect(x: cx, y: cy, width: card.length, height: card.depth)
+            }
+
+            var regions = Regions(
+                body: body,
+                bodySize: bodySize,
+                presentation: presentation,
+                morph: morph,
+                cardDirection: direction
+            )
+            if showsPlanCard(state: state, model: model) {
+                regions.planCard = floatingCardRect(planCardSize(edge: .top))
+            }
+            if showsSettingsCard(state: state, model: model) {
+                regions.settings = floatingCardRect(settingsCardSize(edge: .top))
+            }
+            if showsPermissionCard(state: state, model: model) {
+                regions.permission = floatingCardRect(permissionCardSize(edge: .top))
+                return regions
+            }
+            if showsClearPill(state: state, model: model) {
+                regions.clearPill = floatingCardRect(clearPillSize(edge: .top))
+            }
+            if showsHintCard(state: state, model: model) {
+                regions.hint = floatingCardRect(hintCardSize(edge: .top))
+            }
+            return regions
+        }
+
+        var bodySize = NotchLayout.bodySize(edge: edge, presentation: presentation, cutout: model.joinedCutout)
+        if isTopBridge, let attachedWidth {
             let flare = model.joinedCutout != nil ? NotchLayout.cutoutFilletRadius : NotchLayout.curlRadius
             bodySize = NotchLayout.BodySize(
                 length: attachedWidth + 2 * flare,
                 depth: model.joinedCutout?.height ?? 28
             )
-        } else if let answer = notchAnswer(state: state, model: model) {
-            // The notch itself drops down around the answer, melting from black into glass.
+        } else if let answerDepth {
             bodySize = NotchLayout.BodySize(
                 length: NotchAnswerLayout.width,
-                depth: NotchAnswerLayout.depth(for: answer.text, headerBand: model.joinedCutout?.height ?? 0)
+                depth: answerDepth
             )
         }
         let body = NotchLayout.bodyRect(panelSize: panel, edge: edge, body: bodySize)
-        var regions = Regions(body: body, bodySize: bodySize, presentation: presentation)
+        var regions = Regions(
+            body: body,
+            bodySize: bodySize,
+            presentation: presentation,
+            morph: morph,
+            cardDirection: edge.cardDirection
+        )
         if showsPlanCard(state: state, model: model) {
             regions.planCard = NotchLayout.cardRect(
                 panelSize: panel, edge: edge, body: bodySize, card: planCardSize(edge: edge)
@@ -264,59 +382,70 @@ struct BibNotchView: View {
 
     private var activity: BibNotchActivity { BibNotchScene.activity(for: state) }
     private var isTopPanelBridge: Bool {
-        state.isGlassPanelOpen && model.edge == .top && !model.isDragging
+        state.isGlassPanelOpen && model.edge == .top && !model.isDragging && !model.isFloating && !model.isSpringDrivingMorph
     }
 
     var body: some View {
         let regions = BibNotchScene.regions(state: state, model: model)
         let presentation = regions.presentation
         let edge = model.edge
-        let motion = NotchMotion.respectingReduceMotion(model.isDragging ? NotchMotion.lift : NotchMotion.unfold, reduceMotion)
+        let direction = regions.cardDirection
+        // While CADisplayLink is stepping springs every display frame, avoid stacking a second
+        // SwiftUI spring on `bodySize` so the shape tracks the 60/120 fps physics with zero lag.
+        let discreteMotion = model.isSpringDrivingMorph
+            ? nil
+            : NotchMotion.respectingReduceMotion(model.isDragging ? NotchMotion.lift : NotchMotion.unfold, reduceMotion)
+        let squashAnchor: UnitPoint = model.dockBlend > 0.65 ? .top : .center
 
         ZStack(alignment: .topLeading) {
             notchBody(regions: regions, presentation: presentation)
                 .frame(width: regions.body.width, height: regions.body.height)
+                .scaleEffect(
+                    x: reduceMotion ? 1 : model.squashScale.width,
+                    y: reduceMotion ? 1 : model.squashScale.height,
+                    anchor: squashAnchor
+                )
                 .offset(x: regions.body.minX, y: regions.body.minY)
-                .animation(motion, value: presentation)
-                .animation(motion, value: model.joinedCutout)
-                .animation(motion, value: regions.bodySize)
+                .animation(discreteMotion, value: presentation)
+                .animation(discreteMotion, value: model.joinedCutout)
+                .animation(discreteMotion, value: regions.bodySize)
 
             if let card = regions.planCard, let plan = BibNotchScene.plan(for: state) {
                 NotchPlanCard(
                     plan: plan,
-                    direction: edge.cardDirection,
+                    direction: direction,
                     isExecuting: state.isApprovalExecuting,
                     errorMessage: state.lastErrorMessage,
                     actions: actions
                 )
                 .frame(width: card.width, height: card.height)
                 .offset(x: card.minX, y: card.minY)
-                .transition(cardTransition(edge: edge))
+                .transition(cardTransition(direction: direction))
             }
 
             if let rect = regions.settings {
                 NotchSettingsCardSurface(
                     state: state,
-                    direction: edge.cardDirection,
+                    direction: direction,
                     actions: actions
                 )
                 .frame(width: rect.width, height: rect.height)
                 .offset(x: rect.minX, y: rect.minY)
-                .transition(cardTransition(edge: edge))
+                .transition(cardTransition(direction: direction))
             }
 
             if let rect = regions.permission, let issue = state.voicePermissionIssue {
-                NotchPermissionCard(state: state, issue: issue, direction: edge.cardDirection)
+                NotchPermissionCard(state: state, issue: issue, direction: direction)
                     .frame(width: rect.width, height: rect.height)
                     .offset(x: rect.minX, y: rect.minY)
-                    .transition(cardTransition(edge: edge))
+                    .transition(cardTransition(direction: direction))
             }
 
             if let pill = regions.clearPill {
                 NotchClearPill(action: actions.onClear)
                     .frame(width: pill.width, height: pill.height)
                     .offset(x: pill.minX, y: pill.minY)
-                    .transition(cardTransition(edge: edge))
+                    .transition(cardTransition(direction: direction))
             }
 
             if let caption = regions.caption {
@@ -324,20 +453,24 @@ struct BibNotchView: View {
                     label: stageLabel,
                     tint: NotchStageIndicator.tint(for: activity, theme: state.eyeTheme),
                     showsClear: BibNotchScene.hasClearable(state: state),
-                    direction: edge.cardDirection,
+                    direction: direction,
                     onClear: actions.onClear
                 )
                 .frame(width: caption.width, height: caption.height)
                 .offset(x: caption.minX, y: caption.minY)
-                .transition(cardTransition(edge: edge))
+                .transition(cardTransition(direction: direction))
             }
 
             if let hint = regions.hint {
-                NotchHintCard(direction: edge.cardDirection, isVertical: edge.isVertical)
-                    .frame(width: hint.width, height: hint.height)
-                    .offset(x: hint.minX, y: hint.minY)
-                    .transition(cardTransition(edge: edge))
-                    .allowsHitTesting(false)
+                NotchHintCard(
+                    direction: direction,
+                    isVertical: edge.isVertical && !model.isFloating,
+                    isFloating: model.isFloating
+                )
+                .frame(width: hint.width, height: hint.height)
+                .offset(x: hint.minX, y: hint.minY)
+                .transition(cardTransition(direction: direction))
+                .allowsHitTesting(false)
             }
         }
         .frame(width: model.panelSize.width, height: model.panelSize.height, alignment: .topLeading)
@@ -357,16 +490,19 @@ struct BibNotchView: View {
     // MARK: - Body
 
     private func notchBody(regions: BibNotchScene.Regions, presentation: NotchPresentation) -> some View {
-        let flare = model.joinedCutout != nil ? NotchLayout.cutoutFilletRadius : NotchLayout.curlRadius
-        let corner = isTopPanelBridge ? 0 : cornerRadius(for: presentation)
+        let morph = regions.morph
+        let weld = Double(model.dockBlend)
+        let shapeEdge: NotchEdge = model.usesFloatingCanvas ? .top : model.edge
         let shape = NotchShape(
-            edge: model.edge,
-            flareRadius: flare,
-            cornerRadius: corner,
-            bezelHidden: 1
+            edge: shapeEdge,
+            flareRadius: morph.flareRadius,
+            cornerRadius: morph.farCornerRadius,
+            bezelHidden: morph.bezelHidden,
+            bezelCornerRadius: morph.bezelCornerRadius
         )
         let isDanger = state.pendingApproval?.requiresConfirmation == true || state.beamMode == .alert
         let hasNotchAnswer = BibNotchScene.notchAnswer(state: state, model: model) != nil
+        let freeAmount = 1.0 - weld
 
         return ZStack {
             if isTopPanelBridge {
@@ -379,64 +515,94 @@ struct BibNotchView: View {
                 let cutoutDepth = model.joinedCutout?.height ?? (model.edge.isVertical ? 14 : 26)
                 let solidFrac = min(0.36, cutoutDepth / max(1, regions.bodySize.depth))
                 BipNotchToGlassBackground(
-                    edge: model.edge,
-                    isWeldedToBezel: true,
+                    edge: shapeEdge,
+                    isWeldedToBezel: weld > 0.5,
+                    weldAmount: weld,
                     solidNotchFraction: solidFrac,
                     backdropLuminance: state.backdropLuminance,
                     backdropTint: state.backdropTint,
                     reduceTransparency: reduceTransparency,
-                    flareInset: flare,
-                    cornerRadius: corner
+                    flareInset: morph.flareRadius,
+                    cornerRadius: max(morph.farCornerRadius, morph.bezelCornerRadius)
                 )
                 .clipShape(shape)
                 .shadow(color: .black.opacity(0.34), radius: 22, y: 8)
 
-                if let cutout = model.joinedCutout, model.edge == .top {
+                if let cutout = model.joinedCutout, model.edge == .top, weld > 0.7 {
                     // Keep the physical camera cutout center 100% pure black.
                     UnevenRoundedRectangle(bottomLeadingRadius: 8, bottomTrailingRadius: 8, style: .continuous)
                         .fill(Color.black)
                         .frame(width: cutout.width + 8, height: cutout.height)
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                        .opacity(weld)
                 }
 
                 BipIridescentRim(
                     shape: shape,
-                    weldedEdge: model.edge,
+                    weldedEdge: shapeEdge,
+                    weldStrength: weld,
                     isFlowing: activity.isLive || state.panelSession.isStreamingBibTurn || hasNotchAnswer,
                     isDanger: isDanger,
                     lineWidth: 1.25,
                     innerGlowWidth: 6.5
                 )
             } else {
-                // Folded, peek, or stage: adaptive smoked glass wings anchored pure black at the cutout/bezel.
+                // Folded, peek, stage, or floating buddy: adaptive smoked glass anchored black at the bezel
+                // when docked, melting smoothly into a domed floating glass pebble when pulled out.
                 BipNotchToGlassBackground(
-                    edge: model.edge,
-                    isWeldedToBezel: true,
-                    solidNotchFraction: model.joinedCutout != nil ? 0.56 : 0.30,
+                    edge: shapeEdge,
+                    isWeldedToBezel: weld > 0.5,
+                    weldAmount: weld,
+                    solidNotchFraction: (model.joinedCutout != nil || model.targetCutout != nil) ? 0.56 : 0.30,
                     backdropLuminance: state.backdropLuminance,
                     backdropTint: state.backdropTint,
                     reduceTransparency: reduceTransparency,
-                    flareInset: flare,
-                    cornerRadius: corner
+                    flareInset: morph.flareRadius,
+                    cornerRadius: max(morph.farCornerRadius, morph.bezelCornerRadius)
                 )
+                .overlay {
+                    if freeAmount > 0.02 && !reduceTransparency {
+                        // Subtle upper glass dome sheen when floating outside the hardware bezel.
+                        LinearGradient(
+                            colors: [
+                                Color.white.opacity(0.14 * freeAmount),
+                                state.eyeTheme.glow.opacity(0.05 * freeAmount),
+                                .clear
+                            ],
+                            startPoint: .top,
+                            endPoint: .center
+                        )
+                    }
+                }
                 .clipShape(shape)
-                .shadow(color: .black.opacity(shadowOpacity(for: presentation)), radius: 8, y: 2)
+                .shadow(
+                    color: .black.opacity(shadowOpacity(for: presentation) + 0.16 * freeAmount + (model.isDragging ? 0.08 : 0)),
+                    radius: 8 + 10 * freeAmount + (model.isDragging ? 4 : 0),
+                    y: 2 + 5 * freeAmount + (model.isDragging ? 2 : 0)
+                )
 
-                if let cutout = model.joinedCutout, model.edge == .top {
+                if let cutout = model.joinedCutout ?? model.targetCutout,
+                   model.edge == .top,
+                   model.dockBlend > 0.85 {
+                    let maskAlpha = Double(NotchMagneticField.smoothstep(0.85, 0.99, model.dockBlend))
                     UnevenRoundedRectangle(bottomLeadingRadius: 8, bottomTrailingRadius: 8, style: .continuous)
                         .fill(Color.black)
-                        .frame(width: cutout.width + 10, height: cutout.height)
+                        .frame(width: cutout.width + 4, height: cutout.height)
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                        .opacity(maskAlpha)
+                        .clipShape(shape)
                 }
 
-                if activity.isLive || presentation == .peek || isDanger {
+                if activity.isLive || presentation == .peek || isDanger || freeAmount > 0.05 || model.magneticProximity > 0.04 {
+                    let isMagneticFlow = model.magneticProximity > 0.08 && !reduceMotion
                     BipIridescentRim(
                         shape: shape,
-                        weldedEdge: model.edge,
-                        isFlowing: activity.isLive,
+                        weldedEdge: shapeEdge,
+                        weldStrength: weld,
+                        isFlowing: activity.isLive || isMagneticFlow,
                         isDanger: isDanger,
-                        lineWidth: activity.isLive ? 1.15 : 0.85,
-                        innerGlowWidth: activity.isLive ? 5.0 : 3.0
+                        lineWidth: (activity.isLive || isMagneticFlow) ? 1.15 : 0.92,
+                        innerGlowWidth: (activity.isLive || isMagneticFlow) ? 5.2 : 3.4
                     )
                 } else {
                     shape
@@ -447,6 +613,11 @@ struct BibNotchView: View {
 
             bodyContent(presentation: presentation, size: regions.bodySize)
                 .clipShape(shape)
+
+            if !isTopPanelBridge && presentation != .open {
+                continuousEyesLayer(morph: morph, presentation: presentation)
+                    .clipShape(shape)
+            }
         }
     }
 
@@ -523,13 +694,13 @@ struct BibNotchView: View {
         )
     }
 
-    private func cardTransition(edge: NotchEdge) -> AnyTransition {
+    private func cardTransition(direction: NotchCardDirection) -> AnyTransition {
         if reduceMotion { return .opacity }
-        let anchor: UnitPoint = switch edge {
-        case .top: .top
-        case .bottom: .bottom
-        case .left: .leading
-        case .right: .trailing
+        let anchor: UnitPoint = switch direction {
+        case .down: .top
+        case .up: .bottom
+        case .trailing: .leading
+        case .leading: .trailing
         }
         return .modifier(
             active: NotchCardEmerge(progress: 0, anchor: anchor),
@@ -591,6 +762,38 @@ struct BibNotchView: View {
         .offset(y: -lid * eyeHeight / 2)
     }
 
+    /// Single persistent `BipEyes` view shared across folded, peek, stage, drag, and free-floating
+    /// states so BIP's eyes stay 100% continuous (never destroyed or crossfaded during morphs).
+    private func continuousEyesLayer(morph: BipFloatingMorphMetrics, presentation: NotchPresentation) -> some View {
+        let size = morph.eyeSize
+        let eyeHeight = size * 0.5
+        let lid: CGFloat = switch eyeMood {
+        case .idle, .smug: 0.45
+        case .thinking: 0.38
+        case .approval: 0.3
+        case .pointing: 0.28
+        case .speaking: 0.22
+        default: 0
+        }
+        let animates = presentation != .folded || model.dockBlend < 0.85 || model.isDragging
+        return BipEyes(
+            mood: eyeMood,
+            eyeHeight: eyeHeight,
+            levelProvider: activity == .listening
+                ? { [meter = state.voiceInputLevel] in Double(meter.current) }
+                : nil,
+            cursorAnchor: model.dockBlend < 0.5 ? model.buddyGlobalCenter : nil,
+            isLive: animates
+        )
+        .frame(width: size * 1.8, height: size)
+        .offset(y: -lid * eyeHeight / 2)
+        .position(x: morph.eyeCenter.x, y: morph.eyeCenter.y)
+    }
+
+    private func eyeSlotPlaceholder(size: CGFloat) -> some View {
+        Color.clear.frame(width: size * 1.8, height: size)
+    }
+
     private var stageLabel: String {
         if activity == .thinking && state.activeModelTier.uppercased().contains("8B") {
             return "8B · One sec"
@@ -602,10 +805,13 @@ struct BibNotchView: View {
 
     @ViewBuilder
     private var foldedContent: some View {
-        if model.edge.isVertical {
+        let dotOpacity = Double(NotchMagneticField.smoothstep(0.72, 0.96, model.dockBlend))
+        if model.dockBlend < 0.68 {
+            Color.clear
+        } else if model.edge.isVertical && !model.usesFloatingCanvas {
             VStack(spacing: 6) {
-                ghost(size: 18, animates: false)
-                statusDot
+                eyeSlotPlaceholder(size: 18)
+                statusDot.opacity(dotOpacity)
             }
             .padding(contentInsets)
         } else if isTopPanelBridge {
@@ -623,18 +829,20 @@ struct BibNotchView: View {
                 }
                 .padding(.horizontal, 22)
             }
-        } else if let cutout = model.joinedCutout {
+        } else if let cutout = model.joinedCutout ?? (model.isSpringDrivingMorph ? model.targetCutout : nil),
+                  model.edge == .top {
             CutoutWings(bodyLength: currentBodyLength, cutout: cutout) {
-                ghost(size: 14, animates: false)
+                eyeSlotPlaceholder(size: 14)
             } right: {
-                statusDot
+                statusDot.opacity(dotOpacity)
             }
         } else {
             HStack(spacing: 0) {
-                ghost(size: 18, animates: false)
+                eyeSlotPlaceholder(size: 18)
                 Spacer(minLength: cameraGap)
                 statusDot
                     .frame(width: 18)
+                    .opacity(dotOpacity)
             }
             .padding(contentInsets)
         }
@@ -662,9 +870,18 @@ struct BibNotchView: View {
 
     @ViewBuilder
     private var peekContent: some View {
-        if model.edge.isVertical {
+        if model.dockBlend < 0.5 {
+            HStack(spacing: 7) {
+                eyeSlotPlaceholder(size: 22)
+                wordmark
+                Spacer(minLength: 6)
+                NotchKeycap(text: "⌥ Space")
+            }
+            .padding(.leading, 15)
+            .padding(.trailing, 14)
+        } else if model.edge.isVertical {
             VStack(spacing: 5) {
-                ghost(size: 24, animates: true)
+                eyeSlotPlaceholder(size: 24)
                 Text("BIP")
                     .font(.system(size: 11.5, weight: .bold))
                     .tracking(1)
@@ -675,7 +892,7 @@ struct BibNotchView: View {
         } else if let cutout = model.joinedCutout {
             CutoutWings(bodyLength: currentBodyLength, cutout: cutout) {
                 HStack(spacing: 6) {
-                    ghost(size: 20, animates: true)
+                    eyeSlotPlaceholder(size: 20)
                     wordmark
                 }
             } right: {
@@ -683,7 +900,7 @@ struct BibNotchView: View {
             }
         } else {
             HStack(spacing: 7) {
-                ghost(size: 22, animates: true)
+                eyeSlotPlaceholder(size: 22)
                 wordmark
                 Spacer(minLength: cameraGap)
                 NotchKeycap(text: "⌥ Space")
@@ -705,9 +922,25 @@ struct BibNotchView: View {
 
     @ViewBuilder
     private var stageContent: some View {
-        if model.edge.isVertical {
+        if model.dockBlend < 0.5 {
+            HStack(spacing: 8) {
+                eyeSlotPlaceholder(size: 22)
+                Text(stageLabel)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.94))
+                    .contentTransition(.opacity)
+                    .lineLimit(1)
+                    .fixedSize()
+                    .animation(NotchMotion.crossfade, value: stageLabel)
+                Spacer(minLength: 6)
+                NotchStageIndicator(activity: activity, state: state)
+                    .frame(width: 34, height: 20)
+            }
+            .padding(.leading, 15)
+            .padding(.trailing, 16)
+        } else if model.edge.isVertical {
             VStack(spacing: 10) {
-                ghost(size: 24, animates: true)
+                eyeSlotPlaceholder(size: 24)
                 NotchStageIndicator(activity: activity, state: state)
                     .frame(width: 30, height: 20)
             }
@@ -735,7 +968,7 @@ struct BibNotchView: View {
             // Beside the camera the eyes and the live indicator say it all: no words that
             // could run under the cutout.
             CutoutWings(bodyLength: currentBodyLength, cutout: cutout) {
-                ghost(size: 22, animates: true)
+                eyeSlotPlaceholder(size: 22)
             } right: {
                 NotchStageIndicator(activity: activity, state: state)
                     .frame(width: 34, height: 20)
@@ -744,7 +977,7 @@ struct BibNotchView: View {
             .accessibilityLabel(stageLabel)
         } else {
             HStack(spacing: 7) {
-                ghost(size: 22, animates: true)
+                eyeSlotPlaceholder(size: 22)
                 Text(stageLabel)
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(.white.opacity(0.94))
@@ -1414,6 +1647,7 @@ private struct NotchPermissionCard: View {
 private struct NotchHintCard: View {
     let direction: NotchCardDirection
     let isVertical: Bool
+    var isFloating: Bool = false
 
     var body: some View {
         let shape = NotchCardShape(direction: direction, cornerRadius: 14)
@@ -1426,8 +1660,10 @@ private struct NotchHintCard: View {
                     .foregroundStyle(.white.opacity(0.95))
                     .lineLimit(1)
                 Text(isVertical
-                     ? "Hold ⌥ Space to talk\nTap it to type\nDrag me to any edge"
-                     : "Hold ⌥ Space to talk · tap it to type · drag me anywhere")
+                     ? "Hold ⌥ Space to talk\nTap it to type\nDrag me anywhere"
+                     : (isFloating
+                        ? "Hold ⌥ Space to talk · tap to type · drag to notch"
+                        : "Hold ⌥ Space to talk · tap it to type · drag me anywhere"))
                     .font(.system(size: 10.5, weight: .medium))
                     .foregroundStyle(BipInk.mute)
                     .lineSpacing(2)

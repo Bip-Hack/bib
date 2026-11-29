@@ -33,6 +33,8 @@ final class BipLiveVerifyRunner {
     private let outputDirectory: URL
     private let mode: String
     private var backdropWindow: NSWindow?
+    private var pointerWindow: NSWindow?
+    private let pointerModel = BipVerifyPointerModel()
 
     init?(
         state: PlovAppState,
@@ -51,6 +53,7 @@ final class BipLiveVerifyRunner {
     }
 
     func start() {
+        state.persistsPreferences = false
         try? FileManager.default.createDirectory(at: outputDirectory, withIntermediateDirectories: true)
         Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(500))
@@ -60,12 +63,16 @@ final class BipLiveVerifyRunner {
             if mode == "videos" || mode == "all" {
                 await runVideosSuite()
             }
+            if mode == "notch-drag" || mode == "all" {
+                await runNotchDragSuite()
+            }
+            pointerWindow?.orderOut(nil)
             backdropWindow?.orderOut(nil)
             NSApplication.shared.terminate(nil)
         }
     }
 
-    private func installBackdrop(theme: WallpaperTheme) {
+    private func installBackdrop(theme: WallpaperTheme, showsHardwareCutout: Bool = false) {
         guard let screen = NSScreen.main ?? NSScreen.screens.first else { return }
         if backdropWindow == nil {
             let win = NSWindow(
@@ -83,11 +90,41 @@ final class BipLiveVerifyRunner {
             backdropWindow = win
         }
         guard let backdropWindow else { return }
-        let hosting = NSHostingView(rootView: BipVerifyDesktopBackdrop(size: screen.frame.size, theme: theme))
+        let hosting = NSHostingView(
+            rootView: BipVerifyDesktopBackdrop(
+                size: screen.frame.size,
+                theme: theme,
+                showsHardwareCutout: showsHardwareCutout
+            )
+        )
         hosting.frame = CGRect(origin: .zero, size: screen.frame.size)
         backdropWindow.contentView = hosting
         backdropWindow.setFrame(screen.frame, display: true)
         backdropWindow.orderFrontRegardless()
+    }
+
+    private func ensurePointerOverlay(screen: NSScreen) {
+        if pointerWindow == nil {
+            let win = NSPanel(
+                contentRect: screen.frame,
+                styleMask: [.borderless, .nonactivatingPanel],
+                backing: .buffered,
+                defer: false
+            )
+            win.level = NSWindow.Level(rawValue: NSWindow.Level.mainMenu.rawValue + 6)
+            win.isOpaque = false
+            win.backgroundColor = .clear
+            win.ignoresMouseEvents = true
+            win.hasShadow = false
+            win.collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
+            win.isReleasedWhenClosed = false
+            let hosting = NSHostingView(rootView: BipVerifyPointerOverlay(model: pointerModel, screenFrame: screen.frame))
+            hosting.frame = CGRect(origin: .zero, size: screen.frame.size)
+            win.contentView = hosting
+            pointerWindow = win
+        }
+        pointerWindow?.setFrame(screen.frame, display: true)
+        pointerWindow?.orderFrontRegardless()
     }
 
     private func resetScene(simulateNotch: Bool = true, edge: NotchEdge = .top) {
@@ -358,6 +395,302 @@ final class BipLiveVerifyRunner {
         }
     }
 
+    // MARK: - Live Notch Pull-Out, Free Placement & Magnetic Drag-Back Suite
+
+    private func runNotchDragSuite() async {
+        notchController.suspendsPointerTracking = true
+        defer {
+            pointerModel.isVisible = false
+            pointerWindow?.orderOut(nil)
+            notchController.suspendsPointerTracking = false
+        }
+
+        guard let screen = NSScreen.main ?? NSScreen.screens.first else { return }
+        let fullBounds = CGRect(x: 0, y: 0, width: screen.frame.width, height: screen.frame.height)
+        ensurePointerOverlay(screen: screen)
+
+        func cubicEaseInOut(_ t: Double) -> CGFloat {
+            let c = min(max(t, 0), 1)
+            return CGFloat(c < 0.5 ? 4 * c * c * c : 1 - pow(-2 * c + 2, 3) / 2)
+        }
+
+        func lerpPoint(_ a: CGPoint, _ b: CGPoint, _ t: Double) -> CGPoint {
+            let e = cubicEaseInOut(t)
+            return CGPoint(x: a.x + (b.x - a.x) * e, y: a.y + (b.y - a.y) * e)
+        }
+
+        // --- Stills of every phase (Hardware Notch + Floating + Magnetic Pull-In + Non-Notch Pseudo-Notch) ---
+        installBackdrop(theme: .light, showsHardwareCutout: true)
+        resetScene(simulateNotch: true, edge: .top)
+        pointerModel.isVisible = false
+        try? await Task.sleep(for: .milliseconds(350))
+        notchController.refreshBackdropSample()
+        captureStills(prefix: "drag-01-docked-in-notch")
+
+        let notchGrab = CGPoint(x: screen.frame.midX - 55, y: screen.frame.maxY - 16)
+        pointerModel.isVisible = true
+        pointerModel.isPressed = true
+        pointerModel.globalPoint = notchGrab
+        notchController.beginInteractiveDragSimulation(at: notchGrab)
+        let tetherPt = CGPoint(x: notchGrab.x + 8, y: notchGrab.y - 42)
+        pointerModel.globalPoint = tetherPt
+        notchController.updateInteractiveDragSimulation(to: tetherPt)
+        try? await Task.sleep(for: .milliseconds(160))
+        captureStills(prefix: "drag-02-pull-out-tether")
+
+        let freeSpot = CGPoint(x: screen.frame.midX + 250, y: screen.frame.maxY - 260)
+        pointerModel.globalPoint = freeSpot
+        notchController.updateInteractiveDragSimulation(to: freeSpot)
+        try? await Task.sleep(for: .milliseconds(260))
+        pointerModel.isPressed = false
+        notchController.endInteractiveDragSimulation(at: freeSpot)
+        pointerModel.isVisible = false
+        try? await Task.sleep(for: .milliseconds(560))
+        notchController.refreshBackdropSample()
+        captureStills(prefix: "drag-03-floating-buddy-settled")
+
+        // Hover peek on floating buddy
+        state.handleNotchEvent(.hoverEntered)
+        notchController.model.showsHint = true
+        try? await Task.sleep(for: .milliseconds(420))
+        captureStills(prefix: "drag-04-floating-buddy-peek")
+        notchController.model.showsHint = false
+        state.handleNotchEvent(.hoverExited)
+        try? await Task.sleep(for: .milliseconds(320))
+
+        // Magnetic pull-in capture frame
+        if let body = notchController.bodyFrame {
+            let grabFloat = CGPoint(x: body.midX, y: body.midY)
+            pointerModel.isVisible = true
+            pointerModel.isPressed = true
+            pointerModel.globalPoint = grabFloat
+            notchController.beginInteractiveDragSimulation(at: grabFloat)
+            let nearNotch = CGPoint(x: screen.frame.midX + 26, y: screen.frame.maxY - 54)
+            pointerModel.globalPoint = nearNotch
+            notchController.updateInteractiveDragSimulation(to: nearNotch)
+            try? await Task.sleep(for: .milliseconds(240))
+            captureStills(prefix: "drag-05-magnetic-pull-in")
+            pointerModel.isPressed = false
+            notchController.endInteractiveDragSimulation(at: nearNotch)
+            pointerModel.isVisible = false
+            try? await Task.sleep(for: .milliseconds(540))
+        }
+        captureStills(prefix: "drag-06-redocked-in-notch")
+
+        // Non-notch Mac top-center pseudo-notch + Dark floating buddy with Metal screen-edge glow
+        installBackdrop(theme: .dark, showsHardwareCutout: false)
+        resetScene(simulateNotch: false, edge: .top)
+        pointerModel.isVisible = false
+        try? await Task.sleep(for: .milliseconds(350))
+        notchController.refreshBackdropSample()
+        captureStills(prefix: "drag-07-non-notch-pseudo-docked")
+
+        notchController.floatOutsideNotch(
+            at: CGPoint(x: screen.frame.midX + 240, y: screen.frame.maxY - 250),
+            animated: false
+        )
+        state.isVoiceListening = true
+        state.voiceInputLevel.update(rms: 0.09)
+        BibAudioLevelMeter.shared.push(rms: 0.09)
+        state.syncNotchActivity()
+        try? await Task.sleep(for: .milliseconds(860))
+        captureStills(prefix: "drag-08-dark-floating-listening-glow")
+        state.isVoiceListening = false
+        state.syncNotchActivity()
+
+        // --- Video A (60 fps, Notched Mac, Light Desktop):
+        //     Docked -> Pull out (surface tension + pop into floating buddy, continuous eyes)
+        //     -> Free placement + hover peek -> Grab & drag near notch (magnetic pull-in, mid-drag
+        //     reversal demonstrating interruptibility, then smooth magnetic snap-back into notch!)
+        installBackdrop(theme: .light, showsHardwareCutout: true)
+        resetScene(simulateNotch: true, edge: .top)
+        pointerModel.isVisible = false
+        pointerModel.isPressed = false
+        try? await Task.sleep(for: .milliseconds(350))
+        notchController.refreshBackdropSample()
+
+        let v1Grab = CGPoint(x: screen.frame.midX - 56, y: screen.frame.maxY - 16)
+        let v1FreeA = CGPoint(x: screen.frame.midX + 240, y: screen.frame.maxY - 255)
+        let v1FreeB = CGPoint(x: screen.frame.midX - 230, y: screen.frame.maxY - 295)
+        let v1NearNotch = CGPoint(x: screen.frame.midX - 24, y: screen.frame.maxY - 58)
+        let v1PullBack = CGPoint(x: screen.frame.midX - 140, y: screen.frame.maxY - 185)
+        let v1SnapHome = CGPoint(x: screen.frame.midX + 12, y: screen.frame.maxY - 38)
+        var v1Stage = 0
+
+        await recordClip(
+            to: outputDirectory.appendingPathComponent("video-03-notch-pullout-float-dragback-light.mp4"),
+            bounds: fullBounds,
+            durationSeconds: 7.4,
+            fps: 60
+        ) { elapsed in
+            if elapsed < 0.45 {
+                // 0.0 - 0.45s: Calm docked in hardware notch, pointer approaches
+                self.pointerModel.isVisible = true
+                self.pointerModel.isPressed = false
+                self.pointerModel.globalPoint = lerpPoint(
+                    CGPoint(x: screen.frame.midX - 180, y: screen.frame.maxY - 140),
+                    v1Grab,
+                    elapsed / 0.45
+                )
+            } else if elapsed < 1.85 {
+                // 0.45 - 1.85s: Press & pull smoothly out of the notch to free desktop spot A
+                if v1Stage < 1 {
+                    v1Stage = 1
+                    self.pointerModel.isPressed = true
+                    self.pointerModel.globalPoint = v1Grab
+                    self.notchController.beginInteractiveDragSimulation(at: v1Grab)
+                }
+                let pt = lerpPoint(v1Grab, v1FreeA, (elapsed - 0.45) / 1.40)
+                self.pointerModel.globalPoint = pt
+                self.notchController.updateInteractiveDragSimulation(to: pt)
+            } else if elapsed < 3.05 {
+                // 1.85 - 3.05s: Release at free spot A -> spring settle -> hover peek!
+                if v1Stage < 2 {
+                    v1Stage = 2
+                    self.pointerModel.isPressed = false
+                    self.notchController.endInteractiveDragSimulation(at: v1FreeA)
+                }
+                if elapsed > 2.25 && v1Stage < 3 {
+                    v1Stage = 3
+                    self.pointerModel.globalPoint = CGPoint(x: v1FreeA.x + 42, y: v1FreeA.y - 6)
+                    self.state.handleNotchEvent(.hoverEntered)
+                }
+                if elapsed > 2.85 && v1Stage < 4 {
+                    v1Stage = 4
+                    self.pointerModel.isVisible = false
+                    self.state.handleNotchEvent(.hoverExited)
+                }
+            } else if elapsed < 4.20 {
+                // 3.05 - 4.20s: Reposition freely across screen to spot B and release
+                if v1Stage < 5 {
+                    v1Stage = 5
+                    let cur = self.notchController.bodyFrame.map { CGPoint(x: $0.midX, y: $0.midY) } ?? v1FreeA
+                    self.pointerModel.isPressed = true
+                    self.pointerModel.globalPoint = cur
+                    self.notchController.beginInteractiveDragSimulation(at: cur)
+                }
+                let pt = lerpPoint(v1FreeA, v1FreeB, (elapsed - 3.05) / 0.90)
+                if elapsed < 3.95 {
+                    self.pointerModel.globalPoint = pt
+                    self.notchController.updateInteractiveDragSimulation(to: pt)
+                } else if v1Stage < 6 {
+                    v1Stage = 6
+                    self.pointerModel.isPressed = false
+                    self.notchController.endInteractiveDragSimulation(at: v1FreeB)
+                }
+            } else if elapsed < 5.35 {
+                // 4.20 - 5.35s: Drag toward notch (magnetic pull-in!), then interrupt & pull back out!
+                if v1Stage < 7 {
+                    v1Stage = 7
+                    let cur = self.notchController.bodyFrame.map { CGPoint(x: $0.midX, y: $0.midY) } ?? v1FreeB
+                    self.pointerModel.isPressed = true
+                    self.pointerModel.globalPoint = cur
+                    self.notchController.beginInteractiveDragSimulation(at: cur)
+                }
+                let pt = elapsed < 4.85
+                    ? lerpPoint(v1FreeB, v1NearNotch, (elapsed - 4.20) / 0.65)
+                    : lerpPoint(v1NearNotch, v1PullBack, (elapsed - 4.85) / 0.50)
+                self.pointerModel.globalPoint = pt
+                self.notchController.updateInteractiveDragSimulation(to: pt)
+            } else if elapsed < 6.35 {
+                // 5.35 - 6.35s: Drag smoothly back into the magnetic notch pocket and release!
+                let pt = lerpPoint(v1PullBack, v1SnapHome, min(1.0, (elapsed - 5.35) / 0.72))
+                if elapsed < 6.10 {
+                    self.pointerModel.globalPoint = pt
+                    self.notchController.updateInteractiveDragSimulation(to: pt)
+                } else if v1Stage < 8 {
+                    v1Stage = 8
+                    self.pointerModel.isPressed = false
+                    self.notchController.endInteractiveDragSimulation(at: v1SnapHome)
+                }
+            } else {
+                // 6.35 - 7.40s: Settled seamlessly back in the hardware notch
+                self.pointerModel.isVisible = false
+            }
+        }
+
+        // --- Video B (60 fps, Non-Notch Mac Top-Center Pseudo-Notch + Dark Desktop + Edge Glow):
+        //     Pseudo-notch pull-out -> Floating voice listening (PR #35 Metal screen-edge glow
+        //     blooming from floating buddy!) -> Upward flick/drag back into pseudo-notch!
+        installBackdrop(theme: .dark, showsHardwareCutout: false)
+        resetScene(simulateNotch: false, edge: .top)
+        pointerModel.isVisible = false
+        pointerModel.isPressed = false
+        try? await Task.sleep(for: .milliseconds(350))
+        notchController.refreshBackdropSample()
+
+        let v2Grab = CGPoint(x: screen.frame.midX, y: screen.frame.maxY - 14)
+        let v2Free = CGPoint(x: screen.frame.midX + 270, y: screen.frame.maxY - 280)
+        let v2FlickRelease = CGPoint(x: screen.frame.midX + 28, y: screen.frame.maxY - 72)
+        var v2Stage = 0
+
+        await recordClip(
+            to: outputDirectory.appendingPathComponent("video-04-pseudo-notch-glow-and-dragback-dark.mp4"),
+            bounds: fullBounds,
+            durationSeconds: 5.8,
+            fps: 60
+        ) { elapsed in
+            if elapsed < 0.35 {
+                self.pointerModel.isVisible = true
+                self.pointerModel.isPressed = false
+                self.pointerModel.globalPoint = lerpPoint(
+                    CGPoint(x: screen.frame.midX - 120, y: screen.frame.maxY - 110),
+                    v2Grab,
+                    elapsed / 0.35
+                )
+            } else if elapsed < 1.55 {
+                if v2Stage < 1 {
+                    v2Stage = 1
+                    self.pointerModel.isPressed = true
+                    self.pointerModel.globalPoint = v2Grab
+                    self.notchController.beginInteractiveDragSimulation(at: v2Grab)
+                }
+                let pt = lerpPoint(v2Grab, v2Free, (elapsed - 0.35) / 1.20)
+                self.pointerModel.globalPoint = pt
+                self.notchController.updateInteractiveDragSimulation(to: pt)
+            } else if elapsed < 3.45 {
+                if v2Stage < 2 {
+                    v2Stage = 2
+                    self.pointerModel.isPressed = false
+                    self.notchController.endInteractiveDragSimulation(at: v2Free)
+                }
+                if elapsed > 1.95 && elapsed < 3.15 {
+                    self.pointerModel.isVisible = false
+                    if !self.state.isVoiceListening {
+                        self.state.isVoiceListening = true
+                        self.state.syncNotchActivity()
+                    }
+                    let wave = Float(0.03 + 0.09 * abs(sin(elapsed * 8.0)))
+                    self.state.voiceInputLevel.update(rms: wave)
+                    BibAudioLevelMeter.shared.push(rms: wave)
+                } else if elapsed >= 3.15 && self.state.isVoiceListening {
+                    self.state.isVoiceListening = false
+                    self.state.syncNotchActivity()
+                }
+            } else if elapsed < 4.75 {
+                if v2Stage < 3 {
+                    v2Stage = 3
+                    let cur = self.notchController.bodyFrame.map { CGPoint(x: $0.midX, y: $0.midY) } ?? v2Free
+                    self.pointerModel.isVisible = true
+                    self.pointerModel.isPressed = true
+                    self.pointerModel.globalPoint = cur
+                    self.notchController.beginInteractiveDragSimulation(at: cur)
+                }
+                let pt = lerpPoint(v2Free, v2FlickRelease, min(1.0, (elapsed - 3.45) / 1.05))
+                if elapsed < 4.55 {
+                    self.pointerModel.globalPoint = pt
+                    self.notchController.updateInteractiveDragSimulation(to: pt)
+                } else if v2Stage < 4 {
+                    v2Stage = 4
+                    self.pointerModel.isPressed = false
+                    self.notchController.endInteractiveDragSimulation(at: v2FlickRelease)
+                }
+            } else {
+                self.pointerModel.isVisible = false
+            }
+        }
+    }
+
     private func recordClip(
         to url: URL,
         bounds: CGRect,
@@ -490,6 +823,7 @@ final class BipLiveVerifyRunner {
 struct BipVerifyDesktopBackdrop: View {
     let size: CGSize
     let theme: BipLiveVerifyRunner.WallpaperTheme
+    var showsHardwareCutout: Bool = false
 
     var body: some View {
         ZStack(alignment: .top) {
@@ -579,7 +913,57 @@ struct BipVerifyDesktopBackdrop: View {
                     .fill(theme == .light ? Color.white.opacity(0.76) : Color(red: 0.11, green: 0.13, blue: 0.19).opacity(0.82))
             )
             .padding(.top, 96)
+
+            if showsHardwareCutout {
+                // Represents the physical MacBook camera housing on the simulated display
+                // so recordings clearly show BIP detaching from and re-merging into the cutout.
+                UnevenRoundedRectangle(bottomLeadingRadius: 9, bottomTrailingRadius: 9, style: .continuous)
+                    .fill(Color.black)
+                    .frame(width: HardwareCutout.simulated.width, height: HardwareCutout.simulated.height)
+            }
         }
         .frame(width: size.width, height: size.height)
+    }
+}
+
+@MainActor
+@Observable
+final class BipVerifyPointerModel {
+    var isVisible: Bool = false
+    var isPressed: Bool = false
+    var globalPoint: CGPoint = .zero
+}
+
+private struct BipVerifyPointerOverlay: View {
+    let model: BipVerifyPointerModel
+    let screenFrame: CGRect
+
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            Color.clear
+            if model.isVisible {
+                let localX = model.globalPoint.x - screenFrame.minX
+                let localY = screenFrame.maxY - model.globalPoint.y
+                ZStack {
+                    if model.isPressed {
+                        Circle()
+                            .strokeBorder(Color.white.opacity(0.75), lineWidth: 1.6)
+                            .background(Circle().fill(Color.white.opacity(0.18)))
+                            .frame(width: 28, height: 28)
+                    }
+                    Circle()
+                        .fill(model.isPressed ? Color.white : Color.white.opacity(0.92))
+                        .frame(width: model.isPressed ? 10 : 12, height: model.isPressed ? 10 : 12)
+                        .overlay(
+                            Circle()
+                                .strokeBorder(Color.black.opacity(0.55), lineWidth: 1.2)
+                        )
+                        .shadow(color: .black.opacity(0.38), radius: 4, y: 2)
+                }
+                .position(x: localX, y: localY)
+            }
+        }
+        .frame(width: screenFrame.width, height: screenFrame.height)
+        .allowsHitTesting(false)
     }
 }

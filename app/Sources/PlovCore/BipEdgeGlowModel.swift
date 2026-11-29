@@ -200,7 +200,8 @@ public struct BipGlowGeometry: Sendable, Equatable {
         notchLocalRect: CGRect?,
         panelLocalRect: CGRect?,
         edge: NotchEdge,
-        prefersPanelTarget: Bool
+        prefersPanelTarget: Bool,
+        isFloatingFreely: Bool = false
     ) -> BipGlowGeometry {
         let safeW = max(1, screenSize.width)
         let safeH = max(1, screenSize.height)
@@ -221,7 +222,7 @@ public struct BipGlowGeometry: Sendable, Equatable {
         let activeRect: CGRect
         if prefersPanelTarget, let panel = panelLocalRect, screenBounds.intersects(panel) {
             // Union with the top notch cap when attached on the top edge so collapse wraps the one combined shape.
-            activeRect = edge == .top && notchLocalRect != nil ? panel.union(baseNotch) : panel
+            activeRect = (!isFloatingFreely && edge == .top && notchLocalRect != nil) ? panel.union(baseNotch) : panel
         } else {
             activeRect = baseNotch
         }
@@ -233,15 +234,23 @@ public struct BipGlowGeometry: Sendable, Equatable {
             height: min(max(20, activeRect.height), safeH)
         )
 
-        let anchorPoint: CGPoint = switch edge {
-        case .top:
-            CGPoint(x: min(max(0.05, clampedOrigin.midX / safeW), 0.95), y: 0.0)
-        case .bottom:
-            CGPoint(x: min(max(0.05, clampedOrigin.midX / safeW), 0.95), y: 1.0)
-        case .left:
-            CGPoint(x: 0.0, y: min(max(0.05, clampedOrigin.midY / safeH), 0.95))
-        case .right:
-            CGPoint(x: 1.0, y: min(max(0.05, clampedOrigin.midY / safeH), 0.95))
+        let anchorPoint: CGPoint
+        if isFloatingFreely {
+            anchorPoint = CGPoint(
+                x: min(max(0.03, clampedOrigin.midX / safeW), 0.97),
+                y: min(max(0.03, clampedOrigin.midY / safeH), 0.97)
+            )
+        } else {
+            anchorPoint = switch edge {
+            case .top:
+                CGPoint(x: min(max(0.05, clampedOrigin.midX / safeW), 0.95), y: 0.0)
+            case .bottom:
+                CGPoint(x: min(max(0.05, clampedOrigin.midX / safeW), 0.95), y: 1.0)
+            case .left:
+                CGPoint(x: 0.0, y: min(max(0.05, clampedOrigin.midY / safeH), 0.95))
+            case .right:
+                CGPoint(x: 1.0, y: min(max(0.05, clampedOrigin.midY / safeH), 0.95))
+            }
         }
 
         let radius = min(34, min(clampedOrigin.width, clampedOrigin.height) * 0.45)
@@ -290,9 +299,11 @@ public struct BipAdaptiveGlassParameters: Sendable, Equatable {
     public static func resolve(
         backdropLuminance rawLuminance: Double,
         isWeldedToBezel: Bool,
+        weldAmount: Double? = nil,
         reduceTransparency: Bool = false
     ) -> BipAdaptiveGlassParameters {
         let luma = min(1, max(0, rawLuminance.isFinite ? rawLuminance : 0.25))
+        let weld = min(1, max(0, weldAmount ?? (isWeldedToBezel ? 1.0 : 0.0)))
 
         if reduceTransparency {
             return BipAdaptiveGlassParameters(
@@ -310,10 +321,13 @@ public struct BipAdaptiveGlassParameters: Sendable, Equatable {
         // while still letting bright desktop hues & window shapes refract clearly through the lower glass.
         // Darker desktops get a lighter scrim plus a subtle frosted luminance lift so the glass never
         // disappears as flat black.
-        let bezel = isWeldedToBezel ? 1.0 : (0.58 + 0.18 * luma)
-        let shoulder = isWeldedToBezel ? (0.72 + 0.12 * luma) : (0.44 + 0.20 * luma)
-        let mid = 0.26 + 0.28 * luma
-        let bottom = 0.16 + 0.24 * luma
+        let freeBezel = 0.72 + 0.14 * luma
+        let freeShoulder = 0.56 + 0.18 * luma
+        let weldedShoulder = 0.72 + 0.12 * luma
+        let bezel = freeBezel + (1.0 - freeBezel) * weld
+        let shoulder = freeShoulder + (weldedShoulder - freeShoulder) * weld
+        let mid = (0.34 + 0.28 * luma) * (1 - weld) + (0.26 + 0.28 * luma) * weld
+        let bottom = (0.24 + 0.24 * luma) * (1 - weld) + (0.16 + 0.24 * luma) * weld
         let frostLift = 0.095 * (1.0 - 0.55 * luma)
         let ambientTint = 0.12 + 0.06 * (1.0 - abs(luma - 0.5) * 2.0)
         let textShadow = 0.22 + 0.30 * luma

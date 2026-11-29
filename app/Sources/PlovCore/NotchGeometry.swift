@@ -475,4 +475,950 @@ public enum NotchLayout {
         }
         return (moved, currentVelocity)
     }
+
+    // MARK: - Free-floating buddy & magnetic notch morph
+
+    /// Compact floating buddy sizes for each presentation when living freely outside the notch.
+    public static func floatingBodySize(for presentation: NotchPresentation) -> BodySize {
+        switch presentation {
+        case .folded: BodySize(length: 64, depth: 46)
+        case .peek: BodySize(length: 186, depth: 46)
+        case .stage: BodySize(length: 236, depth: 48)
+        case .open: BodySize(length: 380, depth: 142)
+        }
+    }
+
+    /// Corner radius of the free-floating squircle/pill buddy (`dockBlend == 0`).
+    public static func floatingCornerRadius(for presentation: NotchPresentation) -> CGFloat {
+        switch presentation {
+        case .folded: 21
+        case .peek: 22
+        case .stage: 23
+        case .open: 24
+        }
+    }
+
+    /// Default initial free-floating center when popped out of the notch via menu/command
+    /// with no previously saved floating coordinates: upper-right workspace clear of the menu bar.
+    public static func defaultFloatingCenter(screenFrame: CGRect, visibleFrame: CGRect) -> CGPoint {
+        let candidate = CGPoint(
+            x: visibleFrame.maxX - 88,
+            y: visibleFrame.maxY - 68
+        )
+        return clampedFloatingCenter(candidate, screenFrame: screenFrame, visibleFrame: visibleFrame)
+    }
+
+    /// Clamps a free-floating buddy center inside `visibleFrame` so BIP never hides off-screen,
+    /// under the Dock, or behind the menu bar strip.
+    public static func clampedFloatingCenter(
+        _ center: CGPoint,
+        screenFrame: CGRect,
+        visibleFrame: CGRect,
+        bodySize: BodySize = BodySize(length: 64, depth: 46),
+        margin: CGFloat = 14
+    ) -> CGPoint {
+        let usable = visibleFrame.width > 0 && visibleFrame.height > 0 ? visibleFrame : screenFrame
+        let halfW = bodySize.length / 2
+        let halfH = bodySize.depth / 2
+        let minX = usable.minX + halfW + margin
+        let maxX = max(minX, usable.maxX - halfW - margin)
+        let minY = usable.minY + halfH + margin
+        let topClearance = min(usable.maxY - halfH - 8, screenFrame.maxY - halfH - 36)
+        let maxY = max(minY, topClearance)
+        return CGPoint(
+            x: min(max(center.x, minX), maxX),
+            y: min(max(center.y, minY), maxY)
+        )
+    }
+
+    /// Soft progressive boundary resistance (WWDC Designing Fluid Interfaces rubber-band curve).
+    public static func rubberBand(overshoot: CGFloat, dimension: CGFloat, constant: CGFloat = 0.52) -> CGFloat {
+        guard dimension > 0, overshoot != 0 else { return 0 }
+        let sign: CGFloat = overshoot < 0 ? -1 : 1
+        let absOvershoot = abs(overshoot)
+        let resisted = (absOvershoot * dimension * constant) / (dimension + constant * absOvershoot)
+        return sign * resisted
+    }
+
+    /// Applies soft rubber-band resistance when dragging past the safe visible bounds.
+    public static func rubberBandedFloatingCenter(
+        _ center: CGPoint,
+        screenFrame: CGRect,
+        visibleFrame: CGRect,
+        bodySize: BodySize = BodySize(length: 64, depth: 46),
+        margin: CGFloat = 14
+    ) -> CGPoint {
+        let clamped = clampedFloatingCenter(
+            center,
+            screenFrame: screenFrame,
+            visibleFrame: visibleFrame,
+            bodySize: bodySize,
+            margin: margin
+        )
+        // Do not rubber-band upward near the top edge so approaching the top-center notch feels unhindered.
+        let rawY = center.y > clamped.y
+            ? min(center.y, screenFrame.maxY - bodySize.depth / 2)
+            : clamped.y + rubberBand(overshoot: center.y - clamped.y, dimension: 72)
+        return CGPoint(
+            x: clamped.x + rubberBand(overshoot: center.x - clamped.x, dimension: 72),
+            y: rawY
+        )
+    }
+
+    /// Encodes a floating buddy center as normalized `[0...1]` screen coordinates so placement
+    /// survives resolution changes and display fallback cleanly.
+    public static func normalizedFloatingPosition(center: CGPoint, screenFrame: CGRect) -> CGPoint {
+        let safeW = max(1, screenFrame.width)
+        let safeH = max(1, screenFrame.height)
+        return CGPoint(
+            x: min(max((center.x - screenFrame.minX) / safeW, 0), 1),
+            y: min(max((center.y - screenFrame.minY) / safeH, 0), 1)
+        )
+    }
+
+    /// Restores a global floating buddy center from normalized `[0...1]` screen coordinates,
+    /// clamped safely inside the current display's `visibleFrame`.
+    public static func floatingCenter(
+        fromNormalized normalized: CGPoint,
+        screenFrame: CGRect,
+        visibleFrame: CGRect,
+        bodySize: BodySize = BodySize(length: 64, depth: 46)
+    ) -> CGPoint {
+        let candidate = CGPoint(
+            x: screenFrame.minX + min(max(normalized.x, 0), 1) * screenFrame.width,
+            y: screenFrame.minY + min(max(normalized.y, 0), 1) * screenFrame.height
+        )
+        return clampedFloatingCenter(
+            candidate,
+            screenFrame: screenFrame,
+            visibleFrame: visibleFrame,
+            bodySize: bodySize
+        )
+    }
+
+    /// Exponential-decay scroll/throw momentum projection (WWDC Designing Fluid Interfaces).
+    public static func projectMomentum(
+        position: CGPoint,
+        velocity: CGPoint,
+        decelerationRate: CGFloat = 0.990
+    ) -> CGPoint {
+        let factor = (decelerationRate / max(0.0001, 1 - decelerationRate)) / 1000.0
+        return CGPoint(
+            x: position.x + velocity.x * factor,
+            y: position.y + velocity.y * factor
+        )
+    }
+
+    /// Global center of the docked notch body on `edge` at `alongOffset`.
+    public static func dockedBodyCenter(
+        screen: CGRect,
+        edge: NotchEdge,
+        alongOffset: CGFloat,
+        presentation: NotchPresentation = .folded,
+        cutout: HardwareCutout?
+    ) -> CGPoint {
+        let joins = joinsCutout(edge: edge, alongOffset: alongOffset, cutout: cutout)
+        let placedOffset = joins ? 0 : alongOffset
+        let panel = panelFrame(screen: screen, edge: edge, alongOffset: placedOffset)
+        let body = bodySize(edge: edge, presentation: presentation, cutout: joins ? cutout : nil)
+        let local = bodyRect(panelSize: panel.size, edge: edge, body: body)
+        let global = globalRect(local, panelFrame: panel)
+        return CGPoint(x: global.midX, y: global.midY)
+    }
 }
+
+/// Pure magnetic field around the top-center notch (hardware cutout on notched MacBooks,
+/// or top-center pseudo-notch on non-notch displays) governing pull-out surface tension,
+/// hysteresis breakaway, and magnetic pull-in capture.
+public enum NotchMagneticField {
+    /// Downward pull distance (pt) before a docked notch breaks free into a floating buddy.
+    public static let pullOutBreakawayDistance: CGFloat = 56
+    /// Normalized elliptical radius (`0...1`) inside which a free-dragged buddy magnetically snaps in.
+    public static let snapInNormalizedRadius: CGFloat = 0.56
+    /// Larger exit radius (`> snapInNormalizedRadius`) providing hysteresis so steady hands never chatter.
+    public static let snapOutNormalizedRadius: CGFloat = 0.68
+    /// Outer vertical reach (pt below the notch center) where subtle magnetic attraction begins.
+    public static let outerFieldDepth: CGFloat = 132
+
+    public struct Evaluation: Sendable, Equatable {
+        /// Where BIP's center wants to move on this frame.
+        public var targetCenter: CGPoint
+        /// Target morph blend (`0` = free-floating pebble, `1` = welded notch).
+        public var targetDockBlend: CGFloat
+        /// `0...1` proximity inside the notch's magnetic field (drives subtle rim/stretch anticipation).
+        public var magneticProximity: CGFloat
+        /// True while BIP is still held by surface tension when pulling out of a docked state.
+        public var isTethered: Bool
+        /// True while a free-dragged buddy is captured inside the magnetic notch pocket.
+        public var isCapturedInPocket: Bool
+        /// Vertical liquid tether stretch (`0...1`) while pulling against notch surface tension.
+        public var tetherStretch: CGFloat
+        /// Extra downward liquid elongation (pt) while top edge stays welded to `screen.maxY`.
+        public var tetherExtraDepth: CGFloat
+    }
+
+    /// Top-center notch home in AppKit global coordinates — hardware notch when `cutout != nil`,
+    /// or top-center pseudo-notch when `cutout == nil`.
+    public static func notchHomeCenter(screenFrame: CGRect, cutout: HardwareCutout?) -> CGPoint {
+        let docked = NotchLayout.bodySize(edge: .top, presentation: .folded, cutout: cutout)
+        return CGPoint(x: screenFrame.midX, y: screenFrame.maxY - docked.depth / 2)
+    }
+
+    public static func outerFieldRadiusX(cutout: HardwareCutout?) -> CGFloat {
+        let docked = NotchLayout.bodySize(edge: .top, presentation: .folded, cutout: cutout)
+        return max(168, docked.length / 2 + 82)
+    }
+
+    /// Normalized elliptical distance from `point` to the top-center notch (`0` at notch home,
+    /// `1` at outer magnetic boundary, `> 1` in free open space).
+    public static func normalizedDistance(
+        from point: CGPoint,
+        screenFrame: CGRect,
+        cutout: HardwareCutout?
+    ) -> CGFloat {
+        let home = notchHomeCenter(screenFrame: screenFrame, cutout: cutout)
+        let rx = outerFieldRadiusX(cutout: cutout)
+        let ry = outerFieldDepth
+        let dx = (point.x - home.x) / rx
+        let dy = max(0, home.y - point.y) / ry
+        return hypot(dx, dy)
+    }
+
+    public static func smoothstep(_ edge0: CGFloat, _ edge1: CGFloat, _ x: CGFloat) -> CGFloat {
+        guard edge1 != edge0 else { return x >= edge1 ? 1 : 0 }
+        let t = min(max((x - edge0) / (edge1 - edge0), 0), 1)
+        return t * t * (3 - 2 * t)
+    }
+
+    /// Evaluates magnetic notch attraction, pull-out surface tension, and breakaway hysteresis
+    /// for a raw desired buddy center (`pointer + grabOffset`).
+    public static func evaluate(
+        rawCenter: CGPoint,
+        screenFrame: CGRect,
+        visibleFrame: CGRect,
+        cutout: HardwareCutout?,
+        dockedEdge: NotchEdge = .top,
+        dockedAlongOffset: CGFloat = 0,
+        wasTethered: Bool,
+        wasCapturedInPocket: Bool
+    ) -> Evaluation {
+        let topHome = notchHomeCenter(screenFrame: screenFrame, cutout: cutout)
+
+        // 1. Pulling OUT from an initially docked notch or edge (surface tension until breakaway).
+        if wasTethered {
+            let anchor = NotchLayout.dockedBodyCenter(
+                screen: screenFrame,
+                edge: dockedEdge,
+                alongOffset: dockedAlongOffset,
+                presentation: .folded,
+                cutout: cutout
+            )
+            let dockedBody = NotchLayout.bodySize(
+                edge: dockedEdge,
+                presentation: .folded,
+                cutout: NotchLayout.joinsCutout(edge: dockedEdge, alongOffset: dockedAlongOffset, cutout: cutout) ? cutout : nil
+            )
+            let dx = rawCenter.x - anchor.x
+            let dy = rawCenter.y - anchor.y
+            let inwardPull: CGFloat = switch dockedEdge {
+            case .top: max(0, anchor.y - rawCenter.y)
+            case .bottom: max(0, rawCenter.y - anchor.y)
+            case .left: max(0, rawCenter.x - anchor.x)
+            case .right: max(0, anchor.x - rawCenter.x)
+            }
+            let alongPull = dockedEdge.isVertical ? abs(dy) : abs(dx)
+            let lateralLimit = max(135, dockedBody.length / 2 + 48)
+
+            if inwardPull <= pullOutBreakawayDistance && alongPull <= lateralLimit {
+                let pullFrac = min(
+                    1,
+                    hypot(
+                        inwardPull / pullOutBreakawayDistance,
+                        max(0, alongPull - dockedBody.length * 0.2) / lateralLimit
+                    )
+                )
+                let topExtraDepth = dockedEdge == .top ? inwardPull * 0.42 : 0
+                let tetheredCenter: CGPoint = switch dockedEdge {
+                case .top:
+                    // Keep top edge 100% flush with `screen.maxY` while bottom elongates downward!
+                    CGPoint(
+                        x: anchor.x + NotchLayout.rubberBand(overshoot: dx, dimension: 85, constant: 0.34),
+                        y: anchor.y - topExtraDepth / 2
+                    )
+                case .bottom:
+                    CGPoint(
+                        x: anchor.x + NotchLayout.rubberBand(overshoot: dx, dimension: 110, constant: 0.44),
+                        y: anchor.y + inwardPull * 0.36
+                    )
+                case .left:
+                    CGPoint(
+                        x: anchor.x + inwardPull * 0.36,
+                        y: anchor.y + NotchLayout.rubberBand(overshoot: dy, dimension: 110, constant: 0.44)
+                    )
+                case .right:
+                    CGPoint(
+                        x: anchor.x - inwardPull * 0.36,
+                        y: anchor.y + NotchLayout.rubberBand(overshoot: dy, dimension: 110, constant: 0.44)
+                    )
+                }
+                return Evaluation(
+                    targetCenter: tetheredCenter,
+                    targetDockBlend: dockedEdge == .top ? (1.0 - 0.16 * pullFrac) : (1.0 - 0.34 * pullFrac),
+                    magneticProximity: 1.0 - 0.3 * pullFrac,
+                    isTethered: true,
+                    isCapturedInPocket: true,
+                    tetherStretch: pullFrac,
+                    tetherExtraDepth: topExtraDepth
+                )
+            }
+        }
+
+        // 2. Free 2D dragging — check top-center notch / pseudo-notch magnetic field.
+        let normDist = normalizedDistance(from: rawCenter, screenFrame: screenFrame, cutout: cutout)
+        let freeTarget = NotchLayout.rubberBandedFloatingCenter(
+            rawCenter,
+            screenFrame: screenFrame,
+            visibleFrame: visibleFrame
+        )
+
+        guard normDist < 1.0 else {
+            return Evaluation(
+                targetCenter: freeTarget,
+                targetDockBlend: 0,
+                magneticProximity: 0,
+                isTethered: false,
+                isCapturedInPocket: false,
+                tetherStretch: 0,
+                tetherExtraDepth: 0
+            )
+        }
+
+        let isCaptured = wasCapturedInPocket
+            ? (normDist <= snapOutNormalizedRadius)
+            : (normDist <= snapInNormalizedRadius)
+        let proximity = smoothstep(1.0, 0.0, normDist)
+
+        if isCaptured {
+            let innerT = smoothstep(snapOutNormalizedRadius, 0.0, normDist)
+            let dx = rawCenter.x - topHome.x
+            let dy = max(0, topHome.y - rawCenter.y)
+            // Keep top edge welded flush to `screen.maxY` inside the pocket while bottom stretches subtly toward pointer.
+            let pocketExtraDepth = min(14, dy * 0.18 * (1 - 0.5 * innerT))
+            let pocketCenter = CGPoint(
+                x: topHome.x + dx * 0.10 * (1 - innerT * 0.6),
+                y: topHome.y - pocketExtraDepth / 2
+            )
+            return Evaluation(
+                targetCenter: pocketCenter,
+                targetDockBlend: 0.94 + 0.06 * innerT,
+                magneticProximity: proximity,
+                isTethered: false,
+                isCapturedInPocket: true,
+                tetherStretch: 0.14 * (1 - innerT),
+                tetherExtraDepth: pocketExtraDepth
+            )
+        } else {
+            let pull = 0.34 * pow(proximity, 1.5)
+            let pulledCenter = CGPoint(
+                x: freeTarget.x + (topHome.x - freeTarget.x) * pull,
+                y: freeTarget.y + (topHome.y - freeTarget.y) * pull
+            )
+            return Evaluation(
+                targetCenter: pulledCenter,
+                targetDockBlend: 0.34 * pow(proximity, 1.4),
+                magneticProximity: proximity,
+                isTethered: false,
+                isCapturedInPocket: false,
+                tetherStretch: 0.28 * proximity,
+                tetherExtraDepth: 0
+            )
+        }
+    }
+
+    /// Decides whether releasing at `currentCenter` with `velocity` commits BIP into the notch
+    /// (including upward flick momentum projection) or settles freely on the desktop.
+    public static func shouldDockOnRelease(
+        currentCenter: CGPoint,
+        velocity: CGPoint,
+        screenFrame: CGRect,
+        cutout: HardwareCutout?,
+        isTethered: Bool,
+        isCapturedInPocket: Bool,
+        reduceMotion: Bool = false
+    ) -> Bool {
+        if isTethered {
+            return true
+        }
+        // Sharp downward throw out of the pocket lets the user flick BIP free.
+        if !reduceMotion && velocity.y < -560 {
+            return false
+        }
+        if isCapturedInPocket {
+            return true
+        }
+        guard !reduceMotion, velocity.y > 200 else {
+            return false
+        }
+        let projected = NotchLayout.projectMomentum(
+            position: currentCenter,
+            velocity: velocity,
+            decelerationRate: 0.990
+        )
+        let projectedDist = normalizedDistance(from: projected, screenFrame: screenFrame, cutout: cutout)
+        return projectedDist <= 0.66
+    }
+}
+
+/// Continuous shape & eye interpolation across `dockBlend` (`0` = floating buddy, `1` = welded notch)
+/// so BIP's silhouette and living eyes morph as one continuous surface without view swaps.
+public struct BipFloatingMorphMetrics: Sendable, Equatable {
+    public var bodyWidth: CGFloat
+    public var bodyHeight: CGFloat
+    public var flareRadius: CGFloat
+    public var farCornerRadius: CGFloat
+    public var bezelCornerRadius: CGFloat
+    public var bezelHidden: CGFloat
+    /// Eye center inside `(0...bodyWidth) x (0...bodyHeight)` in flipped top-left coordinates.
+    public var eyeCenter: CGPoint
+    /// `size` parameter passed to `BipEyes` (`eyeHeight = size * 0.5`, frame `size * 1.8 x size`).
+    public var eyeSize: CGFloat
+
+    public static func resolve(
+        edge: NotchEdge,
+        presentation: NotchPresentation,
+        cutout: HardwareCutout?,
+        dockBlend rawBlend: CGFloat,
+        extraTetherDepth: CGFloat = 0,
+        isTopPanelBridge: Bool = false,
+        attachedPanelWidth: CGFloat? = nil,
+        notchAnswerDepth: CGFloat? = nil,
+        notchAnswerWidth: CGFloat = 460
+    ) -> BipFloatingMorphMetrics {
+        let blend = min(max(rawBlend, 0), 1)
+        let effectiveCutout = (edge == .top) ? cutout : nil
+
+        var dockedBody = NotchLayout.bodySize(
+            edge: edge,
+            presentation: presentation,
+            cutout: effectiveCutout
+        )
+        if isTopPanelBridge, let attachedPanelWidth, edge == .top {
+            let flare = effectiveCutout != nil ? NotchLayout.cutoutFilletRadius : NotchLayout.curlRadius
+            dockedBody = NotchLayout.BodySize(
+                length: attachedPanelWidth + 2 * flare,
+                depth: effectiveCutout?.height ?? 28
+            )
+        } else if let notchAnswerDepth, edge == .top {
+            dockedBody = NotchLayout.BodySize(length: notchAnswerWidth, depth: notchAnswerDepth)
+        }
+
+        let dockedRect = edge.isVertical
+            ? CGSize(width: dockedBody.depth, height: dockedBody.length)
+            : CGSize(width: dockedBody.length, height: dockedBody.depth)
+
+        let freeBody = NotchLayout.floatingBodySize(for: presentation)
+        let freeRect = CGSize(width: freeBody.length, height: freeBody.depth)
+
+        let width = freeRect.width + (dockedRect.width - freeRect.width) * blend
+        let baseHeight = freeRect.height + (dockedRect.height - freeRect.height) * blend
+        let height = baseHeight + max(0, extraTetherDepth)
+
+        let freeCorner = NotchLayout.floatingCornerRadius(for: presentation)
+        let dockedCorner: CGFloat = if isTopPanelBridge {
+            0
+        } else {
+            switch presentation {
+            case .folded: edge.isVertical ? 11 : 10
+            case .peek, .stage: 13
+            case .open: 22
+            }
+        }
+        let dockedFlare = effectiveCutout != nil ? NotchLayout.cutoutFilletRadius : NotchLayout.curlRadius
+
+        // Keep all four corners rounded throughout mid-air travel (`0 ... 0.78`);
+        // flatten top corners and bloom concave bezel shoulders only as BIP meets the top bezel (`0.78 ... 1.0`).
+        let farCorner = freeCorner + (dockedCorner - freeCorner) * blend
+        let bezelCorner = freeCorner * max(0, 1 - blend / 0.82)
+        let flare = dockedFlare * max(0, (blend - 0.78) / 0.22)
+        let hidden = max(0, (blend - 0.80) / 0.20)
+
+        let (freeEyeX, freeEyeY, freeEyeSize): (CGFloat, CGFloat, CGFloat) = switch presentation {
+        case .folded:
+            (freeRect.width / 2, freeRect.height / 2, 22)
+        case .peek:
+            (35, freeRect.height / 2, 22)
+        case .stage:
+            (35, freeRect.height / 2, 22)
+        case .open:
+            (42, 29, 24)
+        }
+
+        let (dockedEyeX, dockedEyeY, dockedEyeSize): (CGFloat, CGFloat, CGFloat) = {
+            if let cutout = effectiveCutout {
+                let wings = NotchLayout.wingMetrics(bodyLength: dockedRect.width, cutoutWidth: cutout.width)
+                switch presentation {
+                case .folded:
+                    return (wings.outerInset + wings.contentWidth / 2, cutout.height / 2, 14)
+                case .peek:
+                    let groupWidth: CGFloat = 68
+                    let lead = max(0, (wings.contentWidth - groupWidth) / 2)
+                    return (wings.outerInset + lead + 18, cutout.height / 2, 20)
+                case .stage:
+                    return (wings.outerInset + wings.contentWidth / 2, cutout.height / 2, 22)
+                case .open:
+                    let pad = NotchLayout.curlRadius + 12
+                    return (pad + 20, cutout.height / 2, 22)
+                }
+            } else if edge.isVertical {
+                let ends = NotchLayout.curlRadius + 8
+                switch presentation {
+                case .folded:
+                    return (dockedRect.width / 2, ends + 9, 18)
+                case .peek, .stage:
+                    return (dockedRect.width / 2, ends + 12, 24)
+                case .open:
+                    return (36, ends + 17, 24)
+                }
+            } else {
+                let ends = NotchLayout.curlRadius + 8
+                switch presentation {
+                case .folded:
+                    return (ends + 16.2, dockedRect.height / 2, 18)
+                case .peek, .stage:
+                    return (ends + 19.8, dockedRect.height / 2, 22)
+                case .open:
+                    let pad = NotchLayout.curlRadius + 12
+                    return (pad + 23, 29, 26)
+                }
+            }
+        }()
+
+        let freeU = freeEyeX / max(1, freeRect.width)
+        let freeV = freeEyeY / max(1, freeRect.height)
+        let dockedU = dockedEyeX / max(1, dockedRect.width)
+        let dockedV = dockedEyeY / max(1, dockedRect.height)
+
+        // When docking into a hardware camera cutout, part the eyes onto the left wing slightly
+        // ahead of vertical entry so the glowing capsules smoothly clear the camera housing.
+        let horizontalBlend = effectiveCutout != nil
+            ? NotchMagneticField.smoothstep(0.08, 0.80, blend)
+            : blend
+        let eyeU = freeU + (dockedU - freeU) * horizontalBlend
+        let eyeV = freeV + (dockedV - freeV) * blend
+        let eyeSize = freeEyeSize + (dockedEyeSize - freeEyeSize) * blend
+
+        return BipFloatingMorphMetrics(
+            bodyWidth: width,
+            bodyHeight: height,
+            flareRadius: flare,
+            farCornerRadius: farCorner,
+            bezelCornerRadius: bezelCorner,
+            bezelHidden: hidden,
+            eyeCenter: CGPoint(x: eyeU * width, y: eyeV * height),
+            eyeSize: eyeSize
+        )
+    }
+}
+
+/// Velocity-preserving, interruptible 60/120 fps spring-damper kinematics driving BIP's
+/// 2D drag tracking, magnetic notch pull-in, pull-out pop, and volume-preserving squash/stretch.
+public struct BipNotchDragKinematics: Sendable, Equatable {
+    public private(set) var shownCenter: CGPoint
+    public private(set) var targetCenter: CGPoint
+    public private(set) var velocity: CGPoint = .zero
+
+    public private(set) var dockBlend: CGFloat
+    public private(set) var targetDockBlend: CGFloat
+    public private(set) var dockBlendVelocity: CGFloat = 0
+
+    /// Signed squash/stretch scalar (`> 0` = vertical stretch / horizontal narrow; `< 0` = vertical squash / horizontal widen).
+    public private(set) var deformation: CGFloat = 0
+    public private(set) var targetDeformation: CGFloat = 0
+    public private(set) var deformationVelocity: CGFloat = 0
+
+    /// Extra downward liquid elongation (pt) while top edge stays flush with `screen.maxY`.
+    public private(set) var tetherExtraDepth: CGFloat = 0
+    private var targetTetherExtraDepth: CGFloat = 0
+    private var tetherExtraDepthVelocity: CGFloat = 0
+
+    public private(set) var grabOffset: CGPoint = .zero
+    public private(set) var isDragging: Bool = false
+    public private(set) var isSettling: Bool = false
+    public private(set) var willDockOnSettle: Bool = true
+    public private(set) var isTethered: Bool = true
+    public private(set) var isCapturedInPocket: Bool = true
+    public private(set) var magneticProximity: CGFloat = 0
+    public private(set) var dockedEdge: NotchEdge = .top
+    public private(set) var dockedAlongOffset: CGFloat = 0
+
+    public init(initialCenter: CGPoint = .zero, isDocked: Bool = true, edge: NotchEdge = .top, alongOffset: CGFloat = 0) {
+        self.shownCenter = initialCenter
+        self.targetCenter = initialCenter
+        self.dockBlend = isDocked ? 1 : 0
+        self.targetDockBlend = isDocked ? 1 : 0
+        self.willDockOnSettle = isDocked
+        self.isTethered = isDocked
+        self.isCapturedInPocket = isDocked
+        self.dockedEdge = edge
+        self.dockedAlongOffset = alongOffset
+    }
+
+    /// Volume-preserving `(scaleX, scaleY)` derived from `deformation`, strictly `1x1` under Reduce Motion.
+    public func squashScale(reduceMotion: Bool) -> CGSize {
+        guard !reduceMotion else { return CGSize(width: 1, height: 1) }
+        let clamped = min(max(deformation, -0.11), 0.13)
+        let scaleY = 1.0 + clamped
+        let scaleX = 1.0 - clamped * 0.68
+        return CGSize(width: scaleX, height: scaleY)
+    }
+
+    /// Snaps the kinematics cleanly to a resting state (e.g. display reconfiguration or initial show).
+    public mutating func snap(
+        to center: CGPoint,
+        isDocked: Bool,
+        edge: NotchEdge = .top,
+        alongOffset: CGFloat = 0
+    ) {
+        shownCenter = center
+        targetCenter = center
+        velocity = .zero
+        dockBlend = isDocked ? 1 : 0
+        targetDockBlend = isDocked ? 1 : 0
+        dockBlendVelocity = 0
+        deformation = 0
+        targetDeformation = 0
+        deformationVelocity = 0
+        tetherExtraDepth = 0
+        targetTetherExtraDepth = 0
+        tetherExtraDepthVelocity = 0
+        isDragging = false
+        isSettling = false
+        willDockOnSettle = isDocked
+        isTethered = isDocked
+        isCapturedInPocket = isDocked
+        magneticProximity = 0
+        dockedEdge = edge
+        dockedAlongOffset = alongOffset
+    }
+
+    /// Begins a direct-manipulation drag from the live on-screen `liveCenter` and `liveDockBlend`,
+    /// smoothly interrupting any in-flight settle spring with zero positional jump.
+    public mutating func beginDrag(
+        pointer: CGPoint,
+        liveCenter: CGPoint,
+        liveDockBlend: CGFloat,
+        currentlyDocked: Bool,
+        edge: NotchEdge,
+        alongOffset: CGFloat
+    ) {
+        if !isDragging && !isSettling {
+            shownCenter = liveCenter
+            dockBlend = liveDockBlend
+        }
+        targetCenter = shownCenter
+        targetDockBlend = dockBlend
+        grabOffset = CGPoint(x: shownCenter.x - pointer.x, y: shownCenter.y - pointer.y)
+        isDragging = true
+        isSettling = false
+        dockedEdge = edge
+        dockedAlongOffset = alongOffset
+        // Only start tethered if genuinely docked right now (`dockBlend > 0.72`).
+        isTethered = currentlyDocked && dockBlend > 0.72
+        isCapturedInPocket = dockBlend > 0.65
+    }
+
+    /// Updates the drag target for a new pointer position at 60/120 fps.
+    public mutating func updateDrag(
+        pointer: CGPoint,
+        screenFrame: CGRect,
+        visibleFrame: CGRect,
+        cutout: HardwareCutout?,
+        reduceMotion: Bool = false
+    ) {
+        guard isDragging else { return }
+        let rawCenter = CGPoint(x: pointer.x + grabOffset.x, y: pointer.y + grabOffset.y)
+        let prevTethered = isTethered
+        let prevCaptured = isCapturedInPocket
+
+        let eval = NotchMagneticField.evaluate(
+            rawCenter: rawCenter,
+            screenFrame: screenFrame,
+            visibleFrame: visibleFrame,
+            cutout: cutout,
+            dockedEdge: dockedEdge,
+            dockedAlongOffset: dockedAlongOffset,
+            wasTethered: isTethered,
+            wasCapturedInPocket: isCapturedInPocket
+        )
+
+        targetCenter = eval.targetCenter
+        targetDockBlend = eval.targetDockBlend
+        magneticProximity = eval.magneticProximity
+        isTethered = eval.isTethered
+        isCapturedInPocket = eval.isCapturedInPocket
+        targetTetherExtraDepth = reduceMotion ? 0 : eval.tetherExtraDepth
+
+        if !reduceMotion {
+            if prevTethered && !eval.isTethered {
+                // Pop! Breaking surface tension gives a crisp round rebound impulse.
+                deformationVelocity -= 2.4
+                dockedEdge = .top
+                dockedAlongOffset = 0
+            } else if !prevCaptured && eval.isCapturedInPocket {
+                // Magnetic snap-in! Subtle horizontal squash impulse as BIP meets the notch pocket.
+                deformationVelocity -= 1.8
+                dockedEdge = .top
+                dockedAlongOffset = 0
+            }
+            targetDeformation = eval.tetherStretch * 0.11
+        } else {
+            if prevTethered && !eval.isTethered {
+                dockedEdge = .top
+                dockedAlongOffset = 0
+            } else if !prevCaptured && eval.isCapturedInPocket {
+                dockedEdge = .top
+                dockedAlongOffset = 0
+            }
+            deformation = 0
+            targetDeformation = 0
+            deformationVelocity = 0
+        }
+    }
+
+    /// Ends the active drag, projecting release velocity to commit either into the notch
+    /// or to a clamped free-floating resting spot on `screenFrame`.
+    @discardableResult
+    public mutating func endDrag(
+        releaseVelocity: CGPoint,
+        screenFrame: CGRect,
+        visibleFrame: CGRect,
+        cutout: HardwareCutout?,
+        reduceMotion: Bool = false
+    ) -> Bool {
+        isDragging = false
+        isSettling = true
+        targetDeformation = 0
+        targetTetherExtraDepth = 0
+        magneticProximity = 0
+
+        let docks = NotchMagneticField.shouldDockOnRelease(
+            currentCenter: targetCenter,
+            velocity: releaseVelocity,
+            screenFrame: screenFrame,
+            cutout: cutout,
+            isTethered: isTethered,
+            isCapturedInPocket: isCapturedInPocket,
+            reduceMotion: reduceMotion
+        )
+        willDockOnSettle = docks
+
+        // Hand off finger velocity seamlessly into the settle spring (capped to avoid wild overshoots).
+        if !reduceMotion {
+            let maxSpeed: CGFloat = 2400
+            let speed = hypot(releaseVelocity.x, releaseVelocity.y)
+            let scale = speed > maxSpeed ? maxSpeed / speed : 1
+            velocity = CGPoint(
+                x: 0.45 * velocity.x + 0.55 * releaseVelocity.x * scale,
+                y: 0.45 * velocity.y + 0.55 * releaseVelocity.y * scale
+            )
+        } else {
+            velocity = .zero
+        }
+
+        if docks {
+            let settleEdge = isTethered ? dockedEdge : .top
+            let settleOffset: CGFloat = (isTethered && !NotchLayout.joinsCutout(edge: settleEdge, alongOffset: dockedAlongOffset, cutout: cutout) && settleEdge != .top)
+                ? dockedAlongOffset
+                : 0
+            dockedEdge = settleEdge
+            dockedAlongOffset = settleOffset
+            targetCenter = NotchLayout.dockedBodyCenter(
+                screen: screenFrame,
+                edge: settleEdge,
+                alongOffset: settleOffset,
+                presentation: .folded,
+                cutout: cutout
+            )
+            targetDockBlend = 1.0
+            if !reduceMotion && dockBlend < 0.92 {
+                // Gentle landing squash against the bezel as BIP flows into the notch.
+                deformationVelocity -= 1.6
+            }
+        } else {
+            let dropOrigin = targetCenter
+            let projected = reduceMotion
+                ? dropOrigin
+                : NotchLayout.projectMomentum(position: dropOrigin, velocity: releaseVelocity, decelerationRate: 0.982)
+            targetCenter = NotchLayout.clampedFloatingCenter(
+                projected,
+                screenFrame: screenFrame,
+                visibleFrame: visibleFrame
+            )
+            targetDockBlend = 0.0
+            isTethered = false
+            isCapturedInPocket = false
+        }
+
+        return docks
+    }
+
+    /// Programmatically triggers a smooth spring flight into the top-center notch or out to `floatingDestination`.
+    public mutating func animateTransition(
+        toDocked docks: Bool,
+        destination: CGPoint,
+        edge: NotchEdge = .top,
+        alongOffset: CGFloat = 0,
+        reduceMotion: Bool = false
+    ) {
+        isDragging = false
+        isSettling = true
+        willDockOnSettle = docks
+        dockedEdge = edge
+        dockedAlongOffset = alongOffset
+        isTethered = docks
+        isCapturedInPocket = docks
+        magneticProximity = 0
+        targetCenter = destination
+        targetDockBlend = docks ? 1.0 : 0.0
+        targetDeformation = 0
+        targetTetherExtraDepth = 0
+        if !reduceMotion {
+            deformationVelocity += docks ? -1.5 : 1.4
+        } else {
+            velocity = .zero
+            dockBlendVelocity = 0
+            deformation = 0
+            deformationVelocity = 0
+        }
+    }
+
+    /// Advances all coupled springs by one frame (`dt` seconds). Returns `true` once fully settled.
+    @discardableResult
+    public mutating func step(dt rawDt: CGFloat, reduceMotion: Bool = false) -> Bool {
+        let dt = min(max(rawDt, 1.0 / 240.0), 1.0 / 30.0)
+
+        if reduceMotion {
+            if isDragging {
+                shownCenter = targetCenter
+                velocity = .zero
+                let blendStep = NotchLayout.springStep(
+                    gap: targetDockBlend - dockBlend,
+                    velocity: dockBlendVelocity,
+                    elapsed: dt,
+                    response: 0.14,
+                    damping: 1.0
+                )
+                dockBlend = min(max(dockBlend + blendStep.moved, 0), 1)
+                dockBlendVelocity = blendStep.velocity
+                deformation = 0
+                deformationVelocity = 0
+                tetherExtraDepth = 0
+                tetherExtraDepthVelocity = 0
+                return false
+            }
+            let xStep = NotchLayout.springStep(gap: targetCenter.x - shownCenter.x, velocity: velocity.x, elapsed: dt, response: 0.16, damping: 1.0)
+            let yStep = NotchLayout.springStep(gap: targetCenter.y - shownCenter.y, velocity: velocity.y, elapsed: dt, response: 0.16, damping: 1.0)
+            let bStep = NotchLayout.springStep(gap: targetDockBlend - dockBlend, velocity: dockBlendVelocity, elapsed: dt, response: 0.16, damping: 1.0)
+            shownCenter.x += xStep.moved
+            shownCenter.y += yStep.moved
+            velocity = CGPoint(x: xStep.velocity, y: yStep.velocity)
+            dockBlend = min(max(dockBlend + bStep.moved, 0), 1)
+            dockBlendVelocity = bStep.velocity
+            deformation = 0
+            deformationVelocity = 0
+            tetherExtraDepth = 0
+            tetherExtraDepthVelocity = 0
+
+            if isSettling,
+               hypot(targetCenter.x - shownCenter.x, targetCenter.y - shownCenter.y) < 0.35,
+               abs(targetDockBlend - dockBlend) < 0.008 {
+                shownCenter = targetCenter
+                velocity = .zero
+                dockBlend = targetDockBlend
+                dockBlendVelocity = 0
+                isSettling = false
+                return true
+            }
+            return !isDragging && !isSettling
+        }
+
+        let posResponse: CGFloat = isDragging ? 0.15 : (willDockOnSettle ? 0.34 : 0.36)
+        let posDamping: CGFloat = isDragging ? 0.88 : (willDockOnSettle ? 0.78 : 0.84)
+        let morphResponse: CGFloat = isDragging ? 0.24 : 0.36
+        let morphDamping: CGFloat = isDragging ? 0.84 : 0.76
+
+        let xStep = NotchLayout.springStep(
+            gap: targetCenter.x - shownCenter.x,
+            velocity: velocity.x,
+            elapsed: dt,
+            response: posResponse,
+            damping: posDamping
+        )
+        let yStep = NotchLayout.springStep(
+            gap: targetCenter.y - shownCenter.y,
+            velocity: velocity.y,
+            elapsed: dt,
+            response: posResponse,
+            damping: posDamping
+        )
+        shownCenter.x += xStep.moved
+        shownCenter.y += yStep.moved
+        velocity = CGPoint(x: xStep.velocity, y: yStep.velocity)
+
+        let bStep = NotchLayout.springStep(
+            gap: targetDockBlend - dockBlend,
+            velocity: dockBlendVelocity,
+            elapsed: dt,
+            response: morphResponse,
+            damping: morphDamping
+        )
+        dockBlend = min(max(dockBlend + bStep.moved, 0), 1)
+        dockBlendVelocity = bStep.velocity
+
+        // Subtle velocity-coupled elongation in flight + damped squash recovery.
+        let flightSpeed = hypot(velocity.x, velocity.y)
+        let velocityStretch = isDragging ? 0 : min(0.055, flightSpeed / 14000.0) * (abs(velocity.y) > abs(velocity.x) ? 1 : -0.6)
+        let defStep = NotchLayout.springStep(
+            gap: (targetDeformation + velocityStretch) - deformation,
+            velocity: deformationVelocity,
+            elapsed: dt,
+            response: 0.26,
+            damping: 0.68
+        )
+        deformation += defStep.moved
+        deformationVelocity = defStep.velocity
+
+        let tetherStep = NotchLayout.springStep(
+            gap: targetTetherExtraDepth - tetherExtraDepth,
+            velocity: tetherExtraDepthVelocity,
+            elapsed: dt,
+            response: 0.18,
+            damping: 0.86
+        )
+        tetherExtraDepth = max(0, tetherExtraDepth + tetherStep.moved)
+        tetherExtraDepthVelocity = tetherStep.velocity
+
+        if isSettling,
+           hypot(targetCenter.x - shownCenter.x, targetCenter.y - shownCenter.y) < 0.35,
+           hypot(velocity.x, velocity.y) < 8,
+           abs(targetDockBlend - dockBlend) < 0.006,
+           abs(dockBlendVelocity) < 0.08,
+           abs(deformation) < 0.004,
+           abs(deformationVelocity) < 0.08,
+           tetherExtraDepth < 0.25 {
+            shownCenter = targetCenter
+            velocity = .zero
+            dockBlend = targetDockBlend
+            dockBlendVelocity = 0
+            deformation = 0
+            deformationVelocity = 0
+            tetherExtraDepth = 0
+            tetherExtraDepthVelocity = 0
+            isSettling = false
+            return true
+        }
+
+        return !isDragging && !isSettling
+    }
+}
+

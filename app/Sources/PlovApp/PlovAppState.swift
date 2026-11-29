@@ -110,6 +110,8 @@ final class PlovAppState {
     var notchScreenRect: CGRect?
     /// Screen edge the notch currently docks on, so the screen-edge glow blooms from it.
     var notchEdge: NotchEdge = .top
+    /// True when BIP has been pulled out of the notch to live freely on the desktop.
+    var isNotchFloating: Bool = false
     /// Soft multicolor screen-edge glow toggle (default ON; persisted via `BibSettings`).
     var isScreenEdgeGlowEnabled: Bool = true
     /// Sampled desktop luminance (`0...1`) and ambient tint beneath the notch / answer panel.

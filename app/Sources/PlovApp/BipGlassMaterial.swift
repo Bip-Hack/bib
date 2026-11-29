@@ -152,6 +152,8 @@ struct BipNotchToGlassBackground: View {
     var edge: NotchEdge = .top
     /// True when welded to a screen edge or hanging directly from the top notch.
     var isWeldedToBezel: Bool = true
+    /// Optional continuous bezel-weld factor (`0` = floating glass pebble, `1` = pure `#000000` notch weld).
+    var weldAmount: Double? = nil
     /// Fraction (`0...0.6`) of the surface along `edge` kept solid black (e.g. the camera cutout band).
     var solidNotchFraction: CGFloat = 0.0
     var backdropLuminance: Double = 0.24
@@ -176,14 +178,16 @@ struct BipNotchToGlassBackground: View {
     }
 
     var body: some View {
+        let weld = min(1, max(0, weldAmount ?? (isWeldedToBezel ? 1.0 : 0.0)))
         let params = BipAdaptiveGlassParameters.resolve(
             backdropLuminance: backdropLuminance,
             isWeldedToBezel: isWeldedToBezel,
+            weldAmount: weld,
             reduceTransparency: reduceTransparency
         )
         let pts = gradientPoints
-        let hold = min(max(0, Double(solidNotchFraction)), 0.55)
-        let shoulderLoc = min(0.84, hold + (isWeldedToBezel ? 0.16 : 0.12))
+        let hold = min(max(0, Double(solidNotchFraction) * weld), 0.55)
+        let shoulderLoc = min(0.84, hold + 0.12 + 0.04 * weld)
         let midLoc = min(0.93, shoulderLoc + 0.30)
 
         ZStack {
@@ -248,6 +252,8 @@ struct BipIridescentRim<S: Shape>: View {
     let shape: S
     /// When non-nil, fades the rim out at the bezel seam so the black notch join has zero line.
     var weldedEdge: NotchEdge? = nil
+    /// Continuous strength (`0...1`) of the bezel seam fade (`0` = full 360° rim when floating, `1` = fully masked at bezel).
+    var weldStrength: Double = 1.0
     /// Active states (listening, thinking, speaking, streaming) flow smoothly; rest states glow calmly.
     var isFlowing: Bool = true
     var isDanger: Bool = false
@@ -338,18 +344,21 @@ struct BipIridescentRim<S: Shape>: View {
 
     @ViewBuilder
     private var edgeFadeMask: some View {
-        if let weldedEdge {
+        let strength = min(1, max(0, weldStrength))
+        if let weldedEdge, strength > 0.01 {
             let (start, end): (UnitPoint, UnitPoint) = switch weldedEdge {
             case .top: (.top, .bottom)
             case .bottom: (.bottom, .top)
             case .left: (.leading, .trailing)
             case .right: (.trailing, .leading)
             }
+            let topOpacity = 1.0 - strength
+            let shoulderOpacity = 1.0 - 0.35 * strength
             LinearGradient(
                 stops: [
-                    .init(color: .clear, location: 0.00),
-                    .init(color: .clear, location: 0.05),
-                    .init(color: .black.opacity(0.65), location: 0.16),
+                    .init(color: .black.opacity(topOpacity), location: 0.00),
+                    .init(color: .black.opacity(topOpacity), location: 0.05),
+                    .init(color: .black.opacity(shoulderOpacity), location: 0.16),
                     .init(color: .black, location: 0.30),
                     .init(color: .black, location: 1.00)
                 ],

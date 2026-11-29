@@ -8,9 +8,9 @@ import SwiftUI
 /// only asks it to show or hide next to itself.
 @MainActor
 protocol BibChatPanelPresenting: AnyObject {
-    /// `notchFrame` is the visible notch body in AppKit global coordinates; the
+    /// `notchFrame` is the visible notch/buddy body in AppKit global coordinates; the
     /// panel opens out of it, away from `edge`.
-    func presentChatPanel(anchoredTo notchFrame: CGRect, edge: NotchEdge)
+    func presentChatPanel(anchoredTo notchFrame: CGRect, edge: NotchEdge, isWeldedToNotch: Bool)
     func dismissChatPanel()
     var isChatPanelShown: Bool { get }
 }
@@ -43,6 +43,10 @@ final class BibNotchController {
         static let edge = "bib.notch.edge"
         static let alongOffset = "bib.notch.alongOffset"
         static let display = "bib.notch.display"
+        static let isFloating = "bib.notch.isFloating"
+        static let hasFloatingPosition = "bib.notch.hasFloatingPosition"
+        static let floatingNormX = "bib.notch.floatingNormX"
+        static let floatingNormY = "bib.notch.floatingNormY"
     }
 
     /// Hover timings from codenotch: open on contact, fold after a pause.
@@ -50,12 +54,6 @@ final class BibNotchController {
     private static let hintDelay: TimeInterval = 0.55
     /// Movement before a press becomes a drag rather than a click.
     private static let dragThreshold: CGFloat = 4
-    /// The notch follows the hand on a spring, brisk while held and a little
-    /// gentler as it settles after release (codenotch's follow constants).
-    private static let followResponse: CGFloat = 0.2
-    private static let followDamping: CGFloat = 0.84
-    private static let settleResponse: CGFloat = 0.3
-    private static let settleDamping: CGFloat = 0.74
 
     private let logger = Logger(subsystem: "dev.plov.app", category: "BibNotch")
     private let state: PlovAppState
@@ -72,6 +70,7 @@ final class BibNotchController {
 
     private var alongOffset: CGFloat
     private var displayIdentifier: String?
+    private var floatingNormalizedPosition: CGPoint?
 
     private var monitors: [Any] = []
     private var observers: [(NotificationCenter, NSObjectProtocol)] = []
@@ -82,14 +81,13 @@ final class BibNotchController {
     private var backdropSampleTask: Task<Void, Never>?
     private var hintWork: DispatchWorkItem?
 
-    // Press and drag tracking.
+    // 2D direct-manipulation press, velocity, and spring kinematics.
     private var pressOrigin: CGPoint?
+    private var caughtMidFlight = false
+    private var dragPushedCursor = false
     private var dragScreen: NSScreen?
-    private var grip: CGFloat = 0
-    private var dragTarget: CGFloat = 0
-    private var dragShown: CGFloat = 0
-    private var dragVelocity: CGFloat = 0
-    private var isSettling = false
+    private var pointerHistory: [(point: CGPoint, time: TimeInterval)] = []
+    private var kinematics = BipNotchDragKinematics()
     private var displayLink: CADisplayLink?
     private var displayTick: NotchDisplayTick?
     private var lastTickTimestamp: CFTimeInterval?
@@ -99,14 +97,29 @@ final class BibNotchController {
         self.callbacks = callbacks
         self.defaults = defaults
         let savedEdge = defaults.string(forKey: DefaultsKey.edge).flatMap(NotchEdge.init(rawValue:))
+        let savedFloating = defaults.bool(forKey: DefaultsKey.isFloating)
         model.edge = savedEdge ?? .top
+        model.isFloating = savedFloating
+        model.dockBlend = savedFloating ? 0.0 : 1.0
         alongOffset = CGFloat(defaults.double(forKey: DefaultsKey.alongOffset))
         displayIdentifier = defaults.string(forKey: DefaultsKey.display)
+        if defaults.bool(forKey: DefaultsKey.hasFloatingPosition) {
+            floatingNormalizedPosition = CGPoint(
+                x: defaults.double(forKey: DefaultsKey.floatingNormX),
+                y: defaults.double(forKey: DefaultsKey.floatingNormY)
+            )
+        }
+        kinematics = BipNotchDragKinematics(
+            isDocked: !savedFloating,
+            edge: model.edge,
+            alongOffset: alongOffset
+        )
     }
 
     var isVisible: Bool { panel?.isVisible ?? false }
+    var isFloating: Bool { model.isFloating }
 
-    /// The visible notch body in AppKit global coordinates.
+    /// The visible notch or floating buddy body in AppKit global coordinates.
     var bodyFrame: CGRect? {
         guard let panel else { return nil }
         let regions = BibNotchScene.regions(state: state, model: model)
@@ -115,22 +128,27 @@ final class BibNotchController {
 
     var edge: NotchEdge { model.edge }
 
-    /// Where the panel should hang so the notch flows into it: the notch's band at the top
-    /// edge (the panel joins its bottom), or the body itself on the other edges.
-    var panelAnchor: (frame: CGRect, edge: NotchEdge)? {
+    /// Where the panel should hang so the notch or floating buddy flows into it.
+    var panelAnchor: (frame: CGRect, edge: NotchEdge, isWelded: Bool)? {
         guard let panel, isStarted else { return nil }
         let regions = BibNotchScene.regions(state: state, model: model)
         var frame = NotchLayout.globalRect(regions.body, panelFrame: panel.frame)
+        if model.isFloating {
+            let anchorEdge: NotchEdge = model.floatingCardsOpenUpward ? .bottom : .top
+            return (frame, anchorEdge, false)
+        }
         if model.edge == .top {
             // Join at the menu-bar line (the folded/stage notch bottom), not a taller open deck.
             let band = model.joinedCutout?.height ?? frame.height
             frame = CGRect(x: frame.minX, y: frame.maxY - band, width: frame.width, height: band)
         }
-        return (frame, model.edge)
+        return (frame, model.edge, model.edge == .top)
     }
 
-    /// Short answers grow out of the notch only on the top edge; elsewhere the panel takes them.
-    var hostsAnswers: Bool { isStarted && model.edge == .top && !model.isDragging }
+    /// Short answers grow out of the notch only when docked on the top edge; elsewhere the panel takes them.
+    var hostsAnswers: Bool {
+        isStarted && !model.isFloating && model.edge == .top && !model.isDragging && !model.isSpringDrivingMorph
+    }
 
     // MARK: - Lifecycle
 
@@ -153,8 +171,16 @@ final class BibNotchController {
         backdropSampleTask?.cancel()
         backdropSampleTask = nil
         stopFollowing()
+        if dragPushedCursor {
+            NSCursor.pop()
+            dragPushedCursor = false
+        }
         removeMonitors()
         model.isDragging = false
+        model.isSpringDrivingMorph = false
+        model.magneticProximity = 0
+        model.squashScale = CGSize(width: 1, height: 1)
+        model.tetherExtraDepth = 0
         model.showsHint = false
         state.notchScreenRect = nil
         state.handleNotchEvent(.dockModeDeactivated)
@@ -176,10 +202,10 @@ final class BibNotchController {
         guard isStarted else { return }
         cancelHoverWork()
         model.showsHint = false
-        // With the glass panel wired in, the notch opens into it instead of
+        // With the glass panel wired in, the notch/buddy opens into it instead of
         // unfolding its own control deck (the panel has the mic, input and mute).
-        if let chatPanel, let body = bodyFrame {
-            chatPanel.presentChatPanel(anchoredTo: body, edge: model.edge)
+        if let chatPanel, let anchor = panelAnchor {
+            chatPanel.presentChatPanel(anchoredTo: anchor.frame, edge: anchor.edge, isWeldedToNotch: anchor.isWelded)
         } else {
             state.handleNotchEvent(.expand)
         }
@@ -204,13 +230,123 @@ final class BibNotchController {
         }
     }
 
-    /// Moves the notch to `edge` (from the menu), keeping its display.
+    /// Moves the notch to `edge` (from the menu), docking it cleanly on its display.
     func move(to edge: NotchEdge) {
-        guard edge != model.edge else { return }
+        stopFollowing()
+        model.isDragging = false
+        model.isSpringDrivingMorph = false
+        model.isFloating = false
+        model.dockBlend = 1.0
+        model.magneticProximity = 0
+        model.squashScale = CGSize(width: 1, height: 1)
+        model.tetherExtraDepth = 0
         model.edge = edge
         alongOffset = 0
         persistPlacement()
         relayout(animated: false)
+    }
+
+    /// Smoothly docks BIP into the top-center notch (or pseudo-notch on non-notch Macs).
+    func dockIntoNotch(animated: Bool = true) {
+        guard let screen = currentScreen() else { return }
+        cancelHoverWork()
+        model.showsHint = false
+        chatPanel?.dismissChatPanel()
+        if state.notchState == .expanded { state.handleNotchEvent(.collapse) }
+
+        let screenCutout = cutout(for: screen)
+        let destination = NotchMagneticField.notchHomeCenter(screenFrame: screen.frame, cutout: screenCutout)
+
+        guard animated, isStarted, let panel, panel.isVisible else {
+            move(to: .top)
+            return
+        }
+
+        if let liveBody = bodyFrame {
+            let liveCenter = CGPoint(x: liveBody.midX, y: liveBody.midY)
+            if !kinematics.isDragging && !kinematics.isSettling {
+                kinematics.snap(
+                    to: liveCenter,
+                    isDocked: !model.isFloating,
+                    edge: model.edge,
+                    alongOffset: alongOffset
+                )
+            }
+        }
+        dragScreen = screen
+        model.edge = .top
+        alongOffset = 0
+        model.isFloating = false
+        model.isSpringDrivingMorph = true
+        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        kinematics.animateTransition(
+            toDocked: true,
+            destination: destination,
+            edge: .top,
+            alongOffset: 0,
+            reduceMotion: reduceMotion
+        )
+        persistPlacement()
+        startFollowing()
+    }
+
+    /// Smoothly pops BIP out of the notch to live freely on the desktop at `destination`
+    /// (or its last remembered floating spot).
+    func floatOutsideNotch(at destination: CGPoint? = nil, animated: Bool = true) {
+        guard let screen = currentScreen() else { return }
+        cancelHoverWork()
+        model.showsHint = false
+        chatPanel?.dismissChatPanel()
+        if state.notchState == .expanded { state.handleNotchEvent(.collapse) }
+
+        let targetCenter: CGPoint = if let destination {
+            NotchLayout.clampedFloatingCenter(destination, screenFrame: screen.frame, visibleFrame: screen.visibleFrame)
+        } else if let savedNorm = floatingNormalizedPosition {
+            NotchLayout.floatingCenter(fromNormalized: savedNorm, screenFrame: screen.frame, visibleFrame: screen.visibleFrame)
+        } else {
+            NotchLayout.defaultFloatingCenter(screenFrame: screen.frame, visibleFrame: screen.visibleFrame)
+        }
+
+        floatingNormalizedPosition = NotchLayout.normalizedFloatingPosition(center: targetCenter, screenFrame: screen.frame)
+
+        guard animated, isStarted, let panel, panel.isVisible else {
+            stopFollowing()
+            model.isDragging = false
+            model.isSpringDrivingMorph = false
+            model.isFloating = true
+            model.dockBlend = 0.0
+            model.magneticProximity = 0
+            model.squashScale = CGSize(width: 1, height: 1)
+            persistPlacement()
+            relayout(animated: false)
+            return
+        }
+
+        if let liveBody = bodyFrame {
+            let liveCenter = CGPoint(x: liveBody.midX, y: liveBody.midY)
+            if !kinematics.isDragging && !kinematics.isSettling {
+                kinematics.snap(
+                    to: liveCenter,
+                    isDocked: !model.isFloating,
+                    edge: model.edge,
+                    alongOffset: alongOffset
+                )
+            }
+        }
+        dragScreen = screen
+        model.edge = .top
+        model.isFloating = true
+        model.isSpringDrivingMorph = true
+        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        kinematics.animateTransition(
+            toDocked: false,
+            destination: targetCenter,
+            edge: .top,
+            alongOffset: 0,
+            reduceMotion: reduceMotion
+        )
+        persistPlacement()
+        startFollowing()
     }
 
     /// Recomputes the display, the hardware notch join and the panel frame.
@@ -264,9 +400,9 @@ final class BibNotchController {
     }
 
     private func openChat() {
-        if let chatPanel, let body = bodyFrame {
+        if let chatPanel, let anchor = panelAnchor {
             if state.notchState == .expanded { state.handleNotchEvent(.collapse) }
-            chatPanel.presentChatPanel(anchoredTo: body, edge: model.edge)
+            chatPanel.presentChatPanel(anchoredTo: anchor.frame, edge: anchor.edge, isWeldedToNotch: anchor.isWelded)
         } else {
             collapse()
             callbacks.onType()
@@ -293,11 +429,77 @@ final class BibNotchController {
     }
 
     private func relayout(animated: Bool) {
-        guard let panel, let screen = model.isDragging ? (dragScreen ?? currentScreen()) : currentScreen() else { return }
-        let cutout = cutout(for: screen)
-        let offset = model.isDragging ? dragShown : alongOffset
-        let joins = NotchLayout.joinsCutout(edge: model.edge, alongOffset: offset, cutout: cutout)
-        let joined = joins ? cutout : nil
+        let activeMotion = kinematics.isDragging || kinematics.isSettling
+        guard let panel, let screen = activeMotion ? (dragScreen ?? currentScreen()) : currentScreen() else { return }
+        let screenCutout = cutout(for: screen)
+        model.targetCutout = screenCutout
+
+        if activeMotion || model.isFloating {
+            let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+            let liveCenter: CGPoint
+            if activeMotion {
+                liveCenter = kinematics.shownCenter
+                model.dockBlend = kinematics.dockBlend
+                model.magneticProximity = kinematics.isDragging ? kinematics.magneticProximity : 0
+                model.squashScale = kinematics.squashScale(reduceMotion: reduceMotion)
+                model.tetherExtraDepth = kinematics.tetherExtraDepth
+            } else {
+                let baseBodySize = NotchLayout.floatingBodySize(for: .folded)
+                let baseCenter: CGPoint = if let savedNorm = floatingNormalizedPosition {
+                    NotchLayout.floatingCenter(
+                        fromNormalized: savedNorm,
+                        screenFrame: screen.frame,
+                        visibleFrame: screen.visibleFrame,
+                        bodySize: baseBodySize
+                    )
+                } else {
+                    NotchLayout.defaultFloatingCenter(
+                        screenFrame: screen.frame,
+                        visibleFrame: screen.visibleFrame
+                    )
+                }
+                liveCenter = baseCenter
+                model.dockBlend = 0
+                model.magneticProximity = 0
+                model.squashScale = CGSize(width: 1, height: 1)
+                model.tetherExtraDepth = 0
+                kinematics.snap(to: liveCenter, isDocked: false, edge: .top, alongOffset: 0)
+            }
+
+            model.floatingCardsOpenUpward = liveCenter.y < (screen.visibleFrame.minY + screen.visibleFrame.height * 0.36)
+            model.floatingScreenRoomLeft = max(0, liveCenter.x - (screen.visibleFrame.minX + 12))
+            model.floatingScreenRoomRight = max(0, (screen.visibleFrame.maxX - 12) - liveCenter.x)
+            model.buddyGlobalCenter = liveCenter
+            let joined: HardwareCutout? = (model.dockBlend > 0.72 && model.edge == .top) ? screenCutout : nil
+            if model.joinedCutout != joined {
+                model.joinedCutout = joined
+            }
+
+            let regions = BibNotchScene.regions(state: state, model: model)
+            let pSize = model.panelSize
+            let origin = CGPoint(
+                x: (liveCenter.x - pSize.width / 2).rounded(),
+                y: (liveCenter.y + regions.body.height / 2 + regions.body.minY - pSize.height).rounded()
+            )
+            let frame = CGRect(origin: origin, size: pSize)
+            if panel.frame.size != frame.size {
+                panel.setFrame(frame, display: true)
+            } else if panel.frame.origin != frame.origin {
+                panel.setFrameOrigin(frame.origin)
+            }
+            publishNotchGeometry()
+            updateInteractiveRects()
+            return
+        }
+
+        model.dockBlend = 1.0
+        model.magneticProximity = 0
+        model.squashScale = CGSize(width: 1, height: 1)
+        model.tetherExtraDepth = 0
+        model.floatingCardsOpenUpward = false
+
+        let joins = NotchLayout.joinsCutout(edge: model.edge, alongOffset: alongOffset, cutout: screenCutout)
+        let joined = joins ? screenCutout : nil
         if model.joinedCutout != joined {
             if animated {
                 withAnimation(NotchMotion.unfold) { model.joinedCutout = joined }
@@ -305,10 +507,15 @@ final class BibNotchController {
                 model.joinedCutout = joined
             }
         }
-        let placedOffset = joins && !model.isDragging ? 0 : offset
+        let placedOffset = joins ? 0 : alongOffset
         let frame = NotchLayout.panelFrame(screen: screen.frame, edge: model.edge, alongOffset: placedOffset)
         if panel.frame != frame {
             panel.setFrame(frame, display: true)
+        }
+        if let body = bodyFrame {
+            let center = CGPoint(x: body.midX, y: body.midY)
+            model.buddyGlobalCenter = center
+            kinematics.snap(to: center, isDocked: true, edge: model.edge, alongOffset: placedOffset)
         }
         publishNotchGeometry()
         updateInteractiveRects()
@@ -316,6 +523,10 @@ final class BibNotchController {
 
     private func publishNotchGeometry() {
         state.notchEdge = model.edge
+        let floatingNow = model.isFloating || model.dockBlend < 0.5
+        if state.isNotchFloating != floatingNow {
+            state.isNotchFloating = floatingNow
+        }
         guard isStarted, let appKitBody = bodyFrame, let primaryHeight = NSScreen.screens.first?.frame.height else {
             state.notchScreenRect = nil
             return
@@ -336,15 +547,25 @@ final class BibNotchController {
         let sampleW: CGFloat = min(320, screen.frame.width * 0.35)
         let sampleH: CGFloat = min(220, screen.frame.height * 0.25)
         let appKitBody = bodyFrame ?? CGRect(x: screen.frame.midX - 140, y: screen.frame.maxY - 32, width: 280, height: 32)
-        let sampleRect: CGRect = switch model.edge {
-        case .top:
-            CGRect(x: appKitBody.midX - sampleW / 2, y: max(screen.frame.minY, appKitBody.minY - sampleH), width: sampleW, height: sampleH)
-        case .bottom:
-            CGRect(x: appKitBody.midX - sampleW / 2, y: min(screen.frame.maxY - sampleH, appKitBody.maxY), width: sampleW, height: sampleH)
-        case .left:
-            CGRect(x: appKitBody.maxX, y: appKitBody.midY - sampleH / 2, width: sampleW, height: sampleH)
-        case .right:
-            CGRect(x: max(screen.frame.minX, appKitBody.minX - sampleW), y: appKitBody.midY - sampleH / 2, width: sampleW, height: sampleH)
+        let sampleRect: CGRect
+        if model.isFloating || model.dockBlend < 0.5 {
+            sampleRect = CGRect(
+                x: min(max(screen.frame.minX, appKitBody.midX - sampleW / 2), screen.frame.maxX - sampleW),
+                y: min(max(screen.frame.minY, appKitBody.midY - sampleH / 2), screen.frame.maxY - sampleH),
+                width: sampleW,
+                height: sampleH
+            )
+        } else {
+            sampleRect = switch model.edge {
+            case .top:
+                CGRect(x: appKitBody.midX - sampleW / 2, y: max(screen.frame.minY, appKitBody.minY - sampleH), width: sampleW, height: sampleH)
+            case .bottom:
+                CGRect(x: appKitBody.midX - sampleW / 2, y: min(screen.frame.maxY - sampleH, appKitBody.maxY), width: sampleW, height: sampleH)
+            case .left:
+                CGRect(x: appKitBody.maxX, y: appKitBody.midY - sampleH / 2, width: sampleW, height: sampleH)
+            case .right:
+                CGRect(x: max(screen.frame.minX, appKitBody.minX - sampleW), y: appKitBody.midY - sampleH / 2, width: sampleW, height: sampleH)
+            }
         }
         guard let sample = BipBackdropSampler.sampleBelow(
             windowNumber: panel.windowNumber,
@@ -364,7 +585,7 @@ final class BibNotchController {
 
     private func syncBackdropSamplingLoop() {
         let presentation = BibNotchScene.presentation(state: state, model: model)
-        let needsSampling = isStarted && (presentation != .folded || state.isGlassPanelOpen)
+        let needsSampling = isStarted && (model.isFloating || presentation != .folded || state.isGlassPanelOpen)
         if !needsSampling {
             backdropSampleTask?.cancel()
             backdropSampleTask = nil
@@ -377,7 +598,7 @@ final class BibNotchController {
                 try? await Task.sleep(for: .milliseconds(850))
                 guard let self, !Task.isCancelled, self.isStarted else { return }
                 let currentPres = BibNotchScene.presentation(state: self.state, model: self.model)
-                if currentPres == .folded && !self.state.isGlassPanelOpen {
+                if !self.model.isFloating && currentPres == .folded && !self.state.isGlassPanelOpen {
                     self.backdropSampleTask = nil
                     return
                 }
@@ -387,8 +608,15 @@ final class BibNotchController {
     }
 
     private func persistPlacement() {
+        guard state.persistsPreferences else { return }
         defaults.set(model.edge.rawValue, forKey: DefaultsKey.edge)
         defaults.set(Double(alongOffset), forKey: DefaultsKey.alongOffset)
+        defaults.set(model.isFloating, forKey: DefaultsKey.isFloating)
+        if let norm = floatingNormalizedPosition {
+            defaults.set(true, forKey: DefaultsKey.hasFloatingPosition)
+            defaults.set(Double(norm.x), forKey: DefaultsKey.floatingNormX)
+            defaults.set(Double(norm.y), forKey: DefaultsKey.floatingNormY)
+        }
         if let displayIdentifier {
             defaults.set(displayIdentifier, forKey: DefaultsKey.display)
         }
@@ -543,7 +771,16 @@ final class BibNotchController {
             // The open deck's buttons take their own clicks.
             return false
         }
-        pressOrigin = NSEvent.mouseLocation
+        let mouse = NSEvent.mouseLocation
+        pressOrigin = mouse
+        recordPointerSample(mouse)
+        // Catching BIP mid-flight immediately engages direct manipulation with zero threshold lag.
+        if kinematics.isSettling {
+            caughtMidFlight = true
+            beginDrag(at: mouse, pushHandCursor: true)
+        } else {
+            caughtMidFlight = false
+        }
         return true
     }
 
@@ -551,6 +788,9 @@ final class BibNotchController {
     /// folded tab does, so it can still be dragged while open.
     private func isInOpenHeader(_ local: CGPoint, body: CGRect) -> Bool {
         let band: CGFloat = 26
+        if model.isFloating {
+            return local.y <= body.minY + band
+        }
         switch model.edge {
         case .top: return local.y <= body.minY + band
         case .bottom: return local.y >= body.maxY - band
@@ -561,18 +801,24 @@ final class BibNotchController {
 
     private func pressDragged(to global: CGPoint) {
         guard let origin = pressOrigin else { return }
+        recordPointerSample(global)
         if !model.isDragging {
             guard hypot(global.x - origin.x, global.y - origin.y) >= Self.dragThreshold else { return }
-            beginDrag(at: origin)
+            beginDrag(at: origin, pushHandCursor: true)
         }
         drag(to: global)
     }
 
     private func pressReleased(at global: CGPoint) {
-        defer { pressOrigin = nil }
+        defer {
+            pressOrigin = nil
+            caughtMidFlight = false
+            pointerHistory.removeAll(keepingCapacity: true)
+        }
+        recordPointerSample(global)
         if model.isDragging {
             endDrag()
-        } else {
+        } else if !caughtMidFlight {
             handleClick()
         }
     }
@@ -582,81 +828,183 @@ final class BibNotchController {
         toggleExpanded()
     }
 
-    private func beginDrag(at origin: CGPoint) {
-        guard let screen = currentScreen() else { return }
+    private func recordPointerSample(_ point: CGPoint) {
+        let now = ProcessInfo.processInfo.systemUptime
+        pointerHistory.append((point: point, time: now))
+        let cutoff = now - 0.10
+        while pointerHistory.count > 2, let first = pointerHistory.first, first.time < cutoff {
+            pointerHistory.removeFirst()
+        }
+        if pointerHistory.count > 8 {
+            pointerHistory.removeFirst(pointerHistory.count - 8)
+        }
+    }
+
+    private func currentPointerVelocity() -> CGPoint {
+        let now = ProcessInfo.processInfo.systemUptime
+        guard pointerHistory.count >= 2,
+              let first = pointerHistory.first,
+              let last = pointerHistory.last,
+              now - last.time < 0.08
+        else { return .zero }
+        let dt = last.time - first.time
+        guard dt > 0.004 else { return .zero }
+        return CGPoint(
+            x: CGFloat(Double(last.point.x - first.point.x) / dt),
+            y: CGFloat(Double(last.point.y - first.point.y) / dt)
+        )
+    }
+
+    private func beginDrag(at origin: CGPoint, pushHandCursor: Bool) {
+        guard let screen = dragScreen ?? currentScreen() else { return }
         cancelHoverWork()
         model.showsHint = false
         chatPanel?.dismissChatPanel()
         if state.notchState == .expanded { state.handleNotchEvent(.collapse) }
+
+        let liveBody = bodyFrame
+        let fallbackCenter = NotchMagneticField.notchHomeCenter(screenFrame: screen.frame, cutout: cutout(for: screen))
+        let liveCenter = liveBody.map { CGPoint(x: $0.midX, y: $0.midY) } ?? fallbackCenter
+
         dragScreen = screen
-        let shown = model.joinedCutout != nil ? 0 : alongOffset
-        let pointerAlong = NotchLayout.alongOffset(on: model.edge, at: origin, frame: screen.frame)
-        grip = shown - pointerAlong
-        dragShown = shown
-        dragTarget = shown
-        dragVelocity = 0
-        isSettling = false
-        withAnimation(NotchMotion.lift) {
-            model.isDragging = true
+        kinematics.beginDrag(
+            pointer: origin,
+            liveCenter: liveCenter,
+            liveDockBlend: model.dockBlend,
+            currentlyDocked: !model.isFloating,
+            edge: model.edge,
+            alongOffset: model.joinedCutout != nil ? 0 : alongOffset
+        )
+        model.isDragging = true
+        model.isSpringDrivingMorph = true
+        if pushHandCursor && !dragPushedCursor {
+            NSCursor.closedHand.push()
+            dragPushedCursor = true
         }
-        NSCursor.closedHand.push()
+        relayout(animated: false)
         startFollowing()
     }
 
     private func drag(to global: CGPoint) {
-        guard let current = dragScreen else { return }
+        guard let current = dragScreen ?? currentScreen() else { return }
         let screen = NSScreen.screens.first { $0.frame.contains(global) } ?? current
-        var jumped = false
         if screen != current {
             dragScreen = screen
             displayIdentifier = screen.bibDisplayIdentifier
-            jumped = true
         }
-        let edge = jumped
-            ? NotchLayout.stickyEdge(current: .top, pointer: global, frame: screen.frame)
-            : NotchLayout.stickyEdge(current: model.edge, pointer: global, frame: screen.frame)
-        if edge != model.edge {
-            // A new edge is a new axis: it lands under the hand at once and the
-            // shape re-forms there, rather than sliding in from the old axis.
-            model.edge = edge
-            grip = 0
-            jumped = true
-        }
-        var target = NotchLayout.alongOffset(on: edge, at: global, frame: screen.frame) + grip
-        target = NotchLayout.clampedAlongOffset(target, screen: screen.frame, edge: edge)
-        if NotchLayout.joinsCutout(edge: edge, alongOffset: target, cutout: cutout(for: screen)) {
-            // The hardware notch pulls the tab into itself.
-            target = 0
-        }
-        dragTarget = target
-        if jumped {
-            dragShown = target
-            dragVelocity = 0
-            relayout(animated: true)
+        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        kinematics.updateDrag(
+            pointer: global,
+            screenFrame: screen.frame,
+            visibleFrame: screen.visibleFrame,
+            cutout: cutout(for: screen),
+            reduceMotion: reduceMotion
+        )
+        if model.edge != kinematics.dockedEdge {
+            model.edge = kinematics.dockedEdge
         }
     }
 
     private func endDrag() {
-        isSettling = true
-        if displayLink == nil { finishDrag() }
+        guard let screen = dragScreen ?? currentScreen() else {
+            finishSpringSettle()
+            return
+        }
+        if dragPushedCursor {
+            NSCursor.pop()
+            dragPushedCursor = false
+        }
+        model.isDragging = false
+        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        let releaseVel = currentPointerVelocity()
+        let docks = kinematics.endDrag(
+            releaseVelocity: releaseVel,
+            screenFrame: screen.frame,
+            visibleFrame: screen.visibleFrame,
+            cutout: cutout(for: screen),
+            reduceMotion: reduceMotion
+        )
+        model.isFloating = !docks
+        if docks {
+            model.edge = kinematics.dockedEdge
+            alongOffset = kinematics.dockedAlongOffset
+        } else {
+            floatingNormalizedPosition = NotchLayout.normalizedFloatingPosition(
+                center: kinematics.targetCenter,
+                screenFrame: screen.frame
+            )
+        }
+        displayIdentifier = screen.bibDisplayIdentifier
+        persistPlacement()
+        if displayLink == nil {
+            startFollowing()
+        }
+        if displayLink == nil {
+            finishSpringSettle()
+        }
     }
 
-    private func finishDrag() {
+    private func finishSpringSettle() {
         stopFollowing()
-        NSCursor.pop()
-        isSettling = false
-        alongOffset = dragTarget
-        if let dragScreen { displayIdentifier = dragScreen.bibDisplayIdentifier }
-        dragScreen = nil
-        withAnimation(NotchMotion.unfold) {
-            model.isDragging = false
+        if dragPushedCursor {
+            NSCursor.pop()
+            dragPushedCursor = false
         }
-        // Set down: fold, then let the pointer's resting place decide hover.
+        let settledDocked = kinematics.willDockOnSettle
+        model.isFloating = !settledDocked
+        model.isDragging = false
+        model.isSpringDrivingMorph = false
+        model.magneticProximity = 0
+        model.squashScale = CGSize(width: 1, height: 1)
+        model.tetherExtraDepth = 0
+
+        if let screen = dragScreen ?? currentScreen() {
+            displayIdentifier = screen.bibDisplayIdentifier
+            if settledDocked {
+                model.edge = kinematics.dockedEdge
+                alongOffset = kinematics.dockedAlongOffset
+                model.dockBlend = 1.0
+            } else {
+                model.dockBlend = 0.0
+                floatingNormalizedPosition = NotchLayout.normalizedFloatingPosition(
+                    center: kinematics.targetCenter,
+                    screenFrame: screen.frame
+                )
+            }
+        }
+        dragScreen = nil
         state.handleNotchEvent(.hoverExited)
         persistPlacement()
-        relayout(animated: true)
+        relayout(animated: false)
+        refreshBackdropSample()
+        syncBackdropSamplingLoop()
         handlePointerMoved(to: NSEvent.mouseLocation)
-        logger.info("BIP notch placed on \(self.model.edge.rawValue, privacy: .public) edge, offset \(Double(self.alongOffset), privacy: .public)")
+        if settledDocked {
+            logger.info("BIP docked on \(self.model.edge.rawValue, privacy: .public) edge, offset \(Double(self.alongOffset), privacy: .public)")
+        } else {
+            logger.info("BIP placed freely at (\(Double(self.kinematics.shownCenter.x), privacy: .public), \(Double(self.kinematics.shownCenter.y), privacy: .public))")
+        }
+    }
+
+    // MARK: - Live verification drag hooks
+
+    func beginInteractiveDragSimulation(at globalPoint: CGPoint) {
+        pressOrigin = globalPoint
+        pointerHistory.removeAll(keepingCapacity: true)
+        recordPointerSample(globalPoint)
+        beginDrag(at: globalPoint, pushHandCursor: false)
+    }
+
+    func updateInteractiveDragSimulation(to globalPoint: CGPoint) {
+        recordPointerSample(globalPoint)
+        drag(to: globalPoint)
+    }
+
+    func endInteractiveDragSimulation(at globalPoint: CGPoint) {
+        recordPointerSample(globalPoint)
+        pressOrigin = nil
+        endDrag()
+        pointerHistory.removeAll(keepingCapacity: true)
     }
 
     // MARK: - Following the hand
@@ -683,25 +1031,14 @@ final class BibNotchController {
 
     private func follow(_ link: CADisplayLink) {
         let previous = lastTickTimestamp ?? (link.timestamp - link.duration)
-        let elapsed = CGFloat(min(max(link.timestamp - previous, 0), 1.0 / 30.0))
+        let elapsed = CGFloat(min(max(link.timestamp - previous, 1.0 / 240.0), 1.0 / 30.0))
         lastTickTimestamp = link.timestamp
-        let gap = dragTarget - dragShown
-        if isSettling, abs(gap) < 0.3, abs(dragVelocity) < 6 {
-            dragShown = dragTarget
-            relayout(animated: false)
-            finishDrag()
-            return
+        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        let settled = kinematics.step(dt: elapsed, reduceMotion: reduceMotion)
+        relayout(animated: false)
+        if settled {
+            finishSpringSettle()
         }
-        let step = NotchLayout.springStep(
-            gap: gap,
-            velocity: dragVelocity,
-            elapsed: elapsed,
-            response: isSettling ? Self.settleResponse : Self.followResponse,
-            damping: isSettling ? Self.settleDamping : Self.followDamping
-        )
-        dragVelocity = step.velocity
-        dragShown += step.moved
-        relayout(animated: true)
     }
 
     // MARK: - State observation
@@ -735,7 +1072,7 @@ final class BibNotchController {
         guard let panel else { return }
         syncAnswerAutoFold()
         syncBackdropSamplingLoop()
-        if !model.isDragging {
+        if !model.isDragging && !model.isSpringDrivingMorph {
             relayout(animated: true)
             // Cards appearing or leaving under a still pointer send no mouse
             // events, so hover is re-read here (codenotch polls for the same reason).

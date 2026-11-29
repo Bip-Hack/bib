@@ -362,6 +362,9 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
             onSelectDockMode: { [weak self] mode in
                 self?.selectDockMode(mode)
             },
+            onFloatBuddyOutsideNotch: { [weak self] in
+                self?.floatBuddyOutsideNotch()
+            },
             onToggleSimulateNotch: { [weak self] in
                 self?.toggleSimulateNotch()
             },
@@ -646,9 +649,22 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func selectDockMode(_ mode: NotchDockMode) {
+        let wasVisibleNotch = state.dockMode == .notch && state.isBuddyVisible
         state.dockMode = mode
         state.isBuddyVisible = true
         applyActivePresentationMode(showIfNeeded: true)
+        if mode == .notch {
+            notchController?.dockIntoNotch(animated: wasVisibleNotch)
+        }
+        settingsStore?.absorbExternalPlacement(dockMode: state.dockMode, isBuddyVisible: state.isBuddyVisible)
+    }
+
+    private func floatBuddyOutsideNotch() {
+        let wasVisibleNotch = state.dockMode == .notch && state.isBuddyVisible
+        state.dockMode = .notch
+        state.isBuddyVisible = true
+        applyActivePresentationMode(showIfNeeded: true)
+        notchController?.floatOutsideNotch(animated: wasVisibleNotch)
         settingsStore?.absorbExternalPlacement(dockMode: state.dockMode, isBuddyVisible: state.isBuddyVisible)
     }
 
@@ -713,7 +729,7 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
     private func resetBuddyPosition() {
         switch state.dockMode {
         case .notch:
-            notchController?.move(to: .top)
+            notchController?.dockIntoNotch(animated: true)
             notchController?.collapse()
         case .floating:
             buddyPanelController?.resetPosition()

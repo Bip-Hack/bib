@@ -105,8 +105,8 @@ final class BibGlassPanelController {
     /// approval surface for the same action (the conversation still records it).
     var approvalIsDockedInNotch: @MainActor () -> Bool = { false }
 
-    /// The notch's join point (AppKit global) and edge, so the panel always hangs from it.
-    var notchAnchor: @MainActor () -> (frame: CGRect, edge: NotchEdge)? = { nil }
+    /// The notch's join point (AppKit global), edge, and whether it is welded flush to the top bezel.
+    var notchAnchor: @MainActor () -> (frame: CGRect, edge: NotchEdge, isWelded: Bool)? = { nil }
     /// True when the notch can grow short answers itself (top edge, not dragging).
     var notchHostsAnswers: @MainActor () -> Bool = { false }
     /// Clear what BIP is showing (the notch's Clear, inside the panel).
@@ -122,14 +122,16 @@ final class BibGlassPanelController {
     private var anchorFrame: CGRect?
     /// The screen edge the notch sits on; the panel opens away from it.
     private var anchorEdge: NotchEdge = .top
+    /// True only when welded flush to the top notch/bezel (zero gap, flat top bridge).
+    private var anchorIsWelded = true
 
     // MARK: - Notch hook
 
-    /// Opens the panel out of the notch body (AppKit global coordinates). The panel hangs
-    /// under the notch, centered on it and clamped to the screen's visible area.
-    func presentChatPanel(anchoredTo notchFrame: CGRect, edge: NotchEdge = .top) {
+    /// Opens the panel out of the notch or floating buddy body (AppKit global coordinates).
+    func presentChatPanel(anchoredTo notchFrame: CGRect, edge: NotchEdge = .top, isWeldedToNotch: Bool = true) {
         anchorFrame = notchFrame
         anchorEdge = edge
+        anchorIsWelded = isWeldedToNotch
         if session.hasTurns || state.pendingApproval != nil {
             present(focusInput: false)
         } else {
@@ -140,6 +142,7 @@ final class BibGlassPanelController {
     func dismissChatPanel() {
         dismiss()
         anchorFrame = nil
+        anchorIsWelded = true
     }
 
     // MARK: - Presentation
@@ -332,16 +335,18 @@ final class BibGlassPanelController {
     private func present(focusInput: Bool) {
         autoDismissTask?.cancel()
         orderOutGeneration &+= 1
-        // Always hang from the notch when there is one, so the notch flows into the panel.
+        // Always hang from the notch or floating buddy when there is one.
         let liveAnchor = notchAnchor()
         if let liveAnchor {
             anchorFrame = liveAnchor.frame
             anchorEdge = liveAnchor.edge
+            anchorIsWelded = liveAnchor.isWelded
         }
-        presentation.isAttachedToNotch = anchorFrame != nil && anchorEdge == .top
-        // When attached on the top edge, the notch cap yields its eyes so the glass panel
+        presentation.isAttachedToNotch = anchorFrame != nil && anchorEdge == .top && anchorIsWelded
+        // When welded on the top edge, the notch cap yields its eyes so the glass panel
         // carries BIP's single Loaf avatar & iridescent orb without duplicating eyes.
-        presentation.notchCarriesEyes = liveAnchor != nil && anchorEdge != .top
+        // When docked on a side/bottom edge or floating freely, BIP keeps its own eyes.
+        presentation.notchCarriesEyes = liveAnchor != nil && (!anchorIsWelded || anchorEdge != .top)
         voiceRoutesToNotch = false
         state.isNotchAnswerVisible = false
         let visible = Self.activeVisibleFrame()
@@ -491,11 +496,12 @@ final class BibGlassPanelController {
     private func anchoredWindowFrame(visibleFrame: CGRect) -> CGRect {
         var frame = metrics.windowFrame(visibleFrame: visibleFrame)
         guard let anchor = anchorFrame else { return frame }
-        // Hanging from the top notch the panel joins it with no gap (one black shape).
-        let gap = anchorEdge == .top ? 0 : metrics.topGap
+        // Hanging from the top notch the panel joins it with no gap (one black shape);
+        // hanging from the free-floating buddy keeps a crisp gap and rounded glass top corners.
+        let gap = (anchorEdge == .top && anchorIsWelded) ? 0 : metrics.topGap
         let margin = metrics.windowMargin
         let halfPanel = metrics.expandedWidth / 2
-        let topLimit = anchorEdge == .top ? Self.activeScreenFrame().maxY : (visibleFrame.maxY - gap)
+        let topLimit = (anchorEdge == .top && anchorIsWelded) ? Self.activeScreenFrame().maxY : (visibleFrame.maxY - gap)
         // The panel grows down from its top edge inside the window; keep room below
         // it for a full compact conversation (the expanded view may run past it).
         let compactHeight = metrics.maxHeight(isExpanded: false, visibleScreenHeight: visibleFrame.height)
