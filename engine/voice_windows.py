@@ -165,11 +165,17 @@ def preload_whisper_in_background() -> None:
     threading.Thread(target=_worker, name="bib-whisper-preload", daemon=True).start()
 
 
+MAX_AUDIO_SEC = 60
+
+
 def wav_to_float32_16k(audio_bytes: bytes) -> np.ndarray:
     """Decode PCM WAV to mono float32 at 16 kHz (avoids PyAV, whose API drifts)."""
     with wave.open(io.BytesIO(audio_bytes), "rb") as wav:
         channels, width, rate = wav.getnchannels(), wav.getsampwidth(), wav.getframerate()
-        frames = wav.readframes(wav.getnframes())
+        if not 8000 <= rate <= 96000 or not 1 <= channels <= 8:
+            raise ValueError(f"unsupported WAV format ({rate} Hz, {channels} channels)")
+        # Push-to-talk caps at 15 s; never decode or resample more than a minute.
+        frames = wav.readframes(min(wav.getnframes(), MAX_AUDIO_SEC * rate))
     if width == 2:
         audio = np.frombuffer(frames, dtype="<i2").astype(np.float32) / 32768.0
     elif width == 4:
@@ -194,9 +200,10 @@ def transcribe_audio(audio_bytes: bytes, language: str = "auto") -> dict[str, An
         lang = None if not language or language == "auto" else language[:2]
         if _whisper_info.get("model", "").endswith(".en"):
             lang = "en"
-        is_wav = audio_bytes[:4] == b"RIFF" and audio_bytes[8:12] == b"WAVE"
+        if not (audio_bytes[:4] == b"RIFF" and audio_bytes[8:12] == b"WAVE"):
+            raise ValueError("only PCM WAV audio is accepted on Windows")
         segments, _info = model.transcribe(
-            wav_to_float32_16k(audio_bytes) if is_wav else io.BytesIO(audio_bytes),
+            wav_to_float32_16k(audio_bytes),
             language=lang,
             beam_size=1,
             vad_filter=True,

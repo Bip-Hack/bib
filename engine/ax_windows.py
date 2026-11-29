@@ -592,6 +592,29 @@ _MODIFIER_NAMES = {0x11: "ctrl", 0x10: "shift", 0x12: "alt", 0x5B: "win"}
 _KEY_ALIASES = {"del": "delete", "esc": "escape", "return": "enter"}
 
 
+def parse_chord(combo: str) -> tuple[frozenset[int], int] | None:
+    """(modifier VKs, key VK) for a chord, or None for unknown parts / more than one key."""
+    modifiers: set[int] = set()
+    key_vk: int | None = None
+    for part in combo.lower().replace(" ", "").split("+"):
+        if part in _MODIFIERS:
+            modifiers.add(_MODIFIERS[part])
+            continue
+        if part in _VK:
+            vk = _VK[part]
+        elif len(part) == 1 and sys.platform == "win32":
+            scan = _user32.VkKeyScanW(ord(part))
+            vk = scan & 0xFF if scan != -1 else None
+        elif len(part) == 1 and part.isalnum():
+            vk = ord(part.upper())
+        else:
+            vk = None
+        if vk is None or key_vk is not None:
+            return None
+        key_vk = vk
+    return (frozenset(modifiers), key_vk) if key_vk is not None else None
+
+
 def canonical_combo(combo: str) -> str:
     """One spelling per key chord (aliases resolved, modifiers sorted) so the denylist
     cannot be dodged with "option+f4", "f4+alt" or "Del+Shift"."""
@@ -602,6 +625,7 @@ def canonical_combo(combo: str) -> str:
 
 
 _DESTRUCTIVE_CANONICAL = {canonical_combo(combo) for combo in DESTRUCTIVE_HOTKEYS}
+_DESTRUCTIVE_CHORDS = {chord for chord in map(parse_chord, DESTRUCTIVE_HOTKEYS) if chord}
 
 
 def _flags(args: list[str], start: int, valued: dict[str, int]) -> tuple[set[str], dict[str, list[str]], list[str]]:
@@ -658,8 +682,11 @@ def _hit_test_label(x: float, y: float) -> str | None:
     return joined or None
 
 
-def _try_pattern_click(x: float, y: float, double: bool) -> tuple[str | None, str | None]:
-    """Invoke/select/toggle the element at (x, y) or one of its 2 ancestors."""
+def _try_pattern_click(x: float, y: float, double: bool, confirmed: bool) -> tuple[str | None, str | None]:
+    """Invoke/select/toggle the element at (x, y) or one of its 2 ancestors.
+
+    Each candidate is checked against the destructive list right before it would be
+    invoked, so an ancestor the hit-test did not see can never be pressed unconfirmed."""
     element = _element_at(x, y)
     if element is None:
         return None, None
@@ -667,6 +694,10 @@ def _try_pattern_click(x: float, y: float, double: bool) -> tuple[str | None, st
     for _ in range(3):
         try:
             label = element.CurrentName or None
+            if not confirmed:
+                names = f"{label or ''} {element.CurrentAutomationId or ''}"
+                if find_destructive_match(names):
+                    return "blocked", clean_label(names, 60)
             control_type = int(element.CurrentControlType)
             single_select = (not double) and control_type in (UIA_LISTITEM, UIA_TREEITEM, UIA_TABITEM, UIA_DATAITEM)
             if single_select:
@@ -716,7 +747,11 @@ def _click(args: list[str]) -> dict[str, Any]:
                                detail="Hit-test detected destructive UI element. Pass --confirmed to proceed.")
 
     if not right and "--cgevent-only" not in flags:
-        delivery, label = _try_pattern_click(x, y, double)
+        delivery, label = _try_pattern_click(x, y, double, confirmed)
+        if delivery == "blocked":
+            return _action_out(action, False, blocked=True, reason="destructive_action_requires_confirmation",
+                               matched_label=f"{find_destructive_match(label)} (uia: {label})", x=x, y=y, t0=t0,
+                               detail="Pattern target is destructive. Pass --confirmed to proceed.")
         if delivery:
             return _action_out(action, True, matched_label=label or label_hint, x=x, y=y, t0=t0,
                                detail=f"Performed {delivery} at ({int(x)}, {int(y)})", delivery=delivery)
@@ -822,23 +857,17 @@ def _hotkey(args: list[str]) -> dict[str, Any]:
     combo = args[1]
     normalized = combo.lower().replace(" ", "")
     confirmed = "--confirmed" in _flags(args, 2, {})[0]
-    if not confirmed and canonical_combo(normalized) in _DESTRUCTIVE_CANONICAL:
+    chord = parse_chord(normalized)
+    if chord is None:
+        return _action_out("hotkey", False, reason=f"unknown_key_{combo}", t0=t0)
+    # Extra modifiers do not make a destructive chord safe (Ctrl+Alt+F4 still holds Alt+F4).
+    dangerous = any(chord[1] == key and chord[0] >= mods for mods, key in _DESTRUCTIVE_CHORDS)
+    if not confirmed and (dangerous or canonical_combo(normalized) in _DESTRUCTIVE_CANONICAL):
         return _action_out("hotkey", False, blocked=True, reason="destructive_hotkey_requires_confirmation",
                            matched_label=normalized, t0=t0,
                            detail=f"Pass --confirmed to send destructive hotkey {normalized}.")
-    modifiers: list[int] = []
-    key_vk: int | None = None
-    for part in normalized.split("+"):
-        if part in _MODIFIERS:
-            if _MODIFIERS[part] not in modifiers:
-                modifiers.append(_MODIFIERS[part])
-        elif part in _VK:
-            key_vk = _VK[part]
-        elif len(part) == 1:
-            scan = _user32.VkKeyScanW(ord(part))
-            key_vk = scan & 0xFF if scan != -1 else None
-    if key_vk is None:
-        return _action_out("hotkey", False, reason=f"unknown_key_{combo}", t0=t0)
+    # Send exactly the chord that was checked.
+    modifiers, key_vk = sorted(chord[0]), chord[1]
     _ensure_target_foreground()
     for vk in modifiers:
         _user32.keybd_event(vk, 0, 0, 0)

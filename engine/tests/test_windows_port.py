@@ -144,6 +144,7 @@ def test_bfs_budget_keeps_chromium_sized_trees_bounded() -> None:
         ["hotkey", "F4 + Alt"],
         ["hotkey", "Del+Shift"],
         ["hotkey", "control+q"],
+        ["hotkey", "alt+f4+ctrl"],
         ["click", "10", "20", "--label", "--confirmed", "--label", "Delete"],
         ["type", "rm", "-rf", "/"],
         ["click", "10", "20", "--label", "Empty Recycle Bin"],
@@ -171,6 +172,22 @@ def test_flag_lookalikes_never_confirm() -> None:
     code, out = ax.run_command_sync(["type", "rm -rf ~", "--focus", "--confirmed", "5"])
     assert code == 2 and out["blocked"] is True
     assert ax.canonical_combo("Option+F4") == ax.canonical_combo("alt+f4") == "alt+f4"
+    assert ax.parse_chord("ctrl+a+delete") is None  # more than one key is refused, not guessed
+    assert ax.parse_chord("ctrl+bogus") is None
+    code, out = ax.run_command_sync(["hotkey", "ctrl+a+delete"])
+    assert code == 1 and out["ok"] is False and out["blocked"] is False
+
+
+def test_wav_decoder_rejects_hostile_headers() -> None:
+    buffer = io.BytesIO()
+    with wave.open(buffer, "wb") as wav:
+        wav.setnchannels(1)
+        wav.setsampwidth(2)
+        wav.setframerate(1000)
+        wav.writeframes(bytes(20))
+    with pytest.raises(ValueError):
+        voice_windows.wav_to_float32_16k(buffer.getvalue())
+    assert voice_windows.transcribe_audio(b"not a wav at all")["ok"] is False
 
 
 def test_run_command_async_wrapper_and_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
