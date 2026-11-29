@@ -9,5 +9,7 @@
 | [`COVERAGE.md`](COVERAGE.md) | Contract v2 training seed coverage report (`602` verified seed rows across `23` macOS/web apps, `31` real AX captures, `34`-row unseen YouTube/Spotify held-out split, `0%` leakage). |
 | [`aikido.md`](aikido.md) | Repository security policy (`.aikido`), CI secret/loopback checks, and Aikido scanner setup. |
 | [`VOICE.md`](VOICE.md) | BIP's voice: persona rules, rotating spoken lines, the text normalizer, streaming chunker and the Gradium Realtime / Phonon chain. |
+| [`DEMO_SHOT_LIST.md`](DEMO_SHOT_LIST.md) | Two-minute demo video: setup checklist, timed shot list, captions and what never to show on camera. |
+| [`PITCH.md`](PITCH.md) | Five-minute finalist pitch: rubric map, stage setup, timed script and likely judge questions. |
 
 Component READMEs live next to the code: [`app/`](../app/README.md), [`engine/`](../engine/README.md), [`buddy-ui/`](../buddy-ui/README.md), [`distil/`](../distil/README.md) (with full 4-tier benchmarks in [`distil/results/BENCHMARK_TABLE.md`](../distil/results/BENCHMARK_TABLE.md)), [`web/`](../web/README.md), and [`engine/skills/`](../engine/skills/README.md).

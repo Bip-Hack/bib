@@ -120,3 +120,21 @@ Run all automated partner unit and FastAPI integration tests locally (no externa
 engine/.venv/bin/pytest -v engine/tests/test_partners.py
 (cd buddy-ui && npm run typecheck && npm run build && npm test)
 ```
+
+---
+
+## Partner proof
+
+One file, one endpoint or command, and one demo moment per partner.
+Every endpoint is on the local engine at `http://127.0.0.1:8765`.
+
+| Partner | Code | Check it | See it in the demo |
+|---|---|---|---|
+| **Distil Labs** | [`distil/`](../distil/README.md) (configs, seeds, locked `data/test.jsonl`, `eval_models.py`); [`engine/compare.py`](../engine/compare.py) | `python3 distil/validate_dataset.py` (0 overlap with training data); `python3 distil/eval_models.py` (see [`distil/README.md`](../distil/README.md)); `GET /api/compare/status` | `⌥⌘C`, then one command: a base marker and a BIP marker on the real screen, each with a verdict badge, and the scoreboard. The BIP side must not read "Base Fallback". |
+| **ClickHouse chDB** | [`engine/telemetry.py`](../engine/telemetry.py) | `curl -s http://127.0.0.1:8765/api/stats` (shows `engine`, action counts and `bytes_sent_cloud`) | Ask "how much time did BIP save me today?" and get a SQL answer; the web panel's memory rail shows time saved, top apps and `0 bytes`. |
+| **Gradium** | [`engine/voice.py`](../engine/voice.py) | `GET /api/voice/status` | BIP answers out loud with Wi-Fi off (Phonon). Online: Gradium Realtime TTS/ASR, verified live with a TTS to ASR round trip. |
+| **Vonage** | [`engine/vonage_2fa.py`](../engine/vonage_2fa.py), [`SafetyHold.tsx`](../buddy-ui/src/components/SafetyHold.tsx) | `POST /api/2fa/start`, `POST /api/2fa/verify`; `blocked_high_risk` in `/api/stats` | "Empty the trash": red freeze, the SMS code arrives on the phone (Wi-Fi on, keys set), the action runs only after the code. |
+| **Tavily** | [`engine/tavily_search.py`](../engine/tavily_search.py) | `POST /api/research/mode` then `GET /api/research/status` | Online Research on, ask a current-facts question: the answer's source line names Tavily and the bytes sent. |
+| **Google Gemini** | [`engine/gemini_answer.py`](../engine/gemini_answer.py) | `GET /api/research/status` (`gemini` block) | Same question: the answer is labelled `Online · Tavily + Gemini`. |
+| **Aikido** | [`.aikido`](../.aikido), [`.github/workflows/aikido-security.yml`](../.github/workflows/aikido-security.yml) | GitHub Actions run of "Aikido Security & Local Hygiene" | Screenshot of the Aikido dashboard report, attached to the submission form. |
+| **F13** | [`engine/f13_draw.py`](../engine/f13_draw.py), [`engine/drawing_dsl.py`](../engine/drawing_dsl.py), [`interactiveDrawing.ts`](../buddy-ui/src/f13/interactiveDrawing.ts) | `GET /api/draw/status` (active mode: live F13 or local DSL), `GET /api/draw/samples` | Ask "draw how these tables relate" or "chart my spending": the diagram draws on, parts highlight on hover, and BIP points at each part while it speaks. Say which path drew it; live F13 needs an `f13_sk_live_*` key. |
