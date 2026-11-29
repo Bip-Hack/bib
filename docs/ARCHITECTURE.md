@@ -73,8 +73,8 @@ flowchart LR
       ADAPT["AgentDesktopAdapter"]
     end
 
-    LLAMA2["llama-server 2B fast tier 127.0.0.1:8080, always warm"]
-    LLAMA8["llama-server 8B deep tier 127.0.0.1:8081, lazy spawn"]
+    LLAMA2["llama-server 2B Distil fast tier 127.0.0.1:8080, always warm"]
+    LLAMA4["llama-server 4B Distil deep tier 127.0.0.1:8081, lazy spawn (≤4B)"]
     AXH["plov-ax (Swift CLI): dump, click, type, hotkey, scroll"]
     ADCLI["agent-desktop CLI (optional)"]
     WH["whisper-cli (optional)"]
@@ -96,7 +96,7 @@ flowchart LR
   API --> PRUNE
   API --> ROUTER
   ROUTER -->|"/v1/chat/completions, JSON schema"| LLAMA2
-  ROUTER -.->|"complex, multi-step, teach, low confidence"| LLAMA8
+  ROUTER -.->|"complex, multi-step, teach, low confidence"| LLAMA4
   API --> ADAPT
   ADAPT -->|"snapshot and execute"| AXH
   ADAPT -.->|"preferred when installed"| ADCLI
@@ -121,7 +121,7 @@ flowchart LR
 ```
 
 Solid arrows are the default offline loop.
-Dotted arrows are optional: the lazy 8B tier, the optional `agent-desktop` CLI, local `whisper-cli`, and the opt-in cloud integrations.
+Dotted arrows are optional: the lazy Distil 4B tier, the optional `agent-desktop` CLI, local `whisper-cli`, and the opt-in cloud integrations.
 
 ### 1.2 Design rules that shape the code
 
@@ -146,7 +146,7 @@ All servers bind to `127.0.0.1`.
 |---|---|---|---|---|
 | `llama-server` fast tier (2B, always warm) | `start-sample.sh` | `127.0.0.1:8080` | `PLOV_LLAMA_PORT`, `PLOV_LLAMA_BIN`, `PLOV_MODEL_PATH`, `PLOV_MODEL_DIR` | `/tmp/plov-llama.log` |
 | `llama-server` trained BIP model (compare mode only, lazy) | `CompareManager.ensure_trained_endpoint` in [`../engine/compare.py`](../engine/compare.py), only when compare mode is on and a trained GGUF or LoRA is configured | `127.0.0.1:8082` | `BIB_TRAINED_PORT`, `BIB_TRAINED_LLAMA_URL`, `BIB_TRAINED_MODEL_PATH`, `BIB_TRAINED_LORA_PATH` | `/tmp/bib-llama-trained.log` |
-| `llama-server` deep tier (8B, lazy) | `ModelRouter.ensure_deep_tier_ready` in [`../engine/router.py`](../engine/router.py), only when a request routes to it | `127.0.0.1:8081` | `PLOV_8B_PORT`, `PLOV_8B_URL`, `PLOV_8B_MODEL_PATH`, `PLOV_8B_IDLE_UNLOAD_SEC` | `/tmp/plov-llama-8b.log` |
+| `llama-server` deep tier (Distil 4B, lazy, ≤4B) | `ModelRouter.ensure_deep_tier_ready` in [`../engine/router.py`](../engine/router.py), only when a request routes to it | `127.0.0.1:8081` | `PLOV_4B_PORT`, `PLOV_4B_URL`, `PLOV_4B_MODEL_PATH`, `PLOV_4B_LORA_PATH`, `PLOV_4B_IDLE_UNLOAD_SEC` | `/tmp/plov-llama-4b.log` |
 | Engine (`uvicorn server:app`) | `start-sample.sh` (also `python server.py`) | `127.0.0.1:8765` | `PLOV_ENGINE_PORT` | `/tmp/plov-engine.log` |
 | `plov-ax` helper | Spawned per call by the engine, built by `start-sample.sh` with `swiftc -O` | no socket, stdin and stdout JSON | `PLOV_AX_BIN` | none |
 | `agent-desktop` CLI (optional) | Spawned per call by `AgentDesktopAdapter` | no socket | `PLOV_AGENT_DESKTOP_BIN`, `PLOV_AX_BACKEND` | none |
@@ -154,13 +154,13 @@ All servers bind to `127.0.0.1`.
 | `afplay` | Spawned per sentence by `HybridVoiceDaemon._play_wav_bytes` | no socket | none | none |
 | buddy-ui dev server (`npm run dev`) | `start-sample.sh` unless `--no-ui` | `127.0.0.1:5173` with `--strictPort` | `PLOV_UI_PORT`, `PLOV_LAUNCH_UI` | `/tmp/plov-buddy-ui.log` |
 | buddy-ui preview (`npm run preview`) | manual | `127.0.0.1:4173` | none | none |
-| `PlovApp`, packaged as `Bib.app` | `start-sample.sh` runs [`../app/make-bundle.sh`](../app/make-bundle.sh), which builds the executable and signs it into `app/.build/Bib.app`, then launches it with `open -n` so macOS asks BIP itself for microphone and speech access, unless `--no-app` | no listening socket, it is a client | `PLOV_ENGINE_URL`, `PLOV_WS_URL`, `PLOV_UI_BASE_URL`, `PLOV_UI_URL`, `PLOV_LAUNCH_APP` | `/tmp/plov-app.log` |
+| `PlovApp`, packaged as `BIP.app` | `start-sample.sh` runs [`../app/make-bundle.sh`](../app/make-bundle.sh), which builds the executable and signs it into `app/.build/BIP.app`, then launches it with `open -n` so macOS asks BIP itself for microphone and speech access, unless `--no-app` | no listening socket, it is a client | `PLOV_ENGINE_URL`, `PLOV_WS_URL`, `PLOV_UI_BASE_URL`, `PLOV_UI_URL`, `PLOV_LAUNCH_APP` | `/tmp/plov-app.log` |
 | chDB | In process inside the engine | no socket, data directory `engine/.plov_chdb` | `PLOV_CHDB_PATH`, `PLOV_CHDB_DIR` | none |
 | Landing page dev server | manual (`npm --prefix web run dev`) | `127.0.0.1:5174` | none | none |
 | Landing page preview | manual | `127.0.0.1:4174` | none | none |
 
 Both `llama-server` instances are started with the same flags: `-ngl 99 --flash-attn on --offline --reasoning off --reasoning-budget 0 --parallel 1 -c 4096 --log-disable`.
-The fast tier flags are in `start-sample.sh`, and the deep tier flags are in `ModelRouter._default_spawn_8b`.
+The fast tier flags are in `start-sample.sh`, and the deep tier flags are in `ModelRouter._default_spawn_4b`.
 
 Cross-origin and access control on the engine:
 
@@ -561,14 +561,14 @@ The `done` event carries `first_token_ms`, `first_sentence_ms`, `first_audio_ms`
 
 ### 4.5 Router tiers (`router.py`)
 
-[`../engine/router.py`](../engine/router.py) defines `FAST_TIER = "2B"` and `DEEP_TIER = "8B"` and the `ModelRouter` class.
+[`../engine/router.py`](../engine/router.py) defines `FAST_TIER = "2B"` and `DEEP_TIER = "4B"` (strict ≤4B limit) and the `ModelRouter` class.
 
 Tier endpoints:
 
 | Tier | Endpoint | Lifecycle |
 |---|---|---|
-| Fast, `2B` | `PLOV_LLAMA_URL`, default `http://127.0.0.1:8080` | Started by `start-sample.sh`, always warm. |
-| Deep, `8B` | `PLOV_8B_URL`, default `http://127.0.0.1:{PLOV_8B_PORT}` (8081) | Spawned on first use by `ensure_deep_tier_ready`, unloaded after `PLOV_8B_IDLE_UNLOAD_SEC` (default 300 s) by an idle watchdog, and terminated on engine exit. |
+| Fast, `2B` | `PLOV_LLAMA_URL`, default `http://127.0.0.1:8080` | Started by `start-sample.sh` with `bib-distil-2b-lora.gguf`, always warm. |
+| Deep, `4B` | `PLOV_4B_URL`, default `http://127.0.0.1:{PLOV_4B_PORT}` (8081) | Spawned on first use by `ensure_deep_tier_ready` with `bib-qwen3.5-4b-r3-lora.gguf`, unloaded after `PLOV_4B_IDLE_UNLOAD_SEC` (default 300 s) by an idle watchdog, and terminated on engine exit. |
 
 Initial route, `decide_initial_route(prompt, teach_mode, is_teach_intent)`, evaluated in this order:
 
@@ -587,16 +587,14 @@ Escalation after the fact: `is_low_confidence_2b_output` returns true when the d
 
 Graceful fallback.
 `resolve_endpoint` returns the fast tier with a `fallback_reason` whenever the deep tier cannot start.
-The reasons are `8b_model_missing`, `insufficient_disk_space (...)`, `8b_lazy_spawn_disabled`, `llama_server_binary_missing`, `8b_spawn_failed`, `8b_process_exited_early` and `8b_startup_timeout`.
+The reasons are `4b_model_missing`, `insufficient_disk_space (...)`, `4b_lazy_spawn_disabled`, `llama_server_binary_missing`, `4b_spawn_failed`, `4b_process_exited_early` and `4b_startup_timeout`.
 A request that already started on the deep tier and then fails also retries on the fast tier.
 
 Disk and RAM awareness:
 
-- `discover_8b_model` never mistakes a `0.8B` file for an 8B model, accepts sizes 7B to 14B, and prefers `qwen3.5-8b`, then `qwen3-8b`, then any `8b`, then `qwen3.5-9b`.
-- `check_disk_space_for_8b` requires at least `PLOV_8B_MIN_FREE_GB` (7.0) free before any download.
-- `PLOV_8B_AUTO_DOWNLOAD` is off by default.
-  When on, the router downloads `Qwen3-8B-Q4_K_M.gguf` with `curl` from `PLOV_8B_MODEL_URL` (a Hugging Face URL by default).
-  This is the only place where the engine itself downloads a model.
+- `discover_4b_model` rejects any model above `4B`, skips LoRA adapters, and prefers `qwen3.5-4b` then `qwen3-4b`.
+- `check_disk_space_for_4b` requires at least `PLOV_4B_MIN_FREE_GB` (4.5) free before any download.
+- `PLOV_4B_AUTO_DOWNLOAD` is off by default; `start-sample.sh` and `BIP.app` auto-download and SHA-256 verify the Distil LoRA adapters from `models-v1`.
 - Lazy spawn is disabled when `PYTEST_CURRENT_TEST` is set.
 
 The model files themselves are whatever GGUF is found.
@@ -1047,18 +1045,19 @@ Because `start-sample.sh` exports several `PLOV_*` values explicitly, those win 
 | `PLOV_ENGINE_PORT` | `8765` | Engine port (script and `python server.py`). | `start-sample.sh`, `server.py` |
 | `PLOV_LLAMA_PORT` | `8080` | Fast-tier `llama-server` port. | `start-sample.sh` |
 | `PLOV_LLAMA_URL` | `http://127.0.0.1:8080` | Fast-tier base URL used by the engine and router. | `server.py`, `router.py` |
-| `PLOV_LLAMA_BIN` | `/opt/homebrew/bin/llama-server` | `llama-server` binary for the script and the lazy 8B spawn. | `start-sample.sh`, `router.py` |
+| `PLOV_LLAMA_BIN` | `/opt/homebrew/bin/llama-server` | `llama-server` binary for the script and the lazy 4B spawn. | `start-sample.sh`, `router.py` |
 | `PLOV_MODEL_DIR` | `~/.cache/plov-models` | Directory searched for the fast-tier GGUF. | `start-sample.sh`, `server.py`, `router.py` |
-| `PLOV_MODEL_PATH` | auto-discovered | Explicit fast-tier GGUF (use this for the Distil student). | `start-sample.sh`, `server.py` |
+| `PLOV_MODEL_PATH` | auto-discovered | Explicit fast-tier ≤4B GGUF. | `start-sample.sh`, `server.py` |
 | `PLOV_MODEL_NAME` | derived from the file name | Display name when no path is known. | `server.py` |
-| `PLOV_8B_MODEL_DIR` | `~/.cache/plov/models` | Directory searched for the 8B GGUF (script). | `start-sample.sh` |
-| `PLOV_8B_MODEL_PATH` | auto-discovered | Explicit 8B GGUF. | `start-sample.sh`, `router.py` |
-| `PLOV_8B_PORT` | `8081` | Deep-tier port. | `start-sample.sh`, `router.py` |
-| `PLOV_8B_URL` | `http://127.0.0.1:$PLOV_8B_PORT` | Deep-tier base URL. | `router.py` |
-| `PLOV_8B_IDLE_UNLOAD_SEC` | `300` | Idle seconds before the router stops the 8B process (0 disables). | `start-sample.sh`, `router.py` |
-| `PLOV_8B_MIN_FREE_GB` | `7.0` | Free-disk guard before an 8B download. | `router.py` |
-| `PLOV_8B_AUTO_DOWNLOAD` | off | Allow the router to download the 8B GGUF with `curl`. | `router.py` |
-| `PLOV_8B_MODEL_URL` | Hugging Face `Qwen3-8B-Q4_K_M.gguf` URL | Download URL for the 8B model. | `start-sample.sh`, `router.py` |
+| `PLOV_4B_MODEL_DIR` | `~/.cache/plov-models` | Directory searched for the 4B GGUF (script). | `start-sample.sh` |
+| `PLOV_4B_MODEL_PATH` | auto-discovered | Explicit 4B GGUF. | `start-sample.sh`, `router.py` |
+| `PLOV_4B_LORA_PATH` | auto-discovered | Explicit Distil 4B R3 LoRA GGUF. | `start-sample.sh`, `router.py` |
+| `PLOV_4B_PORT` | `8081` | Deep-tier port. | `start-sample.sh`, `router.py` |
+| `PLOV_4B_URL` | `http://127.0.0.1:$PLOV_4B_PORT` | Deep-tier base URL. | `router.py` |
+| `PLOV_4B_IDLE_UNLOAD_SEC` | `300` | Idle seconds before the router stops the 4B process (0 disables). | `start-sample.sh`, `router.py` |
+| `PLOV_4B_MIN_FREE_GB` | `4.5` | Free-disk guard before a 4B download. | `router.py` |
+| `PLOV_4B_AUTO_DOWNLOAD` | off | Allow the router to download the 4B GGUF + LoRA. | `router.py` |
+| `PLOV_4B_MODEL_URL` | Hugging Face `Qwen3.5-4B-Q4_K_M.gguf` URL | Download URL for the 4B base model. | `start-sample.sh`, `router.py` |
 | `PLOV_AX_BACKEND` | script: `plov-ax`, adapter: `auto` | `auto`, `agent-desktop` or `plov-ax`. | `start-sample.sh`, `agent_desktop.py` |
 | `PLOV_AX_BIN` | `engine/bin/plov-ax` | Path to the compiled helper. | `server.py`, `agent_desktop.py` |
 | `PLOV_AGENT_DESKTOP_BIN` | `agent-desktop` on `PATH` | Path to the optional CLI. | `agent_desktop.py` |
@@ -1082,7 +1081,7 @@ Because `start-sample.sh` exports several `PLOV_*` values explicitly, those win 
 | `BIB_TRAINED_LLAMA_URL`, `BIB_TRAINED_PORT` | port `8082` | Trained BIP endpoint for compare mode. | `compare.py` |
 | `BIB_TRAINED_MODEL_PATH`, `BIB_TRAINED_LORA_PATH` | unset | Trained GGUF, or a LoRA adapter applied to the base GGUF, for the lazily spawned trained server. Each also accepts a `PLOV_` prefix. | `compare.py` |
 
-Script flags: `--no-app`, `--no-ui`, `--download-2b`, `--download-8b`, `--clean`, `--compare`, `-h`.
+Script flags: `--no-app`, `--no-ui`, `--download-2b`, `--download-4b`, `--download-mlx`, `--offline`, `--clean`, `--compare`, `-h`.
 
 ### 5.2 Partner integrations
 

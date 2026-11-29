@@ -514,17 +514,14 @@ struct BibGlassPanelView: View {
     private static func shortModelName(_ raw: String) -> String {
         let base = raw.split(separator: "/").last.map(String.init) ?? raw
         let lower = base.lowercased()
+        if lower.contains("distil") && lower.contains("0.8b") {
+            return "BIP 0.8B · Distil"
+        }
         if lower.contains("distil") && lower.contains("2b") {
             return "BIP 2B · Distil"
         }
-        if lower.contains("distil") && lower.contains("8b") {
-            return "BIP 8B · Distil"
-        }
         if lower.contains("distil") && lower.contains("4b") {
             return "BIP 4B · Distil"
-        }
-        if lower.contains("distil") && lower.contains("0.8b") {
-            return "BIP 0.8B · Distil"
         }
         let stripped = base
             .replacingOccurrences(of: ".gguf", with: "")

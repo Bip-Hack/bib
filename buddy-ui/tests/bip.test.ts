@@ -66,11 +66,11 @@ test('themes: query beats storage beats Porcelain', () => {
 
 test('model names lose their quantisation suffixes', () => {
   assert.equal(formatModelName('Qwen3.5-2B-Q4_K_M.gguf'), 'Qwen3.5-2B');
-  assert.equal(formatModelName('/models/Qwen3-8B-Q4_K_M.gguf'), 'Qwen3-8B');
+  assert.equal(formatModelName('/models/Qwen3.5-4B-Q4_K_M.gguf'), 'Qwen3.5-4B');
   assert.equal(formatModelName('Qwen3.5-2B · Metal'), 'Qwen3.5-2B');
   assert.equal(formatModelName('Bib-Qwen3.5-2B-Distil'), 'BIP 2B · Distil');
   assert.equal(formatModelName('BIP-Qwen3.5-2B-Distil'), 'BIP 2B · Distil');
-  assert.equal(formatModelName('bib-distil-8b-lora.gguf'), 'BIP 8B · Distil');
+  assert.equal(formatModelName('bib-distil-4b-lora.gguf'), 'BIP 4B · Distil');
 });
 
 test('conversation log: dedupes repeats, caps length, splits off the latest exchange', () => {

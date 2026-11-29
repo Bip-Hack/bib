@@ -187,8 +187,8 @@ def _model_size_tag(path_or_name: str | Path | None) -> str:
         return "2b"
     if re.search(r"(?:^|[^0-9.])4b(?:[^a-z0-9]|$)", lower):
         return "4b"
-    if re.search(r"(?:^|[^0-9.])8b(?:[^a-z0-9]|$)", lower):
-        return "8b"
+    if re.search(r"(?:^|[^0-9.])(?:[5-9]|\d{2,})(?:\.\d+)?b(?:[^a-z0-9]|$)", lower):
+        return "above_4b"
     return ""
 
 
@@ -257,9 +257,11 @@ def discover_trained_model(
             )
             if not is_trained_name:
                 continue
+            cand_tag = _model_size_tag(lower)
+            if cand_tag == "above_4b" or "drawing" in lower:
+                continue
             if "lora" in lower or "adapter" in lower:
-                cand_tag = _model_size_tag(lower)
-                # Never pair an 8B or 4B LoRA adapter with a 2B base model (llama-server crashes).
+                # Never pair an incompatible LoRA adapter with a different base model (llama-server crashes).
                 if base_tag and cand_tag and cand_tag != base_tag:
                     continue
                 lora_candidates.append(path)
@@ -275,7 +277,7 @@ def discover_trained_model(
             low = p.name.lower()
             exact_canonical = 0 if low == f"bib-distil-{base_tag or '2b'}-lora.gguf" else 1
             size_match = 0 if (base_tag and _model_size_tag(low) == base_tag) else (1 if "2b" in low else 2)
-            round_rank = 0 if "r2" in low or "distil" in low else 1
+            round_rank = 0 if any(r in low for r in ("r5", "r4", "r3", "distil", "r2")) else 1
             return (exact_canonical, size_match, round_rank, low)
 
         lora_candidates.sort(key=_lora_rank)

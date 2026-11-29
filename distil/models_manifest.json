@@ -1,0 +1,56 @@
+{
+  "release_repo": "Bip-Hack/bip",
+  "release_tag": "models-v1",
+  "release_url": "https://github.com/Bip-Hack/bip/releases/tag/models-v1",
+  "max_parameter_billions": 4.0,
+  "adapters": [
+    {
+      "id": "distil_2b",
+      "asset_name": "bib-distil-2b-lora.gguf",
+      "target_relpath": "bib-distil-2b-lora.gguf",
+      "tier": "2B",
+      "role": "default_fast_action",
+      "base_model_file": "Qwen3.5-2B-Q4_K_M.gguf",
+      "base_model_url": "https://huggingface.co/unsloth/Qwen3.5-2B-GGUF/resolve/main/Qwen3.5-2B-Q4_K_M.gguf",
+      "size_bytes": 174601216,
+      "sha256": "a6ecc2df740dd0bad74d7307a433770a925d8001806a1d8f8be0567a9922b12a",
+      "license": "Apache-2.0"
+    },
+    {
+      "id": "thinking_4b",
+      "asset_name": "bib-qwen3.5-4b-r3-lora.gguf",
+      "target_relpath": "adapters/bib-qwen3.5-4b-r3-lora.gguf",
+      "tier": "4B",
+      "role": "deep_reasoning_action",
+      "base_model_file": "Qwen3.5-4B-Q4_K_M.gguf",
+      "base_model_url": "https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/resolve/main/Qwen3.5-4B-Q4_K_M.gguf",
+      "size_bytes": 339756320,
+      "sha256": "9e3f4d1926a60b8b72c22e1a2dca11e3eb763ce27c6c1fbef98fe416f53b129c",
+      "license": "Apache-2.0"
+    },
+    {
+      "id": "drawing_4b",
+      "asset_name": "bip-qwen3.5-4b-drawing-r3-lora.gguf",
+      "target_relpath": "adapters/drawing/bip-qwen3.5-4b-drawing-r3-lora.gguf",
+      "tier": "4B",
+      "role": "offline_drawing_dsl",
+      "base_model_file": "Qwen3.5-4B-Q4_K_M.gguf",
+      "base_model_url": "https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/resolve/main/Qwen3.5-4B-Q4_K_M.gguf",
+      "size_bytes": 339756320,
+      "sha256": "620a30c7748ba3b08ca9a9508dd38a7ecd7ecd301038d2e376c7f5b625c268e6",
+      "license": "Apache-2.0"
+    },
+    {
+      "id": "fast_08b",
+      "asset_name": "bib-qwen3.5-0.8b-r3-lora.gguf",
+      "target_relpath": "adapters/bib-qwen3.5-0.8b-r3-lora.gguf",
+      "tier": "0.8B",
+      "role": "ultra_fast_action",
+      "base_model_file": "Qwen3.5-0.8B-Q4_K_M.gguf",
+      "base_model_url": "https://huggingface.co/unsloth/Qwen3.5-0.8B-GGUF/resolve/main/Qwen3.5-0.8B-Q4_K_M.gguf",
+      "size_bytes": 102249472,
+      "sha256": "45aabbe75e9da59159af4abefc6b06205658912df28eb61c157b433cf5daff4a",
+      "license": "Apache-2.0"
+    }
+  ]
+}

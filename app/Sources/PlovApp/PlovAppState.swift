@@ -32,7 +32,7 @@ public struct PendingApproval: Sendable, Equatable {
     }
 }
 
-/// A risky step frozen until a 6-digit code arrives (Vonage Verify, or the preview code offline).
+/// A risky step frozen until a runtime 6-digit code arrives via Vonage Verify (or the engine's runtime sandbox).
 /// Built from a pending approval that needs confirmation, or from a hold the engine raised with
 /// nothing to press yet (then the prompt is re-sent as confirmed once the code checks out).
 public struct BipSafetyHold: Sendable, Equatable {

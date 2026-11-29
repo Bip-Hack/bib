@@ -70,10 +70,9 @@ public enum BipModelName {
         }
         let lower = name.lowercased()
         if lower.contains("distil") {
-            if lower.contains("2b") { return "BIP 2B · Distil" }
-            if lower.contains("8b") { return "BIP 8B · Distil" }
-            if lower.contains("4b") { return "BIP 4B · Distil" }
             if lower.contains("0.8b") { return "BIP 0.8B · Distil" }
+            if lower.contains("2b") { return "BIP 2B · Distil" }
+            if lower.contains("4b") { return "BIP 4B · Distil" }
         }
         if name.lowercased().hasSuffix(".gguf") {
             name = String(name.dropLast(5))
@@ -335,11 +334,9 @@ public struct BipLocalStats: Sendable, Equatable {
 
 // MARK: - Safety hold code
 
-/// The 6-digit code that releases a safety hold (Vonage Verify, or the preview gate offline).
+/// The 6-digit code that releases a safety hold (issued at runtime by Vonage Verify or the engine sandbox).
 public enum BipSafetyCode {
     public static let length = 6
-    /// Offline preview code, the same one the web control room accepts.
-    public static let previewCode = "281126"
 
     /// Keeps digits only, at most six.
     public static func sanitize(_ raw: String) -> String {
@@ -352,7 +349,7 @@ public enum BipSafetyCode {
         return sanitize(code + key)
     }
 
-    /// "281 126" for reading, anything else unchanged.
+    /// Groups six digits as "NNN NNN" for readability, leaving anything else unchanged.
     public static func grouped(_ code: String) -> String {
         guard code.count == length else { return code }
         return "\(code.prefix(3)) \(code.suffix(3))"
@@ -362,15 +359,16 @@ public enum BipSafetyCode {
         code.count == length && code.allSatisfy(\.isNumber)
     }
 
-    /// Offline check: the preview code, or a sandbox hint the engine handed out.
-    public static func matchesPreview(_ code: String, hint: String?) -> Bool {
+    /// Checks a candidate code strictly against an injected/runtime challenge hint; never falls back to a fixed code.
+    public static func matchesRuntimeHint(_ code: String, hint: String?) -> Bool {
         let candidate = sanitize(code)
-        guard isComplete(candidate) else { return false }
-        if let hint, !hint.isEmpty, candidate == sanitize(hint) { return true }
-        return candidate == previewCode
+        guard isComplete(candidate), let hint else { return false }
+        let expected = sanitize(hint)
+        guard isComplete(expected) else { return false }
+        return candidate == expected
     }
 
-    /// Reads the code the engine exposes in sandbox mode, whatever the key is called.
+    /// Reads the runtime challenge hint exposed by the engine when `VONAGE_API_KEY` is unset.
     public static func sandboxHint(from response: [String: Any]) -> String? {
         for key in ["sandbox_hint", "demo_code", "mock_code", "code"] {
             if let value = response[key] as? String, isComplete(sanitize(value)) {

@@ -21,7 +21,7 @@ os.environ["BIP_NATIVE_SOCK"] = "/nonexistent/bip-tests/native.sock"
 @pytest.fixture(autouse=True)
 def _hermetic_chat_tier(monkeypatch: pytest.MonkeyPatch) -> None:
     # Chat-tier routing probes the deep tier's /health; pin chat to the fast tier in tests so a
-    # warm 8B can never change test behaviour.
+    # warm Distil 4B can never change test behaviour.
     monkeypatch.setenv("PLOV_CHAT_TIER", "2b")
 
 

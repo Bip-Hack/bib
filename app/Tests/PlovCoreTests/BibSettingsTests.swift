@@ -35,7 +35,7 @@ struct BibSettingsTests {
         edited.hotkeyBehavior = .toggle
         edited.language = .de
         edited.voiceVolume = 0.42
-        edited.localModelTier = .thinking8B
+        edited.localModelTier = .thinking4B
         edited.cloudBrainEnabled = true
         edited.cloudProvider = .anthropic
         edited.cloudModel = "claude-opus-5-5"

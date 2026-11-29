@@ -58,7 +58,6 @@ const VOICE_MUTED_STORAGE_KEY = 'plov.voice.muted';
 const SPICY_MODE_STORAGE_KEY = 'bib.persona.spicy';
 const COMPARE_ENABLED_STORAGE_KEY = 'bib.compare.enabled';
 const CLOUD_BASELINE_MS = 3000;
-const OFFLINE_DEMO_2FA_PIN = '281126';
 const GENERIC_ANSWER_PLACEHOLDER = 'Answering locally from screen context.';
 
 const EMPTY_COMPARE_SCOREBOARD: CompareScoreboard = {
@@ -158,7 +157,7 @@ export interface PlovEngineSnapshot {
   voiceProvider: string;
   voiceOnlineConfigured: boolean;
   spicyMode: boolean;
-  activeTier: '2B' | '8B';
+  activeTier: '2B' | '4B';
   /** Active Teach sequence drawn over the app, if any. */
   teach: TeachSession | null;
   onlineResearchEnabled: boolean;
@@ -635,7 +634,7 @@ export function usePlovEngine(): PlovEngineSnapshot {
   const [voiceProvider, setVoiceProvider] = useState<string>('offline_phonon');
   const [voiceOnlineConfigured, setVoiceOnlineConfigured] = useState<boolean>(false);
   const [spicyMode, setSpicyMode] = useState<boolean>(() => loadInitialSpicyMode());
-  const [activeTier, setActiveTier] = useState<'2B' | '8B'>('2B');
+  const [activeTier, setActiveTier] = useState<'2B' | '4B'>('2B');
   const [teach, setTeach] = useState<TeachSession | null>(null);
   const [onlineResearchEnabled, setOnlineResearchEnabled] = useState<boolean>(false);
   const [tavilyConfigured, setTavilyConfigured] = useState<boolean>(false);
@@ -868,7 +867,7 @@ export function usePlovEngine(): PlovEngineSnapshot {
         }
       }
       const rawTier = fields.active_tier ?? fields.routed_tier;
-      if (rawTier === '8B' || rawTier === '2B') {
+      if (rawTier === '4B' || rawTier === '2B') {
         setActiveTier(rawTier);
       }
     },
@@ -1763,13 +1762,15 @@ export function usePlovEngine(): PlovEngineSnapshot {
           data.masked_phone ?? data.to ?? data.destination ?? 'Vonage Verify v2',
         );
         const demoCode =
-          typeof data.demo_code === 'string'
-            ? data.demo_code
-            : typeof data.mock_code === 'string'
-              ? data.mock_code
-              : typeof data.code === 'string'
-                ? data.code
-                : undefined;
+          typeof data.sandbox_hint === 'string'
+            ? data.sandbox_hint
+            : typeof data.demo_code === 'string'
+              ? data.demo_code
+              : typeof data.mock_code === 'string'
+                ? data.mock_code
+                : typeof data.code === 'string'
+                  ? data.code
+                  : undefined;
 
         return {
           requestId,
@@ -1780,16 +1781,12 @@ export function usePlovEngine(): PlovEngineSnapshot {
         };
       }
     } catch {
-      // Fall through to offline demo simulation if engine hasn't mounted /api/2fa/start yet.
+      // Fail closed when the engine / Vonage Verify cannot be reached.
     }
 
-    return {
-      requestId: `local-vonage-${Date.now()}`,
-      channel: 'SMS / Offline Sim',
-      maskedTarget: 'Vonage Verify v2 · Demo Gate',
-      demoCode: OFFLINE_DEMO_2FA_PIN,
-      liveFromEngine: false,
-    };
+    throw new Error(
+      'Engine unreachable — safety hold stays locked until Vonage Verify or the local engine responds.',
+    );
   }, [pendingConfirmation]);
 
   const setCompareMode = useCallback((mode: ModelCompareMode) => {
@@ -2284,7 +2281,7 @@ export function usePlovEngine(): PlovEngineSnapshot {
     async (
       requestId: string,
       rawCode: string,
-      demoCode?: string,
+      _demoCode?: string,
     ): Promise<VonageVerifyResult> => {
       const code = rawCode.replace(/\s+/g, '').trim();
       if (!/^\d{6}$/.test(code)) {
@@ -2339,18 +2336,12 @@ export function usePlovEngine(): PlovEngineSnapshot {
           return { ok: false, error: errMsg };
         }
       } catch {
-        // Offline or /api/2fa/verify not mounted — validate against local demo gate.
-      }
-
-      const expectedPin = demoCode ?? OFFLINE_DEMO_2FA_PIN;
-      if (code === expectedPin || code === '123456') {
-        await confirmPending();
-        return { ok: true };
+        // Fail closed when /api/2fa/verify is unreachable; never accept a client-side fallback code.
       }
 
       return {
         ok: false,
-        error: `That code doesn’t match. In preview it’s ${expectedPin}.`,
+        error: 'Engine unreachable — safety hold stays locked until Vonage Verify responds.',
       };
     },
     [confirmPending, pendingConfirmation],

@@ -196,7 +196,7 @@ export function Rail({ engine, theme, onTheme, onAskMemory }: RailProps) {
         <div className="row">
           <div className="row__text">
             <span className="row__name">Model</span>
-            <span className="row__desc">{formatModelName(engine.modelName)}, steps up to 8B when it needs to</span>
+            <span className="row__desc">{formatModelName(engine.modelName)}, steps up to Distil 4B when it needs to</span>
           </div>
           <span className="row__value mono tabular" title={engine.modelName}>
             {engine.activeTier}

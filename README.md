@@ -97,7 +97,7 @@ tar -xf /tmp/bip-models/bip-mlx-iter5-qwen35-2b-q4-g64.tar -C bip/models/distil_
 ```
 
 macOS then asks once for **Accessibility** (System Settings → Privacy & Security → Accessibility, for the terminal that runs the script) and for **Microphone** the first time you hold `⌥Space`.
-BIP's own screen-decider adapter (`bib-distil-2b-lora.gguf`) loads automatically whenever it is in `~/.cache/plov-models/`.
+On first run, `start-sample.sh` and `BIP.app` automatically download and SHA-256 verify BIP's Distil-trained screen-decider adapter (`bib-distil-2b-lora.gguf`) from [`models-v1`](https://github.com/Bip-Hack/bip/releases/tag/models-v1) into `~/.cache/plov-models/`, so a fresh install runs the **tuned** model immediately.
 
 <details>
 <summary><b>For AI agents and CI</b>: non-interactive start, health check and a smoke test that clicks nothing</summary>
@@ -259,7 +259,7 @@ Sources: `distil/results/eval_trained_2b_r{1..6}_grammar.json`, [`bip/distil/REA
 
 ### 4. Students, LoRA and quantization
 
-- **Students:** Qwen3.5 0.8B, 2B and 4B (plus Qwen3-1.7B for the executor's early iterations, and 8B and 9B experiments the product does not need), fine-tuned with LoRA on Distil Labs.
+- **Students:** Qwen3.5 0.8B, 2B and 4B (plus Qwen3-1.7B for the executor's early iterations — strictly ≤4B across the entire product), fine-tuned with LoRA on Distil Labs.
 - **Screen decider:** the LoRA adapter is exported straight to GGUF with `convert_lora_to_gguf.py` and served on a `Q4_K_M` base by `llama.cpp` on Metal, with a JSON-schema grammar. Quantization costs nothing here (4B R3: 100% in the cloud bf16 eval, 99% on `Q4_K_M`), and the base can be hot-swapped against the adapter at zero extra memory for live comparisons (`POST /lora-adapters`).
 - **Executor:** merged and converted to MLX at 4-bit and 8-bit (group size 64); 4-bit is picked automatically on Macs under 24 GB.
 
@@ -295,6 +295,7 @@ After training, every command costs $0.
 | Test set | n | Written by | Held out how | Overlap with training |
 |---|---:|---|---|---|
 | [`bip/distil/test.jsonl`](bip/distil/test.jsonl) | 132 | **By hand** (Andrii Boiko) | Never uploaded for training | 0 commands ([check](bip/distil/README.md#leakage-and-overlap-check)) |
+| [`distil/data/test_human_65.jsonl`](distil/data/test_human_65.jsonl) | 75 | **By hand** (zero LLM calls, 17 risky traps) | Locked file, checked against all 6,485 train rows | 0 overlaps; Base 2B `66.7%` → **Distil 2B `93.3%` / `100%` safety**, **Distil 4B `94.7%` / `100%` safety / `0%` FPR** ([`distil/README.md`](distil/README.md)) |
 | [`bip/distil/iter4/test_agentic_multiturn.jsonl`](bip/distil/iter4/test_agentic_multiturn.jsonl) | 60 flows | Gemini 4 Neon, carved out before training | Train rows filtered against it | 2 of 83 commands ("open calendar", "yes close it"), disclosed |
 | [`distil/data/test.jsonl`](distil/data/test.jsonl) | 100 | Gemini 4 Neon from captured trees, IDs perturbed | Locked file, validators | 0 exact, prompt, goal or window overlaps ([`validate_dataset.py`](distil/validate_dataset.py)) |
 | Six specialist suites above | 24-154 | Gemini 4 Neon from captured or realistic trees | Locked files, excluded by the dataset builders | Checked by [`validate_usecase_data.py`](distil/validate_usecase_data.py) and the round builders |
@@ -352,7 +353,7 @@ Measured with the 16 GB memory policy forced on ([`docs/demo-readiness.md`](docs
 |---|---:|
 | `llama-server`, Qwen3.5-2B Q4 + Distil LoRA | 421 MB + about 1.4 GB mapped weights |
 | BIP engine (Python) | 226 MB |
-| `Bib.app` (Swift) | 49 MB |
+| `BIP.app` (Swift) | 49 MB |
 | Executor model, Distil Iter 5 2B MLX Q4 (picked automatically under 24 GB) | 1.06 GB of weights |
 
 The trained 4B deep tier (chat, multi-step plans, Teach Mode) loads only on demand and unloads after 120 s idle on Macs with 18 GB or less.
@@ -361,7 +362,7 @@ The trained 4B deep tier (chat, multi-step plans, Teach Mode) loads only on dema
 
 ```mermaid
 flowchart TD
-  U(("You")) -->|"hold ⌥Space / type"| APP["Bib.app (Swift 6)\nnotch · glass panel · Control Room"]
+  U(("You")) -->|"hold ⌥Space / type"| APP["BIP.app (Swift 6)\nnotch · glass panel · Control Room"]
   APP -->|"HTTP · WebSocket :8765"| ENG["BIP engine (Python, 127.0.0.1)\nrouting · persona · Teach · Browser Mode"]
   AX["plov-ax (Swift)\nAccessibility tree as text, no pixels"] --> ENG
   ENG -->|"6-key JSON"| DEC["Screen decider\nQwen3.5-2B + Distil LoRA\nllama.cpp Metal :8080"]
@@ -457,7 +458,7 @@ The executor's suites, scorer and cloud baselines are documented in [`bip/distil
 | Model | Format | Where |
 |---|---|---|
 | Executor: Distil Iter 5 Qwen3.5-2B (Q4, Q8) and 4B adapters | MLX, LoRA | [`models-iter5`](https://github.com/B0yko/bip/releases/tag/models-iter5) release with `SHA256SUMS.txt` ([commands](#get-it-running)) |
-| Screen decider 0.8B / 2B / 4B, drawing 2B / 4B | LoRA GGUF, 97.5-324 MiB each, on `Qwen3.5-*-Q4_K_M` bases | Built by [`distil/`](distil/README.md#running-the-trained-local-artifacts-zero-cloud-bytes) from the Distil Labs adapters; `start-sample.sh` loads `~/.cache/plov-models/bib-distil-2b-lora.gguf` when present |
+| Screen decider 0.8B / 2B / 4B, drawing 4B | LoRA GGUF, 97.5-324 MiB each, on `Qwen3.5-*-Q4_K_M` bases | [`models-v1`](https://github.com/Bip-Hack/bip/releases/tag/models-v1) release with `SHA256SUMS.txt` & [`MODEL_CARD.md`](distil/MODEL_CARD.md); `start-sample.sh` and `BIP.app` auto-download and SHA-256 verify on fresh install |
 
 Base weights are the public Apache-2.0 Qwen3.5 checkpoints; no weights are committed to git.
 
@@ -465,7 +466,7 @@ Base weights are the public Apache-2.0 Qwen3.5 checkpoints; no weights are commi
 
 | Path | What lives there |
 |---|---|
-| `app/` | `Bib.app`: notch, glass panel, Control Room, Settings, dictation, overlays (Swift 6) |
+| `app/` | `BIP.app`: notch, glass panel, Control Room, Settings, dictation, overlays (Swift 6) |
 | `engine/` | Local engine on `127.0.0.1:8765`: Accessibility capture, routing, guards, Teach, Browser Mode, drawing, reels, voice, 2FA, chDB |
 | `bip/` | Andrii Boiko's [Bip](https://github.com/B0yko/bip), imported with its history: executor daemon, firewall, BipNative, Distil data, evals, benchmarks |
 | `distil/` | Screen decider and drawing datasets, configs, validators, eval harnesses, every result JSON |
@@ -477,10 +478,10 @@ Internal identifiers keep earlier working names (`PlovApp`, `plov-ax`, `Bib.app`
 ## Known limits
 
 - The 16 GB memory figures were measured with the low-memory policy forced on a 32 GB Mac Studio, not on a 16 GB machine.
-- The screen decider's large suites were written by a teacher model; the hand-written 132-command set covers the executor.
+- The screen decider's 100-row and specialist suites were written by a teacher model; [`distil/data/test_human_65.jsonl`](distil/data/test_human_65.jsonl) (75 human-written screen-decider commands) and [`bip/distil/test.jsonl`](bip/distil/test.jsonl) (132 hand-written executor commands) verify generalization without any LLM test author.
 - English first. German interfaces are understood, and the demo is in English.
 - Turning Wi-Fi off by voice is covered by tests with a fake Mac; it was not run live on the test Mac, whose only uplink is Wi-Fi.
-- 8B and 9B bases from our experiments are never used by default; only `PLOV_DEEP_ALLOW_OVER_4B=1` or an explicit `PLOV_8B_MODEL_PATH` turns them on.
+- Strictly ≤4B models in the product (`0.8B`, `2B`, `4B`); no model above `4B` is discovered or loaded.
 
 ## Team
 

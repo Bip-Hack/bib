@@ -1,4 +1,4 @@
-"""Unit tests for Bib's two-tier 2B/8B lazy model router, Spicy/Clean persona toggle,
+"""Unit tests for BIP's two-tier 2B/4B lazy model router, Spicy/Clean persona toggle,
 mandatory zero-joke safety guardrail, and strict trademark hygiene.
 """
 
@@ -117,11 +117,11 @@ class _StubAXAdapter(agent_desktop.AgentDesktopAdapter):
 
 
 # ---------------------------------------------------------------------------
-# (a) 2B vs 8B Routing Rules, Lazy Loading, Idle Unload, Disk Guard & Fallback
+# (a) 2B vs 4B Routing Rules, Lazy Loading, Idle Unload, Disk Guard & Fallback
 # ---------------------------------------------------------------------------
 
 
-def test_routing_policy_2b_vs_8b() -> None:
+def test_routing_policy_2b_vs_4b() -> None:
     # Fast tier (2B): greetings, short chat, simple single-target UI clicks/scrolls/hotkeys
     for fast_prompt in (
         "hey",
@@ -135,7 +135,7 @@ def test_routing_policy_2b_vs_8b() -> None:
         assert decision.tier == router.FAST_TIER, f"expected 2B for {fast_prompt!r}"
         assert decision.should_emit_filler is False
 
-    # Deep tier (8B): Teach Mode, multi-step chains, complex multi-clause goals
+    # Deep tier (Distil 4B): Teach Mode, multi-step chains, complex multi-clause goals
     teach_decision = router.decide_initial_route(
         "How do I export this document as PDF?", is_teach_intent=True
     )
@@ -192,30 +192,31 @@ def test_low_confidence_2b_detection() -> None:
     assert reason == "ambiguous_done_fallback"
 
 
-def test_discover_8b_model_ignores_08b_and_finds_8b(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("PLOV_DEEP_ALLOW_OVER_4B", "1")  # an 8B base is opt-in under the <= 4B rule
+def test_discover_4b_model_rejects_above_4b_and_finds_4b(tmp_path: Path) -> None:
     m08 = tmp_path / "Qwen3.5-0.8B-Q4_K_M.gguf"
     m2 = tmp_path / "Qwen3.5-2B-Q4_K_M.gguf"
+    m8 = tmp_path / "Qwen3-8B-Q4_K_M.gguf"
     m08.write_bytes(b"08b")
     m2.write_bytes(b"2b")
-    assert router.discover_8b_model([tmp_path], explicit_path="") is None
-
-    m8 = tmp_path / "Qwen3-8B-Q4_K_M.gguf"
     m8.write_bytes(b"8b")
-    assert router.discover_8b_model([tmp_path], explicit_path="") == m8
+    assert router.discover_4b_model([tmp_path], explicit_path="") is None
+
+    m4 = tmp_path / "Qwen3.5-4B-Q4_K_M.gguf"
+    m4.write_bytes(b"4b")
+    assert router.discover_4b_model([tmp_path], explicit_path="") == m4
 
 
 @pytest.mark.anyio
 async def test_lazy_spawn_idle_unload_disk_guard_and_fallback(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # 1. Missing 8B model + tight disk (< 7 GB) -> refuses download & falls back cleanly to 2B
-    monkeypatch.setattr(router, "get_free_disk_gb", lambda _p=None: 4.2)
+    # 1. Missing 4B model + tight disk (< 4.5 GB) -> refuses download & falls back cleanly to 2B
+    monkeypatch.setattr(router, "get_free_disk_gb", lambda _p=None: 2.1)
     r_tight = router.ModelRouter(
         fast_url="http://127.0.0.1:18080",
         deep_port=18081,
         cache_dirs=[tmp_path],
-        min_free_gb=7.0,
+        min_free_gb=4.5,
         auto_download=True,
         enable_lazy_spawn=True,
         health_checker=lambda _c, _u: asyncio.sleep(0, result=False),
@@ -227,10 +228,9 @@ async def test_lazy_spawn_idle_unload_disk_guard_and_fallback(
     assert fb is True
     assert reason is not None and "insufficient_disk_space" in reason
 
-    # 2. Cached deep GGUF (our trained 4B base) -> NOT spawned at init; lazily spawned on first deep request;
-    #    auto-unloads when idle
-    m8 = tmp_path / "Qwen3.5-4B-Q4_K_M.gguf"
-    m8.write_bytes(b"fake-8b-gguf")
+    # 2. Cached 4B GGUF -> NOT spawned at init; lazily spawned on first 4B request; auto-unloads when idle
+    m4 = tmp_path / "Qwen3.5-4B-Q4_K_M.gguf"
+    m4.write_bytes(b"fake-4b-gguf")
 
     class _FakeProc:
         def __init__(self) -> None:
@@ -269,16 +269,16 @@ async def test_lazy_spawn_idle_unload_disk_guard_and_fallback(
     assert r_lazy.deep_loaded is False
 
     async with httpx.AsyncClient() as client:
-        # Fast request does NOT spawn 8B
+        # Fast request does NOT spawn 4B
         f_url, f_tier, f_fb, _ = await r_lazy.resolve_endpoint(client, router.FAST_TIER)
         assert (f_url, f_tier, f_fb) == ("http://127.0.0.1:18080", router.FAST_TIER, False)
         assert spawn_calls == []
 
-        # Deep request lazily spawns 8B once
+        # Deep request lazily spawns 4B once
         d_url, d_tier, d_fb, d_reason = await r_lazy.resolve_endpoint(client, router.DEEP_TIER)
         assert (d_url, d_tier, d_fb, d_reason) == ("http://127.0.0.1:18081", router.DEEP_TIER, False, None)
         assert len(spawn_calls) == 1
-        assert spawn_calls[0] == (m8, 18081)
+        assert spawn_calls[0] == (m4, 18081)
         assert r_lazy.deep_loaded is True
 
         # Wait past idle_unload_sec and verify clean unload
@@ -294,10 +294,10 @@ def test_command_low_confidence_escalation_emits_filler_and_falls_back_gracefull
     test_voice = HybridVoiceDaemon(mode="offline_phonon", enabled=True)
     spoken: list[str] = []
     monkeypatch.setattr(test_voice, "speak_nonblocking", lambda text, play=True: spoken.append(text))
-    # This test covers the missing-8B fallback; a nearly full disk on the test machine would take the disk-guard branch instead.
+    # This test covers the missing-4B fallback; a nearly full disk on the test machine would take the disk-guard branch instead.
     monkeypatch.setattr(router, "get_free_disk_gb", lambda _path=None: 100.0)
 
-    # Case 1: 8B server available -> 2B target_id miss escalates to 8B with "One sec..." filler
+    # Case 1: Distil 4B server available -> 2B target_id miss escalates to 4B with "One sec..." filler
     async def _healthy_both(_client: httpx.AsyncClient, _url: str) -> bool:
         return True
 
@@ -321,9 +321,9 @@ def test_command_low_confidence_escalation_emits_filler_and_falls_back_gracefull
             return (
                 {"action": "click", "target_id": 7, "text": None, "keys": None, "query": None, "risk": "safe"},
                 420.0,
-                "Qwen3-8B-Q4_K_M",
+                "bib-qwen3.5-4b-r3-lora",
             )
-        # 2B hallucinates target_id=999 -> triggers automatic low-confidence escalation to 8B
+        # 2B hallucinates target_id=999 -> triggers automatic low-confidence escalation to Distil 4B
         return (
             {"action": "click", "target_id": 999, "text": None, "keys": None, "query": None, "risk": "safe"},
             150.0,
@@ -345,25 +345,25 @@ def test_command_low_confidence_escalation_emits_filler_and_falls_back_gracefull
             assert resp.status_code == 200
             body = resp.json()
             assert body["escalated_from_2b"] is True
-            assert body["routed_tier"] == "8B"
-            assert body["active_tier"] == "8B"
+            assert body["routed_tier"] == "4B"
+            assert body["active_tier"] == "4B"
             assert body["target_id"] == 7
             assert body["filler_speech"]
             assert any(body["filler_speech"] == s for s in spoken)
             assert llm_calls == ["http://127.0.0.1:18080", "http://127.0.0.1:18081"]
 
-            # Case 2: 8B unavailable -> multi-step prompt still emits filler and gracefully falls back to 2B
-            offline_8b_router = router.ModelRouter(
+            # Case 2: 4B unavailable -> multi-step prompt still emits filler and gracefully falls back to 2B
+            offline_4b_router = router.ModelRouter(
                 fast_url="http://127.0.0.1:18080",
                 deep_port=18081,
                 deep_url="http://127.0.0.1:18081",
                 cache_dirs=[tmp_path],
                 enable_lazy_spawn=False,
                 health_checker=lambda _c, u: asyncio.sleep(0, result=u.endswith(":18080")),
-                # The 8B is missing on purpose; the disk guard must not depend on this machine's free space.
+                # The 4B is missing on purpose; the disk guard must not depend on this machine's free space.
                 min_free_gb=0.0,
             )
-            monkeypatch.setattr(server, "model_router", offline_8b_router)
+            monkeypatch.setattr(server, "model_router", offline_4b_router)
 
             resp2 = client.post(
                 "/api/command",
@@ -371,10 +371,10 @@ def test_command_low_confidence_escalation_emits_filler_and_falls_back_gracefull
             )
             assert resp2.status_code == 200
             body2 = resp2.json()
-            assert body2["routed_tier"] == "8B"
+            assert body2["routed_tier"] == "4B"
             assert body2["active_tier"] == "2B"
             assert body2["fallback_to_2b"] is True
-            assert body2["fallback_reason"] == "8b_model_missing"
+            assert body2["fallback_reason"] == "4b_model_missing"
             assert body2["filler_speech"]
     finally:
         test_store.close()

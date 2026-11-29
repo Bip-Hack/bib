@@ -178,7 +178,7 @@ final class SpeechInputController {
         self.settingsProvider = settingsProvider
     }
 
-    /// `true` when launched as `Bib.app` through LaunchServices, so TCC prompts are attributed to Bib.
+    /// `true` when launched as `BIP.app` through LaunchServices, so TCC prompts are attributed to BIP.
     static var isRunningFromAppBundle: Bool {
         Bundle.main.bundleURL.pathExtension == "app"
     }

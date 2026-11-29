@@ -3,7 +3,7 @@
 Core contract:
 - Local offline models handle all tasks by default (`brain_mode="offline"`, `enabled=False`).
 - Three explicit Brain modes:
-  - `offline`: Local 2B/8B only (default, 0 cloud bytes).
+  - `offline`: Local 2B/4B only (default, 0 cloud bytes).
   - `gemini`: Online — Gemini 3.5 Flash for decisions/answers, Gemini 4 Neon for hard cases.
   - `auto`: Local first; uses Gemini when Wi-Fi is on and the task is hard or local confidence is low.
 - Private/PII prompts, voice turns, lasso, and Teach Mode ALWAYS stay 100% local.
@@ -447,7 +447,7 @@ class CloudBrainClient:
         routing_reason: str = "",
     ) -> bool:
         """Return True when a prompt qualifies as a hard reasoning/multi-step case."""
-        if routed_tier == "8B" or routing_reason in {"multi_step_task", "complex_goal", "teach_mode"}:
+        if routed_tier == "4B" or routing_reason in {"multi_step_task", "complex_goal", "teach_mode"}:
             return True
         cleaned = (prompt or "").strip()
         if not cleaned:

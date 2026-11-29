@@ -48,6 +48,7 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
     private var openSettingsObserver: NSObjectProtocol?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        installApplicationMainMenu()
         let settingsStore = BibSettingsStore(engineBaseURL: state.engineBaseURL)
         self.settingsStore = settingsStore
 
@@ -221,7 +222,7 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
                     settingsStore?.settings.effectiveBrainMode ?? .offline
                 },
                 currentBrainStatusSummary: { [weak settingsStore] in
-                    settingsStore?.brainStatusSummary ?? "Offline (Local 2B/8B)"
+                    settingsStore?.brainStatusSummary ?? "Offline (Local 2B/4B)"
                 },
                 onSelectBrainMode: { [weak settingsStore] mode in
                     settingsStore?.selectBrainMode(mode)
@@ -416,6 +417,9 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
             },
             onOpenSettings: { [weak self] in
                 self?.openSettings()
+            },
+            onOpenAbout: { [weak self] in
+                self?.openSettings(tab: .info)
             },
             onReloadBuddy: { [weak self] in
                 self?.webViewBridge?.reload()
@@ -951,6 +955,46 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
                 await PlovEngineHTTPClient.clearDrawing(baseURL: baseURL)
             }
         }
+    }
+
+    private func installApplicationMainMenu() {
+        let mainMenu = NSMenu(title: "BIP")
+        let appMenuItem = NSMenuItem(title: "BIP", action: nil, keyEquivalent: "")
+        let appMenu = NSMenu(title: "BIP")
+
+        let aboutItem = NSMenuItem(title: "About BIP", action: #selector(handleMainMenuAbout), keyEquivalent: "")
+        aboutItem.target = self
+        appMenu.addItem(aboutItem)
+        appMenu.addItem(.separator())
+
+        let settingsItem = NSMenuItem(title: "BIP Settings…", action: #selector(handleMainMenuSettings), keyEquivalent: ",")
+        settingsItem.target = self
+        appMenu.addItem(settingsItem)
+
+        let controlRoomItem = NSMenuItem(title: "Open Control Room", action: #selector(handleMainMenuControlRoom), keyEquivalent: "h")
+        controlRoomItem.keyEquivalentModifierMask = [.option, .command]
+        controlRoomItem.target = self
+        appMenu.addItem(controlRoomItem)
+        appMenu.addItem(.separator())
+
+        let quitItem = NSMenuItem(title: "Quit BIP", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        appMenu.addItem(quitItem)
+
+        appMenuItem.submenu = appMenu
+        mainMenu.addItem(appMenuItem)
+        NSApp.mainMenu = mainMenu
+    }
+
+    @objc private func handleMainMenuAbout() {
+        openSettings(tab: .info)
+    }
+
+    @objc private func handleMainMenuSettings() {
+        openSettings()
+    }
+
+    @objc private func handleMainMenuControlRoom() {
+        openFullHUD()
     }
 
     private func syncStateToWebView() {

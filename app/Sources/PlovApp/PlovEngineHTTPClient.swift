@@ -746,4 +746,21 @@ enum PlovEngineHTTPClient {
         }
         return try? JSONDecoder().decode(CompareVerdictResponse.self, from: data)
     }
+
+    /// Triggers SHA-256 verified download of BIP's Distil-trained ≤4B LoRA adapters (`POST /api/models/download-adapters`).
+    static func downloadTunedAdapters(baseURL: URL, tier: String = "default") async -> Bool {
+        var components = URLComponents(url: baseURL.appendingPathComponent("api/models/download-adapters"), resolvingAgainstBaseURL: false)
+        components?.queryItems = [URLQueryItem(name: "tier", value: tier)]
+        guard let url = components?.url else { return false }
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 300.0
+        guard let (data, response) = try? await URLSession.shared.data(for: request),
+              let http = response as? HTTPURLResponse,
+              (200..<300).contains(http.statusCode),
+              let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+            return false
+        }
+        return (obj["ok"] as? Bool) ?? false
+    }
 }

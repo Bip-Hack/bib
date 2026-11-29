@@ -43,6 +43,7 @@ final class BibSettingsWindowController: NSObject, NSWindowDelegate {
             selection.tab = tab
         }
         let targetWindow = ensureWindow()
+        targetWindow.title = selection.tab == .info ? "About BIP" : "BIP Settings"
         NSApp.activate(ignoringOtherApps: true)
         targetWindow.makeKeyAndOrderFront(nil)
         Task { @MainActor [weak self] in

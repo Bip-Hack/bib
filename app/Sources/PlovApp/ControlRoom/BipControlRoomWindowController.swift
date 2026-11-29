@@ -345,14 +345,13 @@ final class BipControlRoomWindowController: NSObject, NSWindowDelegate {
     private func sendCode() {
         guard let hold = state.activeSafetyHold, model.hold.stage == .intro else { return }
         model.hold.error = nil
-        if hold.isPreview || state.connectionState != .connected {
-            model.hold.challenge = PlovEngineHTTPClient.TwoFAStart(
-                requestId: "local-preview",
-                destination: "Engine offline: use the preview code",
-                sandboxHint: BipSafetyCode.previewCode,
-                isLive: false
-            )
-            withAnimation(BipMotion.morph) { model.hold.stage = .entering }
+        if state.connectionState != .connected {
+            if hold.isPreview, model.hold.challenge != nil {
+                withAnimation(BipMotion.morph) { model.hold.stage = .entering }
+            } else {
+                model.hold.stage = .intro
+                model.hold.error = "Engine offline — safety hold stays locked until Vonage Verify or the local engine responds."
+            }
             return
         }
         model.hold.stage = .sending
@@ -402,10 +401,10 @@ final class BipControlRoomWindowController: NSObject, NSWindowDelegate {
             Task { @MainActor [weak self] in
                 try? await Task.sleep(for: .milliseconds(380))
                 guard let self else { return }
-                if BipSafetyCode.matchesPreview(code, hint: challenge.sandboxHint) {
+                if BipSafetyCode.matchesRuntimeHint(code, hint: challenge.sandboxHint) {
                     self.releaseHold(hold, twofaRequestId: nil)
                 } else {
-                    self.rejectCode("That code doesn't match. In preview it's \(BipSafetyCode.grouped(BipSafetyCode.previewCode)).")
+                    self.rejectCode("That code doesn't match.")
                 }
             }
             return

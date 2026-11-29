@@ -138,7 +138,7 @@ struct BipControlRoomRail: View {
     private var modelDetail: String {
         let name = BipModelName.display(state.modelName)
         let base = name.isEmpty ? "Qwen3.5-\(state.activeModelTier)" : name
-        return "\(base), steps up to 8B when it needs to"
+        return "\(base), steps up to Distil 4B when it needs to"
     }
 
     // MARK: On this Mac

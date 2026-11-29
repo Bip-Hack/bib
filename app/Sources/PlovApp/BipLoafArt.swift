@@ -3,7 +3,7 @@ import SwiftUI
 import PlovCore
 
 /// The Loaf's fur, matted from the approved render (the same plate the website's live cat uses,
-/// eyes painted out), embedded so the bare executable and Bib.app need no resource bundle.
+/// eyes painted out), embedded so the bare executable and BIP.app need no resource bundle.
 /// BIP's eyes are drawn live on top by `BipEyes`.
 enum BipLoafArt {
     /// Plate size in pixels (992 x 944 source, stored at 512 x 487).

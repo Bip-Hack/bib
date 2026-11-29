@@ -136,7 +136,7 @@ public enum VoicePermissionIssue: String, Sendable, Equatable {
         }
     }
 
-    /// Explains the fix. A bare executable (not launched as `Bib.app`) cannot receive a
+    /// Explains the fix. A bare executable (not launched as `BIP.app`) cannot receive a
     /// TCC prompt of its own: macOS attributes the request to the launching terminal.
     public func detail(isRunningFromAppBundle: Bool) -> String {
         guard isRunningFromAppBundle else {

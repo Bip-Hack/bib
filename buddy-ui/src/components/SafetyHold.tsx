@@ -2,8 +2,8 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Delete } from 'lucide-react';
 import type { PendingConfirmation, VonageStartResult, VonageVerifyResult } from '../types';
 
-// The safety hold. A risky action is frozen until the user proves it's them with a one-time
-// code from Vonage Verify (or the preview code when the engine is offline). Lives inside the
+// The safety hold. A risky action is frozen until the user proves it's them with a runtime
+// one-time code from Vonage Verify. Lives inside the
 // voice surface, so the line BIP was saying becomes this card instead of a modal popping over it.
 
 interface SafetyHoldProps {
@@ -114,9 +114,7 @@ export function SafetyHold({ pending, compact = false, onStart, onVerify, onCanc
       ) : (
         <div className="hold__verify">
           <label className={compact ? 'sr-only' : 'hold__label'} htmlFor="bip-hold-code">
-            {session.liveFromEngine
-              ? `Code sent to ${session.maskedTarget}`
-              : 'Engine offline: use the preview code'}
+            {`Code sent to ${session.maskedTarget}`}
           </label>
           <div className="code" data-wrong={wrong > 0 && error ? 'true' : 'false'} key={wrong}>
             <input
@@ -167,7 +165,7 @@ export function SafetyHold({ pending, compact = false, onStart, onVerify, onCanc
             <p id="bip-hold-status" className="hold__status" data-error={error ? 'true' : 'false'} aria-live="polite">
               {verifying
                 ? 'Checking…'
-                : error ?? (compact ? (session.liveFromEngine ? `Sent to ${session.maskedTarget}` : 'Preview code') : '')}
+                : error ?? (compact ? `Sent to ${session.maskedTarget}` : '')}
             </p>
             <div className="hold__foot-actions">
               {session.demoCode && (
@@ -175,7 +173,7 @@ export function SafetyHold({ pending, compact = false, onStart, onVerify, onCanc
                   type="button"
                   className="btn btn--quiet btn--sm"
                   onClick={() => update(session.demoCode ?? '')}
-                  title="Fill the preview code"
+                  title="Fill runtime sandbox code"
                 >
                   Use <span className="mono tabular">{groupCode(session.demoCode)}</span>
                 </button>

@@ -7,7 +7,19 @@ type Phase = 'off' | 'approval' | 'danger';
 type Approval = 'ask' | 'moved' | 'kept';
 type Danger = 'ask' | 'verified' | 'kept';
 
-const DEMO_CODE = '482916';
+function generateRuntimeChallengeCode(): string {
+  const buf = new Uint32Array(1);
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    crypto.getRandomValues(buf);
+  } else {
+    buf[0] = Math.floor(Date.now() % 900000);
+  }
+  return String(100000 + (buf[0] % 900000));
+}
+
+function groupDigits(raw: string): string {
+  return raw.length === 6 ? `${raw.slice(0, 3)} ${raw.slice(3)}` : raw;
+}
 
 function useCardSize() {
   const [vw, setVw] = useState(() => window.innerWidth);
@@ -28,6 +40,7 @@ export function Safety() {
   const [approval, setApproval] = useState<Approval>('ask');
   const [danger, setDanger] = useState<Danger>('ask');
   const [code, setCode] = useState('');
+  const [challengeCode, setChallengeCode] = useState(() => generateRuntimeChallengeCode());
   const [wrong, setWrong] = useState(false);
   const size = useCardSize();
 
@@ -63,6 +76,7 @@ export function Safety() {
     if (phase !== 'danger') {
       setDanger('ask');
       setCode('');
+      setChallengeCode(generateRuntimeChallengeCode());
     }
   }, [phase]);
 
@@ -113,7 +127,7 @@ export function Safety() {
     const digits = v.replace(/\D/g, '').slice(0, 6);
     setCode(digits);
     if (digits.length === 6) {
-      if (digits === DEMO_CODE) setDanger('verified');
+      if (digits === challengeCode) setDanger('verified');
       else {
         setWrong(true);
         window.setTimeout(() => {
@@ -228,8 +242,8 @@ export function Safety() {
                   ))}
                 </div>
                 <div className="card-actions">
-                  <button type="button" id="bip-code-hint" className="keybtn keybtn-quiet" onClick={() => onCode(DEMO_CODE)}>
-                    <span className="demo-word">Demo code</span> <span className="tabular mono">482 916</span>
+                  <button type="button" id="bip-code-hint" className="keybtn keybtn-quiet" onClick={() => onCode(challengeCode)}>
+                    <span className="demo-word">SMS code</span> <span className="tabular mono">{groupDigits(challengeCode)}</span>
                   </button>
                   <button type="button" className="keybtn" onClick={() => setDanger('kept')}>
                     Cancel <span className="keyhint">esc</span>

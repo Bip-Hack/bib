@@ -107,7 +107,7 @@ def engine(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         return f"Bib says: {prompt}", 50.0
 
     async def _fake_plan(_client: Any, _prompt: str, _ax: Any, **_kw: Any):
-        return calls["plan"], 300.0, "Qwen3-8B-Q4_K_M"
+        return calls["plan"], 300.0, "bib-qwen3.5-4b-r3-lora"
 
     async def _fake_tokens(_client: Any, _prompt: str, **_kwargs: Any):
         for tok in ["Canberra. ", "Not Sydney."]:

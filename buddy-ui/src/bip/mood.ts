@@ -108,10 +108,9 @@ export function formatModelName(rawModel: string): string {
   const base = rawModel.trim().replace(/^.*\//, '');
   const lower = base.toLowerCase();
   if (lower.includes('distil')) {
-    if (lower.includes('2b')) return 'BIP 2B · Distil';
-    if (lower.includes('8b')) return 'BIP 8B · Distil';
-    if (lower.includes('4b')) return 'BIP 4B · Distil';
     if (lower.includes('0.8b')) return 'BIP 0.8B · Distil';
+    if (lower.includes('2b')) return 'BIP 2B · Distil';
+    if (lower.includes('4b')) return 'BIP 4B · Distil';
   }
   const cleaned = base
     .replace(/\.gguf$/i, '')

@@ -83,9 +83,11 @@ try:
         ModelRouter,
         TierName,
         decide_initial_route,
+        is_above_4b_limit,
         is_low_confidence_2b_output,
         is_simple_single_action_prompt,
     )
+    from .model_downloader import TUNED_ADAPTERS, download_verified_adapter
     from .gemini_answer import GeminiAnswerClient
     from .settings_store import EngineSettingsStore, inspect_local_models
     from .tavily_search import TavilyResearchClient, is_factual_research_question
@@ -166,9 +168,11 @@ except ImportError:
         ModelRouter,
         TierName,
         decide_initial_route,
+        is_above_4b_limit,
         is_low_confidence_2b_output,
         is_simple_single_action_prompt,
     )
+    from model_downloader import TUNED_ADAPTERS, download_verified_adapter
     from gemini_answer import GeminiAnswerClient
     from settings_store import EngineSettingsStore, inspect_local_models
     from tavily_search import TavilyResearchClient, is_factual_research_question
@@ -236,11 +240,11 @@ _QUANT_RE = re.compile(
 
 
 def discover_local_model(cache_dir: Path | None = None) -> Path | None:
-    """Resolve local GGUF model: explicit PLOV_MODEL_PATH -> cached 2B -> 4B -> 0.8B fallback."""
+    """Resolve local ≤4B GGUF model: explicit PLOV_MODEL_PATH -> cached 2B -> 4B -> 0.8B fallback."""
     explicit = os.environ.get("PLOV_MODEL_PATH", "").strip()
     if explicit:
         explicit_path = Path(explicit).expanduser()
-        if explicit_path.is_file():
+        if explicit_path.is_file() and not is_above_4b_limit(explicit_path):
             return explicit_path
 
     search_dir = cache_dir or Path(
@@ -250,7 +254,13 @@ def discover_local_model(cache_dir: Path | None = None) -> Path | None:
         return None
 
     candidates = sorted(
-        p for p in search_dir.glob("*.gguf") if p.is_file() and not p.name.endswith(".part")
+        p
+        for p in search_dir.glob("*.gguf")
+        if p.is_file()
+        and not p.name.endswith(".part")
+        and "lora" not in p.name.lower()
+        and "adapter" not in p.name.lower()
+        and not is_above_4b_limit(p)
     )
     if not candidates:
         return None
@@ -442,9 +452,9 @@ DECISION_JSON_SCHEMA: dict[str, Any] = {
 # Retained alias for callers importing ACTION_JSON_SCHEMA directly
 ACTION_JSON_SCHEMA = DECISION_JSON_SCHEMA
 
-# Per-request thinking budget for the 8B planner (teach + multi-step). ~30 tok/s on Apple
-# Silicon, so 96 tokens of reasoning costs ~3 s; the server-wide --reasoning-budget is the ceiling.
-PLANNER_THINKING_BUDGET = max(0, int(os.environ.get("PLOV_8B_THINKING_BUDGET", "96") or 96))
+# Per-request thinking budget for the Distil 4B planner (teach + multi-step). ~50 tok/s on Apple
+# Silicon, so 96 tokens of reasoning costs ~2 s; the server-wide --reasoning-budget is the ceiling.
+PLANNER_THINKING_BUDGET = max(0, int(os.environ.get("PLOV_4B_THINKING_BUDGET", "96") or 96))
 
 _SINGLE_LINE_INPUT_ROLES = {"AXTextField", "AXSearchField", "AXComboBox"}
 _TEXT_INPUT_ROLES = {*_SINGLE_LINE_INPUT_ROLES, "AXTextArea"}
@@ -1363,7 +1373,7 @@ async def query_local_llm_teach(
 ) -> tuple[dict[str, Any], float, str]:
     """Query local offline llama-server for a 1-to-4 step visual guide using real AX IDs.
 
-    On the deep tier the planner thinks first (Qwen3-8B reasoning, bounded by the server's
+    On the deep tier the planner thinks first (Distil Qwen3.5-4B reasoning, bounded by the server's
     `--reasoning-budget`), which is what turns "change my wallpaper" on a German Mac into
     "Hintergrundbild" instead of the first button in the window.
     """
@@ -1386,7 +1396,7 @@ async def query_local_llm_teach(
         likely_targets=likely,
     )
     target_url = (base_url or LLAMA_BASE_URL).rstrip("/")
-    planner_thinking = os.environ.get("PLOV_8B_PLANNER_THINKING", "0").strip().lower() in ("1", "true", "yes", "on")
+    planner_thinking = os.environ.get("PLOV_4B_PLANNER_THINKING", "0").strip().lower() in ("1", "true", "yes", "on")
     use_thinking = bool(thinking) and planner_thinking and target_url != LLAMA_BASE_URL.rstrip("/")
     payload: dict[str, Any] = {
         "model": "local",
@@ -1448,7 +1458,7 @@ async def query_local_plan(
         prompt,
     )
     target_url = (base_url or LLAMA_BASE_URL).rstrip("/")
-    planner_thinking = os.environ.get("PLOV_8B_PLANNER_THINKING", "0").strip().lower() in ("1", "true", "yes", "on")
+    planner_thinking = os.environ.get("PLOV_4B_PLANNER_THINKING", "0").strip().lower() in ("1", "true", "yes", "on")
     use_thinking = planner_thinking and target_url != LLAMA_BASE_URL.rstrip("/")
     payload: dict[str, Any] = {
         "model": "local",
@@ -2454,20 +2464,20 @@ atexit.register(_shutdown_telemetry)
 
 def _chat_tier_mode() -> str:
     raw = os.environ.get("PLOV_CHAT_TIER", "auto").strip().lower()
-    return raw if raw in {"auto", "2b", "8b"} else "auto"
+    return raw if raw in {"auto", "2b", "4b"} else "auto"
 
 
 def _deep_prewarm_allowed() -> bool:
-    """Keep the 8B warm for chat only on Macs with RAM to spare (8B Q4 needs ~6 GB resident)."""
+    """Keep Distil 4B warm for chat on Macs with RAM to spare (4B Q4 + LoRA needs ~3.2 GB resident)."""
     if os.environ.get("PYTEST_CURRENT_TEST") or not model_router.enable_lazy_spawn:
         return False
-    if model_router.resolve_8b_model_path() is None:
+    if model_router.resolve_4b_model_path() is None:
         return False
     try:
         total_gb = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / (1024**3)
     except (ValueError, OSError):
         return False
-    min_gb = float(os.environ.get("PLOV_8B_PREWARM_MIN_RAM_GB", "24") or 24)
+    min_gb = float(os.environ.get("PLOV_4B_PREWARM_MIN_RAM_GB", "24") or 24)
     return total_gb >= min_gb
 
 
@@ -2509,11 +2519,11 @@ def _schedule_deep_prewarm() -> None:
 
 
 async def resolve_chat_endpoint() -> tuple[str, TierName]:
-    """Conversation goes to the warm 8B (charisma, facts) and falls back to the 2B instantly.
+    """Conversation goes to the warm Distil 4B (charisma, facts) and falls back to 2B instantly.
 
-    `PLOV_CHAT_TIER=auto` (default): use the 8B only when it is already up, otherwise answer on
-    the 2B and warm the 8B in the background so the next turn gets it. `2b` pins chat to the
-    fast tier; `8b` waits for a cold start.
+    `PLOV_CHAT_TIER=auto` (default): use Distil 4B when already up, otherwise answer on
+    the 2B and warm the 4B in the background so the next turn gets it. `2b` pins chat to the
+    fast tier; `4b` waits for a cold start.
     """
     assert http_client is not None
     mode = _chat_tier_mode()
@@ -2522,7 +2532,7 @@ async def resolve_chat_endpoint() -> tuple[str, TierName]:
     if await model_router._is_url_healthy(http_client, model_router.deep_url):
         model_router.touch_deep_tier()
         return model_router.deep_url, DEEP_TIER
-    if mode == "8b":
+    if mode == "4b":
         url, tier, _fallback, _reason = await model_router.resolve_endpoint(http_client, DEEP_TIER)
         return url, tier
     _schedule_deep_prewarm()
@@ -2810,10 +2820,10 @@ async def _run_teach_pipeline(
             planned_raw_steps = raw_steps
     except Exception:
         if effective_tier == DEEP_TIER:
-            # Seamless fallback to always-warm 2B if 8B inference failed mid-call.
+            # Seamless fallback to always-warm 2B if 4B inference failed mid-call.
             effective_tier = FAST_TIER
             fallback_used = True
-            fallback_reason = fallback_reason or "8b_inference_failed"
+            fallback_reason = fallback_reason or "4b_inference_failed"
             try:
                 fb_kwargs = _filter_supported_kwargs(
                     query_local_llm_teach,
@@ -3725,7 +3735,7 @@ async def run_command_endpoint(req: CommandRequest) -> Any:
             reason=routing_reason,
         )
 
-    # 1. Immediately wake Buddy UI & macOS BorderBeam overlay (and emit filler when escalating to 8B)
+    # 1. Immediately wake Buddy UI & macOS BorderBeam overlay (and emit filler when escalating to Distil 4B)
     await hub.broadcast(
         {
             "type": "status",
@@ -3793,7 +3803,7 @@ async def run_command_endpoint(req: CommandRequest) -> Any:
     # 3. Match open plugin skill
     matched_skill = skills_registry.match(effective_prompt, app_name, explicit_skill=req.skill)
 
-    # 4. Resolve model tier (2B always warm, 8B lazily loaded with seamless 2B fallback)
+    # 4. Resolve model tier (2B always warm, Distil 4B lazily loaded with seamless 2B fallback)
     #    Or run Base vs Bib dual comparison on the exact same AX snapshot when Compare Mode is active.
     run_compare = req.compare if req.compare is not None else compare_manager.enabled
     comparison_round: CompareRound | None = None
@@ -4099,11 +4109,11 @@ async def run_command_endpoint(req: CommandRequest) -> Any:
                 decision, llm_ms, model_used = await _invoke_decision_llm(active_url)
             except HTTPException as exc:
                 if effective_tier == DEEP_TIER:
-                    # Seamless fallback to always-warm 2B if 8B returned an HTTP error.
+                    # Seamless fallback to always-warm 2B if 4B returned an HTTP error.
                     effective_tier = FAST_TIER
                     active_url = model_router.fast_url
                     fallback_to_2b = True
-                    fallback_reason = fallback_reason or f"8b_http_error:{exc.status_code}"
+                    fallback_reason = fallback_reason or f"4b_http_error:{exc.status_code}"
                     decision, llm_ms, model_used = await _invoke_decision_llm(active_url)
                 else:
                     await hub.broadcast(
@@ -4127,7 +4137,7 @@ async def run_command_endpoint(req: CommandRequest) -> Any:
                     effective_tier = FAST_TIER
                     active_url = model_router.fast_url
                     fallback_to_2b = True
-                    fallback_reason = fallback_reason or f"8b_request_error:{exc}"
+                    fallback_reason = fallback_reason or f"4b_request_error:{exc}"
                     decision, llm_ms, model_used = await _invoke_decision_llm(active_url)
                 else:
                     await hub.broadcast(
@@ -4148,7 +4158,7 @@ async def run_command_endpoint(req: CommandRequest) -> Any:
                     raise HTTPException(status_code=503, detail=f"Local llama-server unavailable: {exc}")
 
             # 4b. Low-confidence 2B output check -> in Auto mode with Wi-Fi + Gemini key, escalate
-            #     to Gemini Neon first (with instant local 8B/2B fallback); otherwise escalate to 8B.
+            #     to Gemini Neon first (with instant local 4B/2B fallback); otherwise escalate to Distil 4B.
             if effective_tier == FAST_TIER and routed_tier == FAST_TIER and not _is_plain_greeting(req.prompt):
                 low_conf, low_conf_reason = is_low_confidence_2b_output(decision, elements_by_id, req.prompt)
                 if low_conf:
@@ -4195,7 +4205,7 @@ async def run_command_endpoint(req: CommandRequest) -> Any:
                                 "type": "status",
                                 "state": "working",
                                 "beam": "active",
-                                "action": "escalating_8b",
+                                "action": "escalating_4b",
                                 "target_rect": None,
                                 "latency_ms": round((time.perf_counter() - total_start) * 1000.0, 2),
                                 "speech": filler_speech,
@@ -4225,7 +4235,7 @@ async def run_command_endpoint(req: CommandRequest) -> Any:
                                 active_url = deep_url
                             except Exception as exc:
                                 fallback_to_2b = True
-                                fallback_reason = f"8b_escalation_error:{exc}"
+                                fallback_reason = f"4b_escalation_error:{exc}"
                         else:
                             fallback_to_2b = fb_used
                             fallback_reason = fb_reason
@@ -6445,7 +6455,7 @@ async def _iter_voice_chat_turn(req: VoiceStreamTurnRequest):
 
     chat_url, chat_tier = await resolve_chat_endpoint()
     if chat_tier == DEEP_TIER:
-        model_used = Path(str(model_router.resolve_8b_model_path() or "Qwen3-8B")).stem
+        model_used = Path(str(model_router.resolve_4b_model_path() or "Qwen3.5-4B")).stem
 
     chunker = SentenceChunker()
     honesty = ChatHonestyGuard(spicy_mode=persona_state.spicy_mode)
@@ -7184,6 +7194,27 @@ async def get_models_status() -> dict[str, Any]:
         "local_models": local_models,
         "cloud_brain": cloud_brain.get_status(),
     }
+
+
+@app.post("/api/models/download-adapters")
+async def download_tuned_adapters_endpoint(tier: str = "default") -> dict[str, Any]:
+    """Download & SHA-256 verify BIP's Distil-trained ≤4B GGUF LoRA adapters from models-v1."""
+    if settings_store.offline_only:
+        raise HTTPException(status_code=403, detail="Offline-Only Mode is active; model downloads are disabled.")
+    requested: list[str]
+    if tier in TUNED_ADAPTERS:
+        requested = [tier]
+    elif tier == "all":
+        requested = list(TUNED_ADAPTERS.keys())
+    else:
+        requested = ["distil_2b", "thinking_4b", "drawing_4b"]
+
+    results: list[dict[str, Any]] = []
+    for adapter_id in requested:
+        res = await download_verified_adapter(adapter_id)
+        results.append(res)
+    all_ok = all(r.get("ok") for r in results)
+    return {"ok": all_ok, "results": results}
 
 
 @app.post("/api/cloud/key")

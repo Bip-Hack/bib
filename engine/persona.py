@@ -1,4 +1,4 @@
-"""BIP persona prompts, Spicy/Clean toggle state, 8B filler lines, and strict safety overrides.
+"""BIP persona prompts, Spicy/Clean toggle state, Distil 4B filler lines, and strict safety overrides.
 
 Personality is 100% prompt-driven on the base chat model and shaped by the comedic
 mechanics documented in `docs/notes/persona-style.md` (with curated R4 fine-tuning
@@ -156,7 +156,7 @@ BIB_SAFETY_SYSTEM_PROMPT = (
     "and ask for explicit confirmation in 1-2 calm, neutral English sentences."
 )
 
-# Short, instant spoken fillers emitted when routing escalates to the 8B deep tier.
+# Short, instant spoken fillers emitted when routing escalates to the Distil 4B deep tier.
 # They play while the thinking model plans, so they must stay under ~1.5 s of TTS audio.
 _SPICY_ESCALATION_FILLERS: dict[str, str] = {
     "teach_mode": "Hold on, mapping this out so you don't break anything.",
@@ -263,7 +263,7 @@ def get_escalation_filler(
     safety_override: bool = False,
     reason: str = "",
 ) -> str:
-    """Return a short natural filler line spoken immediately when escalating to the 8B tier."""
+    """Return a short natural filler line spoken immediately when escalating to the Distil 4B tier."""
     if safety_override:
         return _SAFETY_ESCALATION_FILLER
     table = _SPICY_ESCALATION_FILLERS if spicy_mode else _CLEAN_ESCALATION_FILLERS

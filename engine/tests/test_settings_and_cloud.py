@@ -212,7 +212,7 @@ def test_inspect_local_models_detects_gguf_and_whisper_cache(tmp_path: Path) -> 
     whisper_dir.mkdir()
 
     (models_dir / "Qwen3.5-2B-Q4_K_M.gguf").write_bytes(b"0" * 1024)
-    (models_dir / "Qwen3-8B-Q4_K_M.gguf").write_bytes(b"0" * 2048)
+    (models_dir / "Qwen3.5-4B-Q4_K_M.gguf").write_bytes(b"0" * 2048)
     (whisper_dir / "ggml-large-v3-turbo.bin").write_bytes(b"0" * 512)
 
     inventory = inspect_local_models(
@@ -225,7 +225,7 @@ def test_inspect_local_models_detects_gguf_and_whisper_cache(tmp_path: Path) -> 
     assert by_id["distil_2b"]["downloaded"] is True
     assert by_id["distil_2b"]["loaded"] is True
     assert by_id["fast_08b"]["downloaded"] is False
-    assert by_id["thinking_8b"]["downloaded"] is True
+    assert by_id["thinking_4b"]["downloaded"] is True
     assert by_id["whisper_large_v3_turbo"]["downloaded"] is True
     assert by_id["whisper_large_v3_turbo"]["download_state"] == "downloaded"
 
@@ -302,7 +302,7 @@ def test_settings_cloud_key_history_and_memory_clear_endpoints(
         r_models = client.get("/api/models/status")
         assert r_models.status_code == 200
         ids = {m["id"] for m in r_models.json()["local_models"]}
-        assert {"distil_2b", "fast_08b", "thinking_8b", "whisper_large_v3_turbo"} <= ids
+        assert {"distil_2b", "fast_08b", "thinking_4b", "whisper_large_v3_turbo"} <= ids
 
         # 6. History & Memory Clear endpoints.
         r_hist = client.get("/api/history?limit=10")

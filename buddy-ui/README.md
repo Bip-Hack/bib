@@ -20,8 +20,7 @@ Design language: `design/BIP_DESIGN.md` (warm blacks, porcelain text, one light 
 - **One answer surface** (`components/Morph.tsx`) that springs between a line, an approval card and the safety hold.
   Words arrive on a cascade, a waveform in the eye colour shows while BIP listens, thinks or speaks, and a source line says
   where the answer came from (this Mac, chDB memory, or Tavily with the bytes sent).
-- **Approval** (Return / Esc) and **Vonage 2FA hold** with a keypad (`components/SafetyHold.tsx`). Offline, the preview code
-  is `281126`.
+- **Approval** (Return / Esc) and **Vonage 2FA hold** with a keypad (`components/SafetyHold.tsx`), verified against runtime codes issued by Vonage Verify v2 (or the engine's runtime CSPRNG sandbox when offline).
 - **Base vs BIP compare** (⌥⌘C), **online research** toggle, **ClickHouse chDB memory** (time saved, top apps, recent
   actions, "Ask BIP about today"), Teach steps, voice, personality, dry run / execute, nap, eye colour
   (Porcelain / Ice / Ember, shared with the website through `localStorage` key `bip-eye-theme`, or `?theme=`).

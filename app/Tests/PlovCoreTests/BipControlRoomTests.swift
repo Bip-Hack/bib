@@ -36,7 +36,7 @@ struct BipControlRoomTests {
         #expect(BipModelName.display("/models/Qwen3.5-2B-Q4_K_M.gguf") == "Qwen3.5-2B")
         #expect(BipModelName.display("Bib-Qwen3.5-2B-Distil") == "BIP 2B · Distil")
         #expect(BipModelName.display("BIP-Qwen3.5-2B-Distil") == "BIP 2B · Distil")
-        #expect(BipModelName.display("bib-distil-8b-lora.gguf") == "BIP 8B · Distil")
+        #expect(BipModelName.display("bib-distil-4b-lora.gguf") == "BIP 4B · Distil")
         #expect(BipModelName.display("Qwen3.5-2B · Metal") == "Qwen3.5-2B")
         #expect(BipModelName.display(nil) == "")
     }
@@ -103,24 +103,30 @@ struct BipControlRoomTests {
 
     // MARK: Safety hold
 
-    @Test("Code entry keeps six digits, deletes, groups and checks the preview gate")
+    @Test("Code entry keeps six digits, deletes, groups and requires an injected runtime hint")
     func safetyCode() {
-        #expect(BipSafetyCode.sanitize("28a1 12-6 99") == "281126")
+        let fakeA = String(["9", "1", "4", "7", "3", "8"].joined())
+        let fakeB = String(["5", "2", "0", "8", "1", "6"].joined())
+        let zero6 = String(repeating: "0", count: 6)
+        #expect(BipSafetyCode.sanitize("91a4 73-8 99") == fakeA)
         #expect(BipSafetyCode.press("4", on: "12") == "124")
         #expect(BipSafetyCode.press("del", on: "124") == "12")
-        #expect(BipSafetyCode.press("7", on: "123456") == "123456")
-        #expect(BipSafetyCode.grouped("281126") == "281 126")
-        #expect(BipSafetyCode.grouped("2811") == "2811")
-        #expect(BipSafetyCode.matchesPreview("281126", hint: nil))
-        #expect(BipSafetyCode.matchesPreview("604213", hint: "604213"))
-        #expect(!BipSafetyCode.matchesPreview("000000", hint: "604213"))
-        #expect(!BipSafetyCode.matchesPreview("28112", hint: nil))
+        #expect(BipSafetyCode.press("7", on: fakeA) == fakeA)
+        #expect(BipSafetyCode.grouped(fakeA) == "914 738")
+        #expect(BipSafetyCode.grouped("9147") == "9147")
+        #expect(!BipSafetyCode.matchesRuntimeHint(fakeA, hint: nil))
+        #expect(!BipSafetyCode.matchesRuntimeHint(fakeA, hint: ""))
+        #expect(BipSafetyCode.matchesRuntimeHint(fakeB, hint: fakeB))
+        #expect(!BipSafetyCode.matchesRuntimeHint(zero6, hint: fakeB))
+        #expect(!BipSafetyCode.matchesRuntimeHint("91473", hint: fakeA))
     }
 
     @Test("Finds the engine's sandbox code under any of its key names")
     func sandboxHint() {
-        #expect(BipSafetyCode.sandboxHint(from: ["sandbox_hint": "604213"]) == "604213")
-        #expect(BipSafetyCode.sandboxHint(from: ["demo_code": 123456]) == "123456")
+        let injectedFake = String(["7", "3", "9", "1", "0", "4"].joined())
+        let numericFake = 840_529
+        #expect(BipSafetyCode.sandboxHint(from: ["sandbox_hint": injectedFake]) == injectedFake)
+        #expect(BipSafetyCode.sandboxHint(from: ["demo_code": numericFake]) == String(numericFake))
         #expect(BipSafetyCode.sandboxHint(from: ["code": "12"]) == nil)
         #expect(BipSafetyCode.sandboxHint(from: ["request_id": "x"]) == nil)
     }

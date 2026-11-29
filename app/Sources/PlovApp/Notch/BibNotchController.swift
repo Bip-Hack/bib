@@ -38,7 +38,7 @@ final class BibNotchController {
         var onExpandAnswer: @MainActor () -> Void = {}
         var onStopSpeaking: @MainActor () -> Void = {}
         var currentBrainMode: @MainActor () -> BibBrainMode = { .offline }
-        var currentBrainStatusSummary: @MainActor () -> String = { "Offline (Local 2B/8B)" }
+        var currentBrainStatusSummary: @MainActor () -> String = { "Offline (Local 2B/4B)" }
         var onSelectBrainMode: @MainActor (BibBrainMode) -> Void = { _ in }
     }
 
@@ -157,8 +157,14 @@ final class BibNotchController {
 
     // MARK: - Lifecycle
 
+    private var didReconcileLaunchPlacement = false
+
     func show() {
         isStarted = true
+        if !didReconcileLaunchPlacement {
+            didReconcileLaunchPlacement = true
+            reconcileLaunchPlacement()
+        }
         if panel == nil { buildPanel() }
         relayout(animated: false)
         installObserversIfNeeded()
@@ -168,6 +174,43 @@ final class BibNotchController {
         refreshBackdropSample()
         syncBackdropSamplingLoop()
         syncMouseInteractivity(at: NSEvent.mouseLocation)
+    }
+
+    private func reconcileLaunchPlacement() {
+        let screens = NSScreen.screens
+        guard !screens.isEmpty else { return }
+        let identifiers = screens.map(\.bibDisplayIdentifier)
+        let screenFrames = screens.map(\.frame)
+        let visibleFrames = screens.map(\.visibleFrame)
+        let mainIndex = NSScreen.main.flatMap { main in screens.firstIndex(where: { $0 == main }) }
+        let resolution = NotchLayout.resolveLaunchPlacement(
+            connectedIdentifiers: identifiers,
+            screenFrames: screenFrames,
+            visibleFrames: visibleFrames,
+            mainIndex: mainIndex,
+            savedDisplayIdentifier: displayIdentifier,
+            savedIsFloating: model.isFloating,
+            savedFloatingNormalized: floatingNormalizedPosition,
+            savedEdge: model.edge,
+            savedAlongOffset: alongOffset,
+            bodySize: NotchLayout.floatingBodySize(for: .folded)
+        )
+        guard resolution.snappedBackToMainNotch else { return }
+        logger.info("Saved notch/floating placement invalid or display missing on launch; snapping back to main notch.")
+        model.isFloating = false
+        model.dockBlend = 1.0
+        model.edge = .top
+        alongOffset = 0
+        floatingNormalizedPosition = nil
+        displayIdentifier = screens[resolution.screenIndex].bibDisplayIdentifier
+        state.isNotchFloating = false
+        kinematics = BipNotchDragKinematics(isDocked: true, edge: .top, alongOffset: 0)
+        if state.persistsPreferences {
+            defaults.removeObject(forKey: DefaultsKey.hasFloatingPosition)
+            defaults.removeObject(forKey: DefaultsKey.floatingNormX)
+            defaults.removeObject(forKey: DefaultsKey.floatingNormY)
+            persistPlacement()
+        }
     }
 
     func hide() {

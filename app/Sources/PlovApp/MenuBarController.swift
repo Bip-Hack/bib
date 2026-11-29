@@ -36,6 +36,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     private let onOpenFullHUD: @MainActor () -> Void
     private let onOpenWebHUD: @MainActor () -> Void
     private let onOpenSettings: @MainActor () -> Void
+    private let onOpenAbout: @MainActor () -> Void
     private let onReloadBuddy: @MainActor () -> Void
     private let onResetBuddyPosition: @MainActor () -> Void
     private let onSelectBrainMode: @MainActor (BibBrainMode) -> Void
@@ -108,6 +109,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         onOpenFullHUD: @escaping @MainActor () -> Void,
         onOpenWebHUD: @escaping @MainActor () -> Void = {},
         onOpenSettings: @escaping @MainActor () -> Void = {},
+        onOpenAbout: @escaping @MainActor () -> Void = {},
         onReloadBuddy: @escaping @MainActor () -> Void,
         onResetBuddyPosition: @escaping @MainActor () -> Void,
         onSelectBrainMode: @escaping @MainActor (BibBrainMode) -> Void = { _ in },
@@ -144,6 +146,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         self.onOpenFullHUD = onOpenFullHUD
         self.onOpenWebHUD = onOpenWebHUD
         self.onOpenSettings = onOpenSettings
+        self.onOpenAbout = onOpenAbout
         self.onReloadBuddy = onReloadBuddy
         self.onResetBuddyPosition = onResetBuddyPosition
         self.onSelectBrainMode = onSelectBrainMode
@@ -481,8 +484,16 @@ final class MenuBarController: NSObject, NSMenuDelegate {
 
         menu.addItem(.separator())
 
+        let openAbout = NSMenuItem(
+            title: "About BIP",
+            action: #selector(handleOpenAbout),
+            keyEquivalent: ""
+        )
+        openAbout.target = self
+        menu.addItem(openAbout)
+
         let openSettings = NSMenuItem(
-            title: "Settings…",
+            title: "BIP Settings…",
             action: #selector(handleOpenSettings),
             keyEquivalent: ","
         )
@@ -1262,6 +1273,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     @objc private func handleOpenFullHUD() { onOpenFullHUD() }
     @objc private func handleOpenWebHUD() { onOpenWebHUD() }
     @objc private func handleOpenSettings() { onOpenSettings() }
+    @objc private func handleOpenAbout() { onOpenAbout() }
     @objc private func handleReloadBuddy() { onReloadBuddy() }
     @objc private func handleResetPosition() { onResetBuddyPosition() }
     @objc private func handleQuit() { NSApplication.shared.terminate(nil) }

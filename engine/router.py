@@ -1,19 +1,16 @@
-"""Two-tier local model router for Bib: always-warm 2B fast tier + lazy-loaded ~8B deep tier.
+"""Two-tier local model router for BIP: always-warm Distil 2B fast tier + lazy Distil 4B deep & drawing tiers.
 
-Routing policy:
+Strict ≤4B product policy:
 - Fast tier (`2B`, default :8080): plain greetings, quick chat, simple single-target UI clicks,
-  scrolls, hotkeys, and point requests with minimal latency.
-- Deep tier (`8B`, default :8081, lazy-loaded):
-  (a) Multi-step tasks & Teach Mode ("how do I ...", "walk me through ...", chained steps),
-  (b) Complex multi-clause goals (multi-part reasoning, comparisons, debugging, planning),
-  (c) Low-confidence 2B output (invalid/truncated JSON, hallucinated/missing target_id,
-      ambiguous fallback).
+  scrolls, hotkeys, and point requests with sub-second latency (`Qwen3.5-2B` + Distil LoRA).
+- Deep tier (`4B`, default :8081, lazy-loaded):
+  Multi-step tasks, Teach Mode, complex multi-clause reasoning, and low-confidence 2B escalations.
+  Runs `Qwen3.5-4B-Q4_K_M` paired with BIP's Distil-trained 4B LoRA (`bib-qwen3.5-4b-r3-lora.gguf`,
+  99% exact / 100% safety).
+- Drawing 4B tier (`4B-DRAW`, default :8083, lazy-loaded):
+  Streams BIP's compact Drawing Vector DSL (`Qwen3.5-4B-Q4_K_M` + `bip-qwen3.5-4b-drawing-r3-lora.gguf`).
 
-Disk & RAM awareness for 16 GB MacBook Pros:
-- Never starts 8B at boot; spawns `llama-server` on demand only when routed to 8B.
-- Guards optional auto-download with a >= 7 GB free disk check.
-- Gracefully falls back to 2B whenever the 8B GGUF is absent, disk is tight, or 8B fails to start.
-- Automatically stops router-owned 8B subprocess after configurable inactivity to reclaim RAM.
+No model above 4B parameters is ever discovered, downloaded, or spawned.
 """
 
 from __future__ import annotations
@@ -29,20 +26,27 @@ from typing import Any, Awaitable, Callable, Literal
 
 import httpx
 
-TierName = Literal["2B", "8B"]
+try:
+    from .model_downloader import download_verified_adapter
+except ImportError:
+    from model_downloader import download_verified_adapter  # type: ignore[no-redef]
+
+TierName = Literal["2B", "4B"]
 
 FAST_TIER: TierName = "2B"
-DEEP_TIER: TierName = "8B"
+DEEP_TIER: TierName = "4B"
 
-DEFAULT_8B_PORT = 8081
-DEFAULT_8B_MODEL_FILENAME = "Qwen3-8B-Q4_K_M.gguf"
-DEFAULT_8B_MODEL_URL = (
-    "https://huggingface.co/unsloth/Qwen3-8B-GGUF/resolve/main/Qwen3-8B-Q4_K_M.gguf"
+DEFAULT_4B_PORT = 8081
+DEFAULT_4B_MODEL_FILENAME = "Qwen3.5-4B-Q4_K_M.gguf"
+DEFAULT_4B_MODEL_URL = (
+    "https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/resolve/main/Qwen3.5-4B-Q4_K_M.gguf"
 )
-DEFAULT_MIN_FREE_GB = 7.0
+DEFAULT_4B_LORA_FILENAME = "bib-qwen3.5-4b-r3-lora.gguf"
+DEFAULT_4B_DRAWING_LORA_FILENAME = "bip-qwen3.5-4b-drawing-r3-lora.gguf"
+DEFAULT_MIN_FREE_GB = 4.5
 DEFAULT_IDLE_UNLOAD_SEC = 300.0
-DEFAULT_8B_STARTUP_TIMEOUT_SEC = 35.0
-DEFAULT_8B_REASONING_BUDGET = 128
+DEFAULT_4B_STARTUP_TIMEOUT_SEC = 35.0
+DEFAULT_4B_REASONING_BUDGET = 128
 
 DEFAULT_DRAW_4B_PORT = 8083
 DEFAULT_DRAW_4B_MODEL_FILENAME = "Qwen3.5-4B-Q4_K_M.gguf"
@@ -82,33 +86,11 @@ _GREETING_RE = re.compile(
 )
 
 _SIMPLE_SINGLE_ACTION_RE = re.compile(
-    r"^\s*(?:(?:please|pls|can\s+you|could\s+you|would\s+you|will\s+you|kannst\s+du(?:\s+bitte)?|bitte)\s+)?"
-    r"(?:click|double[\s-]?click|press|tap|open(?:\s+up)?|launch|start(?:\s+up)?|run|fire\s+up|boot\s+up|"
-    r"bring\s+up|pull\s+up|activate|focus(?:\s+on)?|switch(?:\s+over)?\s+to|go\s+to|goto|jump\s+to|"
-    r"scroll|highlight|point\s+(?:at|to)|where\s+is|type|hotkey|undo|"
+    r"^\s*(?:click|press|tap|open|focus|scroll|highlight|point\s+(?:at|to)|where\s+is|"
     r"show\s+me\s+(?:the\s+)?(?:button|tab|field|icon|search|downloads|menu)|"
-    r"hit|send\s+shortcut|öffne|oeffne|starte|wechsle\s+(?:zu|zum|zur)|wechsel\s+(?:zu|zum|zur)|geh(?:e)?\s+(?:zu|zum|zur)|klick(?:e)?)\b"
-    r"|\b(?:öffnen|oeffnen|starten|aufmachen)\s*[.!?]*$",
+    r"hit|send\s+shortcut|hotkey)\b",
     re.IGNORECASE,
 )
-
-
-def is_simple_single_action_prompt(prompt: str) -> bool:
-    """Return True for concise single-step imperative commands that never need an 8B walkthrough."""
-    cleaned = (prompt or "").strip()
-    if not cleaned:
-        return False
-    if _GREETING_RE.match(cleaned):
-        return True
-    if len(cleaned.split()) > 12:
-        return False
-    for pat in _MULTI_STEP_PATTERNS:
-        if pat.search(cleaned):
-            return False
-    for pat in _COMPLEX_GOAL_PATTERNS:
-        if pat.search(cleaned):
-            return False
-    return bool(_SIMPLE_SINGLE_ACTION_RE.match(cleaned))
 
 _MULTI_STEP_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"\b(?:first\b.+\bthen|and\s+then|after\s+that|followed\s+by|und\s+dann|danach|anschließend)\b", re.IGNORECASE),
@@ -144,41 +126,28 @@ _COMPLEX_GOAL_PATTERNS: tuple[re.Pattern[str], ...] = (
     ),
 )
 
-_DEEP_MODEL_TIER_RE = re.compile(r"(?:^|[^0-9.])([789]|1[0-4])b(?:[^a-z0-9]|$)", re.IGNORECASE)
-_FOUR_B_RE = re.compile(r"(?:^|[^0-9.])4b(?:[^a-z0-9]|$)", re.IGNORECASE)
-# Trained 4B adapters: "bib-qwen3.5-4b-r3-lora.gguf", "bib-4b-r6-lora.gguf", "bib-qwen3.5-4b-distil-lora.gguf".
-_FOUR_B_LORA_RE = re.compile(r"^bib-(?:qwen3\.5-)?4b-(?:r(?P<round>\d+)|distil)-lora\.gguf$", re.IGNORECASE)
+_DEEP_4B_TIER_RE = re.compile(r"(?:^|[^0-9.])4b(?:[^a-z0-9]|$)", re.IGNORECASE)
+_DRAW_4B_TIER_RE = _DEEP_4B_TIER_RE
+_ABOVE_4B_RE = re.compile(r"(?:^|[^0-9.])(?:[5-9]|\d{2,})(?:\.\d+)?b(?:[^a-z0-9]|$)", re.IGNORECASE)
+_FOUR_B_LORA_RE = re.compile(r"^bi[bp]-(?:qwen3\.5-)?4b-(?:r(?P<round>\d+)|distil)-lora\.gguf$", re.IGNORECASE)
 
 
-def allow_deep_over_4b() -> bool:
-    """Judging rule: every default model is <= 4B. A bigger deep tier needs an explicit opt-in."""
-    return _parse_bool_env("PLOV_DEEP_ALLOW_OVER_4B", False)
-
-
-def discover_deep_lora(model_path: Path | None, adapter_dirs: list[Path] | None = None) -> Path | None:
-    """The trained LoRA for the deep tier: `PLOV_8B_LORA_PATH`, else the newest BIP 4B round on a 4B base."""
-    explicit = os.environ.get("PLOV_8B_LORA_PATH", "").strip()
-    if explicit:
-        path = Path(explicit).expanduser()
-        return path if path.is_file() else None
-    if model_path is None or not _FOUR_B_RE.search(model_path.name.lower()):
-        return None
-    dirs = adapter_dirs if adapter_dirs is not None else [
-        Path.home() / ".cache" / "plov-models" / "adapters",
-        Path.home() / ".cache" / "plov-models",
-    ]
-    best: tuple[int, Path] | None = None
-    for directory in dirs:
-        if not directory.is_dir():
-            continue
-        for path in directory.glob("*.gguf"):
-            match = _FOUR_B_LORA_RE.match(path.name)
-            if not match or not path.is_file():
-                continue
-            rank = int(match.group("round")) if match.group("round") else 1
-            if best is None or rank > best[0]:
-                best = (rank, path)
-    return best[1] if best else None
+def is_simple_single_action_prompt(prompt: str) -> bool:
+    """Return True for concise single-step imperative commands that never need a deep-tier walkthrough."""
+    cleaned = (prompt or "").strip()
+    if not cleaned:
+        return False
+    if _GREETING_RE.match(cleaned):
+        return True
+    if len(cleaned.split()) > 12:
+        return False
+    for pat in _MULTI_STEP_PATTERNS:
+        if pat.search(cleaned):
+            return False
+    for pat in _COMPLEX_GOAL_PATTERNS:
+        if pat.search(cleaned):
+            return False
+    return bool(_SIMPLE_SINGLE_ACTION_RE.match(cleaned))
 
 
 def _parse_bool_env(name: str, default: bool) -> bool:
@@ -208,23 +177,33 @@ def _parse_int_env(name: str, default: int) -> int:
         return default
 
 
-def default_8b_cache_dirs() -> list[Path]:
-    """Return ordered local cache directories searched for the ~8B GGUF model."""
+def is_above_4b_limit(name_or_path: str | Path) -> bool:
+    """Return True if a filename denotes a model >4B (enforces strict ≤4B limit)."""
+    lower = (Path(name_or_path).name if isinstance(name_or_path, Path) else str(name_or_path)).lower()
+    if "0.8b" in lower or "0.6b" in lower:
+        return False
+    return bool(_ABOVE_4B_RE.search(lower))
+
+
+def default_4b_cache_dirs() -> list[Path]:
+    """Return ordered local cache directories searched for 4B GGUF models & LoRA adapters."""
     dirs: list[Path] = []
-    primary = Path.home() / ".cache" / "plov" / "models"
-    legacy = Path.home() / ".cache" / "plov-models"
-    env_dir = os.environ.get("PLOV_MODEL_DIR", "").strip()
-    if env_dir:
-        dirs.append(Path(env_dir).expanduser())
-    for candidate in (primary, legacy):
+    primary = Path.home() / ".cache" / "plov-models"
+    secondary = Path.home() / ".cache" / "plov" / "models"
+    for env_name in ("PLOV_MODEL_DIR", "PLOV_4B_MODEL_DIR"):
+        val = os.environ.get(env_name, "").strip()
+        if val:
+            p = Path(val).expanduser()
+            if p not in dirs:
+                dirs.append(p)
+    for candidate in (primary, secondary):
         if candidate not in dirs:
             dirs.append(candidate)
     return dirs
 
 
 def get_free_disk_gb(path: Path | None = None) -> float:
-    """Return available free disk space in GiB for the filesystem containing `path`."""
-    probe = (path or (Path.home() / ".cache" / "plov" / "models")).expanduser()
+    probe = (path or (Path.home() / ".cache" / "plov-models")).expanduser()
     while not probe.exists() and probe.parent != probe:
         probe = probe.parent
     try:
@@ -234,13 +213,12 @@ def get_free_disk_gb(path: Path | None = None) -> float:
         return 0.0
 
 
-def check_disk_space_for_8b(
+def check_disk_space_for_4b(
     cache_dir: Path | None = None,
     *,
     min_free_gb: float = DEFAULT_MIN_FREE_GB,
 ) -> dict[str, Any]:
-    """Verify sufficient free disk space (>= 7 GB default) before downloading ~5 GB 8B GGUF."""
-    target_dir = (cache_dir or (Path.home() / ".cache" / "plov" / "models")).expanduser()
+    target_dir = (cache_dir or (Path.home() / ".cache" / "plov-models")).expanduser()
     free_gb = get_free_disk_gb(target_dir)
     ok = free_gb >= min_free_gb
     return {
@@ -251,79 +229,60 @@ def check_disk_space_for_8b(
     }
 
 
-def discover_8b_model(
-    cache_dirs: list[Path] | None = None,
-    *,
-    explicit_path: str | Path | None = None,
-) -> Path | None:
-    """Resolve local ~8B GGUF model without ever mistaking 0.8B for 8B."""
-    raw_explicit = (
-        str(explicit_path).strip()
-        if explicit_path is not None
-        else os.environ.get("PLOV_8B_MODEL_PATH", "").strip()
-    )
-    if raw_explicit:
-        exp = Path(raw_explicit).expanduser()
-        if exp.is_file() and not exp.name.endswith(".part"):
-            return exp
+default_8b_cache_dirs = default_4b_cache_dirs
+check_disk_space_for_8b = check_disk_space_for_4b
 
-    search_dirs = cache_dirs if cache_dirs is not None else default_8b_cache_dirs()
-    candidates: list[Path] = []
-    for directory in search_dirs:
-        if not directory.is_dir():
-            continue
-        for path in sorted(directory.glob("*.gguf")):
-            if not path.is_file() or path.name.endswith(".part"):
-                continue
-            lower = path.name.lower()
-            if "0.8b" in lower or "lora" in lower or "adapter" in lower:
-                continue
-            if _FOUR_B_RE.search(lower) or (allow_deep_over_4b() and _DEEP_MODEL_TIER_RE.search(lower)):
-                candidates.append(path)
 
-    if not candidates:
+def discover_deep_lora(model_path: Path | None, adapter_dirs: list[Path] | None = None) -> Path | None:
+    """Return the newest trained 4B LoRA matching a ≤4B base model (never pairs >4B)."""
+    if model_path is None or is_above_4b_limit(model_path) or not _DEEP_4B_TIER_RE.search(model_path.name):
         return None
+    for env_key in ("PLOV_4B_LORA_PATH",):
+        explicit = os.environ.get(env_key, "").strip()
+        if explicit:
+            exp = Path(explicit).expanduser()
+            if exp.is_file() and not is_above_4b_limit(exp):
+                return exp
+    dirs = adapter_dirs if adapter_dirs is not None else [
+        *(d / "adapters" for d in default_4b_cache_dirs()),
+        *default_4b_cache_dirs(),
+    ]
+    best: tuple[int, Path] | None = None
+    for directory in dirs:
+        if not directory.is_dir():
+            continue
+        for path in sorted(directory.glob("*.gguf")):
+            match = _FOUR_B_LORA_RE.match(path.name)
+            if not match or not path.is_file():
+                continue
+            rank = int(match.group("round")) if match.group("round") else 1
+            if best is None or rank > best[0]:
+                best = (rank, path)
+    return best[1] if best else None
 
-    def _priority(path: Path) -> tuple[int, str]:
-        lower = path.name.lower()
-        if "qwen3.5-4b" in lower:
-            return (-2, lower)
-        if _FOUR_B_RE.search(lower):
-            return (-1, lower)
-        if "qwen3.5-8b" in lower:
-            return (0, lower)
-        if "qwen3-8b" in lower:
-            return (1, lower)
-        if "8b" in lower:
-            return (2, lower)
-        if "qwen3.5-9b" in lower:
-            return (3, lower)
-        return (4, lower)
 
-    candidates.sort(key=_priority)
-    return candidates[0]
-
-
-_DRAW_4B_TIER_RE = re.compile(r"(?:^|[^0-9.])4b(?:[^a-z0-9]|$)", re.IGNORECASE)
-
-
-def discover_4b_drawing_model(
+def discover_4b_model(
     cache_dirs: list[Path] | None = None,
     *,
     explicit_path: str | Path | None = None,
 ) -> Path | None:
-    """Resolve local Qwen3.5-4B base GGUF for the trained 4B Drawing DSL tier."""
+    """Resolve local 4B base GGUF model; never picks LoRA adapters or any model >4B."""
     raw_explicit = (
         str(explicit_path).strip()
         if explicit_path is not None
-        else os.environ.get("PLOV_DRAW_4B_MODEL_PATH", "").strip()
+        else os.environ.get("PLOV_4B_MODEL_PATH", "").strip()
     )
     if raw_explicit:
         exp = Path(raw_explicit).expanduser()
-        if exp.is_file() and not exp.name.endswith(".part"):
+        if (
+            exp.is_file()
+            and not exp.name.endswith(".part")
+            and "lora" not in exp.name.lower()
+            and not is_above_4b_limit(exp)
+        ):
             return exp
 
-    search_dirs = cache_dirs if cache_dirs is not None else default_8b_cache_dirs()
+    search_dirs = cache_dirs if cache_dirs is not None else default_4b_cache_dirs()
     candidates: list[Path] = []
     for directory in search_dirs:
         if not directory.is_dir():
@@ -332,9 +291,9 @@ def discover_4b_drawing_model(
             if not path.is_file() or path.name.endswith(".part"):
                 continue
             lower = path.name.lower()
-            if "lora" in lower or "adapter" in lower or "0.8b" in lower:
+            if "0.8b" in lower or "lora" in lower or "adapter" in lower or is_above_4b_limit(lower):
                 continue
-            if _DRAW_4B_TIER_RE.search(lower):
+            if _DEEP_4B_TIER_RE.search(lower):
                 candidates.append(path)
 
     if not candidates:
@@ -352,6 +311,69 @@ def discover_4b_drawing_model(
     return candidates[0]
 
 
+# Retained alias for fused callers in server.py
+discover_8b_model = discover_4b_model
+
+
+def discover_4b_lora(
+    cache_dirs: list[Path] | None = None,
+    *,
+    explicit_path: str | Path | None = None,
+) -> Path | None:
+    """Resolve BIP's Distil-trained 4B action LoRA adapter (`bib-qwen3.5-4b-r3-lora.gguf` or newer)."""
+    raw_explicit = (
+        str(explicit_path).strip()
+        if explicit_path is not None
+        else os.environ.get("PLOV_4B_LORA_PATH", "").strip()
+    )
+    if raw_explicit:
+        exp = Path(raw_explicit).expanduser()
+        if exp.is_file() and not exp.name.endswith(".part") and not is_above_4b_limit(exp):
+            return exp
+
+    search_dirs = cache_dirs if cache_dirs is not None else default_4b_cache_dirs()
+    adapter_dirs: list[Path] = []
+    for directory in search_dirs:
+        for sub in (directory / "adapters", directory):
+            if sub not in adapter_dirs:
+                adapter_dirs.append(sub)
+    found_ranked = discover_deep_lora(Path("Qwen3.5-4B-Q4_K_M.gguf"), adapter_dirs)
+    if found_ranked is not None:
+        return found_ranked
+
+    candidates: list[Path] = []
+    for sub in adapter_dirs:
+        if not sub.is_dir():
+            continue
+        for path in sorted(sub.glob("*.gguf")):
+            if not path.is_file() or path.name.endswith(".part"):
+                continue
+            lower = path.name.lower()
+            if "drawing" in lower or is_above_4b_limit(lower):
+                continue
+            if ("lora" in lower or "adapter" in lower) and _DEEP_4B_TIER_RE.search(lower):
+                candidates.append(path)
+    return candidates[0] if candidates else None
+
+
+def discover_4b_drawing_model(
+    cache_dirs: list[Path] | None = None,
+    *,
+    explicit_path: str | Path | None = None,
+) -> Path | None:
+    """Resolve local Qwen3.5-4B base GGUF for the trained 4B Drawing DSL tier."""
+    raw_explicit = (
+        str(explicit_path).strip()
+        if explicit_path is not None
+        else os.environ.get("PLOV_DRAW_4B_MODEL_PATH", "").strip()
+    )
+    if raw_explicit:
+        exp = Path(raw_explicit).expanduser()
+        if exp.is_file() and not exp.name.endswith(".part") and not is_above_4b_limit(exp):
+            return exp
+    return discover_4b_model(cache_dirs=cache_dirs, explicit_path="")
+
+
 def discover_4b_drawing_adapter(
     cache_dirs: list[Path] | None = None,
     *,
@@ -361,21 +383,20 @@ def discover_4b_drawing_adapter(
     raw_explicit = (
         str(explicit_path).strip()
         if explicit_path is not None
-        else os.environ.get("PLOV_DRAW_4B_LORA_PATH", "").strip()
+        else (
+            os.environ.get("PLOV_DRAW_4B_LORA_PATH", "").strip()
+            or os.environ.get("PLOV_4B_DRAWING_LORA_PATH", "").strip()
+        )
     )
     if raw_explicit:
         exp = Path(raw_explicit).expanduser()
-        if exp.is_file() and not exp.name.endswith(".part"):
+        if exp.is_file() and not exp.name.endswith(".part") and not is_above_4b_limit(exp):
             return exp
 
-    roots = cache_dirs if cache_dirs is not None else default_8b_cache_dirs()
+    roots = cache_dirs if cache_dirs is not None else default_4b_cache_dirs()
     adapter_dirs: list[Path] = []
     for root in roots:
-        for sub in (
-            root / "adapters" / "drawing",
-            root / "adapters",
-            root,
-        ):
+        for sub in (root / "adapters" / "drawing", root / "adapters", root):
             if sub not in adapter_dirs:
                 adapter_dirs.append(sub)
 
@@ -387,6 +408,8 @@ def discover_4b_drawing_adapter(
             if not path.is_file() or path.name.endswith(".part"):
                 continue
             lower = path.name.lower()
+            if is_above_4b_limit(lower):
+                continue
             if "4b" in lower and "drawing" in lower and ("lora" in lower or "adapter" in lower):
                 candidates.append(path)
 
@@ -407,6 +430,9 @@ def discover_4b_drawing_adapter(
     return candidates[0]
 
 
+discover_4b_drawing_lora = discover_4b_drawing_adapter
+
+
 @dataclass(frozen=True)
 class RoutingDecision:
     tier: TierName
@@ -421,12 +447,11 @@ def decide_initial_route(
     teach_mode: bool | None = None,
     is_teach_intent: bool = False,
 ) -> RoutingDecision:
-    """Determine whether a prompt should start on 2B (fast) or route directly to 8B (deep)."""
+    """Determine whether a prompt should start on 2B (fast) or route directly to Distil 4B (deep)."""
     cleaned = (prompt or "").strip()
     if not cleaned:
         return RoutingDecision(tier=FAST_TIER, reason="fast_empty", should_emit_filler=False)
 
-    # (a) Teach Mode always routes to 8B for higher-accuracy multi-step visual guides.
     if teach_mode is True or is_teach_intent:
         return RoutingDecision(
             tier=DEEP_TIER,
@@ -435,7 +460,6 @@ def decide_initial_route(
             signals=("teach_mode",),
         )
 
-    # Plain greetings always stay on 2B for sub-second conversational speed.
     if _GREETING_RE.match(cleaned):
         return RoutingDecision(
             tier=FAST_TIER,
@@ -444,7 +468,6 @@ def decide_initial_route(
             signals=("greeting",),
         )
 
-    # (a) Multi-step action chains route to 8B.
     multi_step_signals: list[str] = []
     for pat in _MULTI_STEP_PATTERNS:
         if pat.search(cleaned):
@@ -463,7 +486,6 @@ def decide_initial_route(
             signals=tuple(multi_step_signals),
         )
 
-    # (b) Complex multi-clause goals route to 8B.
     complex_signals: list[str] = []
     for pat in _COMPLEX_GOAL_PATTERNS:
         if pat.search(cleaned):
@@ -486,7 +508,6 @@ def decide_initial_route(
             signals=tuple(complex_signals),
         )
 
-    # Simple single-target UI actions stay on 2B.
     if _SIMPLE_SINGLE_ACTION_RE.match(cleaned) and word_count <= 12:
         return RoutingDecision(
             tier=FAST_TIER,
@@ -508,14 +529,7 @@ def is_low_confidence_2b_output(
     elements_by_id: dict[int, dict[str, Any]],
     prompt: str = "",
 ) -> tuple[bool, str | None]:
-    """Detect low-confidence 2B decisions that should escalate to 8B.
-
-    Triggers on:
-    - invalid/truncated JSON from 2B
-    - unrecognized action enum
-    - `target_id` miss (missing or hallucinated element ID for UI targeting actions)
-    - ambiguous empty `done` fallback on a non-greeting actionable prompt
-    """
+    """Detect low-confidence 2B decisions that should escalate to Distil 4B."""
     if not isinstance(decision, dict):
         return True, "invalid_decision_payload"
 
@@ -530,11 +544,6 @@ def is_low_confidence_2b_output(
     if action in _TARGET_REQUIRED_ACTIONS and elements_by_id:
         if not isinstance(target_id, int) or target_id not in elements_by_id:
             return True, "target_id_miss"
-
-    if action == "open_app":
-        app_text = decision.get("text")
-        if not (isinstance(app_text, str) and app_text.strip()):
-            return True, "empty_open_app_name"
 
     if action == "type" and isinstance(target_id, int) and elements_by_id:
         if target_id not in elements_by_id:
@@ -554,7 +563,7 @@ HealthCheckFn = Callable[[httpx.AsyncClient, str], Awaitable[bool]]
 
 
 class ModelRouter:
-    """Manages always-warm 2B fast tier and lazy-loaded ~8B deep tier with graceful fallback."""
+    """Manages always-warm Distil 2B fast tier + lazy Distil 4B deep & drawing tiers (strictly ≤4B)."""
 
     def __init__(
         self,
@@ -563,6 +572,8 @@ class ModelRouter:
         deep_port: int | None = None,
         deep_url: str | None = None,
         deep_model_path: str | Path | None = None,
+        deep_lora_path: str | Path | None = None,
+        deep_drawing_lora_path: str | Path | None = None,
         draw_4b_port: int | None = None,
         draw_4b_url: str | None = None,
         draw_4b_model_path: str | Path | None = None,
@@ -573,7 +584,7 @@ class ModelRouter:
         cache_dirs: list[Path] | None = None,
         min_free_gb: float | None = None,
         idle_unload_sec: float | None = None,
-        startup_timeout_sec: float = DEFAULT_8B_STARTUP_TIMEOUT_SEC,
+        startup_timeout_sec: float = DEFAULT_4B_STARTUP_TIMEOUT_SEC,
         enable_lazy_spawn: bool | None = None,
         auto_download: bool | None = None,
         spawner: SpawnerFn | None = None,
@@ -585,13 +596,15 @@ class ModelRouter:
         self.deep_port = (
             deep_port
             if deep_port is not None
-            else _parse_int_env("PLOV_8B_PORT", DEFAULT_8B_PORT)
+            else _parse_int_env("PLOV_4B_PORT", DEFAULT_4B_PORT)
         )
         self.deep_url = (
             deep_url
-            or os.environ.get("PLOV_8B_URL", f"http://127.0.0.1:{self.deep_port}")
+            or os.environ.get("PLOV_4B_URL", f"http://127.0.0.1:{self.deep_port}")
         ).rstrip("/")
         self._explicit_deep_model_path = deep_model_path
+        self._explicit_deep_lora_path = deep_lora_path
+
         self.draw_4b_port = (
             draw_4b_port
             if draw_4b_port is not None
@@ -602,7 +615,7 @@ class ModelRouter:
             or os.environ.get("PLOV_DRAW_4B_URL", f"http://127.0.0.1:{self.draw_4b_port}")
         ).rstrip("/")
         self._explicit_draw_4b_model_path = draw_4b_model_path
-        self._explicit_draw_4b_lora_path = draw_4b_lora_path
+        self._explicit_draw_4b_lora_path = draw_4b_lora_path or deep_drawing_lora_path
         self.draw_4b_min_free_gb = _parse_float_env(
             "PLOV_DRAW_4B_MIN_FREE_GB",
             DEFAULT_DRAW_4B_MIN_FREE_GB,
@@ -612,6 +625,7 @@ class ModelRouter:
             if draw_4b_idle_unload_sec is not None
             else _parse_float_env("PLOV_DRAW_4B_IDLE_UNLOAD_SEC", DEFAULT_DRAW_4B_IDLE_UNLOAD_SEC)
         )
+
         self._cache_dirs = cache_dirs
         self.llama_bin = Path(
             str(llama_bin or os.environ.get("PLOV_LLAMA_BIN", "/opt/homebrew/bin/llama-server"))
@@ -619,22 +633,23 @@ class ModelRouter:
         self.min_free_gb = (
             min_free_gb
             if min_free_gb is not None
-            else _parse_float_env("PLOV_8B_MIN_FREE_GB", DEFAULT_MIN_FREE_GB)
+            else _parse_float_env("PLOV_4B_MIN_FREE_GB", DEFAULT_MIN_FREE_GB)
         )
         self.idle_unload_sec = (
             idle_unload_sec
             if idle_unload_sec is not None
-            else _parse_float_env("PLOV_8B_IDLE_UNLOAD_SEC", DEFAULT_IDLE_UNLOAD_SEC)
+            else _parse_float_env("PLOV_4B_IDLE_UNLOAD_SEC", DEFAULT_IDLE_UNLOAD_SEC)
         )
         self.startup_timeout_sec = startup_timeout_sec
-        # Bounded thinking keeps an 8B plan under a few seconds on Apple Silicon.
-        self.reasoning_budget = max(0, _parse_int_env("PLOV_8B_REASONING_BUDGET", DEFAULT_8B_REASONING_BUDGET))
+        self.reasoning_budget = max(
+            0, _parse_int_env("PLOV_4B_REASONING_BUDGET", DEFAULT_4B_REASONING_BUDGET)
+        )
         if enable_lazy_spawn is None:
             self.enable_lazy_spawn = not bool(os.environ.get("PYTEST_CURRENT_TEST"))
         else:
             self.enable_lazy_spawn = bool(enable_lazy_spawn)
         if auto_download is None:
-            self.auto_download = _parse_bool_env("PLOV_8B_AUTO_DOWNLOAD", False)
+            self.auto_download = _parse_bool_env("PLOV_4B_AUTO_DOWNLOAD", False)
         else:
             self.auto_download = bool(auto_download)
         if draw_4b_auto_download is None:
@@ -662,7 +677,6 @@ class ModelRouter:
 
     @property
     def active_tier(self) -> TierName:
-        """Current active tier (`2B` or `8B`)."""
         return self._last_active_tier
 
     @property
@@ -671,10 +685,24 @@ class ModelRouter:
             return True
         return self._deep_ready_cached
 
-    def resolve_8b_model_path(self) -> Path | None:
-        return discover_8b_model(
+    @property
+    def draw_4b_loaded(self) -> bool:
+        if self._draw_4b_proc is not None and getattr(self._draw_4b_proc, "returncode", None) is None:
+            return True
+        return self._draw_4b_ready_cached
+
+    def resolve_4b_model_path(self) -> Path | None:
+        return discover_4b_model(
             cache_dirs=self._cache_dirs,
             explicit_path=self._explicit_deep_model_path,
+        )
+
+    resolve_8b_model_path = resolve_4b_model_path
+
+    def resolve_4b_lora_path(self) -> Path | None:
+        return discover_4b_lora(
+            cache_dirs=self._cache_dirs,
+            explicit_path=self._explicit_deep_lora_path,
         )
 
     def resolve_draw_4b_model_path(self) -> Path | None:
@@ -689,22 +717,17 @@ class ModelRouter:
             explicit_path=self._explicit_draw_4b_lora_path,
         )
 
-    @property
-    def draw_4b_loaded(self) -> bool:
-        if self._draw_4b_proc is not None and getattr(self._draw_4b_proc, "returncode", None) is None:
-            return True
-        return self._draw_4b_ready_cached
+    resolve_4b_drawing_lora_path = resolve_draw_4b_lora_path
 
     def check_disk_guard(self) -> dict[str, Any]:
         primary_dir = (
             self._cache_dirs[0]
             if self._cache_dirs
-            else (Path.home() / ".cache" / "plov" / "models")
+            else (Path.home() / ".cache" / "plov-models")
         )
-        return check_disk_space_for_8b(primary_dir, min_free_gb=self.min_free_gb)
+        return check_disk_space_for_4b(primary_dir, min_free_gb=self.min_free_gb)
 
     def touch_deep_tier(self) -> None:
-        """Mark the deep tier as used (chat turns) so the idle watchdog keeps it loaded."""
         self._deep_last_used_at = time.monotonic()
 
     def record_tier_usage(self, tier: TierName, reason: str, fallback_reason: str | None = None) -> None:
@@ -726,41 +749,43 @@ class ModelRouter:
         except Exception:
             return False
 
-    async def _default_spawn_8b(self, model_path: Path, port: int) -> asyncio.subprocess.Process:
-        log_path = Path("/tmp/plov-llama-8b.log")
+    async def _default_spawn_4b(self, model_path: Path, port: int) -> asyncio.subprocess.Process:
+        log_path = Path("/tmp/plov-llama-4b.log")
+        action_lora = self.resolve_4b_lora_path() or discover_deep_lora(model_path)
+        args: list[str] = [
+            str(self.llama_bin),
+            "-m",
+            str(model_path),
+            "--host",
+            "127.0.0.1",
+            "--port",
+            str(port),
+            "-ngl",
+            "99",
+            "--flash-attn",
+            "on",
+            "--offline",
+            "--reasoning",
+            "on",
+            "--reasoning-format",
+            "deepseek",
+            "--reasoning-budget",
+            str(self.reasoning_budget),
+            "--reasoning-budget-message",
+            "Okay, I have enough. Final answer now.",
+            "--parallel",
+            "1",
+            "-c",
+            "6144",
+            "--log-disable",
+        ]
+        if action_lora is not None and action_lora.is_file():
+            args.extend(["--lora", str(action_lora)])
+
         log_file = log_path.open("ab")
-        lora = discover_deep_lora(model_path)
-        lora_args = ["--lora", str(lora)] if lora is not None else []
         try:
             proc = await asyncio.create_subprocess_exec(
-                str(self.llama_bin),
-                "-m",
-                str(model_path),
-                *lora_args,
-                "--host",
-                "127.0.0.1",
-                "--port",
-                str(port),
-                "-ngl",
-                "99",
-                "--flash-attn",
-                "on",
-                "--offline",
-                # Thinking stays available on the deep tier for planning (teach, multi-step);
-                # fast decisions opt out per request with `enable_thinking: false`.
-                "--reasoning",
-                "on",
-                "--reasoning-format",
-                "deepseek",
-                "--reasoning-budget",
-                str(self.reasoning_budget),
-                "--reasoning-budget-message",
-                "Okay, I have enough. Final answer now.",
-                "--parallel",
-                "1",
-                "-c",
-                "6144",
-                "--log-disable",
+                *args,
                 stdout=log_file,
                 stderr=log_file,
             )
@@ -782,28 +807,21 @@ class ModelRouter:
             poll_interval = max(0.05, min(15.0, self.idle_unload_sec / 3.0))
             while True:
                 await asyncio.sleep(poll_interval)
-                unloaded = await self.maybe_unload_idle_8b()
+                unloaded = await self.maybe_unload_idle_4b()
                 if unloaded or self._deep_proc is None:
                     return
 
         self._idle_task = loop.create_task(_watchdog())
 
-    async def maybe_unload_idle_8b(self) -> bool:
-        """Stop router-owned 8B server when idle past `idle_unload_sec` to free unified RAM."""
-        if self.idle_unload_sec <= 0:
+    async def maybe_unload_idle_4b(self) -> bool:
+        if self.idle_unload_sec <= 0 or self._deep_proc is None or self._deep_last_used_at is None:
             return False
-        if self._deep_proc is None:
-            return False
-        if self._deep_last_used_at is None:
-            return False
-        idle_for = time.monotonic() - self._deep_last_used_at
-        if idle_for < self.idle_unload_sec:
+        if time.monotonic() - self._deep_last_used_at < self.idle_unload_sec:
             return False
         await self.stop_deep_tier()
         return True
 
     async def stop_deep_tier(self) -> None:
-        """Terminate router-owned lazy 8B llama-server subprocess cleanly."""
         proc = self._deep_proc
         self._deep_proc = None
         self._deep_ready_cached = False
@@ -826,7 +844,6 @@ class ModelRouter:
                     pass
 
     def stop_deep_tier_sync(self) -> None:
-        """Synchronous atexit hook to avoid leaving orphan 8B llama-server processes."""
         proc = self._deep_proc
         self._deep_proc = None
         self._deep_ready_cached = False
@@ -901,7 +918,6 @@ class ModelRouter:
         self._draw_4b_idle_task = loop.create_task(_watchdog())
 
     async def maybe_unload_idle_draw_4b(self) -> bool:
-        """Stop router-owned 4B Drawing server when idle to keep 16 GB unified memory free."""
         if self.draw_4b_idle_unload_sec <= 0:
             return False
         if self._draw_4b_proc is None or self._draw_4b_last_used_at is None:
@@ -912,7 +928,6 @@ class ModelRouter:
         return True
 
     async def stop_draw_4b_tier(self) -> None:
-        """Terminate router-owned lazy 4B Drawing llama-server subprocess cleanly."""
         proc = self._draw_4b_proc
         self._draw_4b_proc = None
         self._draw_4b_ready_cached = False
@@ -949,7 +964,7 @@ class ModelRouter:
         *,
         min_free_gb: float,
     ) -> tuple[Path | None, str | None]:
-        disk = check_disk_space_for_8b(target_path.parent, min_free_gb=min_free_gb)
+        disk = check_disk_space_for_4b(target_path.parent, min_free_gb=min_free_gb)
         if not disk["ok"]:
             return (
                 None,
@@ -973,6 +988,7 @@ class ModelRouter:
                 "-o",
                 str(part),
                 url,
+                stdin=asyncio.subprocess.DEVNULL,
                 stdout=asyncio.subprocess.DEVNULL,
                 stderr=asyncio.subprocess.PIPE,
             )
@@ -988,10 +1004,6 @@ class ModelRouter:
         self,
         client: httpx.AsyncClient,
     ) -> tuple[str | None, str, str | None]:
-        """Lazily load Qwen3.5-4B + trained Drawing DSL LoRA within the 16 GB RAM budget.
-
-        Returns `(endpoint_url_or_none, model_label, fallback_reason)`.
-        """
         lora_path = self.resolve_draw_4b_lora_path()
         label = "BIP 4B · Distil" if lora_path is not None else "Qwen3.5-4B"
 
@@ -1027,7 +1039,7 @@ class ModelRouter:
                     return None, label, "draw_4b_model_missing"
 
             lora_path = self.resolve_draw_4b_lora_path()
-            if lora_path is None:
+            if lora_path is None and self.draw_4b_auto_download:
                 lora_url = os.environ.get("PLOV_DRAW_4B_LORA_URL", "").strip()
                 if lora_url:
                     lora_path, _ = await self._maybe_download_draw_4b_file(
@@ -1035,6 +1047,10 @@ class ModelRouter:
                         lora_url,
                         min_free_gb=1.0,
                     )
+                else:
+                    dl_res = await download_verified_adapter("drawing_4b", cache_dir=primary_dir)
+                    if dl_res.get("ok"):
+                        lora_path = Path(str(dl_res["path"]))
             label = "BIP 4B · Distil" if lora_path is not None else "Qwen3.5-4B"
 
             if not self.enable_lazy_spawn and self._spawner is None:
@@ -1045,7 +1061,6 @@ class ModelRouter:
                 self._draw_4b_ready_cached = False
                 return None, label, "llama_server_binary_missing"
 
-            # 16 GB MacBook budget: never hold lazy 8B (~5.0 GB) and lazy 4B Drawing (~3.1 GB) together.
             if self._deep_proc is not None:
                 await self.stop_deep_tier()
 
@@ -1080,49 +1095,54 @@ class ModelRouter:
             await self.stop_draw_4b_tier()
             return None, label, "draw_4b_startup_timeout"
 
-    async def _maybe_download_8b(self, target_dir: Path) -> tuple[Path | None, str | None]:
-        """Download 8B GGUF only when explicitly enabled AND disk-space guard passes (>= 7 GB free)."""
-        disk = check_disk_space_for_8b(target_dir, min_free_gb=self.min_free_gb)
+    async def _maybe_download_4b(self, target_dir: Path) -> tuple[Path | None, str | None]:
+        disk = check_disk_space_for_4b(target_dir, min_free_gb=self.min_free_gb)
         if not disk["ok"]:
             return (
                 None,
                 f"insufficient_disk_space ({disk['free_gb']:.1f} GB free < {disk['min_free_gb']:.1f} GB required)",
             )
         if not self.auto_download:
-            return None, "8b_model_missing"
+            return None, "4b_model_missing"
 
         target_dir.mkdir(parents=True, exist_ok=True)
-        dest = target_dir / DEFAULT_8B_MODEL_FILENAME
-        part = target_dir / f"{DEFAULT_8B_MODEL_FILENAME}.part"
-        url = os.environ.get("PLOV_8B_MODEL_URL", DEFAULT_8B_MODEL_URL)
+        dest = target_dir / DEFAULT_4B_MODEL_FILENAME
+        part = target_dir / f"{DEFAULT_4B_MODEL_FILENAME}.part"
+        url = os.environ.get("PLOV_4B_MODEL_URL", DEFAULT_4B_MODEL_URL)
         curl_bin = shutil.which("curl")
         if not curl_bin:
-            return None, "curl_missing_for_8b_download"
+            return None, "curl_missing_for_4b_download"
+
         try:
-            proc = await asyncio.create_subprocess_exec(
-                curl_bin,
-                "-fL",
-                "-C",
-                "-",
-                "--silent",
-                "--show-error",
-                "-o",
-                str(part),
-                url,
-                stdout=asyncio.subprocess.DEVNULL,
-                stderr=asyncio.subprocess.PIPE,
-            )
-            _, stderr = await asyncio.wait_for(proc.communicate(), timeout=600.0)
-            if proc.returncode != 0 or not part.is_file():
-                return None, f"8b_download_failed: {stderr.decode('utf-8', errors='replace')[:120]}"
-            part.replace(dest)
+            if not dest.is_file():
+                proc = await asyncio.create_subprocess_exec(
+                    curl_bin,
+                    "-fL",
+                    "-C",
+                    "-",
+                    "--silent",
+                    "--show-error",
+                    "-o",
+                    str(part),
+                    url,
+                    stdin=asyncio.subprocess.DEVNULL,
+                    stdout=asyncio.subprocess.DEVNULL,
+                    stderr=asyncio.subprocess.PIPE,
+                )
+                _, stderr = await asyncio.wait_for(proc.communicate(), timeout=600.0)
+                if proc.returncode != 0 or not part.is_file():
+                    return None, f"4b_download_failed: {stderr.decode('utf-8', errors='replace')[:120]}"
+                part.replace(dest)
+
+            if self.resolve_4b_lora_path() is None:
+                await download_verified_adapter("thinking_4b", cache_dir=target_dir)
+            if self.resolve_draw_4b_lora_path() is None:
+                await download_verified_adapter("drawing_4b", cache_dir=target_dir)
             return dest, None
         except Exception as exc:
-            return None, f"8b_download_error: {exc}"
+            return None, f"4b_download_error: {exc}"
 
     async def ensure_deep_tier_ready(self, client: httpx.AsyncClient) -> tuple[bool, str | None]:
-        """Lazily load the ~8B tier on demand, returning (ready, fallback_reason)."""
-        # Fast path: 8B server already running (externally or previously lazily spawned).
         if await self._is_url_healthy(client, self.deep_url):
             self._deep_ready_cached = True
             self._deep_last_used_at = time.monotonic()
@@ -1134,27 +1154,29 @@ class ModelRouter:
                 self._deep_last_used_at = time.monotonic()
                 return True, None
 
-            model_path = self.resolve_8b_model_path()
+            primary_dir = (
+                self._cache_dirs[0]
+                if self._cache_dirs
+                else (Path.home() / ".cache" / "plov-models")
+            )
+            model_path = self.resolve_4b_model_path()
             if model_path is None:
-                primary_dir = (
-                    self._cache_dirs[0]
-                    if self._cache_dirs
-                    else (Path.home() / ".cache" / "plov" / "models")
-                )
-                model_path, dl_err = await self._maybe_download_8b(primary_dir)
+                model_path, dl_err = await self._maybe_download_4b(primary_dir)
                 if model_path is None:
                     self._deep_ready_cached = False
-                    return False, dl_err or "8b_model_missing"
+                    return False, dl_err or "4b_model_missing"
+
+            if self.resolve_4b_lora_path() is None and self.auto_download:
+                await download_verified_adapter("thinking_4b", cache_dir=primary_dir)
 
             if not self.enable_lazy_spawn and self._spawner is None:
                 self._deep_ready_cached = False
-                return False, "8b_lazy_spawn_disabled"
+                return False, "4b_lazy_spawn_disabled"
 
             if self._spawner is None and not self.llama_bin.exists():
                 self._deep_ready_cached = False
                 return False, "llama_server_binary_missing"
 
-            # 16 GB MacBook budget: unload lazy 4B Drawing (~3.1 GB) before spawning 8B (~5.0 GB).
             if self._draw_4b_proc is not None:
                 await self.stop_draw_4b_tier()
 
@@ -1162,16 +1184,16 @@ class ModelRouter:
                 if self._spawner is not None:
                     self._deep_proc = await self._spawner(model_path, self.deep_port)
                 else:
-                    self._deep_proc = await self._default_spawn_8b(model_path, self.deep_port)
+                    self._deep_proc = await self._default_spawn_4b(model_path, self.deep_port)
             except Exception as exc:
                 self._deep_ready_cached = False
-                return False, f"8b_spawn_failed: {exc}"
+                return False, f"4b_spawn_failed: {exc}"
 
             deadline = time.monotonic() + self.startup_timeout_sec
             while time.monotonic() < deadline:
                 if self._deep_proc is not None and getattr(self._deep_proc, "returncode", None) is not None:
                     await self.stop_deep_tier()
-                    return False, "8b_process_exited_early"
+                    return False, "4b_process_exited_early"
                 if await self._is_url_healthy(client, self.deep_url):
                     self._deep_ready_cached = True
                     self._deep_last_used_at = time.monotonic()
@@ -1180,14 +1202,13 @@ class ModelRouter:
                 await asyncio.sleep(0.15)
 
             await self.stop_deep_tier()
-            return False, "8b_startup_timeout"
+            return False, "4b_startup_timeout"
 
     async def resolve_endpoint(
         self,
         client: httpx.AsyncClient,
         target_tier: TierName,
     ) -> tuple[str, TierName, bool, str | None]:
-        """Resolve HTTP base URL for the requested tier, falling back cleanly to 2B if 8B is unavailable."""
         if target_tier == FAST_TIER:
             return self.fast_url, FAST_TIER, False, None
 
@@ -1205,7 +1226,6 @@ class ModelRouter:
         fast_ready: bool | None = None,
         fast_model_name: str = "",
     ) -> dict[str, Any]:
-        """Return router status payload for `/api/health`."""
         is_fast_ready = (
             fast_ready if fast_ready is not None else await self._is_url_healthy(client, self.fast_url)
         )
@@ -1213,7 +1233,8 @@ class ModelRouter:
         self._deep_ready_cached = is_deep_ready
         is_draw_4b_ready = await self._is_url_healthy(client, self.draw_4b_url)
         self._draw_4b_ready_cached = is_draw_4b_ready
-        deep_model = self.resolve_8b_model_path()
+        deep_model = self.resolve_4b_model_path()
+        deep_lora = self.resolve_4b_lora_path() or discover_deep_lora(deep_model)
         draw_4b_model = self.resolve_draw_4b_model_path()
         draw_4b_lora = self.resolve_draw_4b_lora_path()
         disk = self.check_disk_guard()
@@ -1223,6 +1244,7 @@ class ModelRouter:
 
         return {
             "active_tier": effective_active_tier,
+            "max_parameter_tier": "4B",
             "last_routing_reason": self._last_routing_reason,
             "last_fallback_reason": self._last_fallback_reason,
             "fast_tier": {
@@ -1241,8 +1263,9 @@ class ModelRouter:
                 "url": self.deep_url,
                 "model_available": deep_model is not None,
                 "model_path": str(deep_model) if deep_model is not None else "",
-                "model_file": deep_model.name if deep_model is not None else DEFAULT_8B_MODEL_FILENAME,
-                "lora_file": (lambda lora: lora.name if lora is not None else "")(discover_deep_lora(deep_model)),
+                "model_file": deep_model.name if deep_model is not None else DEFAULT_4B_MODEL_FILENAME,
+                "lora_available": deep_lora is not None,
+                "lora_file": deep_lora.name if deep_lora is not None else DEFAULT_4B_LORA_FILENAME,
                 "idle_unload_sec": self.idle_unload_sec,
                 "disk_free_gb": disk["free_gb"],
                 "disk_guard_min_gb": disk["min_free_gb"],

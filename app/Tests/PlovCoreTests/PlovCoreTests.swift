@@ -194,15 +194,15 @@ struct PlovCoreTests {
         #expect(event.voiceSpeaking == true)
     }
 
-    @Test("Decodes Bib persona Spicy toggle and 2B/8B tier routing metadata")
+    @Test("Decodes Bib persona Spicy toggle and 2B/4B tier routing metadata")
     func decodesPersonaAndTierRoutingEvent() throws {
         let payload = """
         {
           "type": "persona",
           "spicy_mode": false,
           "persona_mode": "clean",
-          "active_tier": "8B",
-          "routed_tier": "8B",
+          "active_tier": "4B",
+          "routed_tier": "4B",
           "filler_speech": "One sec, thinking this through."
         }
         """
@@ -211,8 +211,8 @@ struct PlovCoreTests {
         #expect(event.eventType == "persona")
         #expect(event.spicyMode == false)
         #expect(event.personaMode == "clean")
-        #expect(event.activeTier == "8B")
-        #expect(event.routedTier == "8B")
+        #expect(event.activeTier == "4B")
+        #expect(event.routedTier == "4B")
         #expect(event.fillerSpeech == "One sec, thinking this through.")
     }
 

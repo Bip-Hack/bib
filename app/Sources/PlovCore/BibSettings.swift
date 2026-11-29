@@ -23,7 +23,7 @@ public enum BibSettingsTab: String, CaseIterable, Identifiable, Sendable, Equata
         case .safety: "Safety"
         case .privacyPartners: "Privacy & Partners"
         case .history: "History"
-        case .info: "Info"
+        case .info: "About BIP"
         }
     }
 
@@ -221,7 +221,7 @@ public enum BibBrainMode: String, CaseIterable, Codable, Sendable, Equatable, Id
 
     public var subtitle: String {
         switch self {
-        case .offline: "Local 2B/8B only"
+        case .offline: "Local 2B/4B only"
         case .gemini: "Online · 3.5 Flash + Neon"
         case .auto: "Local first · Gemini on hard tasks"
         }
@@ -230,17 +230,17 @@ public enum BibBrainMode: String, CaseIterable, Codable, Sendable, Equatable, Id
     public var detailDescription: String {
         switch self {
         case .offline:
-            "Local 2B/8B models on this Mac only (default, zero cloud egress)."
+            "Local Distil 2B/4B models on this Mac only (default, ≤4B, zero cloud egress)."
         case .gemini:
             "Online: Gemini 3.5 Flash for decisions & answers, Gemini 4 Neon for hard cases. Falls back to Offline automatically without network."
         case .auto:
-            "Local first on 2B/8B; escalates to Gemini when Wi-Fi is on and the task is hard or local confidence is low."
+            "Local first on Distil 2B/4B; escalates to Gemini when Wi-Fi is on and the task is hard or local confidence is low."
         }
     }
 
     public var menuTitle: String {
         switch self {
-        case .offline: "Offline — Local 2B/8B only"
+        case .offline: "Offline — Local 2B/4B only"
         case .gemini: "Gemini — Online (Flash + Neon)"
         case .auto: "Auto — Local first, Gemini when hard"
         }
@@ -260,7 +260,17 @@ public enum BibBrainMode: String, CaseIterable, Codable, Sendable, Equatable, Id
 public enum BibLocalModelTier: String, CaseIterable, Codable, Sendable, Equatable, Identifiable {
     case distil2B = "distil_2b"
     case fast08B = "fast_08b"
-    case thinking8B = "thinking_8b"
+    case thinking4B = "thinking_4b"
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        let raw = try container.decode(String.self)
+        if raw == "thinking_8b" {
+            self = .thinking4B
+            return
+        }
+        self = BibLocalModelTier(rawValue: raw) ?? .distil2B
+    }
 
     public var id: String { rawValue }
 
@@ -268,7 +278,7 @@ public enum BibLocalModelTier: String, CaseIterable, Codable, Sendable, Equatabl
         switch self {
         case .distil2B: "Distil 2B"
         case .fast08B: "0.8B Fast"
-        case .thinking8B: "8B Thinking"
+        case .thinking4B: "Distil 4B Deep"
         }
     }
 
@@ -276,7 +286,7 @@ public enum BibLocalModelTier: String, CaseIterable, Codable, Sendable, Equatabl
         switch self {
         case .distil2B: "2B Distil"
         case .fast08B: "0.8B"
-        case .thinking8B: "8B Think"
+        case .thinking4B: "4B Distil"
         }
     }
 
@@ -284,7 +294,7 @@ public enum BibLocalModelTier: String, CaseIterable, Codable, Sendable, Equatabl
         switch self {
         case .distil2B: "Default local model · fast computer use & chat"
         case .fast08B: "Ultra-lightweight · minimal RAM footprint"
-        case .thinking8B: "Lazy deep local reasoning · auto-unloads idle"
+        case .thinking4B: "Lazy deep local reasoning (BIP R3 4B · 99%) · auto-unloads idle"
         }
     }
 }

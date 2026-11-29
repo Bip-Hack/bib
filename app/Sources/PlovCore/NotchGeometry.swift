@@ -612,6 +612,145 @@ public enum NotchLayout {
         )
     }
 
+    /// Validated launch-time placement decision.
+    ///
+    /// If the saved display UUID is disconnected, or a persisted floating/docked position
+    /// is off-screen or hugging a corner/edge (for example `normX = 0.03, normY = 0.04`),
+    /// launch snaps cleanly back to the top-center notch of the main display so BIP is
+    /// never invisible after relaunch.
+    public struct LaunchPlacementResolution: Equatable, Sendable {
+        public let screenIndex: Int
+        public let isFloating: Bool
+        public let edge: NotchEdge
+        public let alongOffset: CGFloat
+        public let floatingNormalizedPosition: CGPoint?
+        public let snappedBackToMainNotch: Bool
+
+        public init(
+            screenIndex: Int,
+            isFloating: Bool,
+            edge: NotchEdge,
+            alongOffset: CGFloat,
+            floatingNormalizedPosition: CGPoint?,
+            snappedBackToMainNotch: Bool
+        ) {
+            self.screenIndex = screenIndex
+            self.isFloating = isFloating
+            self.edge = edge
+            self.alongOffset = alongOffset
+            self.floatingNormalizedPosition = floatingNormalizedPosition
+            self.snappedBackToMainNotch = snappedBackToMainNotch
+        }
+    }
+
+    public static func resolveLaunchPlacement(
+        connectedIdentifiers: [String?],
+        screenFrames: [CGRect],
+        visibleFrames: [CGRect],
+        mainIndex: Int?,
+        savedDisplayIdentifier: String?,
+        savedIsFloating: Bool,
+        savedFloatingNormalized: CGPoint?,
+        savedEdge: NotchEdge = .top,
+        savedAlongOffset: CGFloat = 0,
+        bodySize: BodySize = BodySize(length: 64, depth: 46)
+    ) -> LaunchPlacementResolution {
+        let count = min(connectedIdentifiers.count, min(screenFrames.count, visibleFrames.count))
+        let resolvedMain: Int = {
+            if let mainIndex, mainIndex >= 0, mainIndex < count { return mainIndex }
+            return 0
+        }()
+        func snapToMainNotch() -> LaunchPlacementResolution {
+            LaunchPlacementResolution(
+                screenIndex: resolvedMain,
+                isFloating: false,
+                edge: .top,
+                alongOffset: 0,
+                floatingNormalizedPosition: nil,
+                snappedBackToMainNotch: true
+            )
+        }
+
+        guard count > 0 else {
+            return LaunchPlacementResolution(
+                screenIndex: 0,
+                isFloating: false,
+                edge: .top,
+                alongOffset: 0,
+                floatingNormalizedPosition: nil,
+                snappedBackToMainNotch: savedIsFloating || savedDisplayIdentifier != nil
+            )
+        }
+
+        // 1. Saved display missing -> snap back to the notch of the main display.
+        let targetIndex: Int
+        if let savedID = savedDisplayIdentifier, !savedID.isEmpty {
+            guard let matched = (0..<count).first(where: { connectedIdentifiers[$0] == savedID }) else {
+                return snapToMainNotch()
+            }
+            targetIndex = matched
+        } else {
+            targetIndex = resolvedMain
+        }
+
+        let screenFrame = screenFrames[targetIndex]
+        let visibleFrame = visibleFrames[targetIndex]
+        let usable = visibleFrame.width > 0 && visibleFrame.height > 0 ? visibleFrame : screenFrame
+
+        // 2. Floating mode: reject missing, NaN, out-of-range, or edge/corner-hugging normalized positions.
+        if savedIsFloating {
+            guard let norm = savedFloatingNormalized,
+                  norm.x.isFinite, norm.y.isFinite else {
+                return snapToMainNotch()
+            }
+            let minNormMargin: CGFloat = 0.08
+            if norm.x < minNormMargin || norm.x > (1.0 - minNormMargin)
+                || norm.y < minNormMargin || norm.y > (1.0 - minNormMargin) {
+                return snapToMainNotch()
+            }
+
+            let rawCenter = CGPoint(
+                x: screenFrame.minX + norm.x * screenFrame.width,
+                y: screenFrame.minY + norm.y * screenFrame.height
+            )
+            let halfW = bodySize.length / 2
+            let halfH = bodySize.depth / 2
+            let minX = usable.minX + halfW + 24
+            let maxX = usable.maxX - halfW - 24
+            let minY = usable.minY + halfH + 24
+            let maxY = min(usable.maxY - halfH - 16, screenFrame.maxY - halfH - 40)
+            if minX > maxX || minY > maxY
+                || rawCenter.x < minX || rawCenter.x > maxX
+                || rawCenter.y < minY || rawCenter.y > maxY {
+                return snapToMainNotch()
+            }
+
+            return LaunchPlacementResolution(
+                screenIndex: targetIndex,
+                isFloating: true,
+                edge: .top,
+                alongOffset: 0,
+                floatingNormalizedPosition: norm,
+                snappedBackToMainNotch: false
+            )
+        }
+
+        // 3. Docked mode: reject NaN or extreme off-bezel offsets.
+        let axisSpan = savedEdge.isVertical ? screenFrame.height : screenFrame.width
+        if !savedAlongOffset.isFinite || abs(savedAlongOffset) > max(0, axisSpan * 0.42) {
+            return snapToMainNotch()
+        }
+
+        return LaunchPlacementResolution(
+            screenIndex: targetIndex,
+            isFloating: false,
+            edge: savedEdge,
+            alongOffset: savedAlongOffset,
+            floatingNormalizedPosition: nil,
+            snappedBackToMainNotch: false
+        )
+    }
+
     /// Restores a global floating buddy center from normalized `[0...1]` screen coordinates,
     /// clamped safely inside the current display's `visibleFrame`.
     public static func floatingCenter(

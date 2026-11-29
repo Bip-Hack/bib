@@ -7,7 +7,7 @@ Two complementary drawing paths under one unified interactive SVG contract:
    Never prints, logs, or serializes the raw key. Requires an `f13_sk_live_*` key
    for `https://api.f13.com` (or a custom `F13_API_BASE_URL` for alternative endpoints).
 2. Offline / Fast Local Drawing DSL (`llama-server` streaming JSON-schema decode):
-   Streams Bib's compact Drawing DSL from local Apple Silicon Qwen (2B / 4B Distil / 8B),
+   Streams BIP's compact Drawing DSL from local Apple Silicon Qwen (2B / 4B Distil, ≤4B),
    emitting each completed part as a progressive SVG stroke the instant its JSON object
    closes, with a <1 ms deterministic fallback when `llama-server` is unavailable.
 """

@@ -26,19 +26,22 @@ import server
 import teach
 
 
-def test_discover_8b_model_skips_lora_adapters(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("PLOV_DEEP_ALLOW_OVER_4B", "1")  # an 8B base is opt-in under the <= 4B rule
-    (tmp_path / "bib-qwen3-8b-distil-lora.gguf").write_bytes(b"lora")
-    (tmp_path / "Qwen3-8B-Q4_K_M.gguf").write_bytes(b"base8b")
-    found = router.discover_8b_model(cache_dirs=[tmp_path], explicit_path="")
+def test_discover_4b_model_skips_lora_adapters_and_above_4b(tmp_path: Path) -> None:
+    (tmp_path / "bib-qwen3.5-4b-r3-lora.gguf").write_bytes(b"lora")
+    (tmp_path / "Qwen3-8B-Q4_K_M.gguf").write_bytes(b"above4b")
+    (tmp_path / "Qwen3.5-4B-Q4_K_M.gguf").write_bytes(b"base4b")
+    found = router.discover_4b_model(cache_dirs=[tmp_path], explicit_path="")
     assert found is not None
-    assert found.name == "Qwen3-8B-Q4_K_M.gguf"
+    assert found.name == "Qwen3.5-4B-Q4_K_M.gguf"
+    lora = router.discover_4b_lora(cache_dirs=[tmp_path], explicit_path="")
+    assert lora is not None
+    assert lora.name == "bib-qwen3.5-4b-r3-lora.gguf"
 
 
 def test_discover_trained_model_matches_base_tier_and_canonical_2b(tmp_path: Path) -> None:
     adapters = tmp_path / "adapters"
     adapters.mkdir()
-    (adapters / "bib-qwen3-8b-distil-lora.gguf").write_bytes(b"lora8b")
+    (adapters / "bib-qwen3.5-4b-r3-lora.gguf").write_bytes(b"lora4b")
     (adapters / "bib-qwen3.5-2b-distil-lora.gguf").write_bytes(b"lora2b-alt")
     (tmp_path / "bib-distil-2b-lora.gguf").write_bytes(b"lora2b-canonical")
 
@@ -54,7 +57,8 @@ def test_discover_trained_model_matches_base_tier_and_canonical_2b(tmp_path: Pat
     assert source == "discovered_lora"
 
 
-def test_discover_trained_model_never_pairs_8b_lora_with_2b_base(tmp_path: Path) -> None:
+def test_discover_trained_model_never_pairs_4b_or_8b_lora_with_2b_base(tmp_path: Path) -> None:
+    (tmp_path / "bib-qwen3.5-4b-r3-lora.gguf").write_bytes(b"lora4b")
     (tmp_path / "bib-qwen3-8b-distil-lora.gguf").write_bytes(b"lora8b")
     model_path, lora_path, source = compare.discover_trained_model(
         explicit_model_path="",
@@ -166,7 +170,7 @@ def test_voice_yes_after_2fa_hold_never_executes_stale_safe_action(monkeypatch: 
         server._last_safety_hold.clear()
 
 
-def test_factual_question_uses_bounded_thinking_on_8b_only() -> None:
+def test_factual_question_uses_bounded_thinking_on_deep_4b_only() -> None:
     captured: list[dict[str, Any]] = []
 
     class _FakeResp:
@@ -189,14 +193,14 @@ def test_factual_question_uses_bounded_thinking_on_8b_only() -> None:
             return _FakeResp()
 
     async def _run() -> None:
-        reply_8b, _ = await server.generate_local_answer(
+        reply_4b, _ = await server.generate_local_answer(
             _FakeClient(),  # type: ignore[arg-type]
             "Wer hat die Weltmeisterschaft 2014 gewonnen?",
             ax_data=None,
             base_url="http://127.0.0.1:8081",
         )
-        assert "Deutschland" in reply_8b
-        assert "<think>" not in reply_8b
+        assert "Deutschland" in reply_4b
+        assert "<think>" not in reply_4b
         assert captured[-1]["json"]["chat_template_kwargs"]["enable_thinking"] is True
 
         # On 2B fast tier (same URL as LLAMA_BASE_URL), keep enable_thinking=False for sub-second speed.

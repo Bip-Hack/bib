@@ -1,21 +1,21 @@
 #!/usr/bin/env bash
-# Packages the SwiftPM `PlovApp` executable as a code-signed `Bib.app`.
+# Packages the SwiftPM `PlovApp` executable as a code-signed `BIP.app`.
 #
 # Why a bundle: macOS privacy (TCC) attributes microphone and speech recognition
 # requests from a bare executable to whatever launched it (Terminal, iTerm, sshd).
-# The terminal either silently answers for Bib or is not allowed to prompt at all,
-# so Bib never gets its own "Bib would like to access the microphone" dialog.
+# The terminal either silently answers for BIP or is not allowed to prompt at all,
+# so BIP never gets its own "BIP would like to access the microphone" dialog.
 # A bundle launched through LaunchServices (`open`) is its own responsible process.
 #
 # Usage: app/make-bundle.sh            -> builds and prints the bundle path on the last line
 # Env:   PLOV_APP_CONFIGURATION        debug (default) | release
-#        PLOV_APP_BUNDLE_PATH          output path (default: app/.build/Bib.app)
+#        PLOV_APP_BUNDLE_PATH          output path (default: app/.build/BIP.app)
 #        PLOV_CODESIGN_IDENTITY        signing identity (default: "-" = ad-hoc)
 set -euo pipefail
 
 APP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CONFIGURATION="${PLOV_APP_CONFIGURATION:-debug}"
-BUNDLE_PATH="${PLOV_APP_BUNDLE_PATH:-$APP_DIR/.build/Bib.app}"
+BUNDLE_PATH="${PLOV_APP_BUNDLE_PATH:-$APP_DIR/.build/BIP.app}"
 SIGN_IDENTITY="${PLOV_CODESIGN_IDENTITY:--}"
 BUNDLE_ID="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP_DIR/Info.plist")"
 EXECUTABLE_NAME="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APP_DIR/Info.plist")"
@@ -43,12 +43,12 @@ printf 'APPL????' > "$CONTENTS_DIR/PkgInfo"
 if [[ "$CHANGED" == "1" ]] || ! codesign --verify --strict "$BUNDLE_PATH" >/dev/null 2>&1; then
     codesign --force --sign "$SIGN_IDENTITY" --identifier "$BUNDLE_ID" --timestamp=none "$BUNDLE_PATH"
     echo "$INPUTS_SHA" > "$STAMP_PATH"
-    echo "[bib] Signed $BUNDLE_PATH (identity: $SIGN_IDENTITY)"
+    echo "[bip] Signed $BUNDLE_PATH (identity: $SIGN_IDENTITY)"
     if [[ "$SIGN_IDENTITY" == "-" ]]; then
-        echo "[bib] Note: ad-hoc signed; a code change makes macOS ask for Microphone access again."
+        echo "[bip] Note: ad-hoc signed; a code change makes macOS ask for Microphone access again."
     fi
 else
-    echo "[bib] $BUNDLE_PATH is up to date"
+    echo "[bip] $BUNDLE_PATH is up to date"
 fi
 
 echo "$BUNDLE_PATH"

@@ -5,7 +5,7 @@ import PlovCore
 /// System-wide hotkeys through Carbon's `RegisterEventHotKey`.
 ///
 /// Why: `NSEvent.addGlobalMonitorForEvents` only receives key events from other apps when the
-/// process is trusted for Accessibility, and an ad-hoc signed `Bib.app` loses that trust every
+/// process is trusted for Accessibility, and an ad-hoc signed `BIP.app` loses that trust every
 /// time its code hash changes. Registered hotkeys need no permission at all, deliver both press
 /// and release (so push-to-talk can tell a tap from a hold), and swallow the keystroke so ⌥Space
 /// never types a non-breaking space into the app in front.

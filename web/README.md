@@ -9,7 +9,7 @@ React 19, Vite, TypeScript, Tailwind 4. No 3D library yet: BIP in the notch is o
 1. **Hero**: headline, hold-to-ask key caps, mock System Settings (click Dark yourself afterwards).
 2. **Meet BIP**: stage for the 3D object (see below), with the chosen render as poster.
 3. **It points**: Teach mode in a mock Mail window. Three steps (ring, spotlight, arrow, numbered badges); the droplet points at each, and steps advance as you click.
-4. **It asks first / Risky things stop cold**: pinned scroll. The notch flows into an Approval Card (`↵` / `esc`), then the danger case freezes the page with a crimson screen rim and a one-time-code gate (demo code `482 916`).
+4. **It asks first / Risky things stop cold**: pinned scroll. The notch flows into an Approval Card (`↵` / `esc`), then the danger case freezes the page with a crimson screen rim and a runtime Vonage one-time-code gate.
 5. **Offline**: a Wi-Fi switch you flip (menu-bar icon follows), the README's offline check, the local loop with honest partner roles, feasibility latencies labelled as measured on an M1 Max.
 6. **Voice**: spicy vs clean lines; the notch goes smug, or flat and serious for destructive asks.
 7. **Install + close**: commands from the repo README.

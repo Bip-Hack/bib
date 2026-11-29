@@ -1,7 +1,7 @@
 """Multi-step plans for chained requests ("open a new tab and then go to apple.com").
 
 The single-decision contract returns one action, so before this module a chained request
-silently stopped after step one. Here the deep tier (Qwen3-8B, thinking on) turns the request
+silently stopped after step one. Here the deep tier (Distil Qwen3.5-4B, thinking on) turns the request
 into at most four label-based steps; the host then executes them one by one, re-reading the
 screen before each step and grounding every target against live AX elements, so a step on
 the next screen resolves against what is really there. Any destructive step freezes the whole

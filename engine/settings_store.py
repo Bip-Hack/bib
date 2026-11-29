@@ -21,7 +21,7 @@ from cloud_brain import (
 HotkeyBehavior = Literal["auto", "hold", "toggle"]
 PlacementMode = Literal["notch", "screen_edge", "menu_bar_only"]
 LanguageCode = Literal["en", "de", "tr"]
-LocalModelTier = Literal["distil_2b", "fast_08b", "thinking_8b"]
+LocalModelTier = Literal["distil_2b", "fast_08b", "thinking_4b"]
 ApprovalPolicy = Literal["always", "risky_only"]
 
 
@@ -77,9 +77,22 @@ def inspect_local_models(
                 return p
         return None
 
-    path_2b = _find_gguf(lambda n: "2b" in n or "1.7b" in n or "distil" in n)
+    path_2b = _find_gguf(lambda n: ("2b" in n or "1.7b" in n or "distil" in n) and "4b" not in n and "0.8b" not in n)
     path_08b = _find_gguf(lambda n: "0.8b" in n or "0.6b" in n)
-    path_8b = _find_gguf(lambda n: ("8b" in n or "9b" in n) and "0.8b" not in n)
+    path_4b = _find_gguf(lambda n: "4b" in n and "lora" not in n and "adapter" not in n)
+    lora_4b = None
+    for d in search_dirs:
+        for sub in (d / "adapters", d):
+            if sub.is_dir():
+                for p in sorted(sub.glob("*.gguf")):
+                    low = p.name.lower()
+                    if "4b" in low and ("lora" in low or "adapter" in low) and "drawing" not in low:
+                        lora_4b = p
+                        break
+            if lora_4b is not None:
+                break
+        if lora_4b is not None:
+            break
 
     # Whisper large-v3-turbo inspection across common local cache directories.
     w_dirs = whisper_dirs if whisper_dirs is not None else [
@@ -141,16 +154,20 @@ def inspect_local_models(
             "offline": True,
         },
         {
-            "id": "thinking_8b",
-            "name": "8B Thinking",
-            "subtitle": "Lazy deep local reasoning & Teach Mode (Qwen3-8B)",
+            "id": "thinking_4b",
+            "name": "Distil 4B Deep",
+            "subtitle": "Lazy deep local reasoning & Teach Mode (Qwen3.5-4B + BIP R3 LoRA)",
             "kind": "llm",
-            "downloaded": path_8b is not None,
-            "download_state": "ready" if path_8b is not None else "not_downloaded",
+            "downloaded": path_4b is not None and (lora_4b is not None or path_4b is not None),
+            "download_state": "ready" if path_4b is not None else "not_downloaded",
             "loaded": deep_ready,
-            "active": active_tier == "thinking_8b",
-            "file_name": path_8b.name if path_8b else "Qwen3-8B-Q4_K_M.gguf",
-            "size_mb": _format_size_mb(path_8b) if path_8b else 4795.0,
+            "active": active_tier == "thinking_4b",
+            "file_name": (
+                f"{path_4b.name} + {lora_4b.name}"
+                if (path_4b and lora_4b)
+                else (path_4b.name if path_4b else "Qwen3.5-4B-Q4_K_M.gguf + bib-qwen3.5-4b-r3-lora.gguf")
+            ),
+            "size_mb": round((_format_size_mb(path_4b) if path_4b else 2741.0) + (_format_size_mb(lora_4b) if lora_4b else 324.0), 1),
             "offline": True,
         },
         {
@@ -247,8 +264,10 @@ class EngineSettingsStore:
             self.brain_mode = patch["brain_mode"]
             if "cloud_enabled" not in patch or patch["cloud_enabled"] is None:
                 self.cloud_enabled = self.brain_mode != "offline"
-        if patch.get("local_tier") in ("distil_2b", "fast_08b", "thinking_8b"):
+        if patch.get("local_tier") in ("distil_2b", "fast_08b", "thinking_4b"):
             self.local_tier = patch["local_tier"]
+        elif patch.get("local_tier") == "thinking_8b":
+            self.local_tier = "thinking_4b"
         if "cloud_enabled" in patch and patch["cloud_enabled"] is not None:
             self.cloud_enabled = bool(patch["cloud_enabled"])
             if "brain_mode" not in patch or patch["brain_mode"] is None:

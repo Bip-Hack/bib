@@ -1,7 +1,7 @@
 """Bib Compact Vector/Drawing DSL, Incremental Stream Parser, and SVG Compiler.
 
 Designed for two jobs:
-1. Ultra-fast local inference (Qwen3.5-2B / Qwen3.5-4B Distil student / Qwen3-8B)
+1. Ultra-fast local inference (Qwen3.5-2B / Qwen3.5-4B Distil student, ≤4B)
    emitting compact, grammar-constrained JSON specs that compile deterministically
    into editable, interactive, dark-glass SVGs in <1 ms.
 2. Unified interactive part indexing & XSS-safe sanitization for live F13 SVGs

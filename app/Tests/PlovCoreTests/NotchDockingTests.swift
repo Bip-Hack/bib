@@ -604,6 +604,55 @@ struct FreeFloatingNotchMorphTests {
         #expect(extreme.y >= visibleMacBook.minY + 37)
     }
 
+    @Test("Launch placement snaps back to main display notch when saved display is missing or floating position is edge-hugging")
+    func launchPlacementRecoveryOnMissingDisplayOrEdgeHugging() {
+        // 1. Persisted edge-hugging floating position (normX=0.03, normY=0.04) -> snaps back to main notch.
+        let edgeBug = NotchLayout.resolveLaunchPlacement(
+            connectedIdentifiers: ["macbook-internal"],
+            screenFrames: [macBook16],
+            visibleFrames: [visibleMacBook],
+            mainIndex: 0,
+            savedDisplayIdentifier: "macbook-internal",
+            savedIsFloating: true,
+            savedFloatingNormalized: CGPoint(x: 0.03, y: 0.04)
+        )
+        #expect(edgeBug.snappedBackToMainNotch)
+        #expect(!edgeBug.isFloating)
+        #expect(edgeBug.edge == .top)
+        #expect(edgeBug.screenIndex == 0)
+        #expect(edgeBug.floatingNormalizedPosition == nil)
+
+        // 2. Stored display UUID disconnected on relaunch -> snaps back to main display notch.
+        let missingDisplay = NotchLayout.resolveLaunchPlacement(
+            connectedIdentifiers: ["macbook-internal", "ipad-sidecar"],
+            screenFrames: [macBook16, macStudio],
+            visibleFrames: [visibleMacBook, macStudio],
+            mainIndex: 0,
+            savedDisplayIdentifier: "studio-display-disconnected-uuid",
+            savedIsFloating: true,
+            savedFloatingNormalized: CGPoint(x: 0.55, y: 0.55)
+        )
+        #expect(missingDisplay.snappedBackToMainNotch)
+        #expect(!missingDisplay.isFloating)
+        #expect(missingDisplay.screenIndex == 0)
+        #expect(missingDisplay.edge == .top)
+
+        // 3. Valid interior floating position on connected display -> preserved as-is.
+        let validFloating = NotchLayout.resolveLaunchPlacement(
+            connectedIdentifiers: ["macbook-internal", "studio-display"],
+            screenFrames: [macBook16, macStudio],
+            visibleFrames: [visibleMacBook, macStudio],
+            mainIndex: 0,
+            savedDisplayIdentifier: "studio-display",
+            savedIsFloating: true,
+            savedFloatingNormalized: CGPoint(x: 0.72, y: 0.64)
+        )
+        #expect(!validFloating.snappedBackToMainNotch)
+        #expect(validFloating.isFloating)
+        #expect(validFloating.screenIndex == 1)
+        #expect(validFloating.floatingNormalizedPosition == CGPoint(x: 0.72, y: 0.64))
+    }
+
     @Test("Morph metrics keep eyes continuous inside body bounds and clear of the camera cutout")
     func continuousEyesAndCutoutClearance() {
         var previousEye: CGPoint?

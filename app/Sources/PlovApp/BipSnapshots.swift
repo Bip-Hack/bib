@@ -195,9 +195,9 @@ private struct BipSnapshotRenderer {
                 state.voiceInputLevel.update(rms: 0.1)
             }),
             ("p05-thinking", .collapsed, { state, _ in state.buddyState = .working }),
-            ("p06-thinking-8b", .collapsed, { state, _ in
+            ("p06-thinking-4b", .collapsed, { state, _ in
                 state.buddyState = .working
-                state.activeModelTier = "8B"
+                state.activeModelTier = "4B"
             }),
             ("p07-speaking", .collapsed, { state, _ in state.isVoiceSpeaking = true }),
             ("p08-pointing-clear", .collapsed, { state, _ in
@@ -816,7 +816,7 @@ extension BipSnapshotRenderer {
             }),
             ("r10-hold-code", .porcelain, Self.roomSize, defaults, { state, model in
                 self.seedRoom(model, turns: [("Delete old build artifacts and empty Trash", "Hold on. That one needs your code first.")])
-                state.connectionState = .disconnected
+                state.connectionState = .connected
                 state.safetyHold = BipSafetyHold(
                     prompt: "Delete old build artifacts and empty Trash",
                     reason: BipOfflinePreview.holdReason(for: "Delete old build artifacts"),
@@ -826,12 +826,12 @@ extension BipSnapshotRenderer {
                 )
                 model.syncHold(key: "prompt:Delete old build artifacts and empty Trash", approval: nil)
                 model.hold.stage = .entering
-                model.hold.code = "281"
+                model.hold.code = ""
                 model.hold.challenge = PlovEngineHTTPClient.TwoFAStart(
-                    requestId: "local-preview",
-                    destination: "Engine offline: use the preview code",
-                    sandboxHint: BipSafetyCode.previewCode,
-                    isLive: false
+                    requestId: "vonage-verify-snapshot",
+                    destination: "Code sent via Vonage Verify v2 · +49 ••• ••• 82",
+                    sandboxHint: nil,
+                    isLive: true
                 )
             }),
             ("r11-hold-wrong", .porcelain, Self.roomSize, defaults, { state, model in
@@ -842,9 +842,9 @@ extension BipSnapshotRenderer {
                 model.hold.stage = .entering
                 model.hold.error = "That code doesn't match."
                 model.hold.challenge = PlovEngineHTTPClient.TwoFAStart(
-                    requestId: "sandbox-1",
-                    destination: "Sandbox: Vonage keys aren't set, so the engine made the code",
-                    sandboxHint: "604213",
+                    requestId: "vonage-verify-snapshot-wrong",
+                    destination: "Code sent via Vonage Verify v2 · +49 ••• ••• 82",
+                    sandboxHint: nil,
                     isLive: true
                 )
                 model.stats = Self.sampleStats

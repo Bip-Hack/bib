@@ -1,8 +1,8 @@
 import PlovCore
 import SwiftUI
 
-/// The safety hold. A risky action is frozen until a one-time code from Vonage Verify (or the
-/// preview code when the engine is off) proves it's you. It grows out of the voice surface, so
+/// The safety hold. A risky action is frozen until a runtime one-time code from Vonage Verify
+/// proves it's you. It grows out of the voice surface, so
 /// the line BIP was saying becomes this card instead of a modal popping over it.
 struct BipSafetyHoldCard: View {
     let hold: BipSafetyHold
@@ -84,7 +84,7 @@ struct BipSafetyHoldCard: View {
 
     private var verify: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text(session.challenge?.destination ?? "Engine offline: use the preview code")
+            Text(session.challenge?.destination ?? "Enter the 6-digit Vonage Verify code")
                 .font(.system(size: 12))
                 .foregroundStyle(BipInk.mute)
                 .lineLimit(1)
@@ -113,7 +113,7 @@ struct BipSafetyHoldCard: View {
                         }
                     }
                     .buttonStyle(BipQuietSmallButtonStyle())
-                    .help("Fill the preview code")
+                    .help("Fill runtime sandbox code")
                     .disabled(session.stage == .verifying)
                 }
                 Button("Cancel", action: actions.cancelHold)

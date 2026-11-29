@@ -175,7 +175,7 @@ struct BipLinkButton: View {
     }
 }
 
-/// Small quiet capsule button ("Demo", "Use 281 126", "Ask BIP about today").
+/// Small quiet capsule button ("Demo", "Use runtime hint", "Ask BIP about today").
 struct BipQuietSmallButtonStyle: ButtonStyle {
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
