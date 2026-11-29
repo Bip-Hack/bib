@@ -805,6 +805,7 @@ async def test_execute_spotify_pipeline_ax_search_and_offline_fallback() -> None
         ("open_app", {"app": "Spotify"}),
         ("press_keys", {"keys": "cmd+l"}),
         ("click", {"ref": "e7"}),
+        ("press_keys", {"keys": "cmd+a"}),
         ("type_text", {"ref": "e7", "text": "Daft Punk", "submit": True}),
         ("media_control", {"action": "play"}),
     ]

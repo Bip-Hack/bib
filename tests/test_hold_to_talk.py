@@ -137,3 +137,23 @@ def test_spotify_top_result_play_button_is_found_after_its_row():
     assert find_spotify_top_result_play_ref(els, "Never Gonna Give You Up") == "e44"
     assert find_spotify_top_result_play_ref(els, "Bohemian Rhapsody") is None
     assert find_spotify_top_result_play_ref([], "x") is None
+
+
+
+def test_spotify_play_button_found_when_query_names_the_artist_too():
+    # 29.11 live tree on mbp for "AC DC Back in Black": the top result is titled "Back In Black".
+    from core.pipelines import find_spotify_top_result_play_ref
+
+    els = [
+        {"ref": "e6", "role": "AXComboBox", "label": "What do you want to play?"},
+        {"ref": "e20", "role": "AXLink", "label": "Playlists"},
+        {"ref": "e39", "role": "AXRow", "label": "Back In Black"},
+        {"ref": "e40", "role": "AXStaticText", "label": "Playlists"},
+        {"ref": "e43", "role": "AXLink", "label": "Back In Black"},
+        {"ref": "e44", "role": "AXButton", "label": "Play"},
+        {"ref": "e49", "role": "AXLink", "label": "AC/DC"},
+        {"ref": "e143", "role": "AXButton", "label": "Play"},
+    ]
+    assert find_spotify_top_result_play_ref(els, "AC DC Back in Black") == "e44"
+    # A title covering less than half of the query (the artist alone) is not the song.
+    assert find_spotify_top_result_play_ref(els[6:], "AC DC Back in Black") is None
