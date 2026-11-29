@@ -1,0 +1,46 @@
+=== Distil Labs Iter 0 Log ===
+Started: 2026-11-28T17:32:51Z
+Teacher model: zai.glm-5.3-low-thinking
+Starting balance: $200.00 (20000 cents) | Hard spend cap: $120.00 (floor $80.00)
+
+[1] Local Dataset Validation (distil/validate_dataset.py)
+- PASS: seeds.jsonl (84 rows, 21/21 tools, 0% leakage), test.jsonl (132 rows, 21/21 tools), job_description.json, 4 configs.
+
+[2] Seed Dataset Upload (mbp:~/bip_distil_cli)
+- seed_dataset_id: 3267832e-8178-4065-a451-c65702fea9ee
+- status: JOB_SUCCESS (84 train -> 93 turn-by-turn; 132 test -> 146 turn-by-turn)
+
+[3] Dry-Run Cost Estimates (pre-launch)
+- teacher-evaluation (330,411 tokens, zai.glm-5.3): $2.45
+- smoke-128 synthgen (25,598 tokens, zai.glm-5.3): $0.52
+- smoke-128 SLM (765,200 sft_training_tokens, medium): $0.20
+- iter1-1500 synthgen (299,982 tokens, zai.glm-5.3): $6.00
+
+[4] Teacher Evaluation (7cc4418d-c43f-4a69-8fea-117e4b1e6152)
+- status: JOB_SUCCESS (completed in ~2m11s)
+- metrics over 146 turn-by-turn test examples:
+  - rouge:                         0.8256
+  - tool_call_equivalence:         0.7397
+  - binary_tool_call:              0.7397
+  - staged_tool_call:              0.8633
+  - llm-as-a-judge:                0.8219
+  - llm-as-a-judge-reference-free: 0.8699
+- format/schema checks:
+  - preamble_with_tool_calls: 0 / 146
+  - empty_pred:               0 / 146
+  - judge_fails:              26 / 146 (mainly zero-shot teacher executing quit_app without asking confirmation or dropping 1 tool in 3-tool compound turns; judge accurately catches these)
+
+[5] Smoke-128 Synthetic Data Generation (1f328584-cd17-4c0b-a54f-d8d1f8a12391)
+- status: JOB_SUCCESS (completed in ~9m40s)
+- iterations: 23/24 + 28/31 + 30/31 + 26/27 + 35/35 = 142/148 accepted (95.95% validation pass rate)
+- downloaded dataset audit (train.jsonl):
+  - total_train_rows: 226 (84 seeds + 142 synthetic)
+  - unique_tools: 21/21
+  - multi_tool_turns: 50, text_only_turns: 121
+  - preamble_with_tool_calls: 0, web_query_gt_12w: 0, web_query_pii: 0
+
+[6] Smoke-128 SLM Training (8c029208-aa1b-4c65-af3d-163dc2e1a704)
+- config: distil/config-smoke-128.yaml (student: Qwen3.5-2B, 2 epochs, lr=2e-4)
+- dataset_id: 1f328584-cd17-4c0b-a54f-d8d1f8a12391
+- dry-run cost: $0.20 (balance after launch: $199.80)
+- status: JOB_RUNNING (monitoring via m3e4175ea)

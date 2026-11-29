@@ -1,0 +1,8 @@
+{
+  "utc": "2026-11-29T06:15:09.093669+00:00",
+  "scope": "component / real disposable files",
+  "git_head": null,
+  "module_sha256": null,
+  "cases": {},
+  "unavailable": "core/desktop_control.py not present"
+}

@@ -412,6 +412,122 @@ def render_action_done_speech(action: str, label: str = "", *, spicy_mode: bool 
     return template.format(label=clean_label)
 
 
+_SETTING_SPOKEN_NAMES = {
+    "wifi": "Wi-Fi",
+    "bluetooth": "Bluetooth",
+    "dark_mode": "Dark mode",
+    "dnd": "Do Not Disturb",
+    "night_shift": "Night Shift",
+}
+
+
+def _tool_done_line(tool: str, args: dict[str, Any], *, spicy_mode: bool) -> str:
+    """One short line for one executed Bip harness tool call (21-tool schema in `bip/core`)."""
+    app = str(args.get("app") or args.get("name") or "").strip()
+    if tool == "open_app" and app:
+        return f"{app} is up. Too easy." if spicy_mode else f"{app} is open."
+    if tool == "quit_app" and app:
+        return f"Closed {app}."
+    if tool == "set_volume":
+        if args.get("muted") is True:
+            return "Muted. Sweet silence."
+        if args.get("level") is not None:
+            return f"Volume at {args['level']}."
+    if tool == "system_toggle":
+        raw_setting = str(args.get("setting") or "")
+        setting = _SETTING_SPOKEN_NAMES.get(raw_setting, raw_setting.replace("_", " ").capitalize())
+        state = str(args.get("state") or "").lower()
+        if setting:
+            return f"{setting} {state}." if state in {"on", "off"} else f"Flipped {setting}."
+    if tool == "start_timer":
+        try:
+            seconds = int(args.get("duration_sec") or 0)
+        except (TypeError, ValueError):
+            seconds = 0
+        if seconds >= 60 and seconds % 60 == 0:
+            minutes = seconds // 60
+            return f"{minutes} minute timer, running." if minutes != 1 else "One minute timer, running."
+        if seconds > 0:
+            return f"{seconds} second timer, running."
+    if tool == "media_control":
+        return {"play": "Playing.", "pause": "Paused.", "next": "Skipped.", "previous": "Going back."}.get(
+            str(args.get("action") or ""), "Done."
+        )
+    if tool == "arrange_window":
+        return "Window moved."
+    if tool in {"create_note", "create_reminder", "create_event"}:
+        title = str(args.get("title") or "").strip()
+        kind = tool.removeprefix("create_")
+        return f"{kind.capitalize()} '{title[:32]}' saved." if title else f"{kind.capitalize()} saved."
+    if tool in {"open_folder", "open_file"}:
+        return "Opened it."
+    if tool == "settings_pane":
+        pane = str(args.get("pane") or "").strip()
+        return f"{pane} settings, open." if pane else "Settings, open."
+    if tool in {"take_screenshot", "screenshot"}:
+        return "Screenshot taken."
+    return ""
+
+
+def render_tool_chain_speech(steps: list[tuple[str, dict[str, Any]]], *, spicy_mode: bool = True) -> str:
+    """Spoken confirmation, in BIP's voice, for the tools the Bip harness executed in one turn."""
+    lines: list[str] = []
+    for tool, args in steps:
+        line = _tool_done_line(tool, dict(args or {}), spicy_mode=spicy_mode)
+        if line and line not in lines:
+            lines.append(line)
+    if not lines:
+        return "Done." if not spicy_mode else "Done. Next?"
+    if len(lines) > 3:
+        return " ".join(lines[:2]) + f" Plus {len(lines) - 2} more."
+    return " ".join(lines)
+
+
+# The chat model must never claim it changed the Mac: it has no tools. "Wi-Fi's off" while Wi-Fi stayed on
+# was a real bug. Any completed-action claim in a chat sentence is replaced by the truth.
+_CLAIM_SUBJECT = (
+    r"(?:wi-?\s?fi|wlan|bluetooth|dark\s*mode|light\s*mode|night\s*shift|do\s+not\s+disturb|dnd|volume|sound|"
+    r"brightness|timer|alarm|reminder|screenshot|wallpaper|settings?|spotify|music|the\s+app|your\s+mac)"
+)
+_ACTION_CLAIM_RE = re.compile(
+    rf"\b{_CLAIM_SUBJECT}(?:'s|\u2019s|\s+is|\s+are|\s+has\s+been|\s+was)\s+(?:now\s+|already\s+|officially\s+)?"
+    r"(?:off|on|muted|unmuted|set|open|opened|closed|running|started|up|down|enabled|disabled|dead|gone|killed|toggled)\b"
+    r"|\b(?:i(?:'ve|\u2019ve|\s+have)?|just)\s+(?:(?:also|just|already|now|totally)\s+)?(?:turned|switched|toggled|flipped|set|opened|closed|launched|"
+    r"started|muted|unmuted|enabled|disabled|killed|changed|cranked|dimmed|shut)\b"
+    rf"|\b(?:turned|switched|toggled|flipped|shut)\s+(?:it|that|your|the)?\s*{_CLAIM_SUBJECT}?\s*(?:off|on|down)\b"
+    rf"|^\s*(?:done|all\s+set)[,.!]\s*{_CLAIM_SUBJECT}",
+    re.IGNORECASE,
+)
+HONEST_NO_ACTION_LINE_SPICY = "Real talk, I didn't change anything. Say it as a command and I'll actually do it."
+HONEST_NO_ACTION_LINE_CLEAN = "I didn't change anything. Say it as a command and I'll do it."
+
+
+def claims_completed_action(sentence: str) -> bool:
+    """True when a chat sentence asserts that BIP changed something on the Mac."""
+    return bool(_ACTION_CLAIM_RE.search(sentence or ""))
+
+
+class ChatHonestyGuard:
+    """Per chat turn: the first false action claim becomes the honest line, later ones are dropped."""
+
+    def __init__(self, *, spicy_mode: bool = True) -> None:
+        self._spicy = spicy_mode
+        self.replaced = 0
+
+    def filter(self, sentence: str) -> str:
+        if not claims_completed_action(sentence):
+            return sentence
+        self.replaced += 1
+        if self.replaced > 1:
+            return ""
+        return HONEST_NO_ACTION_LINE_SPICY if self._spicy else HONEST_NO_ACTION_LINE_CLEAN
+
+    def filter_text(self, text: str) -> str:
+        parts = re.split(r"(?<=[.!?])\s+", (text or "").strip())
+        kept = [self.filter(part) for part in parts if part]
+        return " ".join(part for part in kept if part).strip()
+
+
 def render_action_pending_speech(action: str, label: str = "", *, text: str | None = None, keys: str | None = None) -> str:
     """Spoken hint while a safe action waits on the Approval Card (or a spoken 'yes')."""
     clean_label = (label or "").strip()

@@ -4,6 +4,14 @@ BIP includes code adapted from, and packages built by, the following open-source
 Each is used under the MIT License, whose full text is reproduced below as the license requires.
 Base models (Qwen), Whisper weights (`ggml-large-v3-turbo`), and the Phonon voice model are downloaded at runtime and are not redistributed in this repository; Qwen and Phonon are licensed under Apache-2.0 and Whisper weights under MIT by their authors.
 
+## Bip (Andrii Boiko)
+
+Source: https://github.com/B0yko/bip
+
+The `bip/` directory is teammate Andrii Boiko's Bip, imported with its full git history: the Python daemon (`bip/core/`), BipNative (`bip/swift/`), BipOverlay (`bip/overlay/`), the Distil Labs data, configs and evals (`bip/distil/`, `bip/out/`), benchmarks, scripts, tests and docs.
+BIP's engine drives its 21-tool schema, deterministic firewall (`bip/core/security.py`) and BipNative native actions through `engine/bip_executor.py` and `engine/system_control.py`.
+Bip is published under the MIT License (`bip/pyproject.toml`), Copyright (c) 2026 Andrii Boiko; the MIT terms are reproduced in full under codenotch below.
+
 ## codenotch
 
 Source: https://github.com/vinzdg/codenotch

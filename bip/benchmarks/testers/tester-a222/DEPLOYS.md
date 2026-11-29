@@ -1,0 +1,4 @@
+- 08:25:29 1c39ffb Cancel a pending Trash choice before a later ordinal can restore a file
+- 08:29:01 1a71cbc Test: named-file miss uses 'open my X'
+- 08:34:17 2d156e2 G21: after every restart the deploy proves capture with a real BipNative capture_window and a daemon-context 1
+- 08:36:03 c15b3f1 G42: deploy_mbp.sh --warmup (only with Andrii at the Mac) relaunches Bip.app so core.tcc_warmup sends one harm

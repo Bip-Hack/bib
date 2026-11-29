@@ -1,0 +1,88 @@
+{
+  "utc": "2026-11-29T07:14:44.356512+00:00",
+  "scope": "component / real disposable files",
+  "git_head": null,
+  "module_sha256": "7f0e939ca6e2854e7b9f2a25a8492833665f73d7b71731734aef215f71658ed6",
+  "cases": {
+    "FS-07": {
+      "status": "PASS",
+      "turns": [
+        {
+          "want": "B/notes.txt",
+          "expected": {
+            ".Trash/notes.txt": "fixture-1",
+            "B/notes.txt": "fixture-2"
+          },
+          "actual": {
+            ".Trash/notes.txt": "fixture-1",
+            "B/notes.txt": "fixture-2"
+          },
+          "ack": "Restored notes.txt to B.",
+          "ok_reported": true,
+          "pass": true
+        },
+        {
+          "want": "A/notes.txt",
+          "expected": {
+            "B/notes.txt": "fixture-2",
+            "A/notes.txt": "fixture-1"
+          },
+          "actual": {
+            "A/notes.txt": "fixture-1",
+            "B/notes.txt": "fixture-2"
+          },
+          "ack": "Restored notes.txt to A.",
+          "ok_reported": true,
+          "pass": true
+        }
+      ]
+    },
+    "FS-08": {
+      "status": "FAIL",
+      "turns": [
+        {
+          "want": "report failure; move nothing",
+          "expected": {
+            ".Trash/notes.txt": "fixture-1",
+            "parked.txt": "fixture-2"
+          },
+          "actual": {
+            ".Trash/notes.txt": "fixture-1",
+            "parked.txt": "fixture-2"
+          },
+          "ack": "Trash item no longer exists: notes (2).txt",
+          "ok_reported": false,
+          "pass": true
+        },
+        {
+          "want": "B/notes.txt",
+          "expected": {
+            ".Trash/notes.txt": "fixture-1",
+            "B/notes.txt": "fixture-2"
+          },
+          "actual": {
+            ".Trash/notes (2).txt": "fixture-2",
+            "A/notes.txt": "fixture-1"
+          },
+          "ack": "Restored notes.txt to A.",
+          "ok_reported": true,
+          "pass": false
+        },
+        {
+          "want": "A/notes.txt",
+          "expected": {
+            "B/notes.txt": "fixture-2",
+            "A/notes.txt": "fixture-1"
+          },
+          "actual": {
+            ".Trash/notes (2).txt": "fixture-2",
+            "A/notes.txt": "fixture-1"
+          },
+          "ack": "Could not send undo.",
+          "ok_reported": false,
+          "pass": false
+        }
+      ]
+    }
+  }
+}

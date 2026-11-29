@@ -48,9 +48,12 @@ try:
     )
     from .grounding import browser_search_decision, clarify_options_for_vague, command_shortcut, direct_decision, task_entry_candidates, ground_decision, labels_match, rank_candidates
     from .intent import classify_turn, detect_language, is_conversational_question, is_vague_reference, needs_screen_context, strip_wake_name
+    from .bip_executor import BipExecutor, BipTurnResult
+    from .system_control import SystemControl, SystemControlOutcome
     from .persona import (
         BIB_NAME,
         BIB_SPICY_SYSTEM_PROMPT,
+        ChatHonestyGuard,
         PersonaState,
         is_safety_context,
         persona_chat_messages,
@@ -59,6 +62,7 @@ try:
         render_clarify_question,
         render_mishit_speech,
         render_safety_confirmation_speech,
+        render_tool_chain_speech,
     )
     from .multistep import (
         PLAN_JSON_SCHEMA,
@@ -126,9 +130,12 @@ except ImportError:
     )
     from grounding import browser_search_decision, clarify_options_for_vague, command_shortcut, direct_decision, task_entry_candidates, ground_decision, labels_match, rank_candidates
     from intent import classify_turn, detect_language, is_conversational_question, is_vague_reference, needs_screen_context, strip_wake_name
+    from bip_executor import BipExecutor, BipTurnResult
+    from system_control import SystemControl, SystemControlOutcome
     from persona import (
         BIB_NAME,
         BIB_SPICY_SYSTEM_PROMPT,
+        ChatHonestyGuard,
         PersonaState,
         is_safety_context,
         persona_chat_messages,
@@ -137,6 +144,7 @@ except ImportError:
         render_clarify_question,
         render_mishit_speech,
         render_safety_confirmation_speech,
+        render_tool_chain_speech,
     )
     from multistep import (
         PLAN_JSON_SCHEMA,
@@ -1144,7 +1152,7 @@ async def generate_local_answer(
     raw_content = str(body["choices"][0]["message"].get("content") or "")
     if use_factual_thinking:
         raw_content = _strip_think_block(raw_content)
-    content = clean_spoken_reply(raw_content)
+    content = ChatHonestyGuard(spicy_mode=persona_state.spicy_mode).filter_text(clean_spoken_reply(raw_content))
     # Small local models sometimes run long; BIP speaks at most two sentences.
     content = trim_to_sentences(content, 2)
     return content, elapsed_ms
@@ -1711,6 +1719,232 @@ def _prune_expired_pending_actions() -> None:
     ]
     for aid in expired:
         pending_actions.pop(aid, None)
+
+
+# ---------------------------------------------------------------------------
+# Bip execution harness (bip/, by Andrii Boiko): 21-tool schema, firewall, BipNative actions
+# ---------------------------------------------------------------------------
+
+system_control = SystemControl()
+bip_executor = BipExecutor()
+
+
+def _executor_result_event(
+    req: "CommandRequest",
+    *,
+    action: str,
+    speech: str,
+    ok: bool,
+    executed: bool,
+    routing_reason: str,
+    latency_ms: float,
+    exec_ms: float,
+    model: str,
+    tools: list[dict[str, Any]],
+    spicy: bool,
+    target_rect: dict[str, Any] | None = None,
+    requires_approval: bool = False,
+    action_id: str | None = None,
+) -> dict[str, Any]:
+    """Notch UI result event for a turn the Bip harness ran (same shape as the engine's own results)."""
+    event = _build_local_answer_event(
+        req,
+        text=speech,
+        routing_reason=routing_reason,
+        latency_ms=latency_ms,
+        spicy=spicy,
+        app_name="BIP Executor",
+    )
+    event.update(
+        {
+            "action": action,
+            "action_id": action_id or f"bipx_{uuid.uuid4().hex[:10]}",
+            "beam": "done" if ok else "alert",
+            "mood": "happy" if ok else "focused",
+            "executed": executed,
+            "exec_ms": exec_ms,
+            "ax_backend": "bip-native",
+            "model": model,
+            "target_rect": target_rect,
+            "requires_approval": requires_approval,
+            "source_label": "Offline · BipNative",
+            "tools": tools,
+        }
+    )
+    return event
+
+
+async def _finish_executor_turn(req: "CommandRequest", event: dict[str, Any], *, success: bool) -> dict[str, Any]:
+    await hub.broadcast(event)
+    should_speak = req.voice_enabled if req.voice_enabled is not None else voice_daemon.enabled
+    if should_speak and event.get("speech"):
+        voice_daemon.speak_nonblocking(str(event["speech"]), play=True)
+    try:
+        telemetry_store.log_action(
+            app_name="BIP Executor",
+            prompt=req.prompt,
+            action=str(event.get("action") or "bip"),
+            target_id=None,
+            ax_ms=0.0,
+            llm_ms=0.0,
+            total_ms=float(event.get("latency_ms") or 0.0),
+            model_mode=str(event.get("routing_reason") or "bip"),
+            ax_backend="bip-native",
+            success=success,
+        )
+    except Exception as exc:
+        print(f"[plov-telemetry] failed to log executor action: {exc}")
+    return {"ok": True, **event, "exec_result": {"tools": event.get("tools", [])}}
+
+
+async def _run_system_control_turn(
+    req: "CommandRequest", *, spicy: bool, dry_run: bool, started: float
+) -> dict[str, Any] | None:
+    """Wi-Fi / Bluetooth / dark mode / volume / timers: execute, read the state back, say only the truth."""
+    if dry_run:
+        return None
+    outcome: SystemControlOutcome | None = await system_control.handle(req.prompt, spicy=spicy)
+    if outcome is None:
+        return None
+    tools = [
+        {
+            "tool": step.call.tool,
+            "args": step.call.args,
+            "executed": step.executed,
+            "verified": step.verified,
+            "observed": step.observed,
+            "error": step.error or step.blocked_reason,
+            "ms": step.ms,
+        }
+        for step in outcome.steps
+    ]
+    ok = outcome.ok or outcome.kind == "state_query"
+    first_tool = outcome.steps[0].call.tool if outcome.steps else ("state" if outcome.kind == "state_query" else "none")
+    event = _executor_result_event(
+        req,
+        action=first_tool,
+        speech=outcome.speech,
+        ok=ok,
+        executed=outcome.executed,
+        routing_reason=f"system_control:{outcome.kind}",
+        latency_ms=round((time.perf_counter() - started) * 1000.0, 2),
+        exec_ms=outcome.total_ms,
+        model="BipNative (deterministic)",
+        tools=tools,
+        spicy=spicy,
+    )
+    return await _finish_executor_turn(req, event, success=ok)
+
+
+async def _run_bip_harness_turn(req: "CommandRequest", *, spicy: bool, started: float) -> dict[str, Any] | None:
+    """Run one command through the Bip daemon (Distil Iter 5 2B executor + firewall + BipNative).
+
+    Returns None, so the engine's own pipeline answers, only when the harness ran no tool at all
+    (for example with no model loaded). A tool that ran and failed ("no Spotify here") is reported
+    as it is: a second executor must not turn an honest failure into a guess.
+    """
+    await hub.broadcast(
+        {
+            "type": "status",
+            "state": "working",
+            "beam": "active",
+            "action": "thinking",
+            "target_rect": None,
+            "latency_ms": 0,
+            "speech": "On it...",
+            "model": "Bip executor",
+            "risk": "low",
+            "prompt": req.prompt,
+            "timestamp": _utc_now(),
+        }
+    )
+    result: BipTurnResult = await bip_executor.run_turn(req.prompt)
+    if not result.ok:
+        print(f"[bip-executor] falling back to engine pipeline: {result.error}")
+        return None
+    executed = result.executed_steps
+    if result.confirm is None and not result.steps:
+        print(f"[bip-executor] no tool ran for {req.prompt!r}; engine pipeline takes over")
+        return None
+
+    tools = [
+        {"tool": step.tool, "args": step.args, "status": step.status, "detail": step.detail, "ms": step.ms}
+        for step in result.steps
+    ]
+    failed = [step for step in result.steps if step.status in {"error", "denied"}]
+    model_label = str((result.latency or {}).get("model") or "distil-qwen35-2b")
+    action_id: str | None = None
+    if result.confirm is not None:
+        bip_action_id = str(result.confirm.get("action_id") or "")
+        action_id = f"bip_{bip_action_id}"
+        _prune_expired_pending_actions()
+        pending_actions[action_id] = {
+            "action_id": action_id,
+            "kind": "bip",
+            "bip_action_id": bip_action_id,
+            "action": str(result.confirm.get("tool") or "bip"),
+            "original_action": str(result.confirm.get("tool") or "bip"),
+            "target_label": str(result.confirm.get("summary") or ""),
+            "target_rect": result.confirm.get("target_rect"),
+            "app": "BIP Executor",
+            "prompt": req.prompt,
+            "risk": "medium",
+            "requires_confirmation": False,
+            "created_at": time.time(),
+        }
+        summary = str(result.confirm.get("summary") or "do that").rstrip(".")
+        speech = f"{summary}? Say yes and I'll do it."
+    elif executed:
+        speech = render_tool_chain_speech([(step.tool, step.args) for step in executed], spicy_mode=spicy)
+        if failed:
+            speech += " " + (result.spoken[-1] if result.spoken else "One step didn't work.")
+    else:
+        speech = result.spoken[-1] if result.spoken else "I couldn't do that one."
+    target_rect = next((step.target_rect for step in reversed(executed) if step.target_rect), None)
+    event = _executor_result_event(
+        req,
+        action=(executed[0].tool if executed else str((result.confirm or {}).get("tool") or "bip")),
+        speech=speech,
+        ok=bool(executed) and not failed,
+        executed=bool(executed),
+        routing_reason="bip_executor",
+        latency_ms=round((time.perf_counter() - started) * 1000.0, 2),
+        exec_ms=round(sum(step.ms for step in executed), 2),
+        model=model_label,
+        tools=tools,
+        spicy=spicy,
+        target_rect=target_rect,
+        requires_approval=result.confirm is not None,
+        action_id=action_id,
+    )
+    return await _finish_executor_turn(req, event, success=bool(executed) and not failed)
+
+
+async def _approve_bip_pending(action_id: str, pending: dict[str, Any], *, approved: bool) -> dict[str, Any]:
+    result = await bip_executor.reply_confirm(str(pending.get("bip_action_id") or ""), approved)
+    executed = result.executed_steps
+    speech = (
+        render_tool_chain_speech([(step.tool, step.args) for step in executed], spicy_mode=persona_state.spicy_mode)
+        if executed
+        else ("Cancelled." if not approved else (result.spoken[-1] if result.spoken else "That didn't go through."))
+    )
+    event = {
+        "type": "result",
+        "state": "default",
+        "beam": "done" if executed or not approved else "alert",
+        "action": pending.get("action"),
+        "action_id": action_id,
+        "speech": speech,
+        "text": speech,
+        "executed": bool(executed),
+        "ax_backend": "bip-native",
+        "routing_reason": "bip_executor_confirm",
+        "timestamp": _utc_now(),
+    }
+    await hub.broadcast(event)
+    if voice_daemon.enabled and speech:
+        voice_daemon.speak_nonblocking(speech, play=True)
+    return {"ok": True, **event}
 
 
 # ---------------------------------------------------------------------------
@@ -2793,6 +3027,18 @@ async def run_command_endpoint(req: CommandRequest) -> Any:
         )
         return await stream_voice_turn(stream_req)
 
+    # Wi-Fi, Bluetooth, dark mode, volume and timers run on BipNative and are read back before BIP speaks.
+    # They never reach a chat model, and "it's still on" re-checks and retries the last change.
+    if req.teach_mode is not True and req.lasso_rect is None and system_control.owns(req.prompt):
+        system_result = await _run_system_control_turn(
+            req,
+            spicy=persona_state.spicy_mode if req.spicy_mode is None else bool(req.spicy_mode),
+            dry_run=bool(req.dry_run or settings_store.dry_run),
+            started=time.perf_counter(),
+        )
+        if system_result is not None:
+            return system_result
+
     # Browser mode runs before teach routing so "open Gmail and show me how to make a filter"
     # opens the site and guides on the live page instead of planning on the current window.
     browser_route = await _resolve_browser_route(req.prompt, req.pid, teach_mode=req.teach_mode)
@@ -3080,6 +3326,21 @@ async def run_command_endpoint(req: CommandRequest) -> Any:
             if should_speak and answer_text:
                 voice_daemon.speak_nonblocking(answer_text, play=True)
             return {"ok": True, **online_event, "exec_result": None}
+
+    # 0b2. Bip execution harness (bip/): commands its 21 tools cover run on the Distil Iter 5 2B executor,
+    #      the deterministic firewall and BipNative. Destructive prompts keep the engine's 2FA path.
+    if (
+        not pre_safety
+        and _find_destructive_keyword(req.prompt) is None
+        and not effective_dry_run
+        and req.lasso_rect is None
+        and req.teach_mode is not True
+        and not is_conversational_question(req.prompt)
+        and bip_executor.should_route(req.prompt)
+    ):
+        bip_result = await _run_bip_harness_turn(req, spicy=effective_spicy, started=total_start)
+        if bip_result is not None:
+            return bip_result
 
     # 0c. Optional Cloud Brain (Gemini / Anthropic) — Offline by default.
     #     In `gemini` mode: Gemini 3.5 Flash for answers (Neon for hard cases).
@@ -4390,6 +4651,8 @@ async def approve_pending_action(
     pending_actions.pop(action_id, None)
     if pending.get("kind") == "browser":
         return await _approve_browser_pending(action_id, pending, confirmed=is_confirmed)
+    if pending.get("kind") == "bip":
+        return await _approve_bip_pending(action_id, pending, approved=True)
     action_spec = dict(pending["action_spec"])
     if isinstance(pending.get("plan"), Plan):
         plan_obj: Plan = pending["plan"]
@@ -4479,6 +4742,8 @@ async def approve_pending_action(
 async def cancel_pending_action(action_id: str) -> dict[str, Any]:
     _prune_expired_pending_actions()
     removed = pending_actions.pop(action_id, None)
+    if removed is not None and removed.get("kind") == "bip":
+        await bip_executor.reply_confirm(str(removed.get("bip_action_id") or ""), False)
     event_payload: dict[str, Any] = {
         "type": "status",
         "state": "default",
@@ -5503,6 +5768,9 @@ async def _iter_voice_stream_turn(req: VoiceStreamTurnRequest):
     if intent.kind == "clarify" and req.lasso_rect is not None:
         # "Click this" with a circled region is not vague: the lasso is the referent.
         intent = type(intent)("action", intent.prompt, "lasso_referent")
+    if intent.kind == "chat" and system_control.owns(intent.prompt):
+        # "it's still on" right after a Wi-Fi/volume change re-checks and retries; it is not banter.
+        intent = type(intent)("action", intent.prompt, "system_control_followup")
     effective_spicy = persona_state.spicy_mode
 
     if intent.kind == "chat":
@@ -5836,6 +6104,7 @@ async def _iter_voice_chat_turn(req: VoiceStreamTurnRequest):
         model_used = Path(str(model_router.resolve_8b_model_path() or "Qwen3-8B")).stem
 
     chunker = SentenceChunker()
+    honesty = ChatHonestyGuard(spicy_mode=persona_state.spicy_mode)
     accumulated = ""
     sentences: list[str] = []
     first_token_ms: float | None = None
@@ -5892,7 +6161,7 @@ async def _iter_voice_chat_turn(req: VoiceStreamTurnRequest):
                     update_last_event=False,
                 )
 
-            ready_sentences = [clean_spoken_reply(sent) for sent in chunker.feed(token_delta)]
+            ready_sentences = [honesty.filter(clean_spoken_reply(sent)) for sent in chunker.feed(token_delta)]
             for sentence in ready_sentences:
                 if not sentence:
                     continue
@@ -5917,7 +6186,7 @@ async def _iter_voice_chat_turn(req: VoiceStreamTurnRequest):
 
         # Flush any trailing text after the final token.
         if not speech_session.is_cancelled:
-            for sentence in (clean_spoken_reply(sent) for sent in chunker.flush()):
+            for sentence in (honesty.filter(clean_spoken_reply(sent)) for sent in chunker.flush()):
                 if not sentence:
                     continue
                 sent_idx = len(sentences)
@@ -6518,6 +6787,20 @@ async def update_settings(req: SettingsUpdateRequest) -> dict[str, Any]:
         "settings": updated,
         "cloud_brain": cloud_status,
         "requires_2fa": requires_2fa,
+    }
+
+
+@app.get("/api/executor/status")
+async def executor_status() -> dict[str, Any]:
+    """Bip harness health: daemon and BipNative sockets, executor mode, pending confirmation."""
+    return {
+        "ok": True,
+        "bip": bip_executor.status(),
+        "system_control": {
+            "native_socket": str(getattr(system_control.native, "socket_path", "")),
+            "native_available": system_control.native.available(),
+            "firewall_loaded": system_control.firewall is not None,
+        },
     }
 
 

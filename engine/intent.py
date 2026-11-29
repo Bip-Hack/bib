@@ -18,8 +18,10 @@ from typing import Literal
 
 try:
     from .make_reel import is_reel_prompt
+    from .system_control import is_system_control_request
 except ImportError:
     from make_reel import is_reel_prompt
+    from system_control import is_system_control_request
 
 TurnKind = Literal["chat", "action", "teach", "approve", "reject", "undo", "clarify"]
 
@@ -157,6 +159,11 @@ def classify_turn(transcript: str, *, has_pending_action: bool = False) -> TurnI
 
     if _SCREEN_QUESTION_RE.search(prompt):
         return TurnIntent("chat", prompt, "screen_question")
+
+    # Wi-Fi, Bluetooth, dark mode, volume, timers ("just turn off the Wi-Fi", "is wifi on?") must act or
+    # read the real state; the chat model once claimed "Wi-Fi's off" while it stayed on.
+    if is_system_control_request(prompt):
+        return TurnIntent("action", prompt, "system_control")
 
     if _ACTION_START_RE.match(prompt):
         return TurnIntent("action", prompt, "imperative_ui_verb")

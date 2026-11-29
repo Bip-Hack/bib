@@ -1,0 +1,2 @@
+warmup parakeet {'text': 'Open Spotify and set volume to thirty.', 'latency_ms': 111.8881250731647, 'from_submission_ms': 111.8881250731647, 'active_s': 0.1118881250731647, 'rtf': 0.04545179884658987, 'endpoint_on_real_audio': None}
+finished parakeet noisy 30

@@ -1,0 +1,17 @@
+{
+  "checked_at": "2026-11-28T17:26:26+00:00",
+  "total_balance_usd": 200.0,
+  "total_spent_usd": 0.0,
+  "total_active_jobs": 0,
+  "alert": null,
+  "accounts": [
+    {
+      "name": "acct1-mbp",
+      "starting_usd": 200.0,
+      "balance_usd": 200.0,
+      "spent_usd": 0.0,
+      "active_jobs": [],
+      "error": null
+    }
+  ]
+}

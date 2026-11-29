@@ -333,6 +333,9 @@ bib/
 │   ├── ax_helper.swift    Native Swift Accessibility helper (batched AX, web-dump, AXPress)
 │   ├── skills/            Drop-in JSON skill plugins (hot-reloaded)
 │   └── tests/             180 engine & partner tests
+├── bip/                   Andrii Boiko's Bip harness (github.com/B0yko/bip, imported with history):
+│                          21-tool schema, deterministic firewall, BipNative native actions over
+│                          native.sock, Distil Iter 5 2B MLX executor, voice-in, evals and data
 ├── buddy-ui/              React + Vite buddy overlay & web control panel fallback
 ├── windows/               Windows 11 launcher and shell: BIP panel, click-through overlay, push-to-talk
 ├── distil/                Distil Labs v0.43 configs, Contract v2 & Drawing DSL datasets,
@@ -353,6 +356,10 @@ bib/
 ## Team & Licenses
 
 Built at **Big Berlin Hack 2026** by Alan Yuldashev, Andrii Boiko, Batu, and Youssef.
+
+- **Execution harness:** `bip/` is Andrii Boiko's [Bip](https://github.com/B0yko/bip), merged as a git subtree so its history and authorship stay intact.
+  BIP runs Wi-Fi, Bluetooth, dark mode, volume and timer commands through its 21-tool schema, deterministic firewall and BipNative native actions, and reads the real state back before it says anything changed.
+  `start-sample.sh` starts BipNative and the Bip daemon next to the engine (`PLOV_BIP_HARNESS=0` turns that off, `PLOV_EXECUTOR=plov` keeps the engine's own executor).
 
 - **Base models & offline voice:** Qwen (Apache-2.0, fine-tuned with Distil Labs), Gradium Phonon (Apache-2.0), and Whisper `ggml-large-v3-turbo` (MIT).
 - **Third-party notices:** All open-source MIT attributions, upstream links, and full license texts are listed in [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).

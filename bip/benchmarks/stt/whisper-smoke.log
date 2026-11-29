@@ -1,0 +1,1 @@
+warmup whisper {'text': 'Open Spotify and set volume to 30.', 'latency_ms': 2858.037041965872, 'from_submission_ms': 2858.037041965872, 'active_s': 2.858037041965872, 'rtf': 1.1610072529376179, 'endpoint_on_real_audio': None}

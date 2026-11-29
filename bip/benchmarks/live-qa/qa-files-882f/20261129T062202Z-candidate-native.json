@@ -1,0 +1,59 @@
+{
+  "utc": "2026-11-29T06:22:02.678555+00:00",
+  "scope": "live BipNative find_files; no voice or GUI",
+  "socket": "explicit QA instance",
+  "cases": {
+    "LIVE-new-file": {
+      "status": "PASS",
+      "filename": "bipqa-6b25e26749b6.txt",
+      "exists_on_disk": true,
+      "target_returned": true,
+      "returned_count": 1,
+      "tool_ok": true,
+      "native_ms": 243.56,
+      "wall_ms": 243.9
+    },
+    "LIVE-missing-file": {
+      "status": "PASS",
+      "filename": "bipqa-6b25e26749b6-missing.txt",
+      "exists_on_disk": false,
+      "target_returned": false,
+      "returned_count": 0,
+      "tool_ok": true,
+      "native_ms": 117.96,
+      "wall_ms": 118.2
+    },
+    "LIVE-renamed-file": {
+      "status": "PASS",
+      "filename": "bipqa-6b25e26749b6-renamed.txt",
+      "exists_on_disk": true,
+      "target_returned": true,
+      "returned_count": 1,
+      "tool_ok": true,
+      "native_ms": 126.33,
+      "wall_ms": 126.6
+    },
+    "LIVE-old-name": {
+      "status": "PASS",
+      "filename": "bipqa-6b25e26749b6.txt",
+      "exists_on_disk": false,
+      "target_returned": false,
+      "returned_count": 0,
+      "tool_ok": true,
+      "native_ms": 115.85,
+      "wall_ms": 116.1
+    },
+    "LIVE-shipped-file": {
+      "status": "PASS",
+      "filename": "live_scenario_qa.py",
+      "exists_on_disk": true,
+      "target_returned": true,
+      "returned_count": 1,
+      "tool_ok": true,
+      "native_ms": 347.85,
+      "wall_ms": 348.1
+    }
+  },
+  "native_pid": 77163,
+  "fixture_removed": true
+}

@@ -1,0 +1,24 @@
+[
+ {
+  "app": "TextEdit",
+  "found_ms": {
+   "A_stock": 823,
+   "B_nsapp": 1422
+  },
+  "last_detail": {
+   "A_stock": "No accessible window for TextEdit",
+   "B_nsapp": "No accessible window for TextEdit"
+  }
+ },
+ {
+  "app": "Keynote",
+  "found_ms": {
+   "A_stock": 697,
+   "B_nsapp": 1273
+  },
+  "last_detail": {
+   "A_stock": "No accessible window for Keynote",
+   "B_nsapp": "No accessible window for Keynote"
+  }
+ }
+]
