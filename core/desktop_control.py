@@ -254,6 +254,7 @@ _MESSAGING_APP_SPECS: dict[str, tuple[str, str]] = {
 DESKTOP_ACTIONS: frozenset[str] = frozenset(
     {
         "open_folder",
+        "settings_pane",
         "open_web_site",
         "draft_message",
         "take_screenshot",
@@ -524,6 +525,18 @@ _HIDE_APP_AS = (
     "end run"
 )
 
+# Front app name + its front window title (System Settings pane verification).
+_FRONT_WINDOW_AS = (
+    'tell application "System Events"\n'
+    "    set p to first application process whose frontmost is true\n"
+    "    set t to \"\"\n"
+    "    try\n"
+    "        set t to name of front window of p\n"
+    "    end try\n"
+    "    return (name of p) & linefeed & t\n"
+    "end tell"
+)
+
 _ALLOWED_OSASCRIPT_SOURCES: frozenset[str] = frozenset(
     {
         _CHROME_SCROLL_TOP_AS,
@@ -533,6 +546,7 @@ _ALLOWED_OSASCRIPT_SOURCES: frozenset[str] = frozenset(
         _VOLUME_GET_AS,
         _VOLUME_SET_AS,
         _HIDE_APP_AS,
+        _FRONT_WINDOW_AS,
         *_CHROME_CLICK_YT_BY_INDEX.values(),
         *_CHROME_CLICK_GOOGLE_BY_INDEX.values(),
     }
@@ -4766,6 +4780,116 @@ def _map_scroll_region(raw_region: str | None) -> str:
     return "main"
 
 
+# ---------------------------------------------------------------------------
+# System Settings panes (`settings_pane`): 0 model calls, pane URL + verified window title.
+# IDs verified read-only on macOS 26.5.2 (ExtensionKit appex CFBundleIdentifier and
+# System Settings.app Contents/Resources/Sidebar.plist; General lives in the app itself).
+# ---------------------------------------------------------------------------
+
+# (display name, pane id, spoken aliases, opens from anywhere without "settings")
+SETTINGS_PANES: tuple[tuple[str, str, tuple[str, ...], bool], ...] = (
+    ("Bluetooth", "com.apple.BluetoothSettings", ("bluetooth", "blue tooth"), True),
+    ("Wi-Fi", "com.apple.wifi-settings-extension", ("wifi", "wi fi", "wireless"), True),
+    ("VPN", "com.apple.NetworkExtensionSettingsUI.NESettingsUIExtension", ("vpn",), True),
+    ("Network", "com.apple.Network-Settings.extension", ("network",), True),
+    ("Battery", "com.apple.Battery-Settings.extension", ("battery", "energy saver"), True),
+    ("Sound", "com.apple.Sound-Settings.extension", ("sound",), False),
+    ("Displays", "com.apple.Displays-Settings.extension", ("displays", "display"), True),
+    ("Notifications", "com.apple.Notifications-Settings.extension", ("notifications",), False),
+    ("Focus", "com.apple.Focus-Settings.extension", ("focus",), False),
+    ("Privacy & Security", "com.apple.settings.PrivacySecurity.extension",
+     ("privacy and security", "privacy", "security and privacy"), True),
+    ("Appearance", "com.apple.Appearance-Settings.extension", ("appearance",), False),
+    ("Desktop & Dock", "com.apple.Desktop-Settings.extension", ("desktop and dock", "dock"), True),
+    ("Wallpaper", "com.apple.Wallpaper-Settings.extension", ("wallpaper",), False),
+    ("Keyboard", "com.apple.Keyboard-Settings.extension", ("keyboard",), False),
+    ("Trackpad", "com.apple.Trackpad-Settings.extension", ("trackpad",), True),
+    ("Mouse", "com.apple.Mouse-Settings.extension", ("mouse",), False),
+    ("General", "com.apple.systempreferences.GeneralSettings", ("general",), False),
+    ("Software Update", "com.apple.Software-Update-Settings.extension",
+     ("software update", "software updates"), True),
+    ("Storage", "com.apple.settings.Storage", ("storage",), False),
+    ("Lock Screen", "com.apple.Lock-Screen-Settings.extension", ("lock screen",), False),
+    ("Control Center", "com.apple.ControlCenter-Settings.extension",
+     ("control center", "control centre"), True),
+    ("Users & Groups", "com.apple.Users-Groups-Settings.extension",
+     ("users and groups",), True),
+    ("Screen Time", "com.apple.Screen-Time-Settings.extension", ("screen time",), True),
+    ("Siri", "com.apple.Siri-Settings.extension", ("siri", "apple intelligence and siri"), False),
+    ("Accessibility", "com.apple.Accessibility-Settings.extension", ("accessibility",), False),
+    ("Login Items", "com.apple.LoginItems-Settings.extension",
+     ("login items", "login items and extensions", "startup items"), True),
+    ("Date & Time", "com.apple.Date-Time-Settings.extension", ("date and time", "date time"), True),
+    ("Sharing", "com.apple.Sharing-Settings.extension", ("sharing",), False),
+)
+SETTINGS_PANE_URL_PREFIX = "x-apple.systempreferences:"
+_SETTINGS_APP_NAMES = frozenset({"system settings", "system preferences", "settings"})
+_PANE_ALIAS_TO_INDEX: dict[str, int] = {
+    alias: idx for idx, (_name, _pid, aliases, _anywhere) in enumerate(SETTINGS_PANES) for alias in aliases
+}
+_PANE_ALIAS_ALT = "|".join(sorted((re.escape(a) for a in _PANE_ALIAS_TO_INDEX), key=len, reverse=True))
+_PANE_VERB = r"(?:open|show(?:\s+me)?|go\s+to|switch\s+to|take\s+me\s+to|bring\s+up|navigate\s+to|jump\s+to|launch|pull\s+up)"
+_PANE_SUFFIX = r"(?:settings|setting|preferences|prefs|pane|panel|page|section|tab)"
+# "open (the|my) <pane> (settings)" / "<pane> settings" / "(go to) settings <pane>" / "<pane>" alone
+_SETTINGS_PANE_RE = re.compile(
+    rf"^(?:(?P<verb>{_PANE_VERB})\s+)?(?:the\s+|my\s+)?"
+    rf"(?:(?P<pre>system\s+settings|settings|preferences)\s+(?:for\s+|to\s+)?(?:the\s+)?)?"
+    rf"(?P<pane>{_PANE_ALIAS_ALT})"
+    rf"(?:\s+(?P<suf>{_PANE_SUFFIX}))?"
+    rf"(?:\s+(?:in|on)\s+(?:system\s+)?settings)?$"
+)
+_SETTINGS_TOGGLE_WORD_RE = re.compile(r"\b(?:on|off|enable|disable|toggle|turn|switch\s+(?:on|off)|connect|disconnect)\b")
+
+
+def _settings_pane_text(normalized: str) -> str:
+    s = normalized.replace("&", " and ").replace("-", " ").replace("\u2011", " ")
+    s = re.sub(r"[^\w\s]", " ", s)
+    return _WHITESPACE_RE.sub(" ", s).strip()
+
+
+def match_settings_pane(normalized: str, *, front_app: str = "") -> tuple[str, str] | None:
+    """Map a normalized utterance to (pane display name, pane id), or None.
+
+    "open <pane> settings" works from anywhere; "open/go to/show <pane>" works from anywhere for the
+    unambiguous panes (Bluetooth, Wi-Fi, VPN, ...) and for every pane while System Settings is front;
+    a pane name alone ("bluetooth") works for the unambiguous panes. Toggles ("turn bluetooth off")
+    never match: they stay on `system_toggle`.
+    """
+    s = _settings_pane_text(normalized)
+    if not s or _SETTINGS_TOGGLE_WORD_RE.search(s):
+        return None
+    m = _SETTINGS_PANE_RE.match(s)
+    if m is None:
+        return None
+    name, pane_id, _aliases, anywhere = SETTINGS_PANES[_PANE_ALIAS_TO_INDEX[m.group("pane")]]
+    settings_front = front_app.strip().lower() in _SETTINGS_APP_NAMES
+    explicit = bool(m.group("pre")) or (m.group("suf") or "").startswith(("setting", "pref", "pane", "panel"))
+    if m.group("suf") and not explicit and not settings_front:
+        return None  # "show the battery page" outside Settings: leave it to the other routes
+    if explicit or settings_front:
+        return name, pane_id
+    verb = m.group("verb") or ""
+    if anywhere and not re.match(r"(?:go|switch|jump|navigate)\b", verb):
+        return name, pane_id  # "open bluetooth", "bluetooth"; "go to network" in a browser is not a pane
+    return None
+
+
+def settings_pane_url(pane_id: str) -> str:
+    return f"{SETTINGS_PANE_URL_PREFIX}{pane_id}"
+
+
+def _title_key(text: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", _settings_pane_text(text.lower()))
+
+
+def settings_title_matches(pane_name: str, window_title: str) -> bool:
+    """True when the System Settings window title shows this pane ("Wi‑Fi", "Login Items & Extensions")."""
+    want, got = _title_key(pane_name), _title_key(window_title)
+    return bool(want and got) and (want in got or got in want)
+
+
+
+
 def detect_desktop_intent(
     utterance: str,
     *,
@@ -4780,6 +4904,19 @@ def detect_desktop_intent(
     normalized = raw_clean.lower()
     if not normalized:
         return None
+
+    # 0a. System Settings panes ("open bluetooth", "go to the VPN" in Settings): pane URL, 0 model calls.
+    #     Before the wallpaper guard so "open wallpaper settings" reaches its pane.
+    pane = match_settings_pane(normalized, front_app=front_app)
+    if pane is not None:
+        return DesktopIntent(
+            action="settings_pane",
+            sub_action=pane[1],
+            params={"pane": pane[0], "pane_id": pane[1], "url": settings_pane_url(pane[1])},
+            spoken_ack=f"Opening {pane[0]} settings.",
+            raw_utterance=utterance,
+            normalized_utterance=normalized,
+        )
 
     # 0. Never collide with camera_and_wallpaper intents
     if _CAMERA_WALLPAPER_GUARD_RE.search(normalized):
@@ -5539,6 +5676,57 @@ async def _async_type_text_direct(
     }
 
 
+SETTINGS_PANE_VERIFY_POLLS = 8
+SETTINGS_PANE_VERIFY_POLL_SEC = 0.25
+
+
+def read_front_window(runner: CommandRunner | None = None) -> tuple[str, str]:
+    """(front app name, its front window title) through System Events; ("", "") when unreadable."""
+    rc, out, _err = _run_static_osascript(_FRONT_WINDOW_AS, runner=runner, timeout=1.5)
+    if rc != 0:
+        return "", ""
+    app, _sep, title = out.partition("\n")
+    return app.strip(), title.strip()
+
+
+def _execute_settings_pane(
+    intent: DesktopIntent,
+    *,
+    episodic: EpisodicContext,
+    runner: CommandRunner | None,
+    sleep_fn: Callable[[float], None] | None,
+    tool_log: list[dict[str, Any]],
+) -> dict[str, Any]:
+    pane = str(intent.params.get("pane") or "")
+    pane_id = str(intent.params.get("pane_id") or intent.sub_action or "")
+    known = {pid: name for name, pid, _a, _w in SETTINGS_PANES}
+    base = {"action": "settings_pane", "sub_action": pane_id, "pane": pane, "confirm_required": False, "tools": tool_log}
+    if pane_id not in known:
+        return {**base, "ok": False, "verified": False, "spoken_ack": "I can't open that setting.",
+                "detail": "unknown pane"}
+    url = settings_pane_url(pane_id)
+    rc, _out, err = _run_cmd(("/usr/bin/open", "--", url), runner=runner)
+    tool_log.append({"tool": "open", "args": {"url": url}, "ok": rc == 0})
+    if rc != 0:
+        return {**base, "ok": False, "verified": False, "url": url,
+                "spoken_ack": f"Couldn't open {pane} settings.",
+                "detail": "timeout" if rc == 124 else (err or f"open exited {rc}")}
+    sleep = sleep_fn or time.sleep
+    front, title = "", ""
+    for attempt in range(SETTINGS_PANE_VERIFY_POLLS):
+        front, title = read_front_window(runner)
+        if front.lower() in _SETTINGS_APP_NAMES and settings_title_matches(pane, title):
+            episodic.record_action("settings_pane", f"Opened {pane} settings", {"pane_id": pane_id})
+            return {**base, "ok": True, "verified": True, "url": url, "front_app": front, "window_title": title,
+                    "spoken_ack": intent.spoken_ack, "detail": f"System Settings shows {title}"}
+        if attempt + 1 < SETTINGS_PANE_VERIFY_POLLS:
+            sleep(SETTINGS_PANE_VERIFY_POLL_SEC)
+    # The URL was accepted but the pane did not show up as the front window title.
+    return {**base, "ok": False, "verified": False, "url": url, "front_app": front, "window_title": title,
+            "spoken_ack": f"Couldn't open {pane} settings.",
+            "detail": f"after open: front={front or '?'} title={title or '?'}"}
+
+
 async def execute_desktop_intent(
     intent: DesktopIntent,
     *,
@@ -5565,6 +5753,10 @@ async def execute_desktop_intent(
     """Execute a detected `DesktopIntent` safely and return structured telemetry."""
     tool_log: list[dict[str, Any]] = []
     action = intent.action
+
+    # 0. settings_pane: open the System Settings pane by URL, then verify front app + window title
+    if action == "settings_pane":
+        return _execute_settings_pane(intent, episodic=episodic, runner=runner, sleep_fn=sleep_fn, tool_log=tool_log)
 
     # 1. open_folder
     if action == "open_folder":

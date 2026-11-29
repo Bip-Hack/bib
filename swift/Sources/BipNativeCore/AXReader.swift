@@ -379,6 +379,84 @@ public enum AXTextSanitizer {
     }
 }
 
+// MARK: - Row / Cell Label Fallback
+
+/// System Settings sidebar `AXCell`s (and some Finder rows) expose empty title, description and value;
+/// their visible text lives in an `AXStaticText` / `AXTextField` descendant. This picks that text
+/// (breadth-first, bounded) so the snapshot labels the row itself instead of leaving it anonymous.
+public enum AXRowLabelFallback {
+    public static let rowRoles: Set<String> = ["AXRow", "AXCell"]
+    public static let textRoles: Set<String> = ["AXStaticText", "AXTextField"]
+    /// Children of the row are depth 1; text deeper than this is ignored.
+    public static let maxDepth = 3
+    /// Descendants probed per row (each probe is one batched AX IPC in the live reader).
+    public static let maxVisitedPerRow = 12
+
+    /// Attributes of one probed descendant plus its children (read together in the live reader).
+    public struct Probe<Node> {
+        public var role: String
+        public var subrole: String?
+        public var value: String?
+        public var title: String?
+        public var children: [Node]
+
+        public init(role: String, subrole: String? = nil, value: String? = nil, title: String? = nil, children: [Node] = []) {
+            self.role = role
+            self.subrole = subrole
+            self.value = value
+            self.title = title
+            self.children = children
+        }
+    }
+
+    private static func nonEmpty(_ text: String?) -> String? {
+        guard let cleaned = text?.trimmingCharacters(in: .whitespacesAndNewlines), !cleaned.isEmpty else {
+            return nil
+        }
+        return cleaned
+    }
+
+    /// `true` for an `AXRow` / `AXCell` whose own label (title, description, title element...) and value are empty.
+    public static func needsFallback(role: String, label: String, value: String?) -> Bool {
+        guard rowRoles.contains(role) else { return false }
+        return nonEmpty(label) == nil && nonEmpty(value) == nil
+    }
+
+    /// Breadth-first search over `children` (depth 1) for the first non-empty `AXStaticText` / `AXTextField`
+    /// (its value, else its title). `probe` returns nil when the element cannot be read.
+    /// Returns the label (nil if none) and how many descendants were probed.
+    public static func findLabel<Node>(
+        children: [Node],
+        maxDepth: Int = AXRowLabelFallback.maxDepth,
+        maxVisited: Int = AXRowLabelFallback.maxVisitedPerRow,
+        probe: (Node) -> Probe<Node>?
+    ) -> (label: String?, visited: Int) {
+        guard maxDepth >= 1, maxVisited > 0 else { return (nil, 0) }
+        var queue: [(node: Node, depth: Int)] = children.map { ($0, 1) }
+        var cursor = 0
+        var visited = 0
+        while cursor < queue.count && visited < maxVisited {
+            let (node, depth) = queue[cursor]
+            cursor += 1
+            visited += 1
+            guard let info = probe(node) else { continue }
+            let isSecure = info.role == "AXSecureTextField" || info.subrole == "AXSecureTextField"
+            if textRoles.contains(info.role) && !isSecure {
+                if let text = nonEmpty(info.value) ?? nonEmpty(info.title) {
+                    return (text, visited)
+                }
+                continue
+            }
+            if depth < maxDepth && !isSecure {
+                for child in info.children {
+                    queue.append((child, depth + 1))
+                }
+            }
+        }
+        return (nil, visited)
+    }
+}
+
 // MARK: - 5-Stage Goal-Aware Pruner
 
 public enum AXPruner {
@@ -1186,7 +1264,8 @@ public enum MenuPathMatcher {
         appName: String,
         availableMenus: [String]
     ) -> String {
-        "Menu '\(menuName)' not found in \(appName). Available menus: \(availableMenus.joined(separator: ", "))"
+        // Short, user-facing text only; the menu list stays in data["available_menus"] and stderr.
+        "Menu '\(menuName)' not found in \(appName)."
     }
 
     public static func menuItemNotFoundMessage(
@@ -2192,6 +2271,8 @@ public final class AXReader: @unchecked Sendable {
             var nextId = 1
             var totalVisited = 0
             let maxTotalVisited = maxNodesVisited * 4
+            var rowFallbackVisitsLeft = Self.rowFallbackMaxVisits
+            var rowFallbackSeconds: Double = 0
 
             while (sheetCursor < sheetQueue.count || normalCursor < normalQueue.count)
                 && rawNodes.count < maxNodesVisited
@@ -2231,7 +2312,7 @@ public final class AXReader: @unchecked Sendable {
                         ?? copyStringAttribute(titleEl, attribute: kAXTitleAttribute as String)
                 }
 
-                let resolvedLabel = AXTextSanitizer.resolveLabel(
+                var resolvedLabel = AXTextSanitizer.resolveLabel(
                     title: batch.title,
                     description: batch.description,
                     titleUIElementText: titleUIText,
@@ -2264,6 +2345,24 @@ public final class AXReader: @unchecked Sendable {
                 // Union AXSheets ∪ AXChildren ∪ AXWindows deduplicated with CFEqual in 1 batched IPC
                 let (childSheets, childElements) = readChildrenAndSheets(el)
                 let nodeInSheet = item.inSheet || role == "AXSheet"
+
+                // Empty AXRow / AXCell (System Settings sidebar, Finder rows): label from a text descendant,
+                // bounded per row (12 probes, depth 3) and per snapshot (visit and time budgets).
+                if rowFallbackVisitsLeft > 0,
+                   rowFallbackSeconds < Self.rowFallbackMaxSeconds,
+                   AXRowLabelFallback.needsFallback(role: role, label: resolvedLabel, value: safeValue) {
+                    let fallbackStart = CFAbsoluteTimeGetCurrent()
+                    let found = AXRowLabelFallback.findLabel(
+                        children: childElements,
+                        maxVisited: min(AXRowLabelFallback.maxVisitedPerRow, rowFallbackVisitsLeft),
+                        probe: { probeRowDescendant($0) }
+                    )
+                    rowFallbackVisitsLeft -= found.visited
+                    rowFallbackSeconds += CFAbsoluteTimeGetCurrent() - fallbackStart
+                    if let label = found.label {
+                        resolvedLabel = label
+                    }
+                }
 
                 // Enqueue discovered modal sheets into priority sheetQueue immediately
                 for sheet in childSheets {
@@ -2552,6 +2651,7 @@ public final class AXReader: @unchecked Sendable {
         }
 
         guard var currentItem = matchMenuElement(in: topItems, targetName: trimmedPath[0]) else {
+            fputs("invoke_menu: '\(trimmedPath[0])' not found in \(appLabel); available menus: \(availableMenus.joined(separator: ", "))\n", stderr)
             return ToolExecutionResult(
                 ok: false,
                 tool: "invoke_menu",
@@ -2874,6 +2974,40 @@ public final class AXReader: @unchecked Sendable {
         result.rect = asCGRect(values[9]).map { RectDTO(cgRect: $0) }
         result.domId = asString(values[10])
         return result
+    }
+
+    /// Per-snapshot budgets for `AXRowLabelFallback` (one batched IPC per probe; the walk spends ~3 per node).
+    static let rowFallbackMaxVisits = 160
+    static let rowFallbackMaxSeconds: Double = 0.15
+    private static let rowProbeAttributes: [String] = [
+        kAXRoleAttribute as String,
+        kAXSubroleAttribute as String,
+        kAXValueAttribute as String,
+        kAXTitleAttribute as String,
+        kAXChildrenAttribute as String,
+    ]
+
+    /// Reads role, subrole, value, title and children of a row descendant in 1 batched Mach IPC.
+    private func probeRowDescendant(_ element: AXUIElement) -> AXRowLabelFallback.Probe<AXUIElement>? {
+        AXUIElementSetMessagingTimeout(element, Self.perElementTimeout)
+        var cfValues: CFArray?
+        let err = AXUIElementCopyMultipleAttributeValues(
+            element,
+            Self.rowProbeAttributes as CFArray,
+            AXCopyMultipleAttributeOptions(rawValue: 0),
+            &cfValues
+        )
+        guard err == .success, let values = cfValues as? [AnyObject], values.count == Self.rowProbeAttributes.count,
+              let role = asString(values[0]) else {
+            return nil
+        }
+        return AXRowLabelFallback.Probe(
+            role: role,
+            subrole: asString(values[1]),
+            value: asString(values[2]),
+            title: asString(values[3]),
+            children: (values[4] as? [AXUIElement]) ?? []
+        )
     }
 
     /// Reads `"AXSheets"`, `kAXChildrenAttribute`, and `kAXWindowsAttribute` in 1 batched Mach IPC,

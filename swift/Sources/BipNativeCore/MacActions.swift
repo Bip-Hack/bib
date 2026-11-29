@@ -1484,11 +1484,9 @@ public enum SafeProcessRunner {
         let waitResult = done.wait(timeout: .now() + timeoutSec)
         if waitResult == .timedOut {
             proc.terminate()
-            throw NSError(
-                domain: "BipNative.SafeProcessRunner",
-                code: 124,
-                userInfo: [NSLocalizedDescriptionKey: "Command timed out after \(timeoutSec)s: \(executablePath)"]
-            )
+            // Full detail goes to the log only; the surfaced error stays a plain category word.
+            fputs("SafeProcessRunner: command timed out after \(timeoutSec)s: \(executablePath)\n", stderr)
+            throw timeoutError
         }
 
         let outData = outPipe.fileHandleForReading.readDataToEndOfFile()
@@ -1500,8 +1498,81 @@ public enum SafeProcessRunner {
         )
     }
 
+    /// Surfaced error for a timed-out command: code 124, description exactly `timeout`.
+    public static let timeoutDescription = "timeout"
+    public static let timeoutError = NSError(
+        domain: "BipNative.SafeProcessRunner",
+        code: 124,
+        userInfo: [NSLocalizedDescriptionKey: timeoutDescription]
+    )
+
     public static func firstExecutable(in candidates: [String]) -> String? {
         candidates.first { FileManager.default.isExecutableFile(atPath: $0) }
+    }
+}
+
+// MARK: - AXPress No-Op Detection (Pure, Unit-Tested)
+
+/// Cheap snapshot of observable UI state around a pressed element, taken before and after AXPress.
+/// `nil` fields are attributes that could not be read; they compare like any other value.
+public struct ClickFingerprint: Equatable, Sendable {
+    public var appWindowCount: Int?
+    public var focusedWindowTitle: String?
+    public var focusedWindowChildCount: Int?
+    /// Focused element identity: role, title and the AX element hash.
+    public var focusedElement: String?
+    public var elementValue: String?
+    public var elementEnabled: Bool?
+
+    public init(
+        appWindowCount: Int? = nil,
+        focusedWindowTitle: String? = nil,
+        focusedWindowChildCount: Int? = nil,
+        focusedElement: String? = nil,
+        elementValue: String? = nil,
+        elementEnabled: Bool? = nil
+    ) {
+        self.appWindowCount = appWindowCount
+        self.focusedWindowTitle = focusedWindowTitle
+        self.focusedWindowChildCount = focusedWindowChildCount
+        self.focusedElement = focusedElement
+        self.elementValue = elementValue
+        self.elementEnabled = elementEnabled
+    }
+
+    /// True when nothing at all could be read, so a comparison says nothing.
+    public var isEmpty: Bool { self == ClickFingerprint() }
+}
+
+public enum AXPressNoOpPolicy {
+    /// Roles where AXPress may report success without doing anything (live case: Photo Booth "take photo").
+    public static let verifiedRoles: Set<String> = [
+        "AXButton", "AXMenuButton", "AXCheckBox", "AXRadioButton", "AXLink",
+    ]
+
+    /// Apps where a pointer click after a successful AXPress must never happen. Starts empty.
+    public static let pointerFallbackDenylist: Set<String> = []
+
+    /// Delays (ms after AXPress) at which the fingerprint is re-read; any change stops the check.
+    public static let settleSamplesMs: [UInt32] = [250, 450]
+
+    /// Decides whether one pointer click should follow an AXPress that reported success.
+    /// Fires only when the UI is provably unchanged; any doubt means no second fire.
+    public static func shouldPointerFallback(
+        before: ClickFingerprint,
+        after: ClickFingerprint,
+        elementVanished: Bool,
+        role: String,
+        bundleId: String?,
+        pointHitsTargetApp: Bool = true,
+        denylist: Set<String> = pointerFallbackDenylist
+    ) -> Bool {
+        guard verifiedRoles.contains(role) else { return false }
+        if let bundleId, denylist.contains(bundleId) { return false }
+        if elementVanished { return false }
+        if before.isEmpty { return false }
+        guard pointHitsTargetApp else { return false }
+        return before == after
     }
 }
 
@@ -1915,6 +1986,26 @@ public final class MacActions: @unchecked Sendable {
         if let appURL = findApplicationURL(named: resolvedName) {
             let openRes = openApplicationViaWorkspace(at: appURL, timeoutSec: 5.0)
             if let err = openRes.error {
+                // Slow launchers (VS Code) miss the 5 s registration cap but come up later: if the process
+                // already exists, report success with detail "launching" instead of a timeout error.
+                let nsErr = err as NSError
+                if nsErr.domain == "BipNative.MacActions" && nsErr.code == 124,
+                   let pid = findLaunchingProcess(appURL: appURL) {
+                    let launchingName = appURL.deletingPathExtension().lastPathComponent
+                    return ToolExecutionResult(
+                        ok: true,
+                        tool: "open_app",
+                        ms: elapsedMs(since: start),
+                        detail: "launching",
+                        data: [
+                            "app": .string(launchingName),
+                            "path": .string(appURL.path),
+                            "pid": .int(Int(pid)),
+                            "launching": .bool(true),
+                            "window_brought_forward": .bool(false),
+                        ]
+                    )
+                }
                 return fail("open_app", start, "Failed to open \(resolvedName): \(err.localizedDescription)")
             }
 
@@ -2101,6 +2192,27 @@ public final class MacActions: @unchecked Sendable {
             }
         }
         return NSWorkspace.shared.urlForApplication(withBundleIdentifier: name)
+    }
+
+    /// A running process (pid) for the bundle at `appURL`, matched by bundle id or by bundle path.
+    private func findLaunchingProcess(appURL: URL) -> pid_t? {
+        let bundleId = Bundle(url: appURL)?.bundleIdentifier
+        let candidates = NSWorkspace.shared.runningApplications.map {
+            LaunchingProcessMatcher.Candidate(
+                pid: $0.processIdentifier,
+                bundleId: $0.bundleIdentifier,
+                bundlePath: $0.bundleURL?.path,
+                terminated: $0.isTerminated
+            )
+        }
+        if let pid = LaunchingProcessMatcher.match(bundleId: bundleId, bundlePath: appURL.path, in: candidates) {
+            return pid
+        }
+        if let bundleId,
+           let app = NSRunningApplication.runningApplications(withBundleIdentifier: bundleId).first(where: { !$0.isTerminated }) {
+            return app.processIdentifier
+        }
+        return nil
     }
 
     private func openApplicationViaWorkspace(
@@ -3476,8 +3588,17 @@ public final class MacActions: @unchecked Sendable {
             }
 
             // Try AX-native focus-free AXPress FIRST (works without stealing focus or fighting mouse movement).
+            let verifyNoOp = AXPressNoOpPolicy.verifiedRoles.contains(stored.role)
+            let before = verifyNoOp ? readClickFingerprint(el) : ClickFingerprint()
             let pressErr = AXUIElementPerformAction(el, kAXPressAction as CFString)
             if pressErr == .success {
+                if verifyNoOp,
+                   let pointerResult = pointerFallbackIfNoOp(
+                       el, stored: stored, before: before, rect: fallbackRect,
+                       detail: finalDetail, regrounded: regrounded, start: start
+                   ) {
+                    return pointerResult
+                }
                 return ToolExecutionResult(
                     ok: true,
                     tool: "click",
@@ -3536,6 +3657,127 @@ public final class MacActions: @unchecked Sendable {
             targetRect: fallbackRect,
             data: [
                 "method": .string(stored.elementBox == nil ? "cgevent_click_ocr" : "cgevent_click"),
+                "regrounded": .bool(regrounded),
+            ]
+        )
+    }
+
+    /// Reads the cheap no-op fingerprint for `el` and its app; every AX call runs under the per-element timeout.
+    private func readClickFingerprint(_ el: AXUIElement) -> ClickFingerprint {
+        var pid: pid_t = 0
+        guard AXUIElementGetPid(el, &pid) == .success, pid > 0 else { return ClickFingerprint() }
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, AXReader.perElementTimeout)
+
+        func count(_ e: AXUIElement, _ attr: String) -> Int? {
+            var n: CFIndex = 0
+            return AXUIElementGetAttributeValueCount(e, attr as CFString, &n) == .success ? Int(n) : nil
+        }
+        func attr(_ e: AXUIElement, _ name: String) -> CFTypeRef? {
+            var ref: CFTypeRef?
+            return AXUIElementCopyAttributeValue(e, name as CFString, &ref) == .success ? ref : nil
+        }
+        func element(_ ref: CFTypeRef?) -> AXUIElement? {
+            guard let ref, CFGetTypeID(ref) == AXUIElementGetTypeID() else { return nil }
+            return (ref as! AXUIElement)
+        }
+        func text(_ ref: CFTypeRef?) -> String? {
+            guard let ref else { return nil }
+            if CFGetTypeID(ref) == CFStringGetTypeID() { return ref as? String }
+            if CFGetTypeID(ref) == CFBooleanGetTypeID() { return CFBooleanGetValue((ref as! CFBoolean)) ? "1" : "0" }
+            if CFGetTypeID(ref) == CFNumberGetTypeID() { return (ref as? NSNumber)?.stringValue }
+            return String(describing: ref)
+        }
+
+        var fp = ClickFingerprint()
+        fp.appWindowCount = count(app, kAXWindowsAttribute)
+        if let win = element(attr(app, kAXFocusedWindowAttribute)) {
+            AXUIElementSetMessagingTimeout(win, AXReader.perElementTimeout)
+            fp.focusedWindowTitle = text(attr(win, kAXTitleAttribute)) ?? ""
+            fp.focusedWindowChildCount = count(win, kAXChildrenAttribute)
+        }
+        if let focused = element(attr(app, kAXFocusedUIElementAttribute)) {
+            AXUIElementSetMessagingTimeout(focused, AXReader.perElementTimeout)
+            let role = text(attr(focused, kAXRoleAttribute)) ?? ""
+            let title = text(attr(focused, kAXTitleAttribute)) ?? ""
+            fp.focusedElement = "\(role)|\(title)|\(CFHash(focused))"
+        }
+        fp.elementValue = text(attr(el, kAXValueAttribute))
+        if let enabled = attr(el, kAXEnabledAttribute), CFGetTypeID(enabled) == CFBooleanGetTypeID() {
+            fp.elementEnabled = CFBooleanGetValue((enabled as! CFBoolean))
+        }
+        return fp
+    }
+
+    /// After a successful AXPress on a button-like role: if the UI did not change at all, sends exactly one
+    /// pointer click at the element's visible centre. Returns nil when no fallback ran (the AXPress result stands).
+    private func pointerFallbackIfNoOp(
+        _ el: AXUIElement,
+        stored: StoredAXElement,
+        before: ClickFingerprint,
+        rect: RectDTO,
+        detail: String,
+        regrounded: Bool,
+        start: CFAbsoluteTime
+    ) -> ToolExecutionResult? {
+        var pid: pid_t = 0
+        _ = AXUIElementGetPid(el, &pid)
+        let bundleId = pid > 0 ? NSRunningApplication(processIdentifier: pid)?.bundleIdentifier : nil
+        // Cheap pre-checks so the settle wait is spent only where a fallback is possible.
+        guard AXPressNoOpPolicy.shouldPointerFallback(
+            before: before, after: before, elementVanished: false,
+            role: stored.role, bundleId: bundleId
+        ) else { return nil }
+
+        var elapsed: UInt32 = 0
+        var after = before
+        var vanished = false
+        var liveRect = rect
+        for sampleMs in AXPressNoOpPolicy.settleSamplesMs {
+            usleep((sampleMs - elapsed) * 1_000)
+            elapsed = sampleMs
+            switch probeElementFrame(el) {
+            case .stale:
+                vanished = true
+            case .valid(let frame):
+                liveRect = RectDTO(cgRect: frame)
+            case .missingOrZero:
+                break
+            }
+            if vanished { break }
+            after = readClickFingerprint(el)
+            if after != before { break }
+        }
+
+        guard liveRect.w > 0 && liveRect.h > 0 else { return nil }
+        let center = liveRect.center
+        var hitsTarget = false
+        if !vanished, after == before {
+            let systemWide = AXUIElementCreateSystemWide()
+            AXUIElementSetMessagingTimeout(systemWide, AXReader.perElementTimeout)
+            var hit: AXUIElement?
+            var hitPid: pid_t = 0
+            if AXUIElementCopyElementAtPosition(systemWide, Float(center.x), Float(center.y), &hit) == .success,
+               let hit, AXUIElementGetPid(hit, &hitPid) == .success {
+                hitsTarget = hitPid == pid
+            }
+        }
+        guard AXPressNoOpPolicy.shouldPointerFallback(
+            before: before, after: after, elementVanished: vanished,
+            role: stored.role, bundleId: bundleId, pointHitsTargetApp: hitsTarget
+        ) else { return nil }
+
+        fputs("click: AXPress on \(stored.role) '\(stored.label)' changed nothing; one pointer click at \(center)\n", stderr)
+        performSyntheticClick(at: center)
+        return ToolExecutionResult(
+            ok: true,
+            tool: "click",
+            ms: elapsedMs(since: start),
+            detail: "pressed (pointer fallback)",
+            targetRect: liveRect,
+            data: [
+                "method": .string("ax_press_pointer_fallback"),
+                "label": .string(detail),
                 "regrounded": .bool(regrounded),
             ]
         )
@@ -4566,5 +4808,37 @@ private final class LockedOpenResult: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         return (app, error)
+    }
+}
+
+/// Pure matching of a just-launched app against running processes (bundle id first, then bundle path).
+public enum LaunchingProcessMatcher {
+    public struct Candidate: Equatable, Sendable {
+        public var pid: pid_t
+        public var bundleId: String?
+        public var bundlePath: String?
+        public var terminated: Bool
+
+        public init(pid: pid_t, bundleId: String?, bundlePath: String?, terminated: Bool = false) {
+            self.pid = pid
+            self.bundleId = bundleId
+            self.bundlePath = bundlePath
+            self.terminated = terminated
+        }
+    }
+
+    private static func normalizedPath(_ path: String) -> String {
+        let std = (path as NSString).standardizingPath
+        return std.hasSuffix("/") ? String(std.dropLast()) : std
+    }
+
+    public static func match(bundleId: String?, bundlePath: String, in candidates: [Candidate]) -> pid_t? {
+        let live = candidates.filter { !$0.terminated }
+        if let bundleId, !bundleId.isEmpty,
+           let hit = live.first(where: { $0.bundleId?.caseInsensitiveCompare(bundleId) == .orderedSame }) {
+            return hit.pid
+        }
+        let target = normalizedPath(bundlePath)
+        return live.first(where: { $0.bundlePath.map(normalizedPath) == target })?.pid
     }
 }

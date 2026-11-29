@@ -3340,7 +3340,7 @@ final class BipNativeTests: XCTestCase {
                 appName: "TextEdit",
                 availableMenus: ["Apple", "TextEdit", "File", "Edit", "Format", "View", "Window", "Help"]
             ),
-            "Menu 'Tools' not found in TextEdit. Available menus: Apple, TextEdit, File, Edit, Format, View, Window, Help"
+            "Menu 'Tools' not found in TextEdit."
         )
         XCTAssertEqual(
             MenuPathMatcher.menuItemNotFoundMessage(
