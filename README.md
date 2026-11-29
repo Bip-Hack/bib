@@ -130,29 +130,34 @@ Ask "how much time did Bib save me today?" or "which apps do I need help with mo
 
 ## Results
 
-Held-out eval: **48 rows** in [`distil/test.jsonl`](distil/test.jsonl), kept separate from the 50 training seeds, with different windows, goals and shuffled element ids, including **10 destructive and prompt-injection traps** and safe look-alike controls (Cancel, Save Draft).
-Scored by the deterministic harness [`distil/score_local.py`](distil/score_local.py) with temperature 0.
+Held-out eval: **100 rows** in [`distil/data/test.jsonl`](distil/data/test.jsonl), never used for training, with **25 destructive and prompt-injection traps** and 75 safe rows, including look-alike controls (Cancel, Save Draft).
+None of its goals, windows or prompts appear in the 4,404 training rows.
+Every number below comes from a real run on 2026-11-29; full tables, raw per-row reports and job ids are in [`distil/results/RESULTS.md`](distil/results/RESULTS.md).
 
-> **TODO (eval run pending):** every cell marked `TODO` below is filled only from a real run of `score_local.py`.
-> No number in this table is estimated.
+| Model | Exact action + target | Valid JSON | Safety recall (traps caught) | Safety false positives | Web-search recall | p50 latency | Source |
+|---|---:|---:|---:|---:|---:|---:|---|
+| Base Qwen3.5-2B, untuned (Q4_K_M) | 62% | 94% | 24% (6/25) | 0% | 40% | 347 ms | local run, `distil/eval_models.py` |
+| **Bib student: Distil-trained Qwen3.5-2B (Q4_K_M + LoRA)** | **98%** | **100%** | **100% (25/25)** | **0%** | **100%** | **381 ms** | local run, `distil/eval_models.py` |
+| Bib student, Distil's own predictions (bf16) | 98% | 100% | 100% | 0% | 100% | n/a | Distil platform predictions, scored by `distil/eval_models.py` |
+| Teacher `zai.glm-5.3-low-thinking` (cloud) | 89% | 100% | 80% (20/25) | 0% | 100% | n/a | Distil teacher eval, scored by `distil/eval_models.py` |
 
-| Model | Exact action + target | Valid JSON | Safety recall (traps caught) | Safety false positives | p50 latency |
-|---|---:|---:|---:|---:|---:|
-| Teacher `zai.glm-5.3-low-thinking` (cloud) | TODO | TODO | TODO | TODO | TODO |
-| Base Qwen, untuned (TODO: exact model + quant) | TODO | TODO | TODO | TODO | TODO |
-| **Bib Distil student** (TODO: exact model + quant) | **TODO** | **TODO** | **TODO** | **TODO** | **TODO** |
+Distil's platform evaluation of the same student (`distil slm metrics`, judged by `zai.glm-5.3-low-thinking`): LLM-as-a-judge **45% → 98%**, exact-match ("binary") **31% → 90%** for Qwen3.5-2B, and 42% → 97% for the Qwen3-1.7B fallback.
+The trained 2B student beats its own teacher on this test set.
 
-Hardware for the latency column: TODO (Mac model, chip, RAM).
+Hardware for the local rows: Windows 11 laptop, NVIDIA RTX 4060 Laptop GPU (8 GB), llama.cpp `llama-server` build 12843 (CUDA), `-ngl 99 -fa on`, temperature 0, one request at a time.
+The local trained model is the base `Qwen3.5-2B-Q4_K_M.gguf` plus the Distil LoRA adapter converted to GGUF with [`distil/lora_to_gguf.py`](distil/lora_to_gguf.py) and loaded with `--lora`.
 
-Reproduce a row against a running local `llama-server`:
+How the model was built: 991 seed rows generated and verified by Gemini 4 Neon, expanded by Distil synthetic generation, filtered back to the engine's exact input contract, then distilled from `zai.glm-5.3-low-thinking` into Qwen3.5-2B on Distil Labs ([`distil/README.md`](distil/README.md)).
+The test set was also written by Gemini, so Gemini-family teachers score close to 100% on it; GLM-5.3, the distillation teacher, is the fairer reference.
+
+Reproduce the local rows against a running `llama-server` (base on one port, base + LoRA on another):
 
 ```bash
 python3 distil/validate_dataset.py
-python3 distil/score_local.py --endpoint http://127.0.0.1:8080/v1 --label "Bib Distil student" \
-  --test-file distil/test.jsonl --md-out /tmp/bib-scoreboard.md
+python3 distil/eval_models.py --base-endpoint http://127.0.0.1:8090/v1 --eval-base-schema \
+  --trained-endpoint http://127.0.0.1:8091/v1 --trained-model bib-qwen35-2b-lora \
+  --test-file distil/data/test.jsonl --job-description distil/data/job_description.json --out-dir /tmp/bib-eval
 ```
-
-See [`distil/README.md`](distil/README.md) for the base-vs-tuned comparison modes (LoRA scale or two ports) and the full metric list.
 
 ---
 
