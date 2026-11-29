@@ -97,6 +97,7 @@ from core.security import (
     sanitize_screen_elements,
     validate_tool_call,
 )
+from core import chat_brain as _chat_brain
 from core import conversation as _conversation
 from core import ui_intents as _ui_intents
 from core.telemetry import (
@@ -2946,6 +2947,14 @@ class BipDaemon:
             )
             if ui_plan is not None:
                 self._log(f"[ui_intent] {ui_plan.kind}: {[c.name for c in ui_plan.tool_calls]} say={ui_plan.say!r}")
+        # v1.0.4: questions, small talk and jokes with no action intent go to the local chat model (core/chat_brain.py)
+        # after the lane and every deterministic route, before the action model; None = not chat / not ready / timeout.
+        if ui_plan is None and not forced_quit_app and not dual_split and recipe_match is None:
+            chat_res = await _chat_brain.handle(self, clean_command, turn_id=turn_id, stt_ms=stt_ms)
+            if chat_res is not None:
+                self._last_turn_utterance = clean_command
+                self._last_turn_ts = self._clock()
+                return chat_res
         if forced_quit_app:
             tool_calls = [ParsedToolCall(name="quit_app", arguments={"app": forced_quit_app})]
         elif dual_split and len(dual_split) == 2:
@@ -6010,6 +6019,8 @@ async def _run_daemon_forever(
         brain_ms = (time.perf_counter() - t_brain0) * 1000.0
         daemon.brain = brain
         log_fn(f"[brain] Loaded Distil MLX model: {safe_model} ({brain_ms:.0f} ms)")
+        if brain_factory is None:  # the real daemon: the chat model warms up on its own thread, never on this loop
+            _chat_brain.start_warmup(log=log_fn)
     else:
         log_fn("[brain] Running in deterministic mock/rule mode (no --model specified)")
 
