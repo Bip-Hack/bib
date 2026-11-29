@@ -38,7 +38,7 @@ final class MenuBarController: NSObject {
 
         if let button = statusItem.button {
             // Template glyph + title: the system tints and highlights it like every other extra.
-            button.image = NSImage(systemSymbolName: "cursorarrow", accessibilityDescription: nil)
+            button.image = BipMenuBarGlyph.make()
             button.title = "Bip"
             button.imagePosition = .imageLeading
             button.setAccessibilityLabel("Bip")

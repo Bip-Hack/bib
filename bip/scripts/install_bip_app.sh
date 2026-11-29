@@ -95,6 +95,8 @@ echo "[3/5] Staging Spotlight bundle at ${STAGED_APP} (BipProjectRoot=${BIP_ROOT
 mkdir -p "${MACOS_DIR}" "${RESOURCES_DIR}"
 cp "${BIN_PATH}" "${MACOS_DIR}/BipNative"
 chmod 0755 "${MACOS_DIR}/BipNative"
+# Built from one SVG source by assets/brand/build_brand.py at the repository root.
+cp "${BIP_ROOT}/../assets/brand/AppIcon.icns" "${RESOURCES_DIR}/AppIcon.icns"
 
 cat > "${CONTENTS_DIR}/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -107,6 +109,8 @@ cat > "${CONTENTS_DIR}/Info.plist" <<PLIST
     <string>Bip</string>
     <key>CFBundleExecutable</key>
     <string>BipNative</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>
     <key>CFBundleIdentifier</key>
     <string>dev.plovhack.bip</string>
     <key>CFBundleInfoDictionaryVersion</key>

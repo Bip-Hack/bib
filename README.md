@@ -4,7 +4,12 @@
   <img src="bip/docs/assets/bip-reel.gif" width="150" alt="Bip, the small blue executor mascot, cycling through idle, listening, thinking, acting, speaking and blocked">
 </p>
 
-<h1 align="center">BIP</h1>
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/brand/bip-lockup-dark.svg">
+    <img src="assets/brand/bip-lockup-light.svg" alt="BIP" width="300">
+  </picture>
+</p>
 
 <p align="center"><b>One assistant for everyone on a Mac: say what you want, and BIP shows you how or does it for you.<br>
 Offline, private and free.</b><br>
