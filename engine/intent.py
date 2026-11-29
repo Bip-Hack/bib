@@ -176,6 +176,10 @@ def classify_turn(transcript: str, *, has_pending_action: bool = False) -> TurnI
     if _ACTION_START_RE.match(prompt):
         return TurnIntent("action", prompt, "imperative_ui_verb")
 
+    # German verb-final / infinitive app launches ("Taschenrechner öffnen", "Kannst du Einstellungen aufmachen?")
+    if re.search(r"\b(?:öffnen|oeffnen|starten|aufmachen|wechseln)\s*[.!?]*$", prompt, re.IGNORECASE):
+        return TurnIntent("action", prompt, "german_verb_final_action")
+
     return TurnIntent("chat", prompt, "conversation")
 
 

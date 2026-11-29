@@ -118,26 +118,26 @@ KNOWN_MAC_APPS: tuple[KnownAppSpec, ...] = (
     KnownAppSpec("Slack", ("com.tinyspeck.slackmacgap",), ("slack",)),
     KnownAppSpec("Discord", ("com.hnc.Discord",), ("discord",)),
     KnownAppSpec("Telegram", ("ru.keepcoder.Telegram", "org.telegram.desktop"), ("telegram",)),
-    KnownAppSpec("WhatsApp", ("net.whatsapp.WhatsApp",), ("whatsapp", "whats app")),
+    KnownAppSpec("WhatsApp", ("net.whatsapp.WhatsApp", "desktop.WhatsApp"), ("whatsapp", "whats app")),
     KnownAppSpec("Signal", ("org.whispersystems.signal-desktop",), ("signal",)),
     KnownAppSpec("zoom.us", ("us.zoom.xos",), ("zoom", "zoom.us", "zoom meeting", "zoom app")),
     KnownAppSpec("Microsoft Teams", ("com.microsoft.teams2", "com.microsoft.teams"), ("teams", "microsoft teams", "ms teams")),
-    KnownAppSpec("Messages", ("com.apple.MobileSMS",), ("messages", "imessage", "apple messages", "nachrichten")),
+    KnownAppSpec("Messages", ("com.apple.MobileSMS",), ("messages", "imessage", "imessages", "apple messages", "nachrichten")),
     KnownAppSpec("FaceTime", ("com.apple.FaceTime",), ("facetime", "face time")),
-    KnownAppSpec("Mail", ("com.apple.mail",), ("mail", "apple mail", "mail app")),
+    KnownAppSpec("Mail", ("com.apple.mail",), ("mail", "apple mail", "mail app", "email", "e mail", "apple email")),
     KnownAppSpec("Calendar", ("com.apple.iCal",), ("calendar", "ical", "apple calendar", "kalender")),
     KnownAppSpec("Notes", ("com.apple.Notes",), ("notes", "apple notes", "notes app", "notizen")),
     KnownAppSpec("Reminders", ("com.apple.reminders",), ("reminders", "apple reminders", "erinnerungen")),
-    KnownAppSpec("Contacts", ("com.apple.AddressBook",), ("contacts", "address book", "kontakte")),
+    KnownAppSpec("Contacts", ("com.apple.AddressBook",), ("contacts", "address book", "kontakte", "adressbuch")),
     KnownAppSpec(
         "System Settings",
         ("com.apple.systempreferences",),
-        ("system settings", "system preferences", "settings app", "mac settings", "systemeinstellungen"),
+        ("system settings", "settings", "system preferences", "preferences", "sys settings", "settings app", "mac settings", "systemeinstellungen", "einstellungen"),
     ),
     KnownAppSpec(
         "Activity Monitor",
         ("com.apple.ActivityMonitor",),
-        ("activity monitor", "aktivitätsanzeige", "aktivitaetsanzeige"),
+        ("activity monitor", "task manager", "aktivitätsanzeige", "aktivitaetsanzeige"),
     ),
     KnownAppSpec(
         "Disk Utility",
@@ -149,32 +149,32 @@ KNOWN_MAC_APPS: tuple[KnownAppSpec, ...] = (
         ("com.apple.keychainaccess",),
         ("keychain access", "schlüsselbundverwaltung", "schluesselbundverwaltung"),
     ),
-    KnownAppSpec("Calculator", ("com.apple.calculator",), ("calculator", "calc", "rechner")),
+    KnownAppSpec("Calculator", ("com.apple.calculator",), ("calculator", "calc", "taschenrechner", "rechner")),
     KnownAppSpec("Preview", ("com.apple.Preview",), ("preview", "apple preview", "vorschau")),
-    KnownAppSpec("Photos", ("com.apple.Photos",), ("photos", "apple photos", "fotos")),
+    KnownAppSpec("Photos", ("com.apple.Photos",), ("photos", "apple photos", "fotos", "apple fotos")),
     KnownAppSpec("Photo Booth", ("com.apple.PhotoBooth",), ("photo booth", "photobooth")),
     KnownAppSpec(
         "QuickTime Player",
         ("com.apple.QuickTimePlayerX",),
         ("quicktime", "quicktime player", "quick time", "quick time player"),
     ),
-    KnownAppSpec("App Store", ("com.apple.AppStore",), ("app store", "mac app store")),
-    KnownAppSpec("Passwords", ("com.apple.Passwords",), ("passwords app", "apple passwords")),
+    KnownAppSpec("App Store", ("com.apple.AppStore",), ("app store", "appstore", "mac app store")),
+    KnownAppSpec("Passwords", ("com.apple.Passwords",), ("passwords", "passwords app", "apple passwords", "passwörter", "passwoerter")),
     KnownAppSpec("Weather", ("com.apple.weather",), ("weather", "weather app", "wetter")),
-    KnownAppSpec("Clock", ("com.apple.clock",), ("clock", "clock app", "uhr")),
-    KnownAppSpec("Maps", ("com.apple.Maps",), ("maps", "apple maps", "karten")),
-    KnownAppSpec("Books", ("com.apple.iBooksX",), ("books", "apple books", "ibooks")),
+    KnownAppSpec("Clock", ("com.apple.clock",), ("clock", "clock app", "uhr", "wecker")),
+    KnownAppSpec("Maps", ("com.apple.Maps",), ("maps", "apple maps", "karten", "apple karten")),
+    KnownAppSpec("Books", ("com.apple.iBooksX",), ("books", "apple books", "ibooks", "bücher", "buecher")),
     KnownAppSpec("Podcasts", ("com.apple.podcasts",), ("podcasts", "apple podcasts")),
-    KnownAppSpec("TV", ("com.apple.TV",), ("apple tv", "tv app")),
-    KnownAppSpec("Music", ("com.apple.Music",), ("music", "apple music", "itunes", "musik")),
+    KnownAppSpec("TV", ("com.apple.TV",), ("tv", "apple tv", "tv app")),
+    KnownAppSpec("Music", ("com.apple.Music",), ("music", "apple music", "itunes", "musik", "apple musik")),
     KnownAppSpec("Freeform", ("com.apple.freeform",), ("freeform",)),
     KnownAppSpec("Shortcuts", ("com.apple.shortcuts",), ("shortcuts", "apple shortcuts", "kurzbefehle")),
-    KnownAppSpec("TextEdit", ("com.apple.TextEdit",), ("textedit", "text edit")),
+    KnownAppSpec("TextEdit", ("com.apple.TextEdit",), ("textedit", "text edit", "text editor", "texteditor")),
     KnownAppSpec("Stickies", ("com.apple.Stickies",), ("stickies", "notizzettel")),
     KnownAppSpec("Pages", ("com.apple.iWork.Pages",), ("pages", "apple pages")),
     KnownAppSpec("Numbers", ("com.apple.iWork.Numbers",), ("numbers", "apple numbers")),
     KnownAppSpec("Keynote", ("com.apple.iWork.Keynote",), ("keynote", "apple keynote")),
-    KnownAppSpec("Dictionary", ("com.apple.Dictionary",), ("dictionary", "lexikon")),
+    KnownAppSpec("Dictionary", ("com.apple.Dictionary",), ("dictionary", "lexikon", "wörterbuch", "woerterbuch")),
     KnownAppSpec("Font Book", ("com.apple.FontBook",), ("font book", "schriftsammlung")),
     KnownAppSpec("Chess", ("com.apple.Chess",), ("chess", "chess app", "schach")),
     KnownAppSpec("Voice Memos", ("com.apple.VoiceMemos",), ("voice memos", "voicememos", "sprachmemos")),
@@ -231,6 +231,7 @@ class ParsedAppLaunch:
     cleaned_target: str
     explicit_app_word: bool
     unambiguous_verb: bool
+    had_leading_article: bool = False
 
 
 @dataclass(frozen=True)
@@ -328,9 +329,6 @@ _NON_APP_EXACT_TARGETS: frozenset[str] = frozenset(
         "find",
         "get info",
         "info",
-        "settings",
-        "einstellungen",
-        "preferences",
         "new tab",
         "a new tab",
         "neuer tab",
@@ -507,7 +505,13 @@ _URL_OR_FILE_RE = re.compile(
 
 _POLITE_PREFIX_RE = re.compile(
     r"^\s*(?:(?:please|pls|can\s+you|could\s+you|would\s+you|will\s+you|"
-    r"kannst\s+du(?:\s+bitte)?|könntest\s+du(?:\s+bitte)?|bitte)\s+)*",
+    r"kannst\s+du(?:\s+mir)?(?:\s+mal)?(?:\s+bitte)?|"
+    r"könntest\s+du(?:\s+mir)?(?:\s+mal)?(?:\s+bitte)?|"
+    r"koenntest\s+du(?:\s+mir)?(?:\s+mal)?(?:\s+bitte)?|"
+    r"würdest\s+du(?:\s+mir)?(?:\s+mal)?(?:\s+bitte)?|"
+    r"wuerdest\s+du(?:\s+mir)?(?:\s+mal)?(?:\s+bitte)?|"
+    r"machst\s+du(?:\s+mir)?(?:\s+mal)?(?:\s+bitte)?|"
+    r"bitte(?:\s+mal)?|mal\s+kurz|mal)\s+)*",
     re.IGNORECASE,
 )
 
@@ -539,7 +543,7 @@ _SWITCH_VERB_PATTERN = (
     r"swith(?:\s+over)?\s+to|swithc(?:\s+over)?\s+to|scitch(?:\s+over)?\s+to|"
     r"go(?:\s+over)?\s+to|goto|got\s+o|go\s+ot|"
     r"jump\s+to|jmp\s+to|hop\s+to|change\s+to|swap\s+to|move\s+to|"
-    r"wechsle\s+zu|wechsel\s+zu|geh(?:e)?\s+zu"
+    r"wechsle\s+(?:zu|zum|zur)|wechsel\s+(?:zu|zum|zur)|geh(?:e)?\s+(?:zu|zum|zur)"
     r")"
 )
 
@@ -550,7 +554,15 @@ _BRING_FRONT_RE = re.compile(
     re.IGNORECASE,
 )
 _GERMAN_AUFMACHEN_RE = re.compile(
-    r"^(?:mach(?:e)?)\s+(?:mir\s+)?(?:mal\s+)?(?:bitte\s+)?(?P<target>.+?)\s+auf$",
+    r"^(?:mach(?:e)?)\s+(?:mir\s+)?(?:mal\s+)?(?:kurz\s+)?(?:bitte\s+)?(?P<target>.+?)\s+auf$",
+    re.IGNORECASE,
+)
+_GERMAN_VERB_FINAL_RE = re.compile(
+    r"^(?:mir\s+)?(?:mal\s+)?(?:kurz\s+)?(?:bitte\s+)?(?P<target>.+?)\s+(?:bitte\s+)?(?:öffnen|oeffnen|starten|aufmachen)$",
+    re.IGNORECASE,
+)
+_GERMAN_SWITCH_FINAL_RE = re.compile(
+    r"^(?:zu|zum|zur)\s+(?P<target>.+?)\s+(?:wechseln|gehen)$",
     re.IGNORECASE,
 )
 
@@ -592,19 +604,31 @@ def parse_app_launch_intent(prompt: str) -> ParsedAppLaunch | None:
                 verb_kind = "open"
                 raw_target = m_de.group("target").strip()
             else:
-                m_open = _OPEN_CMD_RE.match(cleaned)
-                if not m_open:
-                    return None
-                verb_kind = "open"
-                unambiguous_verb = bool(_UNAMBIGUOUS_LAUNCH_VERB_RE.match(cleaned))
-                raw_target = m_open.group("target").strip()
+                m_sw_final = _GERMAN_SWITCH_FINAL_RE.match(cleaned)
+                if m_sw_final:
+                    verb_kind = "switch"
+                    unambiguous_verb = True
+                    raw_target = m_sw_final.group("target").strip()
+                else:
+                    m_de_final = _GERMAN_VERB_FINAL_RE.match(cleaned)
+                    if m_de_final:
+                        verb_kind = "open"
+                        unambiguous_verb = m_de_final.group(0).lower().endswith("starten")
+                        raw_target = m_de_final.group("target").strip()
+                    else:
+                        m_open = _OPEN_CMD_RE.match(cleaned)
+                        if not m_open:
+                            return None
+                        verb_kind = "open"
+                        unambiguous_verb = bool(_UNAMBIGUOUS_LAUNCH_VERB_RE.match(cleaned))
+                        raw_target = m_open.group("target").strip()
 
     raw_target = _POLITE_SUFFIX_RE.sub("", raw_target).strip(" .!?\"'“”‘’")
     if not raw_target:
         return None
 
     # Strip German casual particles right after the verb ("open mal kurz Spotify" -> "Spotify").
-    raw_target = re.sub(r"^(?:mal\s+)?(?:kurz\s+)?(?:bitte\s+)?", "", raw_target, flags=re.IGNORECASE).strip()
+    raw_target = re.sub(r"^(?:mir\s+)?(?:mal\s+)?(?:kurz\s+)?(?:bitte\s+)?", "", raw_target, flags=re.IGNORECASE).strip()
     if not raw_target:
         return None
 
@@ -623,8 +647,15 @@ def parse_app_launch_intent(prompt: str) -> ParsedAppLaunch | None:
     if not explicit_dot_app and raw_target.lower() != "zoom.us" and _URL_OR_FILE_RE.search(raw_target):
         return None
 
-    had_leading_article = bool(re.match(r"^(?:the|my|a|an|die|den|das|mein(?:e|en)?)\s+", raw_target, re.IGNORECASE))
-    target_no_article = re.sub(r"^(?:the|my|a|an|die|den|das|mein(?:e|en)?)\s+", "", raw_target, flags=re.IGNORECASE).strip()
+    had_leading_article = bool(
+        re.match(r"^(?:the|my|a|an|die|den|das|dem|der|mein(?:e|en|em|er)?)\s+", raw_target, re.IGNORECASE)
+    )
+    target_no_article = re.sub(
+        r"^(?:the|my|a|an|die|den|das|dem|der|mein(?:e|en|em|er)?)\s+",
+        "",
+        raw_target,
+        flags=re.IGNORECASE,
+    ).strip()
 
     explicit_app_word = explicit_dot_app
     if re.search(r"\s+(?:app|application|programm|desktop\s+app)$", target_no_article, re.IGNORECASE):
@@ -634,8 +665,7 @@ def parse_app_launch_intent(prompt: str) -> ParsedAppLaunch | None:
             target_no_article,
             flags=re.IGNORECASE,
         ).strip()
-        # Keep literal app names whose canonical title ends with "App" if needed, else use stripped.
-        if stripped_app and _norm(target_no_article) not in {"home app", "tv app", "news app", "weather app", "clock app", "passwords app", "stocks app", "settings app"}:
+        if stripped_app and _norm(target_no_article) not in _KNOWN_BY_ALIAS:
             target_no_article = stripped_app
         explicit_app_word = True
 
@@ -654,18 +684,13 @@ def parse_app_launch_intent(prompt: str) -> ParsedAppLaunch | None:
     if not explicit_app_word and norm_target in _NON_APP_EXACT_TARGETS:
         return None
 
-    # "open the <something>" without "app"/"browser" is only an app launch when <something>
-    # actually resolves to a known or installed app (prevents "open the quarterly report").
-    if had_leading_article and not explicit_app_word and not re.search(r"\bbrowser$", norm_target):
-        if norm_target not in _KNOWN_BY_ALIAS:
-            return None
-
     return ParsedAppLaunch(
         verb_kind=verb_kind,
         raw_target=raw_target,
         cleaned_target=target_no_article,
         explicit_app_word=explicit_app_word,
         unambiguous_verb=unambiguous_verb,
+        had_leading_article=had_leading_article,
     )
 
 
@@ -1069,19 +1094,20 @@ class AppCatalog:
                 )
 
         # 4. Fuzzy typo match against installed apps AND known macOS app aliases (requires len >= 4).
+        min_fuzzy = 0.84 if (parsed.had_leading_article and not parsed.explicit_app_word) else 0.78
         if len(query) >= 4:
             best_installed: tuple[float, InstalledApp] | None = None
             for alias_norm, inst_app in self._by_norm_alias.items():
                 if is_web_site_name and self._is_chrome_pwa_stub(inst_app):
                     continue
                 score = _fuzzy_similarity(query, alias_norm)
-                if score >= 0.78 and (best_installed is None or score > best_installed[0]):
+                if score >= min_fuzzy and (best_installed is None or score > best_installed[0]):
                     best_installed = (score, inst_app)
 
             best_known: tuple[float, KnownAppSpec] | None = None
             for alias_norm, spec in _KNOWN_BY_ALIAS.items():
                 score = _fuzzy_similarity(query, alias_norm)
-                if score >= 0.78 and (best_known is None or score > best_known[0]):
+                if score >= min_fuzzy and (best_known is None or score > best_known[0]):
                     best_known = (score, spec)
 
             if best_installed is not None and (best_known is None or best_installed[0] >= best_known[0]):
@@ -1117,7 +1143,8 @@ class AppCatalog:
 
         # 5. Unambiguous app-launch phrasing ("launch SuperCollider", "open FooBar app", "switch to FooBar")
         # where the app is simply not installed on this Mac -> report cleanly in one line instead of guessing.
-        if parsed.explicit_app_word or parsed.unambiguous_verb:
+        # Phrases with a generic article ("open the quarterly report") fall through unless marked with "app".
+        if parsed.explicit_app_word or (parsed.unambiguous_verb and not parsed.had_leading_article):
             display = parsed.cleaned_target.strip()
             if display and display[0].islower():
                 display = display.title()

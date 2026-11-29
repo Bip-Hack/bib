@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import plistlib
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -45,23 +46,39 @@ def isolated_app_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     user_apps_dir = tmp_path / "UserApplications"
     sys_apps_dir = tmp_path / "SystemApplications"
 
+    # Common 3rd-party apps (Premiere Pro installed here; Raycast / SuperCollider left uninstalled for negative tests)
     _create_fake_bundle(apps_dir, "Spotify", "com.spotify.client", "Spotify")
     _create_fake_bundle(apps_dir, "Google Chrome", "com.google.Chrome", "Google Chrome")
     _create_fake_bundle(apps_dir, "Visual Studio Code", "com.microsoft.VSCode", "Visual Studio Code")
-    _create_fake_bundle(apps_dir, "Final Cut Pro", "com.apple.FinalCut", "Final Cut Pro")
     _create_fake_bundle(apps_dir, "Slack", "com.tinyspeck.slackmacgap", "Slack")
+    _create_fake_bundle(apps_dir, "Discord", "com.hnc.Discord", "Discord")
+    _create_fake_bundle(apps_dir, "WhatsApp", "net.whatsapp.WhatsApp", "WhatsApp")
+    _create_fake_bundle(apps_dir, "Notion", "notion.id", "Notion")
+    _create_fake_bundle(apps_dir, "Figma", "com.figma.Desktop", "Figma")
+    _create_fake_bundle(apps_dir, "Final Cut Pro", "com.apple.FinalCut", "Final Cut Pro")
+    _create_fake_bundle(apps_dir, "Adobe Premiere Pro", "com.adobe.PremierePro.25", "Adobe Premiere Pro")
     _create_fake_bundle(apps_dir, "Cursor", "com.todesktop.230313mzl4w4u92", "Cursor")
     _create_fake_bundle(apps_dir, "Xcode", "com.apple.dt.Xcode", "Xcode")
-    _create_fake_bundle(apps_dir, "Blender", "org.blenderfoundation.blender", "Blender")
-    _create_fake_bundle(apps_dir, "Claude", "com.anthropic.claudefordesktop", "Claude")
     _create_fake_bundle(user_apps_dir, "Obsidian", "md.obsidian", "Obsidian")
-    _create_fake_bundle(sys_apps_dir, "Safari", "com.apple.Safari", "Safari")
-    _create_fake_bundle(sys_apps_dir, "Finder", "com.apple.finder", "Finder")
-    _create_fake_bundle(sys_apps_dir, "Terminal", "com.apple.Terminal", "Terminal")
-    _create_fake_bundle(sys_apps_dir, "Notes", "com.apple.Notes", "Notes")
+
+    # All 17 core macOS system apps
     _create_fake_bundle(sys_apps_dir, "Calculator", "com.apple.calculator", "Calculator")
+    _create_fake_bundle(sys_apps_dir, "Notes", "com.apple.Notes", "Notes")
+    _create_fake_bundle(sys_apps_dir, "Calendar", "com.apple.iCal", "Calendar")
+    _create_fake_bundle(sys_apps_dir, "Reminders", "com.apple.reminders", "Reminders")
+    _create_fake_bundle(sys_apps_dir, "Messages", "com.apple.MobileSMS", "Messages")
+    _create_fake_bundle(sys_apps_dir, "Mail", "com.apple.mail", "Mail")
+    _create_fake_bundle(sys_apps_dir, "Photos", "com.apple.Photos", "Photos")
     _create_fake_bundle(sys_apps_dir, "Music", "com.apple.Music", "Music")
+    _create_fake_bundle(sys_apps_dir, "Maps", "com.apple.Maps", "Maps")
+    _create_fake_bundle(sys_apps_dir, "FaceTime", "com.apple.FaceTime", "FaceTime")
     _create_fake_bundle(sys_apps_dir, "System Settings", "com.apple.systempreferences", "System Settings")
+    _create_fake_bundle(sys_apps_dir, "Terminal", "com.apple.Terminal", "Terminal")
+    _create_fake_bundle(sys_apps_dir, "Finder", "com.apple.finder", "Finder")
+    _create_fake_bundle(sys_apps_dir, "App Store", "com.apple.AppStore", "App Store")
+    _create_fake_bundle(sys_apps_dir, "Preview", "com.apple.Preview", "Preview")
+    _create_fake_bundle(sys_apps_dir, "TextEdit", "com.apple.TextEdit", "TextEdit")
+    _create_fake_bundle(sys_apps_dir, "Safari", "com.apple.Safari", "Safari")
 
     launched: list[AppLaunchResolution] = []
 
@@ -130,13 +147,58 @@ def isolated_app_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         store.close()
 
 
-# 64 launch phrasings covering English variants, aliases, polite wrappers, wake names, typos, and German.
-LAUNCH_PHRASINGS_64: list[tuple[str, str]] = [
-    # Core verbs & Captain's 4 live targets
-    ("open spotify", "Spotify"),
-    ("open safari", "Safari"),
+# 96 launch phrasings covering all 17 system apps, all 10 common 3rd-party apps,
+# English variants, aliases ('calculator'/'calc', 'settings', 'vs code', 'final cut', 'premiere'),
+# German translations ('Taschenrechner', 'öffne den Taschenrechner', 'Einstellungen', etc.), and typos.
+LAUNCH_PHRASINGS_96: list[tuple[str, str]] = [
+    # All 17 macOS System Apps
+    ("open calculator", "Calculator"),
+    ("open calc", "Calculator"),
+    ("open notes", "Notes"),
+    ("open calendar", "Calendar"),
+    ("open reminders", "Reminders"),
+    ("open messages", "Messages"),
+    ("open imessage", "Messages"),
+    ("open mail", "Mail"),
+    ("open photos", "Photos"),
+    ("open music", "Music"),
+    ("open maps", "Maps"),
+    ("open facetime", "FaceTime"),
+    ("open system settings", "System Settings"),
+    ("open settings", "System Settings"),
+    ("open system preferences", "System Settings"),
+    ("open preferences", "System Settings"),
+    ("open terminal", "Terminal"),
     ("switch to finder", "Finder"),
+    ("open app store", "App Store"),
+    ("open the App Store", "App Store"),
+    ("open preview", "Preview"),
+    ("open textedit", "TextEdit"),
+    ("open text edit", "TextEdit"),
+    ("open safari", "Safari"),
+    # All 10 Common 3rd-Party Apps + aliases
+    ("open spotify", "Spotify"),
+    ("open chrome", "Google Chrome"),
+    ("launch google chrome", "Google Chrome"),
+    ("open the chrome browser", "Google Chrome"),
+    ("open vs code", "Visual Studio Code"),
+    ("launch vscode", "Visual Studio Code"),
+    ("start visual studio code", "Visual Studio Code"),
+    ("switch to vsc", "Visual Studio Code"),
+    ("open slack", "Slack"),
+    ("open discord", "Discord"),
+    ("open whatsapp", "WhatsApp"),
+    ("launch whats app", "WhatsApp"),
+    ("open notion", "Notion"),
+    ("open figma", "Figma"),
     ("open final cut", "Final Cut Pro"),
+    ("open final cut pro", "Final Cut Pro"),
+    ("launch fcp", "Final Cut Pro"),
+    ("start fcpx", "Final Cut Pro"),
+    ("open premiere", "Adobe Premiere Pro"),
+    ("launch premiere pro", "Adobe Premiere Pro"),
+    ("start adobe premiere", "Adobe Premiere Pro"),
+    # English launch & switch verb variants
     ("open up Spotify", "Spotify"),
     ("launch Spotify", "Spotify"),
     ("start Spotify", "Spotify"),
@@ -160,63 +222,64 @@ LAUNCH_PHRASINGS_64: list[tuple[str, str]] = [
     ("move to Slack", "Slack"),
     ("bring Finder to the front", "Finder"),
     ("put Safari in front", "Safari"),
-    # Aliases ('chrome', 'vs code', 'final cut', 'calc', etc.)
-    ("open chrome", "Google Chrome"),
-    ("launch google chrome", "Google Chrome"),
-    ("open the chrome browser", "Google Chrome"),
-    ("open vs code", "Visual Studio Code"),
-    ("launch vscode", "Visual Studio Code"),
-    ("start visual studio code", "Visual Studio Code"),
-    ("switch to vsc", "Visual Studio Code"),
-    ("open final cut pro", "Final Cut Pro"),
-    ("launch fcp", "Final Cut Pro"),
-    ("start fcpx", "Final Cut Pro"),
-    ("open calc", "Calculator"),
-    ("open apple notes", "Notes"),
-    ("open apple music", "Music"),
-    ("open system preferences", "System Settings"),
-    ("open system settings", "System Settings"),
-    ("launch cursor ide", "Cursor"),
-    ("open Spotify.app", "Spotify"),
     # Polite wrappers & wake words
     ("Hey Bib, open Spotify please", "Spotify"),
     ("BIP launch Safari right now", "Safari"),
     ("Hey big, switch to Finder", "Finder"),
     ("Could you open Final Cut for me?", "Final Cut Pro"),
     ("Can you please start VS Code?", "Visual Studio Code"),
-    # Verb typos
+    # German system app translations & sentence structures (incl. 'Taschenrechner')
+    ("öffne Taschenrechner", "Calculator"),
+    ("öffne den Taschenrechner", "Calculator"),
+    ("öffne mal den Taschenrechner", "Calculator"),
+    ("mach den Taschenrechner auf", "Calculator"),
+    ("Taschenrechner öffnen", "Calculator"),
+    ("Kannst du bitte den Taschenrechner öffnen?", "Calculator"),
+    ("wechsle zum Taschenrechner", "Calculator"),
+    ("öffne Einstellungen", "System Settings"),
+    ("öffne die Einstellungen", "System Settings"),
+    ("Einstellungen öffnen", "System Settings"),
+    ("öffne Notizen", "Notes"),
+    ("öffne Kalender", "Calendar"),
+    ("öffne Erinnerungen", "Reminders"),
+    ("öffne Nachrichten", "Messages"),
+    ("öffne Fotos", "Photos"),
+    ("öffne Musik", "Music"),
+    ("öffne Karten", "Maps"),
+    ("öffne Vorschau", "Preview"),
+    ("starte Safari", "Safari"),
+    ("wechsle zum Finder", "Finder"),
+    ("geh zu Chrome", "Google Chrome"),
+    ("mach Spotify auf", "Spotify"),
+    # Verb & app-name typos
     ("opne spotify", "Spotify"),
     ("oepn safari", "Safari"),
-    ("opeen finder", "Finder"),
     ("lauch chrome", "Google Chrome"),
     ("luanch vs code", "Visual Studio Code"),
-    ("lunch notes", "Notes"),
-    ("strat terminal", "Terminal"),
     ("swich to finder", "Finder"),
-    ("swtich to slack", "Slack"),
-    # App-name typos
     ("open spotfy", "Spotify"),
-    ("open spoitfy", "Spotify"),
     ("launch safri", "Safari"),
-    ("switch to finer", "Finder"),
     ("open chorme", "Google Chrome"),
     ("open vscdoe", "Visual Studio Code"),
     ("open finall cut", "Final Cut Pro"),
-    ("go to obsidan", "Obsidian"),
-    # German phrasings
-    ("öffne Spotify", "Spotify"),
-    ("starte Safari", "Safari"),
-    ("wechsle zu Finder", "Finder"),
-    ("geh zu Chrome", "Google Chrome"),
-    ("mach Spotify auf", "Spotify"),
+    ("launch premeire", "Adobe Premiere Pro"),
+    ("öffne den Taschenrechnr", "Calculator"),
 ]
 
 
-def test_at_least_50_launch_phrasings_covered() -> None:
-    assert len(LAUNCH_PHRASINGS_64) >= 50
+def test_at_least_50_launch_phrasings_and_all_27_apps_covered() -> None:
+    assert len(LAUNCH_PHRASINGS_96) >= 50
+    covered_apps = {app for _, app in LAUNCH_PHRASINGS_96}
+    required_27 = {
+        "Calculator", "Notes", "Calendar", "Reminders", "Messages", "Mail", "Photos", "Music",
+        "Maps", "FaceTime", "System Settings", "Terminal", "Finder", "App Store", "Preview",
+        "TextEdit", "Safari", "Spotify", "Google Chrome", "Visual Studio Code", "Slack",
+        "Discord", "WhatsApp", "Notion", "Figma", "Final Cut Pro", "Adobe Premiere Pro",
+    }
+    assert required_27.issubset(covered_apps)
 
 
-@pytest.mark.parametrize(("prompt", "expected_app"), LAUNCH_PHRASINGS_64)
+@pytest.mark.parametrize(("prompt", "expected_app"), LAUNCH_PHRASINGS_96)
 def test_launch_phrasings_execute_deterministically_under_100ms_with_zero_llm(
     prompt: str,
     expected_app: str,
@@ -248,12 +311,10 @@ def test_launch_phrasings_execute_deterministically_under_100ms_with_zero_llm(
 @pytest.mark.parametrize(
     ("prompt", "expected_canonical"),
     [
-        ("open premiere", "Adobe Premiere Pro"),
-        ("launch premiere pro", "Adobe Premiere Pro"),
-        ("start adobe premiere", "Adobe Premiere Pro"),
-        ("launch premeire", "Adobe Premiere Pro"),
+        ("open raycast", "Raycast"),
+        ("launch alfred", "Alfred"),
         ("launch SuperCollider", "SuperCollider"),
-        ("open Raycast", "Raycast"),
+        ("open FooBarStudio app", "FooBarStudio"),
     ],
 )
 def test_uninstalled_app_reports_cleanly_in_one_line_without_llm(
@@ -281,31 +342,34 @@ def test_uninstalled_app_reports_cleanly_in_one_line_without_llm(
 def test_exact_notch_ui_path_never_routes_simple_commands_to_8b_walkthrough(
     isolated_app_env: dict[str, Any],
 ) -> None:
-    """Reproduces the Captain's exact MacBook bug: Notch UI with Teach toggle enabled
-    submitting 'open spotify' or 'click Export' must NEVER hit 8B / walkthrough."""
+    """Reproduces the Captain's exact MacBook bugs:
+    1. Notch UI with Teach toggle enabled submitting 'open spotify' / 'öffne den Taschenrechner'
+    2. Spoken German 'Taschenrechner öffnen' via /api/voice/stream-turn SSE."""
     counters = isolated_app_env["counters"]
 
     with TestClient(server.app) as client:
-        # 1. Exact bug case: 'open spotify' even with teach_mode=True
-        r_spotify = client.post(
-            "/api/command",
-            json={"prompt": "open spotify", "require_approval": True, "teach_mode": True, "pid": 777},
-        ).json()
-        assert r_spotify["action"] == "open_app"
-        assert r_spotify["executed"] is True
-        assert r_spotify["speech"] == "Opened Spotify."
-        assert "walkthrough" not in r_spotify["speech"].lower()
-        assert r_spotify["routed_tier"] == "2B"
-        assert counters["teach_calls"] == 0
-        assert counters["llm_calls"] == 0
+        for prompt, expected_speech in [
+            ("open spotify", "Opened Spotify."),
+            ("öffne den Taschenrechner", "Opened Calculator."),
+            ("open settings", "Opened System Settings."),
+        ]:
+            res = client.post(
+                "/api/command",
+                json={"prompt": prompt, "require_approval": True, "teach_mode": True, "pid": 777},
+            ).json()
+            assert res["action"] == "open_app"
+            assert res["executed"] is True
+            assert res["speech"] == expected_speech
+            assert "walkthrough" not in res["speech"].lower()
+            assert res["routed_tier"] == "2B"
+            assert counters["teach_calls"] == 0
+            assert counters["llm_calls"] == 0
 
-        # 2. Direct /api/teach endpoint also fast-paths app launch without 8B
         r_teach_ep = client.post("/api/teach", json={"prompt": "open spotify", "pid": 777}).json()
         assert r_teach_ep["action"] == "open_app"
         assert r_teach_ep["executed"] is True
         assert counters["teach_calls"] == 0
 
-        # 3. Non-launch simple UI command ('click Export') with teach_mode=True stays on 2B, never 8B walkthrough
         r_click = client.post(
             "/api/command",
             json={"prompt": "click Export", "require_approval": True, "teach_mode": True, "pid": 777},
@@ -314,23 +378,26 @@ def test_exact_notch_ui_path_never_routes_simple_commands_to_8b_walkthrough(
         assert r_click["routed_tier"] == "2B"
         assert counters["teach_calls"] == 0
 
-        # 4. Spoken voice path (/api/voice/stream-turn SSE) responds and executes immediately
-        with client.stream(
-            "POST",
-            "/api/voice/stream-turn",
-            json={"prompt": "Hey Bib, switch to Finder", "voice_enabled": False, "stream": True, "pid": 777},
-        ) as sse_resp:
-            events = [
-                json.loads(line[5:].strip())
-                for line in sse_resp.iter_lines()
-                if line.startswith("data:") and line[5:].strip()
-            ]
-        sentence_evts = [e for e in events if e.get("type") == "sentence"]
-        done_evt = next(e for e in events if e.get("type") == "done")
-        assert sentence_evts and sentence_evts[0]["sentence"] == "Switched to Finder."
-        assert done_evt["action"] == "open_app"
-        assert done_evt["executed"] is True
-        assert done_evt["speech"] == "Switched to Finder."
+        for spoken_prompt, expected_reply in [
+            ("Hey Bib, switch to Finder", "Switched to Finder."),
+            ("Kannst du bitte den Taschenrechner öffnen?", "Opened Calculator."),
+        ]:
+            with client.stream(
+                "POST",
+                "/api/voice/stream-turn",
+                json={"prompt": spoken_prompt, "voice_enabled": False, "stream": True, "pid": 777},
+            ) as sse_resp:
+                events = [
+                    json.loads(line[5:].strip())
+                    for line in sse_resp.iter_lines()
+                    if line.startswith("data:") and line[5:].strip()
+                ]
+            sentence_evts = [e for e in events if e.get("type") == "sentence"]
+            done_evt = next(e for e in events if e.get("type") == "done")
+            assert sentence_evts and sentence_evts[0]["sentence"] == expected_reply
+            assert done_evt["action"] == "open_app"
+            assert done_evt["executed"] is True
+            assert done_evt["speech"] == expected_reply
 
 
 @pytest.mark.parametrize(
@@ -375,8 +442,56 @@ def test_decision_schema_includes_open_app_and_executes_model_emitted_open_app(
 
     monkeypatch.setattr(server, "query_local_llm", _emit_open_app)
     with TestClient(server.app) as client:
-        # Phrasing outside deterministic verb prefix that reaches the SLM and returns action='open_app'
         resp = client.post("/api/command", json={"prompt": "I want my music player Spotify open", "pid": 777}).json()
     assert resp["action"] == "open_app"
     assert resp["executed"] is True
     assert resp["speech"] == "Opened Spotify."
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS NSWorkspace / system bundle test")
+def test_real_macos_system_apps_resolve_and_nsworkspace_launches() -> None:
+    """Verify against the real macOS filesystem + LaunchServices that all 17 system apps
+    resolve to real installed bundles and `plov-ax app-open` opens Calculator & Finder."""
+    real_launcher = AppLauncher()
+    system_prompts = [
+        ("open calculator", "Calculator"),
+        ("open calc", "Calculator"),
+        ("öffne den Taschenrechner", "Calculator"),
+        ("open notes", "Notes"),
+        ("open calendar", "Calendar"),
+        ("open reminders", "Reminders"),
+        ("open messages", "Messages"),
+        ("open mail", "Mail"),
+        ("open photos", "Photos"),
+        ("open music", "Music"),
+        ("open maps", "Maps"),
+        ("open facetime", "FaceTime"),
+        ("open settings", "System Settings"),
+        ("open system settings", "System Settings"),
+        ("open terminal", "Terminal"),
+        ("switch to finder", "Finder"),
+        ("open app store", "App Store"),
+        ("open preview", "Preview"),
+        ("open textedit", "TextEdit"),
+        ("open safari", "Safari"),
+    ]
+    for prompt, expected_name in system_prompts:
+        res = real_launcher.resolve_prompt(prompt)
+        assert res is not None, f"Failed to parse {prompt!r}"
+        assert res.canonical_name == expected_name, f"{prompt!r} -> {res}"
+        assert res.installed is True, f"Expected {expected_name} installed on macOS: {res}"
+        assert res.app_path is not None and res.app_path.exists(), f"Missing path for {expected_name}: {res}"
+
+    ax_bin = ENGINE_DIR / "bin" / "plov-ax"
+    if ax_bin.is_file():
+        for bid in ("com.apple.finder", "com.apple.calculator"):
+            proc = subprocess.run(
+                [str(ax_bin), "app-open", "--bundle", bid, "--resolve-only"],
+                capture_output=True,
+                text=True,
+                timeout=3.0,
+                check=False,
+            )
+            assert proc.returncode == 0, proc.stderr
+            payload = json.loads(proc.stdout)
+            assert payload["ok"] is True

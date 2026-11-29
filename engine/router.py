@@ -72,12 +72,13 @@ _GREETING_RE = re.compile(
 )
 
 _SIMPLE_SINGLE_ACTION_RE = re.compile(
-    r"^\s*(?:(?:please|pls|can\s+you|could\s+you|would\s+you|will\s+you|bitte)\s+)?"
+    r"^\s*(?:(?:please|pls|can\s+you|could\s+you|would\s+you|will\s+you|kannst\s+du(?:\s+bitte)?|bitte)\s+)?"
     r"(?:click|double[\s-]?click|press|tap|open(?:\s+up)?|launch|start(?:\s+up)?|run|fire\s+up|boot\s+up|"
     r"bring\s+up|pull\s+up|activate|focus(?:\s+on)?|switch(?:\s+over)?\s+to|go\s+to|goto|jump\s+to|"
     r"scroll|highlight|point\s+(?:at|to)|where\s+is|type|hotkey|undo|"
     r"show\s+me\s+(?:the\s+)?(?:button|tab|field|icon|search|downloads|menu)|"
-    r"hit|send\s+shortcut|öffne|oeffne|starte|wechsle\s+zu|wechsel\s+zu|geh(?:e)?\s+zu|klick(?:e)?)\b",
+    r"hit|send\s+shortcut|öffne|oeffne|starte|wechsle\s+(?:zu|zum|zur)|wechsel\s+(?:zu|zum|zur)|geh(?:e)?\s+(?:zu|zum|zur)|klick(?:e)?)\b"
+    r"|\b(?:öffnen|oeffnen|starten|aufmachen)\s*[.!?]*$",
     re.IGNORECASE,
 )
 
