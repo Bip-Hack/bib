@@ -241,9 +241,9 @@ npm --prefix buddy-ui test
 powershell -ExecutionPolicy Bypass -File windows\start-windows.ps1 -Setup
 ```
 
-The same engine runs on Windows with UI Automation instead of the macOS Accessibility helper, a CUDA `llama-server`, local `faster-whisper` speech-to-text and the built-in Windows voice.
-Hold `Ctrl+Alt+Space` to talk.
-Requirements, options and troubleshooting are in [docs/WINDOWS.md](docs/WINDOWS.md).
+The same engine runs on Windows with UI Automation instead of the macOS Accessibility helper, a CUDA `llama-server` tuned for an 8 GB laptop, local `faster-whisper` speech-to-text and the Gradium voice (Realtime with `GRADIUM_API_KEY` in `.env`, Phonon offline).
+Hold `Ctrl+Alt+Space` to talk; `windows\check.ps1` verifies the setup and runs a 60-second smoke test.
+Setup, the differences from the Mac build, a manual test plan and troubleshooting are in [docs/WINDOWS.md](docs/WINDOWS.md).
 
 ---
 

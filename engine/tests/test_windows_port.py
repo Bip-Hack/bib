@@ -231,6 +231,7 @@ def test_voice_uses_sapi_when_phonon_is_unavailable(monkeypatch: pytest.MonkeyPa
         return True
 
     monkeypatch.setattr(voice, "ptts", None)
+    monkeypatch.setattr(voice.HybridVoiceDaemon, "online_configured", property(lambda _self: False))
     monkeypatch.setattr(voice_windows, "speak_blocking", fake_speak)
     daemon = voice.HybridVoiceDaemon(enabled=True)
     result = asyncio.run(daemon.speak("Downloads is right here."))
@@ -251,6 +252,7 @@ def test_sapi_playback_honours_barge_in(monkeypatch: pytest.MonkeyPatch) -> None
         return False
 
     monkeypatch.setattr(voice, "ptts", None)
+    monkeypatch.setattr(voice.HybridVoiceDaemon, "online_configured", property(lambda _self: False))
     monkeypatch.setattr(voice_windows, "speak_blocking", slow_speak)
     daemon = voice.HybridVoiceDaemon(enabled=True)
 
@@ -318,3 +320,76 @@ def test_overlay_scene_reducer() -> None:
                              empty, now=0.0)
     assert teach["annotations"] and teach["until"] >= 60.0
     assert scene_from_event({"type": "voice_listening", "listening": True}, teach, now=1.0) is teach
+
+
+def _wav_bytes(seconds: float = 0.5, rate: int = 24000) -> bytes:
+    buffer = io.BytesIO()
+    with wave.open(buffer, "wb") as wav:
+        wav.setnchannels(1)
+        wav.setsampwidth(2)
+        wav.setframerate(rate)
+        wav.writeframes(bytes(int(seconds * rate) * 2))
+    return buffer.getvalue()
+
+
+def test_streaming_wav_header_is_repaired_before_playback() -> None:
+    # Gradium Realtime streams WAV with "unknown length" sizes (0xFFFFFFFF).
+    streamed = bytearray(_wav_bytes(0.5))
+    streamed[4:8] = (0xFFFFFFFF).to_bytes(4, "little")
+    streamed[40:44] = (0xFFFFFFFF).to_bytes(4, "little")
+    fixed, seconds = voice_windows.normalize_wav(bytes(streamed))
+    assert abs(seconds - 0.5) < 1e-3
+    with wave.open(io.BytesIO(fixed), "rb") as wav:
+        assert wav.getnframes() == 12000
+
+
+@windows_only
+def test_gradium_realtime_is_the_primary_windows_voice(monkeypatch: pytest.MonkeyPatch) -> None:
+    import voice
+
+    played: list[int] = []
+    monkeypatch.setattr(voice.HybridVoiceDaemon, "online_configured", property(lambda _self: True))
+    monkeypatch.setattr(voice_windows, "play_wav_blocking", lambda wav, cancelled: played.append(len(wav)) or True)
+    monkeypatch.setattr(voice_windows, "speak_blocking",
+                        lambda text, cancelled: pytest.fail("SAPI must not speak when Gradium works"))
+    daemon = voice.HybridVoiceDaemon(mode="auto", enabled=True)
+
+    async def fake_gradium(text: str, **_kw: Any) -> bytes:
+        return _wav_bytes(0.2)
+
+    monkeypatch.setattr(daemon, "_synth_gradium_realtime", fake_gradium)
+    result = asyncio.run(daemon.speak("Downloads is right here."))
+    assert result["provider"] == "online_gradium" and result["played"] is True
+    assert played and daemon.get_status()["active_provider"] == "online_gradium"
+
+
+@windows_only
+def test_sapi_is_last_resort_and_logged(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    import voice
+
+    spoken: list[str] = []
+    monkeypatch.setattr(voice, "ptts", None)
+    monkeypatch.setattr(voice.HybridVoiceDaemon, "online_configured", property(lambda _self: True))
+    monkeypatch.setattr(voice_windows, "_sapi_fallback_logged", False)
+    monkeypatch.setattr(voice_windows, "_thread_voice", lambda: _FakeSapi(spoken))
+    daemon = voice.HybridVoiceDaemon(mode="auto", enabled=True)
+
+    async def offline_gradium(text: str, **_kw: Any) -> bytes:
+        raise OSError("network unreachable")
+
+    monkeypatch.setattr(daemon, "_synth_gradium_realtime", offline_gradium)
+    result = asyncio.run(daemon.speak("Safety hold."))
+    assert result["played"] is True and spoken == ["Safety hold."]
+    assert "last-resort fallback" in capsys.readouterr().out
+
+
+class _FakeSapi:
+    def __init__(self, spoken: list[str]) -> None:
+        self.spoken = spoken
+
+    def Speak(self, text: str, _flags: int) -> None:  # noqa: N802 (COM casing)
+        if text:
+            self.spoken.append(text)
+
+    def WaitUntilDone(self, _ms: int) -> bool:  # noqa: N802
+        return True

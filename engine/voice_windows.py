@@ -1,10 +1,11 @@
-"""Windows voice backends for the engine: SAPI system voice, WAV playback, local STT.
+"""Windows voice backends for the engine: WAV playback, SAPI last resort, local STT.
 
-Gradium Phonon (`ptts`) needs PyTorch, which this Windows build does not ship, so
-the offline voice is the built-in SAPI voice through COM (the Windows equivalent of
-macOS `say`). Speech-to-text runs locally with faster-whisper (small model, GPU when
-the CUDA runtime is present, otherwise CPU int8). Only `voice.py` imports this module,
-and only when `sys.platform == "win32"`.
+Bib's voice on Windows is Gradium, as on the Mac: Gradium Realtime (cloud, the default
+when GRADIUM_API_KEY is set) and Gradium Phonon (`ptts`, offline, when installed).
+`voice.py` routes between them; this module only plays their WAV through winsound.
+The built-in SAPI voice is a last-resort fallback, used and logged only when neither
+Gradium voice is available. Speech-to-text runs locally with faster-whisper (CPU int8
+by default). Only `voice.py` imports this module, and only on win32.
 """
 
 from __future__ import annotations
@@ -33,6 +34,7 @@ AUDIO_EXECUTOR = ThreadPoolExecutor(max_workers=1, thread_name_prefix="bib-audio
 _whisper_lock = threading.Lock()
 _whisper_model: Any = None
 _whisper_info: dict[str, str] = {}
+_sapi_fallback_logged = False
 
 
 def sapi_available() -> bool:
@@ -88,6 +90,11 @@ def _thread_voice() -> Any:
 
 def speak_blocking(text: str, is_cancelled: Callable[[], bool]) -> bool:
     """Speak `text` with SAPI; returns False if cancelled (barge-in purges the queue)."""
+    global _sapi_fallback_logged
+    if not _sapi_fallback_logged:
+        _sapi_fallback_logged = True
+        print("[bib-voice] Gradium voice unavailable (no GRADIUM_API_KEY / offline, Phonon not installed): "
+              "using Windows SAPI as the last-resort fallback voice")
     voice = _thread_voice()
     voice.Speak(text, SVSF_ASYNC | SVSF_PURGE_BEFORE_SPEAK)
     while not voice.WaitUntilDone(25):
@@ -97,12 +104,30 @@ def speak_blocking(text: str, is_cancelled: Callable[[], bool]) -> bool:
     return True
 
 
+def normalize_wav(wav_bytes: bytes) -> tuple[bytes, float]:
+    """Rewrite the header from the real payload; returns (wav, seconds).
+
+    Gradium Realtime streams WAV with an "unknown length" header (data size
+    0xFFFFFFFF), which would make playback wait for hours."""
+    with wave.open(io.BytesIO(wav_bytes), "rb") as src:
+        params = src.getparams()
+        frames = src.readframes(MAX_AUDIO_SEC * 10 * params.framerate)  # reads what is really there
+    frame_size = params.nchannels * params.sampwidth or 1
+    frames = frames[: len(frames) - len(frames) % frame_size]
+    out = io.BytesIO()
+    with wave.open(out, "wb") as dst:
+        dst.setnchannels(params.nchannels)
+        dst.setsampwidth(params.sampwidth)
+        dst.setframerate(params.framerate)
+        dst.writeframes(frames)
+    return out.getvalue(), len(frames) / float(frame_size * (params.framerate or 1))
+
+
 def play_wav_blocking(wav_bytes: bytes, is_cancelled: Callable[[], bool]) -> bool:
     """Play WAV bytes through winsound; returns False if cancelled mid-utterance."""
     import winsound
 
-    with wave.open(io.BytesIO(wav_bytes), "rb") as wav:
-        duration = wav.getnframes() / float(wav.getframerate() or 1)
+    wav_bytes, duration = normalize_wav(wav_bytes)
     with tempfile.NamedTemporaryFile(prefix="bib-tts-", suffix=".wav", delete=False) as tf:
         tf.write(wav_bytes)
         path = tf.name
@@ -139,7 +164,8 @@ def _load_whisper() -> Any:
         last_error: Exception | None = None
         for device, compute_type in attempts:
             try:
-                threads = max(1, min(8, (os.cpu_count() or 8) // 2))  # 8 threads: ~2x faster than 4
+                # 4 threads keeps a hot laptop cool (~0.9 s per short utterance); 8 is ~2x faster.
+                threads = max(1, int(os.environ.get("BIB_WHISPER_THREADS", "4")))
                 model = WhisperModel(name, device=device, compute_type=compute_type, cpu_threads=threads)
                 # Warm-up run: a missing cuBLAS/cuDNN only fails on the first encode.
                 silence = np.zeros(16000, dtype=np.float32)

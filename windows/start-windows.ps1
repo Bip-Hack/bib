@@ -14,7 +14,11 @@ param(
     [string]$TrainedModelPath = $env:BIB_TRAINED_MODEL_PATH,
     [string]$LlamaServer = $env:PLOV_LLAMA_BIN,
     [switch]$NoUi,                # skip the buddy-ui dev server (built-in panel is used)
-    [switch]$NoShell              # start services only (for tests)
+    [switch]$NoShell,             # start services only (for tests and check.ps1)
+    [switch]$SetupUI,             # one-time: npm ci in buddy-ui (downloads npm packages)
+    [int]$Context = 4096,         # llama-server context; 4096 fits Contract v2 prompts with room to spare
+    [int]$Threads = 4,            # CPU threads for llama-server; all layers run on the GPU anyway
+    [int]$IdleSeconds = 600       # unload the model after this much idle time (0 = never)
 )
 
 $ErrorActionPreference = "Stop"
@@ -97,11 +101,17 @@ try {
         Write-Bib "Reusing llama-server already listening on 127.0.0.1:$LlamaPort"
     } else {
         Write-Bib "Starting llama-server (CUDA) on 127.0.0.1:$LlamaPort with $(Split-Path -Leaf $ModelPath)..."
+        # Tuned for a hot 8 GB laptop: every layer on the GPU, few CPU threads that sleep
+        # instead of spinning (--poll 0), a small host prompt cache (RAM is usually full),
+        # and the model unloaded when idle (the next request reloads it in a few seconds).
+        $llamaArgs = @("-m", "`"$ModelPath`"", "--host", "127.0.0.1", "--port", "$LlamaPort", "-ngl", "99",
+            "--flash-attn", "on", "--offline", "--reasoning", "off", "--reasoning-budget", "0",
+            "--parallel", "1", "-c", "$Context", "-t", "$Threads", "-tb", "$Threads", "--poll", "0",
+            "--cache-ram", "512")
+        if ($IdleSeconds -gt 0) { $llamaArgs += @("--sleep-idle-seconds", "$IdleSeconds") }
         $procs += Start-Process -FilePath $LlamaServer -WindowStyle Hidden -PassThru `
             -RedirectStandardOutput "$LogDir\llama.out.log" -RedirectStandardError "$LogDir\llama.log" `
-            -ArgumentList @("-m", "`"$ModelPath`"", "--host", "127.0.0.1", "--port", "$LlamaPort", "-ngl", "99",
-                "--flash-attn", "on", "--offline", "--reasoning", "off", "--reasoning-budget", "0",
-                "--parallel", "1", "-c", "4096")
+            -ArgumentList $llamaArgs
         if (-not (Wait-Http "http://127.0.0.1:$LlamaPort/health" "llama-server" 120)) { throw "llama-server failed" }
     }
 
@@ -112,7 +122,10 @@ try {
     $env:PLOV_MODEL_NAME = [IO.Path]::GetFileNameWithoutExtension($ModelPath)
     $env:PLOV_AX_BACKEND = "plov-ax"
     if (-not $env:PLOV_VOICE_ENABLED) { $env:PLOV_VOICE_ENABLED = "1" }
-    if (-not $env:PLOV_VOICE_MODE) { $env:PLOV_VOICE_MODE = "offline_phonon" }
+    # Gradium is Bib's voice: Realtime (cloud) when GRADIUM_API_KEY is in .env, else Phonon
+    # offline when ptts is installed; Windows SAPI is only the last-resort fallback.
+    if (-not $env:PLOV_VOICE_MODE) { $env:PLOV_VOICE_MODE = "auto" }
+    if (-not $env:BIB_WHISPER_THREADS) { $env:BIB_WHISPER_THREADS = "$Threads" }
     if ($TrainedModelPath) { $env:BIB_TRAINED_MODEL_PATH = $TrainedModelPath }
     Write-Bib "Starting Bib engine on 127.0.0.1:$EnginePort..."
     $procs += Start-Process -FilePath $Python -WindowStyle Hidden -PassThru -WorkingDirectory $Root `
@@ -121,8 +134,13 @@ try {
             "--port", "$EnginePort", "--log-level", "warning")
     if (-not (Wait-Http "http://127.0.0.1:$EnginePort/health" "Bib engine" 60)) { throw "engine failed" }
 
-    # 6. buddy-ui dev server, only when its dependencies are installed (npm install in buddy-ui).
+    # 6. buddy-ui dev server, only when its dependencies are installed (-SetupUI runs npm ci once).
     $env:BIB_UI_URL = "http://127.0.0.1:$UiPort/?mode=overlay"
+    if ($SetupUI -and -not (Test-Path (Join-Path $BuddyUi "node_modules"))) {
+        Write-Bib "Installing buddy-ui dependencies (npm ci, one time)..."
+        Push-Location $BuddyUi
+        try { & npm ci --no-audit --no-fund; if ($LASTEXITCODE -ne 0) { throw "npm ci failed" } } finally { Pop-Location }
+    }
     if (-not $NoUi -and (Test-Path (Join-Path $BuddyUi "node_modules"))) {
         Write-Bib "Starting buddy-ui on 127.0.0.1:$UiPort..."
         $procs += Start-Process -FilePath "cmd.exe" -WindowStyle Hidden -PassThru -WorkingDirectory $BuddyUi `
@@ -130,7 +148,7 @@ try {
             -ArgumentList @("/c", "npm", "run", "dev", "--", "--host", "127.0.0.1", "--port", "$UiPort", "--strictPort")
         Wait-Http "http://127.0.0.1:$UiPort" "buddy-ui" 40 | Out-Null
     } else {
-        Write-Bib "buddy-ui not installed; the shell uses its built-in panel (npm install in buddy-ui to enable it)."
+        Write-Bib "buddy-ui not installed; using the built-in panel. Run once with -SetupUI (npm ci in buddy-ui) for the full buddy UI."
     }
 
     Write-Host ""

@@ -137,7 +137,7 @@ class Overlay:
         elif self._drawn_key is not None:
             self.canvas.delete("all")
             self._drawn_key = None
-        self.root.after(40 if visible else 120, self._tick)
+        self.root.after(40 if visible else 250, self._tick)  # idle: 4 wakeups/s, no spinning
 
     # --- drawing -----------------------------------------------------------------
 
