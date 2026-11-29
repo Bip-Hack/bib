@@ -3171,3 +3171,143 @@ async def test_g61_desktop_control_tool_args_pass_security_firewall_without_aler
 
 
 
+
+
+# ---------------------------------------------------------------------------
+# 29.11 live regression: "Type Instagram" with App Store in front typed into the sidebar (focus on the outline)
+# and said "Typed that in."; "type X in <app>" typed the app name too.
+# ---------------------------------------------------------------------------
+
+_APP_STORE_ELS = [
+    {"ref": "e1", "role": "AXOutline", "title": "", "focused": True},
+    {"ref": "e2", "role": "AXCell", "title": "Discover", "focused": True},
+    {"ref": "e3", "role": "AXCell", "title": "Arcade", "focused": True},
+    {"ref": "e10", "role": "AXTextField", "title": "", "focused": False},
+    {"ref": "e12", "role": "AXStaticText", "title": "Discover", "focused": False},
+]
+
+
+async def test_direct_type_app_store_targets_search_field_when_sidebar_has_focus(tmp_path: pathlib.Path) -> None:
+    ep = EpisodicContext(tmp_path / "ep.json")
+    intent = detect_desktop_intent("Type Instagram", episodic=ep, front_app="App Store")
+    assert intent is not None and intent.action == "direct_type"
+    assert intent.params["text"] == "Instagram" and "app" not in intent.params
+    calls: list[tuple[str, dict[str, Any]]] = []
+
+    async def fake_exec(tool: str, args: dict[str, Any]) -> dict[str, Any]:
+        calls.append((tool, args))
+        return {"ok": True, "verified": True}
+
+    res = await execute_desktop_intent(intent, episodic=ep, execute_tool_fn=fake_exec, front_app="App Store",
+                                       screen_elements=_APP_STORE_ELS)
+    assert calls == [("type_text", {"ref": "e10", "text": "Instagram", "submit": False})]
+    assert res["ok"] is True and res["verified"] is True and res["target"] == "only_field"
+
+
+async def test_direct_type_prefers_the_one_search_field_over_other_fields(tmp_path: pathlib.Path) -> None:
+    ep = EpisodicContext(tmp_path / "ep.json")
+    intent = detect_desktop_intent("type hello", episodic=ep, front_app="Music")
+    assert intent is not None
+    els = [{"ref": "e1", "role": "AXList", "title": "", "focused": True},
+           {"ref": "e4", "role": "AXTextField", "title": "Name", "focused": False},
+           {"ref": "e5", "role": "AXSearchField", "title": "", "focused": False}]
+    calls: list[tuple[str, dict[str, Any]]] = []
+
+    async def fake_exec(tool: str, args: dict[str, Any]) -> dict[str, Any]:
+        calls.append((tool, args))
+        return {"ok": True, "verified": True}
+
+    res = await execute_desktop_intent(intent, episodic=ep, execute_tool_fn=fake_exec, screen_elements=els)
+    assert calls == [("type_text", {"ref": "e5", "text": "hello", "submit": False})]
+    assert res["target"] == "search_field"
+
+
+async def test_direct_type_in_app_brings_app_forward_then_types_into_its_field(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from core import desktop_control as dc
+
+    monkeypatch.setattr(dc, "direct_type_app_installed", lambda name: name == "App Store")
+    ep = EpisodicContext(tmp_path / "ep.json")
+    intent = detect_desktop_intent("Type Instagram in App Store", episodic=ep, front_app="Google Chrome")
+    assert intent is not None and intent.action == "direct_type"
+    assert intent.params["text"] == "Instagram" and intent.params["app"] == "App Store"
+    calls: list[tuple[str, dict[str, Any]]] = []
+
+    async def fake_exec(tool: str, args: dict[str, Any]) -> dict[str, Any]:
+        calls.append((tool, args))
+        return {"ok": True, "verified": True}
+
+    async def refresh() -> dict[str, Any]:
+        return {"front_app": "App Store", "elements": _APP_STORE_ELS}
+
+    res = await execute_desktop_intent(
+        intent, episodic=ep, execute_tool_fn=fake_exec, front_app="Google Chrome",
+        screen_elements=[{"ref": "e9", "role": "AXTextField", "title": "Address and search bar", "focused": True}],
+        refresh_screen_fn=refresh, sleep_fn=lambda _s: None,
+    )
+    assert calls == [("open_app", {"app": "App Store"}),
+                     ("type_text", {"ref": "e10", "text": "Instagram", "submit": False})]
+    assert res["ok"] is True and res["app"] == "App Store"
+
+
+def test_direct_type_in_a_place_that_is_no_app_keeps_the_words(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from core import desktop_control as dc
+
+    monkeypatch.setattr(dc, "direct_type_app_installed", lambda name: False)
+    ep = EpisodicContext(tmp_path / "ep.json")
+    intent = detect_desktop_intent("type I live in Berlin", episodic=ep, front_app="TextEdit")
+    assert intent is not None and intent.params["text"] == "I live in Berlin" and "app" not in intent.params
+    intent = detect_desktop_intent("type hello in chrome", episodic=ep, front_app="Notes")
+    assert intent is not None and intent.params == {"text": "hello", "new_line": False, "submit": False,
+                                                    "app": "Google Chrome"}
+
+
+async def test_direct_type_never_types_blind_into_a_focused_list(tmp_path: pathlib.Path) -> None:
+    ep = EpisodicContext(tmp_path / "ep.json")
+    intent = detect_desktop_intent("type Instagram", episodic=ep, front_app="App Store")
+    assert intent is not None
+    calls: list[tuple[str, dict[str, Any]]] = []
+
+    async def fake_exec(tool: str, args: dict[str, Any]) -> dict[str, Any]:
+        calls.append((tool, args))
+        return {"ok": True}
+
+    els = [e for e in _APP_STORE_ELS if e["ref"] != "e10"]
+    res = await execute_desktop_intent(intent, episodic=ep, execute_tool_fn=fake_exec, front_app="App Store",
+                                       screen_elements=els, runner=lambda *a, **k: (0, b"", ""))
+    assert calls == []
+    assert res["ok"] is False and res["spoken_ack"] == "I don't see a text box to type into here."
+
+
+async def test_direct_type_readback_miss_is_not_claimed_as_typed(tmp_path: pathlib.Path) -> None:
+    ep = EpisodicContext(tmp_path / "ep.json")
+    intent = detect_desktop_intent("type Instagram", episodic=ep, front_app="App Store")
+    assert intent is not None
+
+    async def field_stays_empty(tool: str, args: dict[str, Any]) -> dict[str, Any]:
+        return {"ok": True, "data": {"verified": False}}
+
+    res = await execute_desktop_intent(intent, episodic=ep, execute_tool_fn=field_stays_empty,
+                                       front_app="App Store", screen_elements=_APP_STORE_ELS)
+    assert res["ok"] is True and res["verified"] is False
+
+    # Blind keystrokes with AX elements but no field and no focus: never "verified" by default.
+    async def raw_ok(tool: str, args: dict[str, Any]) -> dict[str, Any]:
+        return {"ok": True}
+
+    res_raw = await execute_desktop_intent(
+        intent, episodic=ep, execute_tool_fn=raw_ok, front_app="Finder",
+        screen_elements=[{"ref": "e1", "role": "AXStaticText", "title": "x", "focused": False}],
+    )
+    assert res_raw["method"] == "type_raw" and res_raw["verified"] is False
+
+
+def test_unverified_direct_type_line_is_plain() -> None:
+    from core.daemon import _format_unverified_ack
+
+    assert _format_unverified_ack("direct_type", {"text": "x"}, "Typed 9 raw chars", "App Store") == (
+        "I typed it, but I can't see it in App Store."
+    )

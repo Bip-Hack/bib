@@ -3936,6 +3936,91 @@ _DIRECT_TYPE_MODE_GUARD_RE = re.compile(
     r"^enter\s+(?:full\s*screen|fullscreen)\b",
     re.IGNORECASE,
 )
+# 29.11 live: "type Instagram in App Store" typed "Instagram in App Store" blind. A trailing "in/into <app>"
+# names the app to bring forward first, only when <app> is a known or installed app ("type I live in Berlin" stays).
+_DIRECT_TYPE_IN_APP_RE = re.compile(
+    r"^(?P<body>.+?)\s+(?:in|into|inside)\s+(?:the\s+)?(?P<app>[A-Za-z][\w .&'+-]{0,40}?)(?:\s+app)?\s*[.!]?$",
+    re.IGNORECASE,
+)
+# Roles that take keyboard text even when the AX snapshot shows no editable field (web content, Electron).
+_TEXT_ACCEPTING_FOCUS_ROLES: frozenset[str] = frozenset({"axwebarea", "webarea"})
+# A focused element of these roles swallows keystrokes (type-select in a sidebar, a list): never type blind into it.
+_KEY_SWALLOWING_FOCUS_ROLES: frozenset[str] = frozenset(
+    {"axoutline", "outline", "axlist", "list", "axtable", "table", "axrow", "row", "axcell", "cell",
+     "axbutton", "button", "axcollection"}
+)
+DIRECT_TYPE_APP_SETTLE_SEC = 0.35
+
+
+def _direct_type_app_installed(name: str) -> bool:
+    for root in (pathlib.Path("/Applications"), pathlib.Path.home() / "Applications",
+                 pathlib.Path("/System/Applications"), pathlib.Path("/System/Applications/Utilities")):
+        if (root / f"{name}.app").exists():
+            return True
+    return False
+
+
+direct_type_app_installed: Callable[[str], bool] = _direct_type_app_installed  # test seam
+
+
+def _resolve_direct_type_app(raw: str) -> str | None:
+    """'app store' -> 'App Store' when it names a known or installed app, else None."""
+    clean = " ".join(strip_invisible_and_control(raw).strip().split())
+    if not clean or len(clean) > 40:
+        return None
+    low = clean.lower()
+    if low in _CANONICAL_APP_NAMES:
+        return _CANONICAL_APP_NAMES[low]
+    for cand in dict.fromkeys((clean, clean.title(), " ".join(w[:1].upper() + w[1:] for w in clean.split()))):
+        if direct_type_app_installed(cand):
+            return cand
+    return None
+
+
+def _direct_type_el(el: Any, key: str) -> Any:
+    return el.get(key) if isinstance(el, Mapping) else getattr(el, key, None)
+
+
+def pick_direct_type_target(screen_elements: Sequence[Any] | None) -> tuple[str | None, str]:
+    """Where 'type X' goes: (ref, how). how: 'focused' | 'search_field' | 'only_field' | 'keyboard' | 'blocked' | 'none'.
+
+    1. a focused editable field; 2. a focused web area / Electron content keeps the keyboard (type_raw);
+    3. the app's one search field, else its one text field (App Store: focus sits on the sidebar outline);
+    4. a focused list / outline / button with no field to target is 'blocked' (keys would be swallowed);
+    5. nothing known -> 'none' (type_raw, unverified).
+    """
+    focused_ref = _find_focused_editable_ref(screen_elements)
+    if focused_ref is not None:
+        return focused_ref, "focused"
+    if not screen_elements:
+        return None, "keyboard"
+    focused_roles: list[str] = []
+    search: list[str] = []
+    editable: list[str] = []
+    for el in screen_elements:
+        ref, role, title, enabled, focused = _extract_screen_el_fields(el)
+        role_low = role.lower()
+        if focused:
+            focused_roles.append(role_low)
+        if not enabled or not _AX_REF_RE.fullmatch(ref) or role_low not in _EDITABLE_TEXT_ROLES:
+            continue
+        if bool(_direct_type_el(el, "secure")) or bool(_direct_type_el(el, "is_secure")):
+            continue
+        label = " ".join(
+            str(_direct_type_el(el, k) or "") for k in ("title", "label", "placeholder", "description")
+        ) or title
+        editable.append(ref)
+        if _is_search_element(role, label):
+            search.append(ref)
+    if any(r in _TEXT_ACCEPTING_FOCUS_ROLES for r in focused_roles):
+        return None, "keyboard"
+    if len(search) == 1:
+        return search[0], "search_field"
+    if not search and len(editable) == 1:
+        return editable[0], "only_field"
+    if any(r in _KEY_SWALLOWING_FOCUS_ROLES for r in focused_roles):
+        return None, "blocked"
+    return None, "none"
 
 # --- G9: AX content-link filtering for YouTube / Google search results ---
 _AX_REF_RE = re.compile(r"^e[1-9][0-9]*$")
@@ -4543,6 +4628,14 @@ def _detect_direct_type_intent(
             raw_body = candidate_body
             submit = True
 
+    target_app = ""
+    app_m = _DIRECT_TYPE_IN_APP_RE.fullmatch(raw_body)
+    if app_m:
+        resolved_app = _resolve_direct_type_app(app_m.group("app"))
+        if resolved_app:
+            target_app = resolved_app
+            raw_body = app_m.group("body").strip()
+
     raw_text = _strip_surrounding_quotes(raw_body)
     if not raw_text:
         return None
@@ -4550,10 +4643,13 @@ def _detect_direct_type_intent(
     prepend_newline = bool(nl_tok and "new" in nl_tok)
     final_text = f"\n{raw_text}" if prepend_newline else raw_text
 
+    params: dict[str, Any] = {"text": final_text, "new_line": prepend_newline, "submit": submit}
+    if target_app:
+        params["app"] = target_app
     return DesktopIntent(
         action="direct_type",
         sub_action="new_line" if prepend_newline else "type",
-        params={"text": final_text, "new_line": prepend_newline, "submit": submit},
+        params=params,
         spoken_ack="Typed that in.",
         confirm_required=False,
         raw_utterance=utterance,
@@ -6961,19 +7057,50 @@ async def execute_desktop_intent(
         verified = False
         detail = ""
         method = "type_text"
+        target_how = "none"
+        target_app = str(intent.params.get("app") or "").strip()
+        elements: Sequence[Any] | None = screen_elements
 
         if execute_tool_fn is not None:
-            focused_ref = _find_focused_editable_ref(screen_elements)
-            if focused_ref is not None:
+            # "type X in <app>": bring <app> forward first, then read its fresh snapshot.
+            if target_app and target_app.lower() != str(front_app or "").strip().lower():
+                app_ok, app_detail, _ = await _call_tool(execute_tool_fn, "open_app", {"app": target_app}, tool_log)
+                if not app_ok:
+                    return {
+                        "ok": False, "verified": False, "action": action, "sub_action": intent.sub_action,
+                        "method": "open_app", "confirm_required": False,
+                        "spoken_ack": f"I couldn't bring {target_app} up to type there.",
+                        "detail": app_detail or f"open_app {target_app} failed", "tools": tool_log,
+                    }
+                await _sleep_maybe_sync(DIRECT_TYPE_APP_SETTLE_SEC, sleep_fn)
+                if refresh_screen_fn is not None:
+                    fresh = refresh_screen_fn()
+                    if inspect.isawaitable(fresh):
+                        fresh = await fresh
+                    if isinstance(fresh, Mapping):
+                        elements = list(fresh.get("elements") or [])
+                        front_app = str(fresh.get("front_app") or front_app)
+            target_ref, target_how = pick_direct_type_target(elements)
+            if target_how == "blocked":
+                where = target_app or front_app or "here"
+                return {
+                    "ok": False, "verified": False, "action": action, "sub_action": intent.sub_action,
+                    "method": "none", "confirm_required": False,
+                    "spoken_ack": "I don't see a text box to type into here.",
+                    "detail": f"No text field in {where}; keyboard focus is on a list, never typed blind",
+                    "tools": tool_log,
+                }
+            if target_ref is not None:
                 ok, detail, raw_res = await _call_tool(
                     execute_tool_fn,
                     "type_text",
-                    {"ref": focused_ref, "text": text, "submit": submit},
+                    {"ref": target_ref, "text": text, "submit": submit},
                     tool_log,
                 )
                 if ok:
+                    data = raw_res.get("data") if isinstance(raw_res, Mapping) else None
                     verified = (
-                        bool(raw_res.get("verified", True))
+                        bool(raw_res.get("verified", (data or {}).get("verified", True)))
                         if isinstance(raw_res, Mapping)
                         else True
                     )
@@ -6987,10 +7114,13 @@ async def execute_desktop_intent(
                     tool_log,
                 )
                 if ok:
+                    # Keystrokes with no field to read back: verified only where AX can't see the field anyway
+                    # (empty snapshot, focused web content); otherwise the turn says it couldn't confirm.
+                    blind_default = target_how == "keyboard"
                     verified = (
-                        bool(raw_res.get("verified", True))
+                        bool(raw_res.get("verified", blind_default))
                         if isinstance(raw_res, Mapping)
-                        else True
+                        else blind_default
                     )
 
         if not ok:
@@ -7016,6 +7146,8 @@ async def execute_desktop_intent(
             "chars": len(text),
             "submit": submit,
             "method": method,
+            "target": target_how,
+            "app": target_app or front_app,
             "confirm_required": False,
             "spoken_ack": "Typed that in." if ok else "Could not type into the focused field.",
             "detail": detail or f"Typed {len(text)} chars via {method}",

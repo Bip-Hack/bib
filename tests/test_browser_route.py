@@ -88,3 +88,46 @@ def test_profile_launcher_argv_never_default(monkeypatch: pytest.MonkeyPatch) ->
     monkeypatch.setenv("BIP_CHROME_PROFILE", "Default")
     argv = chrome_profile.open_argv("https://discord.com/app")
     assert argv[4] == "--profile-directory=Profile 1" and chrome_profile.is_profile_open_argv(argv)
+
+
+async def test_quick_op_turns_log_an_exec_line_and_never_fail_silently(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """29.11 live: 'open Chrome' and 'create a new note' (quick_ops) left no [exec] line; the note one came back
+    'unverified' with no line and Bip said nothing."""
+    import core
+    from core import daemon as daemon_mod
+    from core.daemon import BipDaemon
+    from core.desktop_control import EpisodicContext
+    from core.telemetry import TelemetryStore
+
+    class _FakeQuickOps:
+        @staticmethod
+        async def try_quick_op(utterance: str, context: Any, daemon: Any) -> dict[str, Any] | None:
+            if "note" in utterance:
+                return {"status": "unverified", "sub_action": "note", "route": "quick_ops", "tools": ["press_keys"],
+                        "spoken_ack": ""}
+            return None
+
+    monkeypatch.setattr(core, "quick_ops", _FakeQuickOps, raising=False)
+    with tempfile.TemporaryDirectory(dir="/tmp", prefix="bip_qo_") as sd:
+        tel = TelemetryStore(db_path=tmp_path / "t.sqlite3")
+        d = BipDaemon(socket_path=pathlib.Path(sd) / "u.sock", telemetry=tel,
+                      episodic=EpisodicContext(tmp_path / "e.json"), native_client=_Native(),  # type: ignore[arg-type]
+                      enable_pipelines=True, offline=True)
+        logs: list[str] = []
+        d._log = logs.append  # type: ignore[method-assign]
+        await d.start()
+        try:
+            res = await d.handle_utterance("Can you create a new note", refresh_context=False)
+            assert res["spoken_ack"] == daemon_mod.QUICK_OP_FAILED_LINE
+            assert "[exec] quick_op note: press_keys -> unverified" in logs
+            assert f"[bip] {daemon_mod.QUICK_OP_FAILED_LINE}" in logs
+            logs.clear()
+            res = await d.handle_utterance("open chrome", refresh_context=False)
+            assert res.get("sub_action") == "browser_route"
+            assert any(line.startswith("[exec] quick_op browser_route: open_app -> ok") for line in logs), logs
+            assert not any(line.startswith("[bip] ") for line in logs)  # success stays silent
+        finally:
+            await d.stop()
+            tel.close()
