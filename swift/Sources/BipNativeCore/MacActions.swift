@@ -2087,8 +2087,11 @@ public final class MacActions: @unchecked Sendable {
     /// Window chords in Chrome go to the MAIN Chrome: a temp (--user-data-dir) Chrome in front -> the main pid
     /// first, or a profile launch when there is none. Returns a result when the chord must not be posted.
     private func ensureMainChromeFront(chord: String, start: CFAbsoluteTime) -> ToolExecutionResult? {
+        // 29.11 live: NSWorkspace.frontmostApplication lagged behind a just-activated Photo Booth, so its cmd+t
+        // (Take Photo) was taken for a Chrome "new tab" and opened Chrome. Use the live front app (AX focus ->
+        // topmost window -> NSWorkspace), the same source the snapshot's front_app comes from.
         guard ChromeProfile.isWindowChord(chord),
-              let front = NSWorkspace.shared.frontmostApplication,
+              let front = axReader.resolveFrontmostUserApp()?.app ?? NSWorkspace.shared.frontmostApplication,
               front.bundleIdentifier == ChromeProfile.bundleId else { return nil }
         let ps = chromePsOutput()
         if ChromeProfile.isMainChrome(pid: front.processIdentifier, psOutput: ps) { return nil }
