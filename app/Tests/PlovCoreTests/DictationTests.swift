@@ -253,6 +253,15 @@ struct DictationTests {
         )
         #expect(wordBoundary == .dictate(text: "Bible verses are quoted here."))
 
+        let heyBip = DictationTextProcessor.route(
+            transcript: "Hey BIP, export this canvas as PNG.",
+            wakeWordRoutingEnabled: true
+        )
+        #expect(heyBip == .bibCommand(
+            command: "export this canvas as PNG.",
+            originalTranscript: "Hey BIP, export this canvas as PNG."
+        ))
+
         let heyBib = DictationTextProcessor.route(
             transcript: "Hey Bib, export this canvas as PNG.",
             wakeWordRoutingEnabled: true
@@ -263,10 +272,10 @@ struct DictationTests {
         ))
 
         let disabled = DictationTextProcessor.route(
-            transcript: "Hey Bib, export this canvas as PNG.",
+            transcript: "Hey BIP, export this canvas as PNG.",
             wakeWordRoutingEnabled: false
         )
-        #expect(disabled == .dictate(text: "Hey Bib, export this canvas as PNG."))
+        #expect(disabled == .dictate(text: "Hey BIP, export this canvas as PNG."))
     }
 
     // MARK: - Reliable Paste Transaction State (Handy parity)

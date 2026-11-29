@@ -38,7 +38,7 @@ enum BibKeychainStore {
             var addQuery = baseQuery
             addQuery[kSecValueData as String] = data
             addQuery[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-            addQuery[kSecAttrLabel as String] = "Bib Cloud Brain (\(provider.displayName))"
+            addQuery[kSecAttrLabel as String] = "BIP Cloud Brain (\(provider.displayName))"
             let addStatus = SecItemAdd(addQuery as CFDictionary, nil)
             return addStatus == errSecSuccess
         }

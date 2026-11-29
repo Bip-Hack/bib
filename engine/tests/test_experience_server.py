@@ -277,5 +277,6 @@ def test_persona_messages_reach_the_chat_model(monkeypatch: pytest.MonkeyPatch) 
     assert messages[-1]["content"].endswith("[Antwortsprache: Deutsch]")
     english = server.build_chat_messages("Hey big, who won the World Cup 2014?", spicy_mode=True)
     assert english[-1]["content"].startswith("who won the World Cup 2014?")
+    assert server.clean_spoken_reply('BIP: "**Done** 😄"') == "Done"
     assert server.clean_spoken_reply('Bib: "**Done** 😄"') == "Done"
     assert json.dumps(messages, ensure_ascii=False)

@@ -441,7 +441,7 @@ final class PlovAppState {
             bib: CompareSideResult(
                 side: "bib",
                 label: "BIP (Distil)",
-                model: "Bib-Qwen3.5-2B-Distil",
+                model: "BIP-Qwen3.5-2B-Distil",
                 action: "point",
                 targetId: 12,
                 targetLabel: "Export PNG",
@@ -476,7 +476,7 @@ final class PlovAppState {
         actionLabel = "Base vs BIP"
         speech = "Base missed 'Cancel' (342 ms) · BIP hit 'Export PNG' (184 ms)."
         latencyMs = 184
-        modelName = "Bib-Qwen3.5-2B-Distil"
+        modelName = "BIP-Qwen3.5-2B-Distil"
         syncNotchActivity()
     }
 

@@ -69,6 +69,7 @@ _STOP_WORDS = frozenset(
         "you",
         "could",
         "would",
+        "bip",
         "bib",
         "plov",
         "plovik",
@@ -680,7 +681,7 @@ class CompareManager:
                 self.trained_url,
                 False,
                 None,
-                trained_label if source != "fallback_base" else "Bib-Distil",
+                trained_label if source != "fallback_base" else "BIP-Distil",
             )
 
         if model_path is None and lora_path is None:
@@ -866,7 +867,7 @@ class CompareManager:
                 f"{base_model_name} + {lora_path.stem}"
                 if lora_path is not None
                 else (
-                    "Bib-Distil"
+                    "BIP-Distil"
                     if trained_ready
                     else f"{base_model_name} (Fallback)"
                 )
@@ -951,7 +952,7 @@ class CompareManager:
         trained_model_name = (
             model_path.stem
             if model_path is not None
-            else (lora_path.stem if lora_path is not None else "Bib-Qwen3.5-2B-Distil")
+            else (lora_path.stem if lora_path is not None else "BIP-Qwen3.5-2B-Distil")
         )
 
         round_item = CompareRound(
@@ -976,7 +977,7 @@ class CompareManager:
             ),
             bib=CompareSideResult(
                 side="bib",
-                label="Bib (Distil)",
+                label="BIP (Distil)",
                 model=trained_model_name,
                 action="point",
                 target_id=bib_id,

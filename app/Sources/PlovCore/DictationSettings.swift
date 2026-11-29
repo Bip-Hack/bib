@@ -215,7 +215,7 @@ public struct DictationSettings: Codable, Sendable, Equatable {
         filterFillerWords: Bool = false,
         customWords: [String] = [],
         bibWakeWordRoutingEnabled: Bool = true,
-        bibWakePrefixes: [String] = ["hey bib", "bib"],
+        bibWakePrefixes: [String] = ["hey bip", "bip", "hey bib", "bib"],
         modelIdleUnloadSeconds: Int = 300,
         historyLimit: Int = 200,
         whisperServerPort: Int = 8178,

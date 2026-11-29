@@ -43,7 +43,7 @@ PLAN_JSON_SCHEMA: dict[str, Any] = {
 }
 
 PLAN_SYSTEM_PROMPT = (
-    "You are Bib's planner on a Mac. Turn the user's request into at most 4 concrete UI steps for the app on screen. "
+    "You are BIP's planner on a Mac. Turn the user's request into at most 4 concrete UI steps for the app on screen. "
     "Input: JSON with `app_name`, `window_title`, `elements` (visible `{id, role, title}`; titles may be German) and `user_goal`. "
     "Each step is one of: "
     "click (target = the exact title of a visible element, or the title you expect on the next screen), "

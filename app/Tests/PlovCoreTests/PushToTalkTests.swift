@@ -177,6 +177,7 @@ struct PushToTalkTests {
         #expect(speechDeniedWithWhisper.blockingIssue == nil)
 
         #expect(VoicePermissionIssue.microphone.detail(isRunningFromAppBundle: false).contains("start-sample.sh"))
+        #expect(VoicePermissionIssue.microphone.detail(isRunningFromAppBundle: false).contains("BIP"))
         #expect(VoicePermissionIssue.microphone.detail(isRunningFromAppBundle: true).contains("Microphone"))
     }
 }

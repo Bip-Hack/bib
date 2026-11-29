@@ -1682,7 +1682,7 @@ private func performWebAct(
         if isSecureNode(role: info.role, subrole: info.subrole) || isSensitiveFieldLabel(info.label) {
             return output(
                 ok: false, blocked: true, reason: "sensitive_field_never_typed", label: info.label, role: info.role,
-                resolvedBy: resolvedBy, detail: "Bib never types passwords, codes or card numbers."
+                resolvedBy: resolvedBy, detail: "BIP never types passwords, codes or card numbers."
             )
         }
     }

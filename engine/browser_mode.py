@@ -438,7 +438,7 @@ class BrowserModeRunner:
             error = str(capture.get("error") or "no page content")
             speech = "I can't see any web page content in the front browser window."
             if capture.get("trusted") is False:
-                speech = "Bib needs Accessibility permission to read web pages."
+                speech = "BIP needs Accessibility permission to read web pages."
             return None, BrowserOutcome(action=action, ok=False, beam="alert", mood="alert", speech=speech, error=error)
         return capture, None
 

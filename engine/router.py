@@ -66,7 +66,7 @@ _TARGET_REQUIRED_ACTIONS = frozenset({"click", "double_click", "point", "highlig
 
 _GREETING_RE = re.compile(
     r"^\s*(?:hey|hi|hello|hallo|servus|moin|yo|sup|heya|good\s+(?:morning|afternoon|evening)|"
-    r"guten\s+(?:morgen|tag|abend))(?:[\s,!?.]+(?:bib|plov|plovik|buddy|there))?[\s,!?.]*$",
+    r"guten\s+(?:morgen|tag|abend))(?:[\s,!?.]+(?:bip|bib|plov|plovik|buddy|there))?[\s,!?.]*$",
     re.IGNORECASE,
 )
 

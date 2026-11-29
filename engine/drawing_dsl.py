@@ -161,8 +161,8 @@ DRAWING_DSL_JSON_SCHEMA: dict[str, Any] = {
 }
 
 DRAWING_DSL_SYSTEM_PROMPT = (
-    "You are Bib, an ultra-fast on-device visual explainer running locally on Apple Silicon. "
-    "Output ONE compact single-line JSON object in Bib's Drawing DSL (canvas 640x380, no markdown fences, omit all null/unused keys). "
+    "You are BIP, an ultra-fast on-device visual explainer running locally on Apple Silicon. "
+    "Output ONE compact single-line JSON object in BIP's Drawing DSL (canvas 640x380, no markdown fences, omit all null/unused keys). "
     "Pick exact `kind`: 'chart' (spending/metrics), 'schema' (tables/ER), 'flow' (code/pipelines), 'callout' (circled lasso), 'annotate' (UI steps), or 'diagram'. "
     "ALWAYS emit 3 to 5 separate objects in `parts` (p1, p2, p3, ...) with 1-2 shapes per part and <=10-word `narration` so strokes stream progressively. "
     "Shape types: box(x,y,w,h,title,subtitle), bar(x,y,w,h,label,value), arrow(x1,y1,x2,y2,label), circle(cx,cy,r,label), step(x,y,num,label), callout(x,y,label), line(x1,y1,x2,y2,label). "
@@ -1032,7 +1032,7 @@ def build_instant_drawing_dsl(
                 DrawingPartSpec(
                     id="p5",
                     label="Tools (€140)",
-                    narration="Software and cloud tools are €140—Bib keeps local AI at €0.",
+                    narration="Software and cloud tools are €140—BIP keeps local AI at €0.",
                     shapes=[
                         DrawingShapeSpec(type="bar", color="violet", x=468, y=282, w=88, h=38, label="Tools", value="€140"),
                         DrawingShapeSpec(type="callout", color="emerald", x=416, y=54, label="Local AI: €0 / mo"),
@@ -1078,7 +1078,7 @@ def build_instant_drawing_dsl(
                 DrawingPartSpec(
                     id="p4",
                     label="4. Progressive Render",
-                    narration="Step 4 streams strokes onto the glass overlay while Bib speaks.",
+                    narration="Step 4 streams strokes onto the glass overlay while BIP speaks.",
                     shapes=[
                         DrawingShapeSpec(type="arrow", color="emerald", x1=504, y1=152, x2=504, y2=214, label="Stream"),
                         DrawingShapeSpec(type="box", color="emerald", x=416, y=214, w=178, h=86, title="4. Live Overlay", subtitle="SVG draw-on + voice"),
@@ -1125,7 +1125,7 @@ def build_instant_drawing_dsl(
             DrawingPartSpec(
                 id=f"p{len(parts) + 1}",
                 label="Next Step",
-                narration=f"Click {target_label} or ask Bib to walk through it step by step.",
+                narration=f"Click {target_label} or ask BIP to walk through it step by step.",
                 shapes=[
                     DrawingShapeSpec(type="callout", color="violet", x=224, y=38, label=f"Lasso match in {app_name or 'App'}"),
                 ],

@@ -30,11 +30,11 @@ _GREETING_ONLY_RE = re.compile(
 
 _APPROVE_WORDS = (
     r"yes|yeah|yep|yup|sure|ok|okay|do it|go|go ahead|go for it|confirm|confirmed|approve|approved|"
-    r"press it|click it now|send it|ja|jawohl|mach|mach das|mach es|los|passt|genau|please|bitte|bib|thanks|now"
+    r"press it|click it now|send it|ja|jawohl|mach|mach das|mach es|los|passt|genau|please|bitte|bip|bib|thanks|now"
 )
 _REJECT_WORDS = (
     r"no|nope|nah|cancel|cancel that|cancel it|stop|abort|never ?mind|forget it|don'?t|wait|nein|stopp|"
-    r"abbrechen|lass|lass es|please|bitte|bib|thanks|that|it"
+    r"abbrechen|lass|lass es|please|bitte|bip|bib|thanks|that|it"
 )
 # Whole utterance must consist only of approval (or rejection) words, so "yes, and also delete X"
 # never counts as a bare approval.
@@ -111,10 +111,10 @@ def strip_wake_name(transcript: str) -> str:
 
 
 def normalize_greeting(transcript: str) -> str:
-    """Map a misheard greeting ("Hey big.") back to "Hey Bib" so persona replies stay on-name."""
+    """Map a misheard greeting ("Hey big.") back to "Hey BIP" so persona replies stay on-name."""
     text = (transcript or "").strip()
     if _GREETING_ONLY_RE.match(text):
-        return re.sub(r"\b(?:big|bip|bob|pip|beep)\b", "Bib", text, flags=re.IGNORECASE)
+        return re.sub(r"\b(?:bib|big|bip|bob|pip|beep)\b", "BIP", text, flags=re.IGNORECASE)
     return text
 
 

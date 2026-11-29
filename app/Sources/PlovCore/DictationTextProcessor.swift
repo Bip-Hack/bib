@@ -86,7 +86,7 @@ public enum DictationTextProcessor {
     public static func route(
         transcript: String,
         wakeWordRoutingEnabled: Bool,
-        wakePrefixes: [String] = ["hey bib", "bib"]
+        wakePrefixes: [String] = ["hey bip", "bip", "hey bib", "bib"]
     ) -> DictationCommandRoute {
         let cleaned = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleaned.isEmpty else { return .empty }

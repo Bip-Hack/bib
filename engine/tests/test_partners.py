@@ -272,7 +272,7 @@ async def test_vonage_live_rest_contract_hides_sandbox_hint(
     def handler(request: httpx.Request) -> httpx.Response:
         if request.url == httpx.URL("https://api.nexmo.com/v2/verify"):
             body = json.loads(request.content.decode())
-            assert body["brand"] == "Bib"
+            assert body["brand"] == "BIP"
             assert body["workflow"][0]["channel"] == "sms"
             assert body["workflow"][0]["to"] == "491700000000"
             return httpx.Response(202, json={"request_id": "vonage-req-999"})
@@ -837,13 +837,13 @@ def test_server_tavily_opt_in_and_chdb_memory_command(
 
             mem_cmd = client.post(
                 "/api/command",
-                json={"prompt": "How much time did Bib save me today?"},
+                json={"prompt": "How much time did BIP save me today?"},
             )
             assert mem_cmd.status_code == 200
             mem_body = mem_cmd.json()
             assert mem_body["action"] == "memory"
             assert mem_body["source_mode"] == "offline"
             assert "chDB" in mem_body["source_label"]
-            assert "Bib saved you" in mem_body["speech"]
+            assert "BIP saved you" in mem_body["speech"]
     finally:
         test_store.close()

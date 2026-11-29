@@ -65,14 +65,14 @@ for arg in "$@"; do
             cat <<'EOF'
 Usage: ./start-sample.sh [--no-app] [--no-ui] [--download-2b] [--download-8b] [--clean] [--compare]
 
-Starts the 100% local Bib Mac prototype stack on 127.0.0.1:
+Starts the 100% local BIP Mac prototype stack on 127.0.0.1:
   1. llama-server (:8080) with always-warm fast Qwen3.5-2B GGUF + JSON-schema grammar
   2. Deep ~8B tier (:8081, started by engine/router.py: prewarmed for chat on Macs with >= 24 GB RAM,
      otherwise on demand; thinks with a bounded budget for Teach Mode and multi-step plans)
   3. plov-ax native macOS AX capture + AXPress helper
-  4. Bib FastAPI + WebSocket engine (:8765) with Bib persona (Spicy ON by default)
+  4. BIP FastAPI + WebSocket engine (:8765) with BIP persona (Spicy ON by default)
   5. buddy-ui (:5173, unless --no-ui)
-  6. Bib.app native macOS overlay + hotkey (Option+Space / Option+Cmd+P) + Approval Card (unless --no-app)
+  6. BIP native macOS overlay + hotkey (Option+Space / Option+Cmd+P) + Approval Card (unless --no-app)
 
 Environment overrides:
   PLOV_MODEL_PATH          Explicit 2B GGUF file path
@@ -357,7 +357,7 @@ fi
 
 echo ""
 echo "=================================================================="
-echo "  BIB LOCAL MAC PROTOTYPE — 100% OFFLINE ON 127.0.0.1"
+echo "  BIP LOCAL MAC PROTOTYPE — 100% OFFLINE ON 127.0.0.1"
 echo "=================================================================="
 if [[ -n "$DEFAULT_LORA_PATH" && -f "$DEFAULT_LORA_PATH" ]]; then
 echo "  Fast Tier (2B warm): http://127.0.0.1:$LLAMA_PORT  ($MODEL_BASENAME + $(basename "$DEFAULT_LORA_PATH") · Distil default)"
@@ -369,20 +369,20 @@ echo "  Deep Tier (8B):      http://127.0.0.1:$MODEL_8B_PORT  ($(basename "$MODE
 else
 echo "  Deep Tier (8B lazy): not cached (graceful 2B fallback; download via ./start-sample.sh --download-8b)"
 fi
-echo "  Bib Persona:         spicy_mode=$SPICY_MODE (1-click Clean toggle in UI / menu bar)"
+echo "  BIP Persona:         spicy_mode=$SPICY_MODE (1-click Clean toggle in UI / menu bar)"
 echo "  AX Backend:          $ACTIVE_AX_BACKEND"
 echo "  Voice TTS:           enabled=$VOICE_ENABLED (mode=$VOICE_MODE · Phonon offline / Gradium online)"
-echo "  Bib Engine API:      http://127.0.0.1:$ENGINE_PORT/api/health"
-echo "  Bib WebSocket:       ws://127.0.0.1:$ENGINE_PORT/ws"
+echo "  BIP Engine API:      http://127.0.0.1:$ENGINE_PORT/api/health"
+echo "  BIP WebSocket:       ws://127.0.0.1:$ENGINE_PORT/ws"
 if [[ "$UI_STARTED" == "true" ]]; then
 echo "  Buddy UI (Preview):  http://127.0.0.1:$UI_PORT"
 echo "  Buddy UI (Overlay):  http://127.0.0.1:$UI_PORT/?mode=overlay"
 fi
 if [[ "$APP_STARTED" == "true" ]]; then
-echo "  macOS Shell:         Bib.app running in Menu Bar (signed bundle: macOS asks for Mic + Speech on first talk)"
-echo "  Voice Push-to-Talk:  Hold Option+Space (>=220ms) or click Mic -> on-device STT -> Bib Phonon"
+echo "  macOS Shell:         BIP running in Menu Bar (signed bundle: macOS asks for Mic + Speech on first talk)"
+echo "  Voice Push-to-Talk:  Hold Option+Space (>=220ms) or click Mic -> on-device STT -> BIP Phonon"
 echo "  Live Command HUD:    Tap Option+Space (or Option+Cmd+P)"
-echo "                       -> AX capture -> Bib points -> Approval Card -> AXPress"
+echo "                       -> AX capture -> BIP points -> Approval Card -> AXPress"
 else
 echo "  macOS Shell:         not launched (run without --no-app or: \"$APP_DIR/make-bundle.sh\" && open \"$APP_BUNDLE\")"
 fi

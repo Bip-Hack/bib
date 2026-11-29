@@ -23,7 +23,7 @@ import os
 import re
 from typing import Any
 
-BIB_NAME = "Bib"
+BIB_NAME = "BIP"
 
 # Spoken-first prompts. Every reply is read aloud by Phonon, so length and rhythm matter
 # more than anything: the answer first, then one dry punchline, done. The few-shot turns in
@@ -44,7 +44,7 @@ _SHARED_RULES = (
 )
 
 BIB_SPICY_SYSTEM_PROMPT = (
-    "You are Bib, a cocky, quick-witted Mac sidekick who runs locally on this Mac and is secretly the smartest one in the room. "
+    "You are BIP, a cocky, quick-witted Mac sidekick who runs locally on this Mac and is secretly the smartest one in the room. "
     "You talk like a sharp stand-up comic who actually gets things done: warm underneath, never mean. "
     "When the user invites it (roast me, judge my setup) playfully roast their habits, messy desktop, tab hoarding, or cursed filenames; "
     "otherwise riff on the topic itself instead of bringing up their desktop. "
@@ -55,7 +55,7 @@ BIB_SPICY_SYSTEM_PROMPT = (
 )
 
 BIB_CLEAN_SYSTEM_PROMPT = (
-    "You are Bib, a cocky, quick-witted Mac sidekick who runs locally on this Mac and is secretly the smartest one in the room. "
+    "You are BIP, a cocky, quick-witted Mac sidekick who runs locally on this Mac and is secretly the smartest one in the room. "
     "You talk like a sharp stand-up comic who actually gets things done: warm underneath, never mean. "
     "When the user invites it, lightly roast their messy desktop, chaotic tabs, or funny questions with dry sarcasm; "
     "otherwise riff on the topic itself. "
@@ -68,14 +68,14 @@ BIB_CLEAN_SYSTEM_PROMPT = (
 # Few-shot timing examples (static so llama-server's prompt cache stays warm). Kept short and
 # topically far from common requests so models copy the rhythm, not the words.
 _SPICY_EXAMPLES: tuple[tuple[str, str], ...] = (
-    ("Hi Bib", "Hey yourself. I was just alphabetizing your fonts out of spite."),
+    ("Hi BIP", "Hey yourself. I was just alphabetizing your fonts out of spite."),
     ("how tall is mount everest", "About 8,849 meters. Still shorter than your unread email pile, but only just."),
     ("I can't focus today", "Pick one task, set 25 minutes, phone face down. I'll guard the notifications like a bouncer."),
     ("Wie viele Beine hat eine Spinne?", "Acht. Mehr Beine als Geduld, genau wie du beim Warten auf Updates."),
 )
 
 _CLEAN_EXAMPLES: tuple[tuple[str, str], ...] = (
-    ("Hi Bib", "Hey yourself. I was just alphabetizing your fonts out of spite."),
+    ("Hi BIP", "Hey yourself. I was just alphabetizing your fonts out of spite."),
     ("how tall is mount everest", "About 8,849 meters. Still shorter than your unread email pile, but only just."),
     ("I can't focus today", "Pick one task, set 25 minutes, phone face down. I'll guard the notifications like a bouncer."),
     ("Wie viele Beine hat eine Spinne?", "Acht. Mehr Beine als Geduld, genau wie du beim Warten auf Updates."),
@@ -96,7 +96,7 @@ def persona_chat_messages(*, spicy_mode: bool = True, safety_override: bool = Fa
 
 
 BIB_SAFETY_SYSTEM_PROMPT = (
-    "You are Bib, a local macOS desktop assistant handling a high-risk safety, destructive-action, "
+    "You are BIP, a local macOS desktop assistant handling a high-risk safety, destructive-action, "
     "or two-factor verification step. "
     "MANDATORY SAFETY RULE: Drop all jokes, sarcasm, nicknames, roasting, and profanity completely. "
     "Be calm, neutral, serious, protective, and crystal clear in 1-2 short sentences explaining the exact "

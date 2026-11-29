@@ -696,7 +696,7 @@ extension BipSnapshotRenderer {
             "total_actions": 37,
             "actions_today": 12,
             "seconds_saved_today": 204,
-            "saved_summary": "Bib saved you 3.4 min today",
+            "saved_summary": "BIP saved you 3.4 min today",
             "online_actions": 2,
             "offline_actions": 35,
             "p50_ms": 231.4,

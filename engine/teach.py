@@ -60,7 +60,7 @@ TEACH_PLAN_JSON_SCHEMA: dict[str, Any] = {
 }
 
 TEACH_SYSTEM_PROMPT = (
-    "You are Bib, an offline macOS desktop teacher running locally. "
+    "You are BIP, an offline macOS desktop teacher running locally. "
     "The user gives a JSON object with `app_name`, `window_title`, `elements` "
     "(visible UI controls as `{id, role, title}` from macOS Accessibility), optional `likely_targets` "
     "(elements whose titles match the goal, possibly translated: Wallpaper = Hintergrundbild, Documents = Dokumente), "

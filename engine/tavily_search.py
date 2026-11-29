@@ -52,7 +52,7 @@ _LOCAL_UI_INTENT_RE = re.compile(
 
 # Self-memory / Bib meta questions stay 100% local via chDB or local persona.
 _BIB_SELF_RE = re.compile(
-    r"\b(?:bib|plov|plovik)\b.*\b(?:saved|stats|memory|history|actions?|apps?|help|doing|working)\b"
+    r"\b(?:bip|bib|plov|plovik)\b.*\b(?:saved|stats|memory|history|actions?|apps?|help|doing|working)\b"
     r"|\b(?:how\s+much\s+time|minutes?\s+saved|recent\s+actions?|which\s+apps?|my\s+stats|my\s+memory)\b",
     re.IGNORECASE,
 )

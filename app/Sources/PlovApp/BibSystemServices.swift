@@ -256,7 +256,7 @@ enum BibLaunchAtLoginManager {
     @discardableResult
     static func setEnabled(_ enabled: Bool) -> String? {
         guard isAvailableInCurrentBundle else {
-            return "Launch at Login activates when running as signed Bib.app."
+            return "Launch at Login activates when running as the signed BIP app."
         }
         do {
             if enabled {
