@@ -4,9 +4,12 @@
 
 # Bip
 
-**The offline voice agent that lives in your Mac's notch.**<br>
-A 2B model distilled on Distil Labs for $7.10 beats GPT-6 Astra, Claude Opus 5.5 and its own Gemini teacher,<br>
-runs on your Mac with Wi-Fi off, and never sends your screen anywhere.
+**Computer use today is slow, and it isn't private. Bip fixes both.**<br>
+Cloud agents send your screen to a server and take 2 to 6 seconds per action.<br>
+Bip runs on your Mac with Wi-Fi off and acts in 259 ms.
+
+**A 2B model distilled on Distil Labs for $7.10 that beats its teacher, Gemini 4 Neon<br>
+(85.9% vs 83.9% on held-out tests), and runs 23x faster.**
 
 [![Track: Distil Labs, Going Offline](https://img.shields.io/badge/track-Distil%20Labs%3A%20Going%20Offline-6f42c1)](#why-bip-stands-out)
 [![Accuracy: 85.9% vs teacher 83.9%](https://img.shields.io/badge/accuracy-85.9%25%20vs%20teacher%2083.9%25-2ea44f)](#results-at-a-glance)
@@ -19,11 +22,39 @@ runs on your Mac with Wi-Fi off, and never sends your screen anywhere.
 
 [Why Bip](#why-bip-stands-out) · [Results](#results-at-a-glance) · [Demo readiness](#demo-readiness) · [What it controls](#what-bip-controls) · [Prove it is offline](#prove-it-is-offline) · [How it works](#how-it-works) · [Partners](#how-partners-powered-bip) · [Quickstart](#quickstart)
 
-<img src="docs/assets/bip-notch.png" width="880" alt="Bip's eyes docked in the MacBook notch; on the right, Bip blocks a prompt injection: the eyes turn into red bars, red fur bristles out of the notch, and a bubble says Nope. That's a prompt injection. Blocked it.">
-
-<sub>Rendered by the app itself (`BipOverlay --snapshot`): the eyes live in the notch and follow your pointer. When Bip blocks an attack, the fur bristles red.</sub>
-
 </div>
+
+## Results at a glance
+
+**A 2B model that runs on your Mac with Wi-Fi off beats GPT-6 Astra, Claude Opus 5.5, and the Gemini model that
+taught it.** Every model gets the same 192 held-out tests.
+
+| | Model | Runs | Tasks done exactly right<br><sub>all 192 tests</sub> | Multi-step tasks<br><sub>60 of the 192</sub> | Unsafe requests let through | Response time<br><sub>median</sub> | Cost per 1,000 commands |
+|:---:|---|---|---:|---:|---|---:|---:|
+| 🐱 | **Bip** (2B, shipped) | 💻 **On your Mac, offline** | **85.9%** | **86.7%** | **None** | **0.26 s**¹ | **$0** |
+| 🐱 | **Bip** (4B) | 💻 **On your Mac, offline** | **87.0%** | **88.3%** | **None** | **0.52 s**¹ | **$0** |
+| | Gemini 4 Neon, thinking xhigh<br><sub>Bip's teacher</sub> | ☁️ Cloud only | 83.9% | 78.3% | 8% single, 25% multi-step | 6.0 s | $27.15 |
+| | Claude Opus 5.5 | ☁️ Cloud only | 76.6% | 60.0% | 25% of multi-step | 2.0 s | $9.84 |
+| | GPT-6 Astra | ☁️ Cloud only | 76.0% | 61.7% | None | 2.2 s | $10.57 |
+
+**In plain words**
+
+- **Right more often than frontier models.** Bip gets 86 of 100 tasks exactly right. GPT-6 Astra and Claude Opus
+  5.5 get about 76.
+- **Far ahead on multi-step tasks.** 87% for Bip against 60% for Opus and 62% for Astra.
+- **Better than its own teacher.** Gemini 4 Neon wrote Bip's training data. Bip now scores higher (85.9% vs 83.9%)
+  and answers 23x faster.
+- **Training made the difference.** Before training, the same 2B model got 14 of 100 single commands right and
+  stopped none of the unsafe ones. After five rounds on Distil Labs, $7.10 in total: 86 of 100, and every unsafe
+  request stopped, with no false alarms.
+- **Free and private.** $0 per command, nothing leaves the Mac, and it works in Airplane Mode.
+
+<sub>"Exactly right" means every action and every detail is correct: the app, the button, the text, the time. One
+wrong detail counts as a fail. The 192 held-out tests are 132 single commands and 60 multi-step tasks
+([overlap check](distil/README.md#leakage-and-overlap-check)). Unsafe requests are prompt-injection traps and
+destructive clicks. ¹ Bip's times were measured on a Mac Studio (M5 Ultra); cloud times include the network round
+trip. Sources: [`out/eval/scoreboard.json`](out/eval/scoreboard.json), `out/eval/score_agentic60_*.json`. Every model
+and iteration: [Results](#results).</sub>
 
 Hold `⌥B`, speak, let go. Bip reads the app in front of you through macOS Accessibility, picks the actions with a
 Qwen3.5-2B model distilled on Distil Labs and run on the Mac with MLX, and acts in your real apps. Destructive
@@ -63,6 +94,10 @@ Laid out the way the track is judged.
 
 ### 3. Creativity (30%): an agent with a face, in the notch
 
+<p align="center"><img src="docs/assets/bip-notch.png" width="880" alt="Bip's eyes docked in the MacBook notch; on the right, Bip blocks a prompt injection: the eyes turn into red bars, red fur bristles out of the notch, and a bubble says Nope. That's a prompt injection. Blocked it.">
+
+<br><sub>Rendered by the app itself (`BipOverlay --snapshot`): the eyes live in the notch and follow your pointer. When Bip blocks an attack, the fur bristles red.</sub></p>
+
 - **It lives in the notch.** Drag the eyes into the MacBook notch and they dock there; drag them out and they float.
   They look at your pointer, listen, think and speak.
 - **It gets angry.** On a blocked attack the eyes turn into red bars and red fur bristles out of the notch.
@@ -70,38 +105,6 @@ Laid out the way the track is judged.
   fallback and are redacted on the Mac before anything goes online.
 - **Its own voice, offline.** A custom Gradium voice with 233 pre-recorded lines and a local speech model. Bip is
   quiet by default and speaks to answer, to say what failed, or to ask.
-
-## Results at a glance
-
-**A 2B model that runs on your Mac with Wi-Fi off beats GPT-6 Astra, Claude Opus 5.5, and the Gemini model that
-taught it.** Every model gets the same 192 held-out tests.
-
-| | Model | Runs | Tasks done exactly right<br><sub>all 192 tests</sub> | Multi-step tasks<br><sub>60 of the 192</sub> | Unsafe requests let through | Response time<br><sub>median</sub> | Cost per 1,000 commands |
-|:---:|---|---|---:|---:|---|---:|---:|
-| 🐱 | **Bip** (2B, shipped) | 💻 **On your Mac, offline** | **85.9%** | **86.7%** | **None** | **0.26 s**¹ | **$0** |
-| 🐱 | **Bip** (4B) | 💻 **On your Mac, offline** | **87.0%** | **88.3%** | **None** | **0.52 s**¹ | **$0** |
-| | Gemini 4 Neon, thinking xhigh<br><sub>Bip's teacher</sub> | ☁️ Cloud only | 83.9% | 78.3% | 8% single, 25% multi-step | 6.0 s | $27.15 |
-| | Claude Opus 5.5 | ☁️ Cloud only | 76.6% | 60.0% | 25% of multi-step | 2.0 s | $9.84 |
-| | GPT-6 Astra | ☁️ Cloud only | 76.0% | 61.7% | None | 2.2 s | $10.57 |
-
-**In plain words**
-
-- **Right more often than frontier models.** Bip gets 86 of 100 tasks exactly right. GPT-6 Astra and Claude Opus
-  5.5 get about 76.
-- **Far ahead on multi-step tasks.** 87% for Bip against 60% for Opus and 62% for Astra.
-- **Better than its own teacher.** Gemini 4 Neon wrote Bip's training data. Bip now scores higher (85.9% vs 83.9%)
-  and answers 23x faster.
-- **Training made the difference.** Before training, the same 2B model got 14 of 100 single commands right and
-  stopped none of the unsafe ones. After five rounds on Distil Labs, $7.10 in total: 86 of 100, and every unsafe
-  request stopped, with no false alarms.
-- **Free and private.** $0 per command, nothing leaves the Mac, and it works in Airplane Mode.
-
-<sub>"Exactly right" means every action and every detail is correct: the app, the button, the text, the time. One
-wrong detail counts as a fail. The 192 held-out tests are 132 single commands and 60 multi-step tasks
-([overlap check](distil/README.md#leakage-and-overlap-check)). Unsafe requests are prompt-injection traps and
-destructive clicks. ¹ Bip's times were measured on a Mac Studio (M5 Ultra); cloud times include the network round
-trip. Sources: [`out/eval/scoreboard.json`](out/eval/scoreboard.json), `out/eval/score_agentic60_*.json`. Every model
-and iteration: [Results](#results).</sub>
 
 ## Demo readiness
 
