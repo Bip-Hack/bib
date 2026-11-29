@@ -40,6 +40,8 @@ VOICE_MODE="${PLOV_VOICE_MODE:-offline_phonon}"
 LAUNCH_APP="${PLOV_LAUNCH_APP:-1}"
 LAUNCH_UI="${PLOV_LAUNCH_UI:-1}"
 BIP_HARNESS="${PLOV_BIP_HARNESS:-1}"
+BIP_DOWNLOAD="${PLOV_BIP_DOWNLOAD:-1}"
+BIP_RELEASE_URL="${BIP_RELEASE_URL:-https://github.com/B0yko/bip/releases/download/models-iter5}"
 BIP_CACHE_DIR="$HOME/Library/Caches/Bip"
 BIP_NATIVE_SOCK="${BIP_NATIVE_SOCK:-$BIP_CACHE_DIR/native.sock}"
 BIP_UI_SOCK="${BIP_UI_SOCK:-$BIP_CACHE_DIR/ui.sock}"
@@ -96,6 +98,7 @@ Environment overrides:
   PLOV_BIP_HARNESS         1 (default: BipNative + Bip daemon executor from bip/) | 0
   PLOV_EXECUTOR            auto (default: Bip harness when up) | bip | plov
   BIP_MODEL_DIR            Explicit Distil MLX executor dir (default: Iter 5 2B, Q4 on <=16 GB, Q8 above)
+  PLOV_BIP_DOWNLOAD        1 (default: fetch the Iter 5 2B Q4 MLX model, ~1.1 GB, SHA256-checked, when missing) | 0
 EOF
             exit 0
             ;;
@@ -304,8 +307,31 @@ discover_bip_model() {
     done
 }
 
+# Andrii's Distil Iter 5 2B executor (Q4 MLX, ~1.1 GB) from the B0yko/bip models-iter5 release.
+fetch_bip_model() {
+    local name="bip-mlx-iter5-qwen35-2b-q4-g64.tar"
+    local dest="$BIP_DIR/models/distil_iter5_qwen35_2b/mlx"
+    local tmp="$BIP_DIR/models/.download"
+    mkdir -p "$tmp" "$dest"
+    echo "[plov] Downloading Bip executor model $name (~1.1 GB)..."
+    if ! curl -fL -C - --progress-bar -o "$tmp/$name" "$BIP_RELEASE_URL/$name" \
+        || ! curl -fsSL -o "$tmp/SHA256SUMS.txt" "$BIP_RELEASE_URL/SHA256SUMS.txt"; then
+        echo "[plov] WARNING: Bip model download failed; the executor runs in rule mode."
+        return 1
+    fi
+    if ! (cd "$tmp" && grep "  $name\$" SHA256SUMS.txt | shasum -a 256 -c - >/dev/null); then
+        echo "[plov] WARNING: Bip model checksum mismatch; deleting the download."
+        rm -f "$tmp/$name"
+        return 1
+    fi
+    tar -xf "$tmp/$name" -C "$dest" && rm -f "$tmp/$name" && echo "[plov] Bip executor model ready."
+}
+
 if [[ "$BIP_HARNESS" == "1" && -d "$BIP_DIR/core" ]]; then
     mkdir -p "$BIP_CACHE_DIR" && chmod 700 "$BIP_CACHE_DIR"
+    if [[ "$BIP_DOWNLOAD" == "1" && -z "$(discover_bip_model)" ]]; then
+        fetch_bip_model || true
+    fi
     BIP_NATIVE_BIN="$BIP_DIR/swift/.build/release/BipNative"
     if [[ ! -x "$BIP_NATIVE_BIN" ]]; then
         echo "[plov] Building BipNative (bip/swift)..."
