@@ -11,7 +11,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
-from cloud_brain import CloudProvider, CloudRoutingMode, DEFAULT_ANTHROPIC_MODEL
+from cloud_brain import (
+    BrainMode,
+    CloudProvider,
+    CloudRoutingMode,
+    DEFAULT_GEMINI_FAST_MODEL,
+)
 
 HotkeyBehavior = Literal["auto", "hold", "toggle"]
 PlacementMode = Literal["notch", "screen_edge", "menu_bar_only"]
@@ -181,11 +186,12 @@ class EngineSettingsStore:
     mic_device_uid: str = "system_default"
     output_device_uid: str = "system_default"
 
-    # Models (Local default + optional Cloud Brain OFF by default)
+    # Models (Brain picker: Offline default, Gemini online, or Auto)
+    brain_mode: BrainMode = "offline"
     local_tier: LocalModelTier = "distil_2b"
     cloud_enabled: bool = False
-    cloud_provider: CloudProvider = "anthropic"
-    cloud_model: str = DEFAULT_ANTHROPIC_MODEL
+    cloud_provider: CloudProvider = "gemini"
+    cloud_model: str = DEFAULT_GEMINI_FAST_MODEL
     cloud_routing_mode: CloudRoutingMode = "auto_reasoning"
     allow_screen_context_to_cloud: bool = False
 
@@ -236,10 +242,19 @@ class EngineSettingsStore:
         if isinstance(patch.get("output_device_uid"), str) and patch["output_device_uid"].strip():
             self.output_device_uid = patch["output_device_uid"].strip()
 
+        if patch.get("brain_mode") in ("offline", "gemini", "auto"):
+            self.brain_mode = patch["brain_mode"]
+            if "cloud_enabled" not in patch or patch["cloud_enabled"] is None:
+                self.cloud_enabled = self.brain_mode != "offline"
         if patch.get("local_tier") in ("distil_2b", "fast_08b", "thinking_8b"):
             self.local_tier = patch["local_tier"]
         if "cloud_enabled" in patch and patch["cloud_enabled"] is not None:
             self.cloud_enabled = bool(patch["cloud_enabled"])
+            if "brain_mode" not in patch or patch["brain_mode"] is None:
+                if not self.cloud_enabled:
+                    self.brain_mode = "offline"
+                elif self.brain_mode == "offline":
+                    self.brain_mode = "auto"
         if patch.get("cloud_provider") in ("anthropic", "gemini"):
             self.cloud_provider = patch["cloud_provider"]
         if isinstance(patch.get("cloud_model"), str) and patch["cloud_model"].strip():
@@ -293,8 +308,9 @@ class EngineSettingsStore:
             "mute_during_recording": self.mute_during_recording,
             "mic_device_uid": self.mic_device_uid,
             "output_device_uid": self.output_device_uid,
+            "brain_mode": "offline" if self.offline_only else self.brain_mode,
             "local_tier": self.local_tier,
-            "cloud_enabled": self.cloud_enabled,
+            "cloud_enabled": self.cloud_enabled and not self.offline_only,
             "cloud_provider": self.cloud_provider,
             "cloud_model": self.cloud_model,
             "cloud_routing_mode": self.cloud_routing_mode,

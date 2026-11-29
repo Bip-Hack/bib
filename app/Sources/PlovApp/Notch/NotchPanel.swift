@@ -44,6 +44,8 @@ final class BibNotchPanel: NSPanel {
     /// A press on the notch body. Return true to start tracking it as a drag
     /// or click (handled by the controller).
     var onBodyPress: ((CGPoint) -> Bool)?
+    /// Right-click (or Control-click) on the notch body to show the context menu.
+    var onBodyRightClick: ((NSEvent, CGPoint) -> Bool)?
     /// Pointer moved while pressed, in AppKit global coordinates.
     var onPressDragged: ((CGPoint) -> Void)?
     /// Pointer released, in AppKit global coordinates.
@@ -82,6 +84,15 @@ final class BibNotchPanel: NSPanel {
     /// SwiftUI subviews see them, so a press can become a click or a drag.
     /// Everything else (buttons on the cards and the open deck) passes through.
     override func sendEvent(_ event: NSEvent) {
+        let isRightClick = event.type == .rightMouseDown
+            || (event.type == .leftMouseDown && event.modifierFlags.contains(.control))
+        if isRightClick {
+            let location = event.locationInWindow
+            let flipped = CGPoint(x: location.x, y: frame.height - location.y)
+            if onBodyRightClick?(event, flipped) == true {
+                return
+            }
+        }
         if event.type == .leftMouseDown {
             let location = event.locationInWindow
             let flipped = CGPoint(x: location.x, y: frame.height - location.y)

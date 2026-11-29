@@ -37,6 +37,9 @@ final class BibNotchController {
         var onFoldAnswer: @MainActor () -> Void = {}
         var onExpandAnswer: @MainActor () -> Void = {}
         var onStopSpeaking: @MainActor () -> Void = {}
+        var currentBrainMode: @MainActor () -> BibBrainMode = { .offline }
+        var currentBrainStatusSummary: @MainActor () -> String = { "Offline (Local 2B/8B)" }
+        var onSelectBrainMode: @MainActor (BibBrainMode) -> Void = { _ in }
     }
 
     private enum DefaultsKey {
@@ -67,6 +70,8 @@ final class BibNotchController {
     private var panel: BibNotchPanel?
     private var hostingView: NotchHostingView<BibNotchView>?
     private var isStarted = false
+    private var isContextMenuOpen = false
+    private var contextMenuTarget: NotchContextMenuTarget?
 
     private var alongOffset: CGFloat
     private var displayIdentifier: String?
@@ -388,6 +393,9 @@ final class BibNotchController {
         panel.onBodyPress = { [weak self] local in
             self?.beginPress(atLocal: local) ?? false
         }
+        panel.onBodyRightClick = { [weak self] event, local in
+            self?.showNotchContextMenu(for: event, atLocal: local) ?? false
+        }
         panel.onPressDragged = { [weak self] global in
             self?.pressDragged(to: global)
         }
@@ -668,7 +676,7 @@ final class BibNotchController {
     // MARK: - Hover
 
     private func handlePointerMoved(to global: CGPoint) {
-        guard isStarted, !suspendsPointerTracking, !model.isDragging, let panel, panel.isVisible else { return }
+        guard isStarted, !suspendsPointerTracking, !isContextMenuOpen, !model.isDragging, let panel, panel.isVisible else { return }
         let over = pointerIsOverNotch(global)
         switch state.notchState {
         case .collapsed:
@@ -1273,6 +1281,160 @@ final class BibNotchController {
             onTalk: {}, onType: {}, onToggleVoice: {}, onOpenSettings: {}, onOpenChat: {}, onCollapse: {}
         )
     }
+
+    // MARK: - Right-Click Context Menu (Top-Level Brain Picker + Quick Actions)
+
+    /// Builds the native right-click menu for the notch/buddy body with the three Brain options.
+    func buildNotchContextMenu() -> NSMenu {
+        let target = NotchContextMenuTarget(
+            onSelectBrainMode: { [weak self] mode in
+                self?.callbacks.onSelectBrainMode(mode)
+            },
+            onOpenSettings: { [weak self] in
+                self?.callbacks.onOpenSettings()
+            },
+            onAsk: { [weak self] in
+                self?.openChat()
+            },
+            onToggleVoice: { [weak self] in
+                self?.callbacks.onToggleVoice()
+            },
+            onToggleSpicy: { [weak self] in
+                self?.callbacks.onToggleSpicyMode()
+            },
+            onToggleFloat: { [weak self] in
+                guard let self else { return }
+                if self.model.isFloating {
+                    self.dockIntoNotch(animated: true)
+                } else {
+                    self.floatOutsideNotch(animated: true)
+                }
+            }
+        )
+        self.contextMenuTarget = target
+
+        let menu = NSMenu(title: "BIP")
+        menu.autoenablesItems = false
+
+        let activeBrain = callbacks.currentBrainMode()
+        let header = NSMenuItem(title: "Brain · \(callbacks.currentBrainStatusSummary())", action: nil, keyEquivalent: "")
+        header.isEnabled = false
+        menu.addItem(header)
+
+        for mode in BibBrainMode.allCases {
+            let item = NSMenuItem(
+                title: mode.menuTitle,
+                action: #selector(NotchContextMenuTarget.selectBrain(_:)),
+                keyEquivalent: ""
+            )
+            item.target = target
+            item.representedObject = mode.rawValue
+            item.state = (mode == activeBrain) ? .on : .off
+            menu.addItem(item)
+        }
+
+        menu.addItem(.separator())
+
+        let settingsItem = NSMenuItem(
+            title: "Open Settings…",
+            action: #selector(NotchContextMenuTarget.openSettings),
+            keyEquivalent: ""
+        )
+        settingsItem.target = target
+        menu.addItem(settingsItem)
+
+        let askItem = NSMenuItem(
+            title: "Ask BIP",
+            action: #selector(NotchContextMenuTarget.askBip),
+            keyEquivalent: ""
+        )
+        askItem.target = target
+        menu.addItem(askItem)
+
+        let voiceItem = NSMenuItem(
+            title: "Voice Output",
+            action: #selector(NotchContextMenuTarget.toggleVoice),
+            keyEquivalent: ""
+        )
+        voiceItem.target = target
+        voiceItem.state = state.isVoiceEnabled ? .on : .off
+        menu.addItem(voiceItem)
+
+        let spicyItem = NSMenuItem(
+            title: "Spicy Mode",
+            action: #selector(NotchContextMenuTarget.toggleSpicy),
+            keyEquivalent: ""
+        )
+        spicyItem.target = target
+        spicyItem.state = state.isSpicyMode ? .on : .off
+        menu.addItem(spicyItem)
+
+        menu.addItem(.separator())
+
+        let placementItem = NSMenuItem(
+            title: model.isFloating ? "Dock in Notch" : "Float Outside Notch",
+            action: #selector(NotchContextMenuTarget.toggleFloat),
+            keyEquivalent: ""
+        )
+        placementItem.target = target
+        menu.addItem(placementItem)
+
+        return menu
+    }
+
+    private func showNotchContextMenu(for event: NSEvent, atLocal local: CGPoint) -> Bool {
+        guard isStarted, let hostingView else { return false }
+        let regions = BibNotchScene.regions(state: state, model: model)
+        let hitBody = regions.body.insetBy(dx: -NotchLayout.foldedHotZone, dy: -NotchLayout.foldedHotZone).contains(local)
+        guard hitBody else { return false }
+
+        cancelHoverWork()
+        model.showsHint = false
+        let menu = buildNotchContextMenu()
+        isContextMenuOpen = true
+        NSMenu.popUpContextMenu(menu, with: event, for: hostingView)
+        isContextMenuOpen = false
+        syncMouseInteractivity(at: NSEvent.mouseLocation)
+        return true
+    }
+}
+
+@MainActor
+private final class NotchContextMenuTarget: NSObject {
+    let onSelectBrainMode: @MainActor (BibBrainMode) -> Void
+    let onOpenSettings: @MainActor () -> Void
+    let onAsk: @MainActor () -> Void
+    let onToggleVoice: @MainActor () -> Void
+    let onToggleSpicy: @MainActor () -> Void
+    let onToggleFloat: @MainActor () -> Void
+
+    init(
+        onSelectBrainMode: @escaping @MainActor (BibBrainMode) -> Void,
+        onOpenSettings: @escaping @MainActor () -> Void,
+        onAsk: @escaping @MainActor () -> Void,
+        onToggleVoice: @escaping @MainActor () -> Void,
+        onToggleSpicy: @escaping @MainActor () -> Void,
+        onToggleFloat: @escaping @MainActor () -> Void
+    ) {
+        self.onSelectBrainMode = onSelectBrainMode
+        self.onOpenSettings = onOpenSettings
+        self.onAsk = onAsk
+        self.onToggleVoice = onToggleVoice
+        self.onToggleSpicy = onToggleSpicy
+        self.onToggleFloat = onToggleFloat
+    }
+
+    @objc func selectBrain(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String,
+              let mode = BibBrainMode(rawValue: raw) else { return }
+        onSelectBrainMode(mode)
+    }
+
+    @objc func openSettings() { onOpenSettings() }
+    @objc func askBip() { onAsk() }
+    @objc func toggleVoice() { onToggleVoice() }
+    @objc func toggleSpicy() { onToggleSpicy() }
+    @objc func toggleFloat() { onToggleFloat() }
 }
 
 extension NSScreen {

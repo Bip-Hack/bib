@@ -166,6 +166,7 @@ final class PlovAppState {
     var lastSourceLabel: String?
     var lastAnswerWasOnline: Bool = false
     var lastCloudFallback: Bool = false
+    var brainMode: BibBrainMode = .offline
     var cloudHandoffStatus: BibCloudHandoffStatus = .disabled
     var networkIsOnline: Bool = true
     /// Color of BIP's eye light ("pick BIP's eye color"), persisted across launches.
@@ -607,6 +608,9 @@ final class PlovAppState {
             return
         }
 
+        if let rawBrain = event.brainMode, let parsedBrain = BibBrainMode(rawValue: rawBrain) {
+            brainMode = parsedBrain
+        }
         if let handoff = event.handoffStatus, !handoff.isEmpty {
             cloudHandoffStatus = BibCloudHandoffStatus(rawWireValue: handoff)
             onCloudHandoffEvent?(handoff)

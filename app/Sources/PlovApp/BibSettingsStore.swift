@@ -29,7 +29,12 @@ final class BibSettingsStore {
             if settings.screenEdgeGlowEnabled != oldValue.screenEdgeGlowEnabled {
                 onScreenEdgeGlowChanged?(settings.screenEdgeGlowEnabled)
             }
-            scheduleEngineSync()
+            if settings.effectiveBrainMode != oldValue.effectiveBrainMode {
+                onBrainModeChanged?(settings.effectiveBrainMode)
+                syncEngineImmediately()
+            } else {
+                scheduleEngineSync()
+            }
         }
     }
 
@@ -61,6 +66,7 @@ final class BibSettingsStore {
     var onSpeakRepliesChanged: (@MainActor (Bool) -> Void)?
     var onSpicyModeChanged: (@MainActor (Bool) -> Void)?
     var onScreenEdgeGlowChanged: (@MainActor (Bool) -> Void)?
+    var onBrainModeChanged: (@MainActor (BibBrainMode) -> Void)?
     var onHandoffStatusChanged: (@MainActor (BibCloudHandoffStatus, Bool) -> Void)?
 
     private var engineBaseURL: URL
@@ -110,10 +116,65 @@ final class BibSettingsStore {
     }
 
     var sidebarModelLabel: String {
-        if handoffStatus == .cloudOnline || handoffStatus == .resumedOnline {
+        switch settings.effectiveBrainMode {
+        case .offline:
+            return settings.localModelTier.shortBadge
+        case .gemini:
+            if handoffStatus == .offlineFallback {
+                return "\(settings.localModelTier.shortBadge) · Fallback"
+            }
             return settings.effectiveCloudModelLabel
+        case .auto:
+            if handoffStatus == .offlineFallback || !networkMonitor.isOnline {
+                return "Auto · \(settings.localModelTier.shortBadge)"
+            }
+            return "Auto · Gemini"
         }
-        return settings.localModelTier.shortBadge
+    }
+
+    var brainStatusSummary: String {
+        if settings.offlineOnly {
+            return "Offline-Only (Local 2B/8B)"
+        }
+        switch settings.brainMode {
+        case .offline:
+            return "Offline (Local 2B/8B)"
+        case .gemini:
+            if !networkMonitor.isOnline || handoffStatus == .offlineFallback {
+                return "Gemini (Offline fallback)"
+            }
+            if !hasGeminiKey {
+                return "Gemini (Add API key)"
+            }
+            return "Gemini (\(settings.effectiveCloudModelLabel))"
+        case .auto:
+            if !networkMonitor.isOnline || handoffStatus == .offlineFallback {
+                return "Auto (Local · Offline)"
+            }
+            if !hasGeminiKey {
+                return "Auto (Local · Add key)"
+            }
+            return "Auto (Local + Gemini)"
+        }
+    }
+
+    /// Instantly switch the top-level Brain mode without restart.
+    func selectBrainMode(_ mode: BibBrainMode) {
+        var next = settings
+        next.brainMode = mode
+        next.cloudBrainEnabled = (mode != .offline)
+        if mode != .offline {
+            if next.cloudProvider != .gemini {
+                next.cloudProvider = .gemini
+            }
+            let validGemini = BibCloudProvider.gemini.availableModels.contains { $0.id == next.cloudModel }
+            if !validGemini {
+                next.cloudModel = BibCloudProvider.gemini.defaultModel
+            }
+        }
+        cloudTestMessage = nil
+        cloudTestSucceeded = nil
+        settings = next
     }
 
     // MARK: - Keychain API Key Actions (Never in UserDefaults)
@@ -159,13 +220,19 @@ final class BibSettingsStore {
         }
     }
 
-    func testCloudConnection() {
+    func testCloudConnection(provider overrideProvider: BibCloudProvider? = nil) {
         guard !isTestingCloud else { return }
         isTestingCloud = true
         cloudTestMessage = nil
         cloudTestSucceeded = nil
         let baseURL = engineBaseURL
-        let provider = settings.cloudProvider
+        let provider = overrideProvider ?? settings.cloudProvider
+        let modelToTest: String = {
+            if provider == settings.cloudProvider {
+                return settings.cloudModel
+            }
+            return provider.defaultModel
+        }()
         let keyFromKeychain = BibKeychainStore.loadKey(for: provider)
 
         Task { @MainActor [weak self] in
@@ -182,14 +249,18 @@ final class BibSettingsStore {
                 baseURL: baseURL,
                 payload: self.settings.toEnginePayload(networkOnline: self.networkMonitor.isOnline)
             )
-            if let result = await PlovEngineHTTPClient.testCloudConnection(baseURL: baseURL) {
+            if let result = await PlovEngineHTTPClient.testCloudConnection(
+                baseURL: baseURL,
+                provider: provider,
+                model: modelToTest
+            ) {
                 self.cloudTestSucceeded = result.ok
                 self.cloudTestMessage = result.message ?? (result.ok ? "Connected." : (result.error ?? "Failed."))
                 self.applyCloudStatus(result.status)
             } else {
                 self.cloudTestSucceeded = false
                 self.cloudTestMessage = self.networkMonitor.isOnline
-                    ? "Local BIP engine offline — start engine to test Cloud Brain."
+                    ? "Local BIP engine offline — start engine to test Gemini."
                     : "Mac is offline. Local models remain active."
             }
             self.isTestingCloud = false
@@ -357,7 +428,7 @@ final class BibSettingsStore {
     private func recomputeHandoffStatus() {
         let next = BibCloudHandoffStateMachine.resolve(
             previous: handoffStatus,
-            cloudEnabled: settings.cloudBrainEnabled,
+            cloudEnabled: settings.brainMode != .offline || settings.cloudBrainEnabled,
             offlineOnly: settings.offlineOnly,
             hasAPIKey: hasActiveProviderKey,
             isNetworkOnline: networkMonitor.isOnline
@@ -382,6 +453,26 @@ final class BibSettingsStore {
         }
         cloudFallbackCount = max(cloudFallbackCount, status.fallback_count)
         cloudAnswersCount = max(cloudAnswersCount, status.cloud_answers_count)
+    }
+
+    private func syncEngineImmediately() {
+        syncTask?.cancel()
+        let payload = settings.toEnginePayload(networkOnline: networkMonitor.isOnline)
+        let baseURL = engineBaseURL
+        let geminiKey = BibKeychainStore.loadKey(for: .gemini)
+        syncTask = Task { @MainActor [weak self] in
+            guard !Task.isCancelled, let self else { return }
+            if let geminiKey, !geminiKey.isEmpty {
+                _ = await PlovEngineHTTPClient.pushCloudAPIKey(
+                    baseURL: baseURL,
+                    provider: .gemini,
+                    apiKey: geminiKey
+                )
+            }
+            if let resp = await PlovEngineHTTPClient.pushSettings(baseURL: baseURL, payload: payload) {
+                self.applyCloudStatus(resp.cloud_brain)
+            }
+        }
     }
 
     private func scheduleEngineSync() {

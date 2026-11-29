@@ -87,13 +87,19 @@ def extract_answer_text(data: dict[str, Any]) -> str:
 class GeminiAnswerClient:
     """Writes Bib's spoken answer from Tavily sources with Gemini (online only)."""
 
-    def __init__(self, *, timeout_sec: float | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        timeout_sec: float | None = None,
+        api_key_provider: Any = None,
+    ) -> None:
         self.enabled = _parse_bool_env("PLOV_GEMINI_ANSWERS", True)
         self.timeout_sec = float(
             timeout_sec
             if timeout_sec is not None
             else os.environ.get("GEMINI_TIMEOUT_SEC", DEFAULT_TIMEOUT_SEC)
         )
+        self._api_key_provider = api_key_provider
         self._spend_cap_hit = False
         self._last_model: str | None = None
         self._last_latency_ms: float | None = None
@@ -101,6 +107,10 @@ class GeminiAnswerClient:
 
     @property
     def api_key(self) -> str:
+        if callable(self._api_key_provider):
+            provided = str(self._api_key_provider() or "").strip()
+            if provided:
+                return provided
         return os.environ.get("GEMINI_API_KEY", "").strip()
 
     @property

@@ -249,6 +249,8 @@ struct BibSettingsView: View {
 
     private var generalTab: some View {
         VStack(alignment: .leading, spacing: 18) {
+            brainPickerCard(alwaysShowGeminiSetup: false)
+
             BibSettingsSectionCard(
                 title: "Shortcuts",
                 subtitle: "Click any shortcut to record a new key combination",
@@ -678,7 +680,282 @@ struct BibSettingsView: View {
         }
     }
 
-    // MARK: - 3. Models Tab (Local Tiers + Whisper + Optional Cloud Brain & Handoff Story)
+    // MARK: - Top-Level Brain Picker (Offline / Gemini / Auto)
+
+    private func brainPickerCard(alwaysShowGeminiSetup: Bool) -> some View {
+        let activeBrain = store.settings.effectiveBrainMode
+        let showsGeminiSetup = alwaysShowGeminiSetup || activeBrain != .offline
+
+        return BibSettingsSectionCard(
+            title: "Brain",
+            subtitle: "Switch instantly between Offline local models, Gemini online, or Auto handoff",
+            trailingHeader: AnyView(
+                BibStatusPill(
+                    text: brainCardStatusPillText,
+                    tint: sidebarStatusDotColor
+                )
+            )
+        ) {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 10) {
+                    ForEach(BibBrainMode.allCases) { mode in
+                        brainOptionCard(mode)
+                    }
+                }
+                .padding(.horizontal, 12)
+                .padding(.top, 12)
+
+                Text(activeBrain.detailDescription)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.white.opacity(0.62))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 14)
+
+                if store.settings.offlineOnly {
+                    HStack(spacing: 8) {
+                        Image(systemName: "airplane")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(Color(red: 1.0, green: 0.68, blue: 0.24))
+                        Text("Offline-Only Mode is active in Privacy & Partners. Brain is locked to Offline.")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.white.opacity(0.74))
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 4)
+                        Button("Turn Off") {
+                            store.settings.offlineOnly = false
+                        }
+                        .buttonStyle(BibSettingsSmallButtonStyle(isPrimary: false))
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .background(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .fill(Color(red: 1.0, green: 0.66, blue: 0.18).opacity(0.12))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .strokeBorder(Color(red: 1.0, green: 0.66, blue: 0.18).opacity(0.32), lineWidth: 0.7)
+                            )
+                    )
+                    .padding(.horizontal, 12)
+                }
+
+                if !showsGeminiSetup {
+                    HStack(spacing: 5) {
+                        Image(systemName: "checkmark.shield.fill")
+                            .font(.system(size: 10))
+                            .foregroundStyle(Color(red: 0.34, green: 0.84, blue: 0.54))
+                        Text("Safety approvals and 2FA freeze stay local and always apply.")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.white.opacity(0.48))
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.bottom, 12)
+                }
+            }
+
+            if showsGeminiSetup {
+                BibSettingsDivider()
+
+                BibSettingsRow(
+                    title: "Gemini Model",
+                    subtitle: "Gemini 3.5 Flash for decisions & answers; Gemini 4 Neon for hard cases",
+                    symbolName: "sparkles",
+                    symbolTint: Color(red: 0.36, green: 0.78, blue: 1.0)
+                ) {
+                    Picker("", selection: Binding(
+                        get: {
+                            let valid = BibCloudProvider.gemini.availableModels.contains { $0.id == store.settings.cloudModel }
+                            return valid ? store.settings.cloudModel : BibCloudProvider.gemini.defaultModel
+                        },
+                        set: { newModel in
+                            store.settings.cloudProvider = .gemini
+                            store.settings.cloudModel = newModel
+                        }
+                    )) {
+                        ForEach(BibCloudProvider.gemini.availableModels, id: \.id) { item in
+                            Text(item.label).tag(item.id)
+                        }
+                    }
+                    .labelsHidden()
+                    .frame(width: 224)
+                }
+
+                BibSettingsDivider()
+
+                // Gemini API key stored strictly in macOS Keychain + Test connection button
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 8) {
+                        Image(systemName: "key.fill")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(Color(red: 0.98, green: 0.78, blue: 0.32))
+                        Text("Gemini API Key")
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(.white.opacity(0.94))
+                        Spacer(minLength: 0)
+                        BibStatusPill(
+                            text: store.hasGeminiKey ? "In macOS Keychain" : "Not Set",
+                            tint: store.hasGeminiKey
+                                ? Color(red: 0.30, green: 0.84, blue: 0.52)
+                                : Color.white.opacity(0.50)
+                        )
+                    }
+
+                    HStack(spacing: 8) {
+                        SecureField(
+                            store.hasGeminiKey
+                                ? "Key saved in Keychain (paste new key to replace)"
+                                : "AQ...",
+                            text: $apiKeyDraft
+                        )
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 12, design: .monospaced))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 10)
+                        .frame(height: 28)
+                        .background(
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .fill(.black.opacity(0.28))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                        .strokeBorder(.white.opacity(0.14), lineWidth: 0.8)
+                                )
+                        )
+
+                        Button("Save") {
+                            store.saveAPIKey(apiKeyDraft, for: .gemini)
+                            apiKeyDraft = ""
+                        }
+                        .buttonStyle(BibSettingsSmallButtonStyle(isPrimary: true))
+                        .disabled(apiKeyDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+
+                        if store.hasGeminiKey {
+                            Button("Remove") {
+                                store.deleteAPIKey(for: .gemini)
+                                apiKeyDraft = ""
+                            }
+                            .buttonStyle(BibSettingsSmallButtonStyle(isPrimary: false))
+                        }
+
+                        Button {
+                            store.testCloudConnection(provider: .gemini)
+                        } label: {
+                            if store.isTestingCloud {
+                                ProgressView().controlSize(.mini)
+                            } else {
+                                Text("Test connection")
+                            }
+                        }
+                        .buttonStyle(BibSettingsSmallButtonStyle(isPrimary: false))
+                        .disabled(store.isTestingCloud || !store.hasGeminiKey)
+                    }
+
+                    HStack(spacing: 5) {
+                        Image(systemName: "lock.shield.fill")
+                            .font(.system(size: 10))
+                            .foregroundStyle(.white.opacity(0.42))
+                        Text("Stored exclusively in macOS Keychain (never in files or logs). Falls back to Offline automatically without network. Safety approvals & 2FA freeze always stay local.")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.white.opacity(0.48))
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+
+                    if let msg = store.cloudTestMessage {
+                        HStack(spacing: 6) {
+                            Image(systemName: store.cloudTestSucceeded == true ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                                .font(.system(size: 11, weight: .semibold))
+                            Text(msg)
+                                .font(.system(size: 11.5, weight: .medium))
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .foregroundStyle(
+                            store.cloudTestSucceeded == true
+                                ? Color(red: 0.34, green: 0.86, blue: 0.56)
+                                : (store.cloudTestSucceeded == false
+                                    ? Color(red: 1.0, green: 0.68, blue: 0.24)
+                                    : .white.opacity(0.65))
+                        )
+                    }
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 11)
+            }
+        }
+    }
+
+    private var brainCardStatusPillText: String {
+        switch store.settings.effectiveBrainMode {
+        case .offline:
+            return "100% Local"
+        case .gemini:
+            if !store.networkMonitor.isOnline || store.handoffStatus == .offlineFallback {
+                return "Offline Fallback"
+            }
+            return store.hasGeminiKey ? "Online · Gemini" : "Add API Key"
+        case .auto:
+            if !store.networkMonitor.isOnline || store.handoffStatus == .offlineFallback {
+                return "Auto · Offline"
+            }
+            return store.hasGeminiKey ? "Auto · Ready" : "Add API Key"
+        }
+    }
+
+    private func brainOptionCard(_ mode: BibBrainMode) -> some View {
+        let isSelected = store.settings.effectiveBrainMode == mode
+        let isDisabled = store.settings.offlineOnly && mode != .offline
+        let tint: Color = switch mode {
+        case .offline: Color(red: 0.30, green: 0.84, blue: 0.52)
+        case .gemini: Color(red: 0.36, green: 0.78, blue: 1.0)
+        case .auto: Color(red: 0.64, green: 0.68, blue: 1.0)
+        }
+
+        return Button {
+            guard !isDisabled else { return }
+            withAnimation(reduceMotion ? BibPanelMotion.reduced : BibPanelMotion.control) {
+                store.selectBrainMode(mode)
+            }
+        } label: {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Image(systemName: mode.symbolName)
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(isSelected ? tint : .white.opacity(0.60))
+                    Spacer(minLength: 0)
+                    Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                        .font(.system(size: 13))
+                        .foregroundStyle(isSelected ? tint : .white.opacity(0.24))
+                }
+                Text(mode.title)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.white.opacity(isDisabled ? 0.45 : 0.96))
+                Text(mode.subtitle)
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.white.opacity(isDisabled ? 0.30 : 0.54))
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(11)
+            .frame(maxWidth: .infinity, minHeight: 88, maxHeight: 88, alignment: .topLeading)
+            .background(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(isSelected ? tint.opacity(0.16) : .white.opacity(0.04))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .strokeBorder(
+                                isSelected ? tint.opacity(0.75) : .white.opacity(0.10),
+                                lineWidth: isSelected ? 1.15 : 0.8
+                            )
+                    )
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(isDisabled)
+        .opacity(isDisabled ? 0.55 : 1)
+        .accessibilityLabel("Brain mode \(mode.title)")
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+
+    // MARK: - 3. Brain & Models Tab (Top-Level Brain Picker + Local Tiers + Whisper + Cloud Details)
 
     private var modelsTab: some View {
         VStack(alignment: .leading, spacing: 18) {
@@ -691,6 +968,9 @@ struct BibSettingsView: View {
                 fallbackCount: store.cloudFallbackCount,
                 cloudAnswersCount: store.cloudAnswersCount
             )
+
+            // Top-level Brain picker with Gemini model dropdown, Keychain key & Test connection
+            brainPickerCard(alwaysShowGeminiSetup: true)
 
             BibSettingsSectionCard(
                 title: "Local Models (Default · 100% Offline)",
@@ -818,206 +1098,44 @@ struct BibSettingsView: View {
             }
 
             BibSettingsSectionCard(
-                title: "Optional Cloud Brain (Off by Default)",
-                subtitle: "Connect Claude Opus 5.5 or Gemini for deep reasoning. Auto-falls back to local offline and resumes on Wi-Fi."
+                title: "Cloud Privacy & Answer Badges",
+                subtitle: "Screen context never leaves your Mac unless you opt in; cloud answers always show an Online badge"
             ) {
                 BibSettingsToggleRow(
-                    title: "Enable Cloud Brain",
-                    subtitle: store.settings.offlineOnly
-                        ? "Locked while Offline-Only Mode is enabled in Privacy & Partners"
-                        : "Only used for long reasoning or explicit cloud asks — answers show an 'Online' badge",
-                    symbolName: "cloud.fill",
-                    symbolTint: Color(red: 0.36, green: 0.78, blue: 1.0),
-                    isOn: $store.settings.cloudBrainEnabled,
+                    title: "Allow Screen Context for Cloud Answers",
+                    subtitle: "OFF by default. Keep off unless you want screen titles included in cloud Q&A.",
+                    symbolName: "rectangle.dashed.badge.record",
+                    symbolTint: Color(red: 1.0, green: 0.56, blue: 0.32),
+                    isOn: $store.settings.allowScreenContextToCloud,
                     isDisabled: store.settings.offlineOnly
                 )
 
-                if store.settings.cloudBrainEnabled && !store.settings.offlineOnly {
-                    BibSettingsDivider()
+                BibSettingsDivider()
 
-                    BibSettingsRow(
-                        title: "Cloud Provider",
-                        subtitle: "Anthropic Claude Opus 5.5 or Google Gemini",
-                        symbolName: "server.rack",
-                        symbolTint: Color(red: 0.72, green: 0.64, blue: 1.0)
-                    ) {
-                        Picker("", selection: Binding(
-                            get: { store.settings.cloudProvider },
-                            set: { store.selectCloudProvider($0) }
-                        )) {
-                            ForEach(BibCloudProvider.allCases) { provider in
-                                Text(provider.displayName).tag(provider)
-                            }
+                // Source label preview
+                BibSettingsRow(
+                    title: "Answer Badges",
+                    subtitle: "Every cloud reply displays an Online badge; local stays On this Mac"
+                ) {
+                    HStack(spacing: 6) {
+                        HStack(spacing: 4) {
+                            Image(systemName: "lock.fill").font(.system(size: 8.5, weight: .bold))
+                            Text("On this Mac").font(.system(size: 10.5, weight: .semibold))
                         }
-                        .labelsHidden()
-                        .pickerStyle(.segmented)
-                        .frame(width: 210)
-                    }
+                        .foregroundStyle(.white.opacity(0.62))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(Capsule().fill(.white.opacity(0.08)))
 
-                    BibSettingsDivider()
-
-                    BibSettingsRow(
-                        title: "Cloud Model",
-                        subtitle: "Used only when online and eligible",
-                        symbolName: "sparkles",
-                        symbolTint: Color(red: 0.36, green: 0.78, blue: 1.0)
-                    ) {
-                        Picker("", selection: $store.settings.cloudModel) {
-                            ForEach(store.settings.cloudProvider.availableModels, id: \.id) { item in
-                                Text(item.label).tag(item.id)
-                            }
+                        HStack(spacing: 4) {
+                            Image(systemName: "cloud.fill").font(.system(size: 8.5, weight: .bold))
+                            Text("Online · \(store.settings.effectiveCloudModelLabel)")
+                                .font(.system(size: 10.5, weight: .semibold))
                         }
-                        .labelsHidden()
-                        .frame(width: 210)
-                    }
-
-                    BibSettingsDivider()
-
-                    // macOS Keychain API key row
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack(spacing: 8) {
-                            Image(systemName: "key.fill")
-                                .font(.system(size: 12, weight: .semibold))
-                                .foregroundStyle(Color(red: 0.98, green: 0.78, blue: 0.32))
-                            Text("\(store.settings.cloudProvider.displayName) API Key")
-                                .font(.system(size: 13, weight: .medium))
-                                .foregroundStyle(.white.opacity(0.94))
-                            Spacer(minLength: 0)
-                            BibStatusPill(
-                                text: store.hasActiveProviderKey ? "In macOS Keychain" : "Not Set",
-                                tint: store.hasActiveProviderKey
-                                    ? Color(red: 0.30, green: 0.84, blue: 0.52)
-                                    : Color.white.opacity(0.50)
-                            )
-                        }
-
-                        HStack(spacing: 8) {
-                            SecureField(
-                                store.hasActiveProviderKey
-                                    ? "Key saved in Keychain (paste new key to replace)"
-                                    : (store.settings.cloudProvider == .anthropic ? "sk-ant-..." : "AQ..."),
-                                text: $apiKeyDraft
-                            )
-                            .textFieldStyle(.plain)
-                            .font(.system(size: 12, design: .monospaced))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 10)
-                            .frame(height: 28)
-                            .background(
-                                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                    .fill(.black.opacity(0.28))
-                                    .overlay(
-                                        RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                            .strokeBorder(.white.opacity(0.14), lineWidth: 0.8)
-                                    )
-                            )
-
-                            Button("Save") {
-                                store.saveAPIKey(apiKeyDraft, for: store.settings.cloudProvider)
-                                apiKeyDraft = ""
-                            }
-                            .buttonStyle(BibSettingsSmallButtonStyle(isPrimary: true))
-                            .disabled(apiKeyDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-
-                            if store.hasActiveProviderKey {
-                                Button("Remove") {
-                                    store.deleteAPIKey(for: store.settings.cloudProvider)
-                                    apiKeyDraft = ""
-                                }
-                                .buttonStyle(BibSettingsSmallButtonStyle(isPrimary: false))
-
-                                Button {
-                                    store.testCloudConnection()
-                                } label: {
-                                    if store.isTestingCloud {
-                                        ProgressView().controlSize(.mini)
-                                    } else {
-                                        Text("Test")
-                                    }
-                                }
-                                .buttonStyle(BibSettingsSmallButtonStyle(isPrimary: false))
-                                .disabled(store.isTestingCloud)
-                            }
-                        }
-
-                        HStack(spacing: 5) {
-                            Image(systemName: "lock.shield.fill")
-                                .font(.system(size: 10))
-                                .foregroundStyle(.white.opacity(0.42))
-                            Text("Stored exclusively in macOS Keychain — never saved to UserDefaults or disk.")
-                                .font(.system(size: 11))
-                                .foregroundStyle(.white.opacity(0.46))
-                        }
-
-                        if let msg = store.cloudTestMessage {
-                            Text(msg)
-                                .font(.system(size: 11.5, weight: .medium))
-                                .foregroundStyle(
-                                    store.cloudTestSucceeded == true
-                                        ? Color(red: 0.34, green: 0.86, blue: 0.56)
-                                        : (store.cloudTestSucceeded == false
-                                            ? Color(red: 1.0, green: 0.68, blue: 0.24)
-                                            : .white.opacity(0.65))
-                                )
-                        }
-                    }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 11)
-
-                    BibSettingsDivider()
-
-                    BibSettingsRow(
-                        title: "Cloud Routing",
-                        subtitle: "Voice & fast computer-use actions always remain local",
-                        symbolName: "arrow.triangle.branch",
-                        symbolTint: Color(red: 0.42, green: 0.78, blue: 1.0)
-                    ) {
-                        Picker("", selection: $store.settings.cloudRoutingMode) {
-                            ForEach(BibCloudRoutingMode.allCases, id: \.self) { mode in
-                                Text(mode.title).tag(mode)
-                            }
-                        }
-                        .labelsHidden()
-                        .frame(width: 220)
-                    }
-
-                    BibSettingsDivider()
-
-                    BibSettingsToggleRow(
-                        title: "Allow Screen Context to Cloud",
-                        subtitle: "OFF by default. Never sends screen or Accessibility data to cloud unless you explicitly enable this.",
-                        symbolName: "rectangle.dashed.badge.record",
-                        symbolTint: Color(red: 1.0, green: 0.56, blue: 0.32),
-                        isOn: $store.settings.allowScreenContextToCloud
-                    )
-
-                    BibSettingsDivider()
-
-                    // Source label preview
-                    BibSettingsRow(
-                        title: "Answer Badges",
-                        subtitle: "Every cloud reply clearly displays an Online label"
-                    ) {
-                        HStack(spacing: 6) {
-                            HStack(spacing: 4) {
-                                Image(systemName: "lock.fill").font(.system(size: 8.5, weight: .bold))
-                                Text("On this Mac").font(.system(size: 10.5, weight: .semibold))
-                            }
-                            .foregroundStyle(.white.opacity(0.62))
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 4)
-                            .background(Capsule().fill(.white.opacity(0.08)))
-
-                            HStack(spacing: 4) {
-                                Image(systemName: "cloud.fill").font(.system(size: 8.5, weight: .bold))
-                                Text("Online · \(store.settings.effectiveCloudModelLabel)")
-                                    .font(.system(size: 10.5, weight: .semibold))
-                            }
-                            .foregroundStyle(Color(red: 0.62, green: 0.86, blue: 1.0))
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 4)
-                            .background(Capsule().fill(Color(red: 0.28, green: 0.62, blue: 1.0).opacity(0.20)))
-                        }
+                        .foregroundStyle(Color(red: 0.62, green: 0.86, blue: 1.0))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(Capsule().fill(Color(red: 0.28, green: 0.62, blue: 1.0).opacity(0.20)))
                     }
                 }
             }

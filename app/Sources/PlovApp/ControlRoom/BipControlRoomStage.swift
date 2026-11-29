@@ -470,6 +470,24 @@ struct BipSourceLine: View {
             }
             Text(verbatim: "· \(BipLocalStats.formatBytes(state.lastCloudBytes)) sent to Tavily")
                 .foregroundStyle(BipInk.faint)
+        } else if state.lastAnswerWasOnline {
+            Image(systemName: "cloud.fill")
+                .font(.system(size: 9.5, weight: .bold))
+                .foregroundStyle(Color(red: 0.56, green: 0.84, blue: 1.0))
+            Text(verbatim: state.lastSourceLabel?.isEmpty == false ? (state.lastSourceLabel ?? "Online") : "Online")
+                .font(.system(size: 11.5, weight: .semibold))
+                .foregroundStyle(Color(red: 0.64, green: 0.88, blue: 1.0))
+            if let latency = state.latencyMs, latency > 0 {
+                Text(verbatim: "· \(BibAnswerText.latencyLabel(milliseconds: latency))")
+                    .font(.system(size: 11.5, weight: .medium, design: .monospaced))
+                    .foregroundStyle(BipInk.faint)
+            }
+        } else if state.lastCloudFallback {
+            Image(systemName: "wifi.slash")
+                .font(.system(size: 9.5, weight: .bold))
+                .foregroundStyle(BipInk.think)
+            Text("On this Mac · Offline fallback")
+                .foregroundStyle(BipInk.think)
         } else if state.lastEventAction == "memory" {
             Image(systemName: "cylinder.split.1x2")
                 .font(.system(size: 10.5, weight: .semibold))

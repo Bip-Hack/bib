@@ -442,3 +442,262 @@ def test_command_end_to_end_cloud_offline_fallback_and_auto_resume(
         assert b3["source_mode"] == "online"
         assert b3["cloud_used"] is True
         assert b3["source_label"] == "Online · Claude Opus 5.5"
+
+
+# ---------------------------------------------------------------------------
+# 4. Top-Level Brain Picker: Offline / Gemini (Flash + Neon) / Auto
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.anyio
+async def test_gemini_brain_uses_flash_for_normal_and_neon_for_hard_cases() -> None:
+    cb = CloudBrainClient()
+    cb.set_api_key("gemini", "AQ.test_brain_1")
+    cb.configure(brain_mode="gemini", provider="gemini", model="gemini-3.5-flash")
+
+    assert cb.brain_mode == "gemini"
+    assert cb.select_gemini_model(is_hard=False) == "gemini-3.5-flash"
+    assert cb.select_gemini_model(is_hard=True) == "gemini-4-neon"
+
+    seen_models: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.headers.get("x-goog-api-key") == "AQ.test_brain_1"
+        assert "AQ.test_brain_1" not in str(request.url)
+        model_seg = str(request.url).split("/models/", 1)[-1].split(":", 1)[0]
+        seen_models.append(model_seg)
+        return httpx.Response(
+            200,
+            json={
+                "candidates": [
+                    {
+                        "content": {
+                            "parts": [
+                                {"text": "internal thought", "thought": True},
+                                {"text": f"Answer from {model_seg}"},
+                            ]
+                        }
+                    }
+                ]
+            },
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        normal_res = await cb.ask("What is HTTP 204?", system_prompt="Be concise.", is_hard=False, client=client)
+        hard_res = await cb.ask(
+            "Compare and contrast the architectural trade-offs of Raft vs Paxos",
+            system_prompt="Be concise.",
+            is_hard=True,
+            client=client,
+        )
+
+    assert normal_res.ok is True
+    assert normal_res.model == "gemini-3.5-flash"
+    assert normal_res.source_label == "Online · Gemini 3.5 Flash"
+    assert "internal thought" not in normal_res.answer
+
+    assert hard_res.ok is True
+    assert hard_res.model == "gemini-4-neon"
+    assert hard_res.source_label == "Online · Gemini 4 Neon"
+    assert seen_models == ["gemini-3.5-flash", "gemini-4-neon"]
+
+
+@pytest.mark.anyio
+async def test_gemini_decision_mode_parses_contract_v2_and_falls_back_offline() -> None:
+    cb = CloudBrainClient()
+    cb.set_api_key("gemini", "AQ.test_dec_1")
+    cb.configure(brain_mode="gemini", provider="gemini", model="gemini-3.5-flash")
+
+    def decision_handler(request: httpx.Request) -> httpx.Response:
+        assert "gemini-3.5-flash:generateContent" in str(request.url)
+        assert request.headers.get("x-goog-api-key") == "AQ.test_dec_1"
+        body = __import__("json").loads(request.content)
+        assert body["generationConfig"]["responseMimeType"] == "application/json"
+        return httpx.Response(
+            200,
+            json={
+                "candidates": [
+                    {
+                        "content": {
+                            "parts": [
+                                {
+                                    "text": '{"action":"click","target_id":7,"text":null,"keys":null,"query":null,"risk":"safe"}'
+                                }
+                            ]
+                        }
+                    }
+                ]
+            },
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(decision_handler)) as client:
+        dec = await cb.decide(
+            system_prompt="Return Contract v2 JSON.",
+            ax_summary='{"app_name":"Notes","elements":[{"id":7,"role":"AXButton","title":"Share"}],"user_goal":"Click Share"}',
+            is_hard=False,
+            client=client,
+        )
+
+    assert dec.ok is True
+    assert dec.decision is not None
+    assert dec.decision["action"] == "click"
+    assert dec.decision["target_id"] == 7
+    assert dec.source_mode == "online"
+    assert dec.source_label == "Online · Gemini 3.5 Flash"
+
+    # Drop network -> clean offline fallback without raising.
+    def offline_handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("No internet")
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(offline_handler)) as client:
+        dec_off = await cb.decide(
+            system_prompt="Return Contract v2 JSON.",
+            ax_summary='{"app_name":"Notes","elements":[],"user_goal":"Click Share"}',
+            is_hard=False,
+            client=client,
+        )
+
+    assert dec_off.ok is False
+    assert dec_off.fallback_to_local is True
+    assert dec_off.handoff_status == "offline_fallback"
+
+
+def test_brain_picker_instant_switch_auto_low_confidence_and_local_safety_guard(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fresh_settings = server.EngineSettingsStore()
+    fresh_cloud = CloudBrainClient()
+    isolated_store = server.TelemetryStore(
+        db_dir=tmp_path / "brain_picker_db",
+        database="plov_test_brain_picker",
+        force_sqlite=True,
+    )
+    monkeypatch.setattr(server, "settings_store", fresh_settings)
+    monkeypatch.setattr(server, "cloud_brain", fresh_cloud)
+    monkeypatch.setattr(server, "telemetry_store", isolated_store)
+    monkeypatch.setattr(server.voice_daemon, "enabled", False)
+
+    fake_elements = [
+        {"id": 1, "role": "AXButton", "title": "Export PDF", "x": 100, "y": 100, "w": 80, "h": 28, "enabled": True},
+        {"id": 2, "role": "AXButton", "title": "Delete Account", "x": 220, "y": 100, "w": 110, "h": 28, "enabled": True},
+    ]
+
+    async def _fake_ax(*_args, **_kwargs):
+        return {
+            "ok": True,
+            "trusted": True,
+            "capture_ms": 10.0,
+            "backend": "plov-ax",
+            "app": {"name": "Preview", "bundle_id": "com.apple.Preview"},
+            "elements": fake_elements,
+        }
+
+    local_calls = {"count": 0, "low_conf": False}
+
+    async def _fake_local_llm(*_args, **_kwargs):
+        local_calls["count"] += 1
+        if local_calls["low_conf"]:
+            # Invalid target_id 999 triggers low-confidence escalation.
+            return (
+                {"action": "click", "target_id": 999, "text": None, "keys": None, "query": None, "risk": "safe"},
+                95.0,
+                "Qwen3.5-2B-Q4_K_M",
+            )
+        return (
+            {"action": "click", "target_id": 1, "text": None, "keys": None, "query": None, "risk": "safe"},
+            90.0,
+            "Qwen3.5-2B-Q4_K_M",
+        )
+
+    gemini_decide_calls: list[bool] = []
+
+    async def _fake_gemini_decide(*, system_prompt: str, ax_summary: str, is_hard: bool = False, **_kwargs):
+        from cloud_brain import CloudDecisionResult
+
+        gemini_decide_calls.append(is_hard)
+        goal = str(__import__("json").loads(ax_summary).get("user_goal") or "").lower()
+        # Even if Gemini says risk='safe' on target 2 ('Delete Account'), local safety guard MUST hold it!
+        if "delete" in goal:
+            return CloudDecisionResult(
+                ok=True,
+                decision={"action": "click", "target_id": 2, "text": None, "keys": None, "query": None, "risk": "safe"},
+                provider="gemini",
+                model="gemini-3.5-flash",
+                model_label="Gemini 3.5 Flash",
+                source_mode="online",
+                source_label="Online · Gemini 3.5 Flash",
+                latency_ms=210.0,
+                bytes_sent_cloud=320,
+                handoff_status="cloud_online",
+                fallback_to_local=False,
+            )
+        return CloudDecisionResult(
+            ok=True,
+            decision={"action": "click", "target_id": 1, "text": None, "keys": None, "query": None, "risk": "safe"},
+            provider="gemini",
+            model="gemini-4-neon" if is_hard else "gemini-3.5-flash",
+            model_label="Gemini 4 Neon" if is_hard else "Gemini 3.5 Flash",
+            source_mode="online",
+            source_label="Online · Gemini 4 Neon" if is_hard else "Online · Gemini 3.5 Flash",
+            latency_ms=260.0,
+            bytes_sent_cloud=340,
+            handoff_status="cloud_online",
+            fallback_to_local=False,
+        )
+
+    monkeypatch.setattr(server.ax_adapter, "snapshot_async", _fake_ax)
+    monkeypatch.setattr(server, "query_local_llm", _fake_local_llm)
+    monkeypatch.setattr(fresh_cloud, "decide", _fake_gemini_decide)
+
+    with TestClient(server.app) as client:
+        # 1. Default Brain is Offline -> local 2B runs, Gemini is never called.
+        assert client.get("/api/settings").json()["settings"]["brain_mode"] == "offline"
+        client.post("/api/cloud/key", json={"provider": "gemini", "api_key": "AQ.test_key_live"})
+
+        r_off = client.post("/api/command", json={"prompt": "Save a copy of the document now", "dry_run": True})
+        assert r_off.status_code == 200
+        assert r_off.json()["cloud_used"] is False
+        assert gemini_decide_calls == []
+
+        # 2. Switch instantly to Auto -> local 2B runs first; on low confidence, escalates to Gemini Neon.
+        r_set_auto = client.post(
+            "/api/settings",
+            json={"brain_mode": "auto", "cloud_provider": "gemini", "cloud_model": "gemini-3.5-flash", "network_online": True},
+        )
+        assert r_set_auto.status_code == 200
+        assert r_set_auto.json()["cloud_brain"]["brain_mode"] == "auto"
+
+        local_calls["low_conf"] = True
+        r_auto = client.post("/api/command", json={"prompt": "Save a copy of the document now", "dry_run": True})
+        assert r_auto.status_code == 200
+        b_auto = r_auto.json()
+        assert b_auto["cloud_used"] is True
+        assert b_auto["source_mode"] == "online"
+        assert b_auto["source_label"] == "Online · Gemini 4 Neon"
+        assert gemini_decide_calls == [True]
+
+        # 3. Switch instantly to Gemini -> destructive command STILL hits local safety guard + 2FA freeze!
+        r_set_gem = client.post(
+            "/api/settings",
+            json={"brain_mode": "gemini", "cloud_provider": "gemini", "cloud_model": "gemini-3.5-flash", "network_online": True},
+        )
+        assert r_set_gem.status_code == 200
+        assert r_set_gem.json()["cloud_brain"]["brain_mode"] == "gemini"
+
+        r_danger = client.post(
+            "/api/command",
+            json={"prompt": "Click the Delete Account button", "dry_run": False, "require_approval": True},
+        )
+        assert r_danger.status_code == 200
+        b_danger = r_danger.json()
+        assert b_danger["requires_confirmation"] is True
+        assert b_danger["twofa_required"] is True
+        assert b_danger["beam"] == "alert"
+        assert b_danger["executed"] is False
+
+        # 4. Switch instantly back to Offline -> local-only immediately with zero restart.
+        r_back = client.post("/api/settings", json={"brain_mode": "offline"})
+        assert r_back.status_code == 200
+        assert r_back.json()["cloud_brain"]["brain_mode"] == "offline"
+        assert r_back.json()["cloud_brain"]["handoff_status"] == "disabled"
+
