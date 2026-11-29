@@ -379,7 +379,9 @@ if [[ "$BIP_HARNESS" == "1" && -d "$BIP_DIR/core" ]]; then
         else
             echo "[plov] Starting Bip executor daemon in rule mode (no Distil MLX model under bip/models; see bip/README.md)..."
         fi
-        (cd "$BIP_DIR" && PYTHONUNBUFFERED=1 HF_HUB_OFFLINE=1 exec .venv/bin/python -m core.daemon "${BIP_DAEMON_ARGS[@]}") \
+        # BIP_VOICE_MODE=talkative: the daemon runs --no-tts and BIP's engine speaks, so every result line
+        # ("Boom, you're on my desktop now", "Wallpaper's back") must reach ui.sock; Bip's quiet mode drops them.
+        (cd "$BIP_DIR" && PYTHONUNBUFFERED=1 HF_HUB_OFFLINE=1 BIP_VOICE_MODE="${BIP_VOICE_MODE:-talkative}" exec .venv/bin/python -m core.daemon "${BIP_DAEMON_ARGS[@]}") \
             >/tmp/plov-bip-daemon.log 2>&1 </dev/null &
         PIDS+=("$!")
         # BipOverlay draws the executor's cursor choreography, target highlights and mascot states from
