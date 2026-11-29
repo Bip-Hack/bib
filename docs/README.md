@@ -5,6 +5,7 @@
 | Doc | What it covers |
 |---|---|
 | [`ARCHITECTURE.md`](ARCHITECTURE.md) | Every component in depth: processes and ports, the request lifecycle with sequence diagrams, the decision contract, the three-layer safety guard, voice, Teach Mode, telemetry, configuration, tests and privacy guarantees. |
+| [`VOICE.md`](VOICE.md) | Bib's voice: persona rules, rotating spoken lines, the text normalizer, streaming chunker and the Gradium Realtime / Phonon chain. |
 | [`partners.md`](partners.md) | What each partner technology does in Bib, how it behaves offline, its endpoints and tests, and a proof table with one demo moment per partner. |
 | [`QA.md`](QA.md) | End-to-end experience QA on a real Mac: 47 scenarios, before and after, with latencies and an offline rerun. |
 | [`BROWSER_MODE.md`](BROWSER_MODE.md) | Safari and Chrome browser mode: how it reads and acts on pages, what works offline, and a demo script. |

@@ -11,7 +11,7 @@
 [![Python 3.12](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)](engine/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
-[Why Bib](#why-bib) · [How it works](#how-it-works) · [Features](#features) · [Results](#results) · [Prove it is offline](#prove-it-is-offline) · [Partners](#partners-and-what-each-one-actually-does-in-bib) · [Quickstart](#quickstart) · [Architecture](docs/ARCHITECTURE.md)
+[Why Bib](#why-bib) · [How it works](#how-it-works) · [Features](#features) · [Results](#results) · [Prove it is offline](#prove-it-is-offline) · [Partners](#partners-and-what-each-one-actually-does-in-bib) · [Quickstart](#quickstart) · [Architecture](docs/ARCHITECTURE.md) · [Voice](docs/VOICE.md)
 
 <img src="assets/readme/hero.png" alt="Bib, a fluffy ghost buddy, in its HUD after refusing a high-risk action: 'Safety freeze respected. Action cancelled with zero side effects.' The top bar reads OFFLINE · 0 BYTES." width="880">
 
@@ -84,8 +84,10 @@ flowchart TD
   Password fields are never read.
   No Screen Recording permission is needed for the core loop.
 - **Voice that starts before the answer is finished.**
-  Replies are spoken by **Gradium Phonon** running in-process, sentence by sentence while the model is still streaming.
+  Replies are spoken by **Gradium Phonon** running in-process (or **Gradium Realtime** when you opt in), sentence by sentence while the model is still streaming.
+  Lines are short and rotate, and numbers, shortcuts and acronyms are rewritten into words before the voice reads them.
   Talking over Bib cuts its voice off instantly (barge-in).
+  How the voice is designed: [`docs/VOICE.md`](docs/VOICE.md).
 - **Online Research (opt-in).**
   Off by default. When you turn it on, factual questions go to Tavily for sources, and Gemini turns those sources into a two-sentence spoken answer.
   If the network or a key is missing, Bib quietly answers locally, and every egress byte is logged in chDB.

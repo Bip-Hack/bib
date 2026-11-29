@@ -42,6 +42,11 @@ try:
 except Exception:
     websockets = None  # type: ignore[assignment]
 
+try:
+    from .speech_text import normalize_for_speech
+except ImportError:
+    from speech_text import normalize_for_speech
+
 VoiceMode = Literal["auto", "offline_phonon", "online_gradium"]
 PlaybackOutcome = Literal["played", "cancelled", "failed"]
 
@@ -156,8 +161,8 @@ def _phonon_cache_present() -> bool:
     return any("phonon" in entry.name.lower() for entry in hf_hub.iterdir())
 
 
-def _clean_text_for_tts(text: str) -> str:
-    """Strip light markdown formatting so Phonon speaks naturally."""
+def _clean_display_text(text: str) -> str:
+    """Strip light markdown so streamed sentences read cleanly in the UI."""
     cleaned = re.sub(r"`([^`]+)`", r"\1", text or "")
     cleaned = re.sub(r"\*\*([^*]+)\*\*", r"\1", cleaned)
     cleaned = re.sub(r"\*([^*]+)\*", r"\1", cleaned)
@@ -165,25 +170,47 @@ def _clean_text_for_tts(text: str) -> str:
     return cleaned
 
 
+def _clean_text_for_tts(text: str) -> str:
+    """Spoken form of `text`: numbers, units, shortcuts, URLs and paths in words (see speech_text)."""
+    return normalize_for_speech(text or "")
+
+
+_CLAUSE_BREAK_RE = re.compile(r"[,;:—–](?=\s)")
+_RUN_ON_BREAK_RE = re.compile(r"\s(?=(?:and|but|so|because|which|then|while|or)\s)", re.IGNORECASE)
+
+
+def _word_count(text: str) -> int:
+    return len(text.split())
+
+
 class SentenceChunker:
     """Incremental sentence/clause chunker for ultra-low-latency streaming TTS.
 
-    Emits the first sentence as soon as a terminal boundary (`.`, `!`, `?`, `\\n`)
-    arrives, or on a natural clause boundary (`,`, `;`, `:`, `—`) once the first
-    buffer grows long enough, so Phonon audio can start while the LLM is still
-    generating subsequent tokens.
+    - First chunk: goes out at the first sentence end (`.`, `!`, `?`, newline), or at
+      the first clause break (`,` `;` `:` `—`) once it holds a few words, or before a
+      conjunction when a run-on first sentence has no punctuation yet. Phonon starts
+      speaking while the LLM is still generating. Every boundary needs the next
+      character to be whitespace, so a word or number ("1,000", "3.5") is never cut.
+    - Later chunks: whole sentences. A sentence shorter than `min_sentence_words` is
+      held and merged into the next one, and a short tail at flush joins the held
+      sentence, so the voice never gets a one- or two-word fragment on its own.
     """
 
     def __init__(
         self,
         *,
-        first_clause_min_chars: int = 48,
-        first_clause_min_words: int = 6,
+        first_clause_min_chars: int = 16,
+        first_clause_min_words: int = 3,
+        first_run_on_words: int = 10,
+        min_sentence_words: int = 3,
     ) -> None:
         self._buf: str = ""
+        self._pending: str = ""
         self._emitted_count: int = 0
         self._first_clause_min_chars = first_clause_min_chars
         self._first_clause_min_words = first_clause_min_words
+        self._first_run_on_words = first_run_on_words
+        self._min_sentence_words = min_sentence_words
 
     @property
     def emitted_count(self) -> int:
@@ -199,21 +226,35 @@ class SentenceChunker:
             split_idx = self._find_split_index()
             if split_idx is None:
                 break
-            chunk = _clean_text_for_tts(self._buf[:split_idx])
+            chunk = _clean_display_text(self._buf[:split_idx])
             self._buf = self._buf[split_idx:].lstrip()
-            if chunk:
-                self._emitted_count += 1
-                emitted.append(chunk)
+            if chunk and (ready := self._accept(chunk)):
+                emitted.append(ready)
 
         return emitted
 
     def flush(self) -> list[str]:
-        remaining = _clean_text_for_tts(self._buf)
+        tail = _clean_display_text(self._buf)
         self._buf = ""
-        if not remaining:
+        combined = " ".join(part for part in (self._pending, tail) if part)
+        self._pending = ""
+        if not combined:
             return []
         self._emitted_count += 1
-        return [remaining]
+        return [combined]
+
+    def _accept(self, chunk: str) -> str | None:
+        """Emit the first chunk at once; hold short later sentences to merge forward."""
+        if self._emitted_count == 0 and not self._pending:
+            self._emitted_count += 1
+            return chunk
+        combined = f"{self._pending} {chunk}" if self._pending else chunk
+        if _word_count(combined) < self._min_sentence_words:
+            self._pending = combined
+            return None
+        self._pending = ""
+        self._emitted_count += 1
+        return combined
 
     def _find_split_index(self) -> int | None:
         text = self._buf
@@ -255,17 +296,20 @@ class SentenceChunker:
                     if prefix:
                         return end
 
-        # For the very first chunk only: allow an early clause split if a long first
-        # sentence hasn't ended yet, keeping time-to-first-audio well under 1 second.
-        if self._emitted_count == 0 and n >= self._first_clause_min_chars:
-            for idx, ch in enumerate(text):
-                if ch in (",", ";", ":", "—") and idx + 1 < n and text[idx + 1].isspace():
-                    candidate = text[: idx + 1].strip()
-                    if (
-                        len(candidate) >= self._first_clause_min_chars
-                        and len(candidate.split()) >= self._first_clause_min_words
-                    ):
-                        return idx + 1
+        # First chunk only: break at an early clause so time-to-first-audio stays low.
+        if self._emitted_count == 0 and not self._pending and n >= self._first_clause_min_chars:
+            for match in _CLAUSE_BREAK_RE.finditer(text):
+                candidate = text[: match.end()].strip()
+                if (
+                    len(candidate) >= self._first_clause_min_chars
+                    and _word_count(candidate) >= self._first_clause_min_words
+                ):
+                    return match.end()
+            # Run-on first sentence with no punctuation yet: split before a conjunction.
+            if _word_count(text) >= self._first_run_on_words:
+                for match in _RUN_ON_BREAK_RE.finditer(text):
+                    if _word_count(text[: match.start()]) >= self._first_clause_min_words + 2:
+                        return match.start()
 
         return None
 
@@ -362,7 +406,8 @@ class StreamingSpeechSession:
         idx = self._sentence_count
         self._sentence_count += 1
         synth_task = asyncio.create_task(self._daemon._synthesize_with_routing(cleaned))
-        self._queue.put_nowait((idx, cleaned, synth_task))
+        # Callbacks get the written sentence for subtitles; only synthesis gets the spoken form.
+        self._queue.put_nowait((idx, _clean_display_text(sentence), synth_task))
         return True
 
     def finish(self) -> None:

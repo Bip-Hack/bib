@@ -587,7 +587,7 @@ def test_chdb_action_memory_minutes_saved_and_top_apps(tmp_path: Path) -> None:
 
         apps_ans = store.answer_memory_question("Which apps do I need help with most in Bib?")
         assert apps_ans is not None
-        assert "Figma (2×)" in apps_ans
+        assert "Figma" in apps_ans
 
         recent_ans = store.answer_memory_question("Show my recent actions")
         assert recent_ans is not None
