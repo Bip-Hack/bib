@@ -352,6 +352,8 @@ _ENTITY_SLOT_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ),
 )
 
+_CONTENT_VERB_RE = re.compile(r"\b(?:play|put\s+on|start\s+playing|search\s+for|look\s+up)\s+", re.IGNORECASE)
+_MEDIA_APP_TARGETS: frozenset[str] = frozenset({"spotify", "music", "apple music", "youtube", "youtube music"})
 _EXPLICIT_APP_VERBS: frozenset[str] = frozenset(
     {"open", "launch", "close", "quit", "switch to", "focus"}
 )
@@ -686,14 +688,20 @@ class EntityResolver:
 
         for slot_cat, pattern in _ENTITY_SLOT_PATTERNS:
             cats = cat_order_map[slot_cat]
+            # What follows "play" / "search for" is the user's query (a song, a title): never an app name.
+            # 29.11: "Open Spotify and Play ACDC Back in Black" became "... Back in Slack".
+            content_starts = [q.end() for q in _CONTENT_VERB_RE.finditer(resolved)]
 
             def _replace(
                 m: re.Match[str],
                 _slot_cat: str = slot_cat,
                 _cats: tuple[str, ...] = cats,
+                _content_starts: list[int] = content_starts,
             ) -> str:
                 verb_norm = " ".join(m.group("verb").lower().split())
                 ent = m.group("entity")
+                if any(m.start() >= c for c in _content_starts) and ent.strip().lower() not in _MEDIA_APP_TARGETS:
+                    return m.group(0)
                 if ent.strip().lower() in _PROTECTED_WEB_ENTITIES:
                     return m.group(0)
                 is_explicit_app_cmd = _slot_cat == "app" and verb_norm in _EXPLICIT_APP_VERBS

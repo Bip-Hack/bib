@@ -138,3 +138,24 @@ def test_real_app_names_still_resolve(said: str, expected: str) -> None:
 def test_single_word_needs_a_whole_word_of_a_multiword_name(word: str, app: str) -> None:
     r = EntityResolver(apps=[app])
     assert r.match_entity(word, categories=("app",)) is None
+
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["Open Spotify and Play ACDC Back in Black", "play back in black on spotify", "search for back in black"],
+)
+def test_play_and_search_queries_are_never_rewritten_to_app_names(text: str) -> None:
+    from core.voice import EntityResolver
+
+    res = EntityResolver(apps=["Slack", "Spotify", "Notes"]).resolve_command(text)
+    assert "Slack" not in res.resolved_text
+    assert "lack" in res.resolved_text.lower()
+
+
+def test_app_mishearings_still_resolve_outside_play_queries() -> None:
+    from core.voice import EntityResolver
+
+    r = EntityResolver(apps=["Slack", "Spotify", "Notes"])
+    assert r.resolve_command("open slag").resolved_text == "open Slack"
+    assert r.resolve_command("type hello in notes").resolved_text == "type hello in Notes"
