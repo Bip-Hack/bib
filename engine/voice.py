@@ -339,6 +339,15 @@ def discover_whisper_server() -> str | None:
     return None
 
 
+def _linux_voice() -> Any:
+    """Linux backends (WAV player, espeak-ng, faster-whisper), imported only on Linux."""
+    try:
+        from . import voice_linux
+    except ImportError:
+        import voice_linux  # type: ignore[no-redef]
+    return voice_linux
+
+
 def discover_whisper_cli() -> tuple[str | None, Path | None]:
     """Locate local `whisper-cli` binary and cached GGML model for 100% offline STT."""
     env_bin = os.environ.get("PLOV_WHISPER_BIN", "").strip()
@@ -613,6 +622,8 @@ class HybridVoiceDaemon:
     def macos_say_available(self) -> bool:
         if sys.platform == "win32":
             return _windows_voice().sapi_available()  # SAPI is the Windows system voice
+        if sys.platform.startswith("linux"):
+            return shutil.which("espeak-ng") is not None or shutil.which("espeak") is not None
         return sys.platform == "darwin" and shutil.which("say") is not None
 
     @property
@@ -703,7 +714,8 @@ class HybridVoiceDaemon:
             "phonon_model": DEFAULT_PHONON_MODEL,
             "phonon_error": self._phonon_error,
             "whisper_local_ready": bool(whisper_bin and whisper_model)
-            or (sys.platform == "win32" and _windows_voice().faster_whisper_available()),
+            or (sys.platform == "win32" and _windows_voice().faster_whisper_available())
+            or (sys.platform.startswith("linux") and _linux_voice().faster_whisper_available()),
             "ws_tts_url": GRADIUM_TTS_WS_URL,
             "ws_asr_url": GRADIUM_ASR_WS_URL,
             "last_latency_ms": self._last_latency_ms,
@@ -763,6 +775,8 @@ class HybridVoiceDaemon:
             return
         if sys.platform == "win32":
             _windows_voice().preload_whisper_in_background()
+        if sys.platform.startswith("linux"):
+            _linux_voice().preload_whisper_in_background()
         if pref == "auto" and not _phonon_cache_present() and not self.enabled:
             # Avoid unexpected 55 MB download on cold startup unless cached or explicitly requested.
             return
@@ -969,6 +983,8 @@ class HybridVoiceDaemon:
         whisper_bin, model_path = discover_whisper_cli()
         if sys.platform == "win32" and not whisper_bin and audio_bytes:
             return await asyncio.to_thread(_windows_voice().transcribe_audio, audio_bytes, language)
+        if sys.platform.startswith("linux") and not whisper_bin and audio_bytes:
+            return await asyncio.to_thread(_linux_voice().transcribe_audio, audio_bytes, language)
         if not whisper_bin or not model_path:
             return {
                 "ok": False,
@@ -1211,10 +1227,18 @@ class HybridVoiceDaemon:
                 stop_existing=stop_existing,
                 on_started=on_started,
             )
-        if not wav_bytes or sys.platform != "darwin":
+        if not wav_bytes:
             return "failed"
-        afplay_bin = shutil.which("afplay")
-        if not afplay_bin:
+        clamped_vol = max(0.0, min(1.0, float(self.volume)))
+        if sys.platform.startswith("linux"):
+            # pw-play / paplay / aplay as a subprocess, so barge-in terminates it like afplay.
+            wav_bytes = _linux_voice().normalize_wav(wav_bytes)
+            player_argv = _linux_voice().wav_player_argv(clamped_vol)
+        elif sys.platform == "darwin" and (afplay_bin := shutil.which("afplay")):
+            player_argv = [afplay_bin, "-v", f"{clamped_vol:.2f}"]
+        else:
+            player_argv = None
+        if not player_argv:
             return "failed"
 
         if stop_existing:
@@ -1236,11 +1260,8 @@ class HybridVoiceDaemon:
                 return "cancelled"
 
             self._set_speaking(True)
-            clamped_vol = max(0.0, min(1.0, float(self.volume)))
             proc = await asyncio.create_subprocess_exec(
-                afplay_bin,
-                "-v",
-                f"{clamped_vol:.2f}",
+                *player_argv,
                 tmp_path,
                 stdout=asyncio.subprocess.DEVNULL,
                 stderr=asyncio.subprocess.DEVNULL,
@@ -1303,9 +1324,12 @@ class HybridVoiceDaemon:
                 expected_gen=expected_gen,
                 stop_existing=stop_existing,
             )
-        if not text or sys.platform != "darwin":
+        if not text:
             return "failed"
-        say_bin = shutil.which("say")
+        if sys.platform.startswith("linux"):
+            say_bin = _linux_voice().espeak_bin()  # labelled last resort, logged once
+        else:
+            say_bin = shutil.which("say") if sys.platform == "darwin" else None
         if not say_bin:
             return "failed"
 

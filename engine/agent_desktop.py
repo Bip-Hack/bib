@@ -85,6 +85,13 @@ if sys.platform == "win32":
     # Windows: "recycle bin" is the Trash; Alt+F4 quits; Del / Shift+Del / Ctrl+D delete in File Explorer.
     DESTRUCTIVE_KEYWORDS = (*DESTRUCTIVE_KEYWORDS, "recycle bin")
     DESTRUCTIVE_HOTKEYS |= {"alt+f4", "delete", "del", "shift+delete", "shift+del", "ctrl+d", "ctrl+shift+delete"}
+if sys.platform.startswith("linux"):
+    # Linux: Ctrl+Q quits, Alt+F4 closes, Del / Shift+Del delete in Files, Ctrl+Alt+Del logs out.
+    DESTRUCTIVE_KEYWORDS = (*DESTRUCTIVE_KEYWORDS, "move to trash")
+    DESTRUCTIVE_HOTKEYS |= {
+        "ctrl+q", "alt+f4", "delete", "del", "shift+delete", "shift+del",
+        "ctrl+alt+delete", "ctrl+alt+del", "ctrl+alt+backspace",
+    }
 
 _ROLE_TO_AX: dict[str, str] = {
     "button": "AXButton",

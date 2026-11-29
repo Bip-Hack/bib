@@ -413,6 +413,13 @@ if sys.platform == "win32":
     # Windows: "recycle bin" is the Trash; Alt+F4 quits; Del / Shift+Del / Ctrl+D delete in File Explorer.
     DESTRUCTIVE_KEYWORDS = (*DESTRUCTIVE_KEYWORDS, "recycle bin")
     DESTRUCTIVE_HOTKEYS |= {"alt+f4", "delete", "del", "shift+delete", "shift+del", "ctrl+d", "ctrl+shift+delete"}
+if sys.platform.startswith("linux"):
+    # Linux: Ctrl+Q quits, Alt+F4 closes, Del / Shift+Del delete in Files, Ctrl+Alt+Del logs out.
+    DESTRUCTIVE_KEYWORDS = (*DESTRUCTIVE_KEYWORDS, "move to trash")
+    DESTRUCTIVE_HOTKEYS |= {
+        "ctrl+q", "alt+f4", "delete", "del", "shift+delete", "shift+del",
+        "ctrl+alt+delete", "ctrl+alt+del", "ctrl+alt+backspace",
+    }
 
 # Strict Contract v2 JSON Schema sent to local llama-server (enable_thinking=false, ~16 tokens)
 DECISION_JSON_SCHEMA: dict[str, Any] = {
@@ -856,6 +863,13 @@ async def run_ax_command(args: list[str], timeout_sec: float = 5.0) -> tuple[int
         except ImportError:
             import ax_windows
         return await ax_windows.run_command(args, timeout_sec=timeout_sec)
+    if sys.platform.startswith("linux"):
+        # Linux AT-SPI serves the same plov-ax CLI contract in-process.
+        try:
+            from . import ax_linux
+        except ImportError:
+            import ax_linux
+        return await ax_linux.run_command(args, timeout_sec=timeout_sec)
     if not AX_BIN_PATH.exists():
         return 1, {"ok": False, "error": f"plov-ax binary missing at {AX_BIN_PATH}"}
 
@@ -1404,9 +1418,9 @@ async def query_local_llm_teach(
     payload: dict[str, Any] = {
         "model": "local",
         "temperature": 0.0 if not use_thinking else 0.6,
-        # Windows runs teach plans on the 2B tier (no 8B cache), which pretty-prints and
-        # overruns 240 tokens; a truncated plan would drop to the offline fallback.
-        "max_tokens": 1200 if use_thinking else (450 if sys.platform == "win32" else 280),
+        # Windows and Linux run teach plans on the 2B tier (no 8B cache), which pretty-prints and
+        # overruns 280 tokens; a truncated plan would drop to the offline fallback.
+        "max_tokens": 1200 if use_thinking else (450 if sys.platform != "darwin" else 280),
         "stream": False,
         "cache_prompt": True,
         "chat_template_kwargs": {"enable_thinking": use_thinking},
@@ -2480,7 +2494,7 @@ async def get_health() -> dict[str, Any]:
         "ax_backend_configured": ax_backend_status["configured_backend"],
         "agent_desktop_available": ax_backend_status["agent_desktop_available"],
         "agent_desktop_version": ax_backend_status["agent_desktop_version"],
-        "ax_bin_ready": sys.platform == "win32" or AX_BIN_PATH.exists(),
+        "ax_bin_ready": sys.platform == "win32" or sys.platform.startswith("linux") or AX_BIN_PATH.exists(),
         "ax_trusted": bool(ax_status.get("trusted", False)),
         "frontmost_app": ax_status.get("app"),
         "skills_count": len(skills),

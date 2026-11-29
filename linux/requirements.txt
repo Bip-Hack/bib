@@ -1,0 +1,15 @@
+# BIP on Linux: the engine core (engine/requirements.txt minus ptts) plus the Linux shell,
+# voice and STT. AT-SPI, GTK and WebKit bindings come from the distro (python3-gi,
+# gir1.2-atspi-2.0, gir1.2-gtk-3.0, gir1.2-webkit2-4.1); the venv uses --system-site-packages.
+# Offline Gradium Phonon voice: `pip install ptts` (pulls PyTorch, ~1 GB), see docs/LINUX.md.
+fastapi>=0.115.0
+uvicorn>=0.34.0
+httpx>=0.28.0
+websockets>=14.0
+pydantic>=2.10.0
+chdb>=4.0.0
+numpy>=1.26
+faster-whisper>=1.0
+sounddevice>=0.4.6
+pynput>=1.7.6
+pywebview>=5.0

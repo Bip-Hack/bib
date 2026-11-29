@@ -296,6 +296,8 @@ BIB_TRAINED_LORA_PATH=/path/to/lora.gguf ./start-sample.sh  # Explicit Distil Lo
 
 Optional online partner keys live only in a local gitignored `.env` (copy [`.env.example`](.env.example)) or macOS Keychain via BIP Settings.
 
+**Linux (Ubuntu 24.04 first):** `./linux/start-linux.sh --setup` once, then `./linux/start-linux.sh`. BIP reads the screen through AT-SPI, serves the same Distil-trained model on `llama-server` (CUDA or CPU), speaks with Gradium and keeps the same safety freeze and 2FA gate; `./linux/check.sh` runs a 60-second self-check. Details, Wayland notes and troubleshooting: [docs/LINUX.md](docs/LINUX.md).
+
 **Run all automated tests (319 tests, 100% offline)**
 
 ```bash
@@ -340,6 +342,7 @@ bib/
 ├── windows/               Windows 11 launcher and shell: BIP panel, click-through overlay, push-to-talk
 ├── distil/                Distil Labs v0.43 configs, Contract v2 & Drawing DSL datasets,
 │                          zero-leakage validators, eval harnesses & raw benchmark JSONs
+├── linux/                 Linux launcher and shell: BIP panel, click-through overlay, push-to-talk, check.sh
 ├── web/                   Static showcase landing page
 ├── docs/                  Architecture, Demo Readiness (70/70), Browser Mode, Partners,
 │                          Dataset Coverage & Aikido security docs

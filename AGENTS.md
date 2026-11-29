@@ -16,6 +16,8 @@ It runs as a menu bar companion powered by a local Apple Silicon pipeline (see `
 
 Phase 2 / stretch only: iPhone `MultipeerConnectivity` remote. Keep Desktop rock-solid first.
 
+Linux (`linux/`, `engine/ax_linux.py`, `engine/voice_linux.py`): `linux/start-linux.sh` starts `llama-server` (CUDA or CPU, base GGUF + Distil LoRA), the same engine and a pywebview/GTK shell. `ax_linux.py` serves the exact `plov-ax` CLI contract through AT-SPI; Linux-only code stays behind `sys.platform.startswith("linux")` so the macOS path is unchanged. See `docs/LINUX.md`.
+
 ---
 
 ## Core Architecture Contracts
