@@ -352,11 +352,16 @@ final class OverlayViewModel {
         return enabled
     }
 
+    /// Hold-to-talk: Opt+B came up. Tells the core to end the held capture.
+    func releaseListen() {
+        if !config.mockMode { _ = socketClient?.sendReleaseListen() }
+    }
+
     /// `⌥B` / "Listen Now": asks the core over `ui.sock` to start listening and shows the listening
     /// pose on the corner mascot at once. Returns false when no core is connected to hear the request.
     @discardableResult
-    func triggerListen() -> Bool {
-        let delivered = config.mockMode || (socketClient?.sendTriggerListen() ?? false)
+    func triggerListen(hold: Bool = false) -> Bool {
+        let delivered = config.mockMode || (socketClient?.sendTriggerListen(hold: hold) ?? false)
         guard delivered else { return false }
 
         let timestamp = Date()

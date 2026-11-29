@@ -132,11 +132,12 @@ from core.voice import (
 ToolExecutor = Callable[[str, dict[str, Any]], Awaitable[dict[str, Any]]]
 CaptureWindowFn = Callable[[int], Awaitable[dict[str, Any]]]
 
+HOLD_TO_TALK_ONLY = os.environ.get("BIP_HOLD_TO_TALK", "1").strip().lower() not in {"0", "false", "no", "off"}
 DEFAULT_NATIVE_SOCKET_PATH = pathlib.Path.home() / "Library" / "Caches" / "Bip" / "native.sock"
 DEFAULT_TRACE_LOG_PATH = REPO_ROOT / "runs" / "live_traces.jsonl"
 _NATIVE_STREAM_LIMIT = 16 * 1024 * 1024  # 16 MiB for base64 1280px PNG captures
 _DAEMON_INCOMING_TYPES: frozenset[str] = VALID_INCOMING_TYPES | frozenset(
-    {"trigger_listen", "utterance", "quit", "always_listen"}
+    {"trigger_listen", "release_listen", "utterance", "quit", "always_listen"}
 )
 _WEB_APP_FALLBACK_URLS: dict[str, str] = {
     "github": "https://github.com",
@@ -1312,6 +1313,7 @@ class BipDaemon:
         self._capture_window_fn = capture_window_fn
         self._tool_executor = tool_executor
         self._on_trigger_listen = on_trigger_listen
+        self._on_release_listen: Callable[[], Any] | None = None
         self._on_quit = on_quit
         self._on_log = on_log
         self._clock = clock or time.monotonic
@@ -1398,8 +1400,11 @@ class BipDaemon:
         if self._on_log is not None:
             self._on_log(msg)
 
-    def set_trigger_listen_handler(self, handler: Callable[[], Any] | None) -> None:
+    def set_trigger_listen_handler(self, handler: Callable[..., Any] | None) -> None:
         self._on_trigger_listen = handler
+
+    def set_release_listen_handler(self, handler: Callable[[], Any] | None) -> None:
+        self._on_release_listen = handler
 
     def set_quit_handler(self, handler: Callable[[], Any] | None) -> None:
         self._on_quit = handler
@@ -2299,12 +2304,20 @@ class BipDaemon:
         elif ctype == "ptt_up":
             await self._emit_status("thinking")
 
+        elif ctype == "release_listen":
+            if self._on_release_listen is not None:
+                self._on_release_listen()
+
         elif ctype == "trigger_listen":
             self._stop_tts_playback()
-            self._log("[ptt] Triggered via IPC (Opt+B / Ctrl+Opt+Space / Menu Bar)")
-            self.trace.record("trigger", {"kind": "ptt_ipc", "front_app": self._context.front_app})
+            hold = bool(cmd.get("hold", False))
+            self._log("[ptt] Triggered via IPC (Opt+B / Ctrl+Opt+Space / Menu Bar)" + (" — hold" if hold else ""))
+            self.trace.record("trigger", {"kind": "ptt_ipc", "front_app": self._context.front_app, "hold": hold})
             if self._on_trigger_listen is not None:
-                res = self._on_trigger_listen()
+                try:
+                    res = self._on_trigger_listen(hold=hold)
+                except TypeError:  # a handler without hold support (tests, older wiring)
+                    res = self._on_trigger_listen()
                 if inspect.isawaitable(res):
                     res = await res
                 if res is not False:
@@ -6198,8 +6211,12 @@ async def _run_daemon_forever(
         async def _on_mic_ready() -> None:
             # v1.0.2: the mic may open later (after the TCC Allow); arm PTT and wake word then.
             daemon.set_trigger_listen_handler(
-                lambda: audio_controller.trigger_ptt(source="ipc", emit_status=False)
+                lambda hold=False: audio_controller.trigger_ptt(source="ipc", emit_status=False, hold=hold)
             )
+            daemon.set_release_listen_handler(audio_controller.release_ptt)
+            if HOLD_TO_TALK_ONLY and daemon.wake_engine.enabled:
+                daemon.wake_engine.set_enabled(False)  # no "Hey Bip", no follow-up mic: only a held Opt+B listens
+                log_fn("[mic] Hold-to-talk only: Bip listens while Opt+B is held (BIP_HOLD_TO_TALK=0 restores wake word)")
             await daemon._emit_status("wake_armed" if daemon.wake_engine.enabled else "idle")
             log_fn(
                 '[mic] Listening for "Hey Bip" / "Hey Beep" / "OK Bip" — '

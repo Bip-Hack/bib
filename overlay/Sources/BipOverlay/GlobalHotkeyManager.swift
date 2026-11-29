@@ -16,13 +16,18 @@ final class GlobalHotkeyManager {
     /// Handlers by hotkey id, bridged to the Carbon C callback via `Unmanaged`. Touched on the main actor only.
     private final class HandlerBox: @unchecked Sendable {
         var byID: [UInt32: @MainActor @Sendable () -> Void] = [:]
+        var releaseByID: [UInt32: @MainActor @Sendable () -> Void] = [:]
     }
 
     init() {}
 
     /// Registers `hotkey` globally. Returns true if Carbon registration succeeded.
     @discardableResult
-    func register(_ hotkey: GlobalHotkey, onTrigger: @escaping @MainActor @Sendable () -> Void) -> Bool {
+    func register(
+        _ hotkey: GlobalHotkey,
+        onRelease: (@MainActor @Sendable () -> Void)? = nil,
+        onTrigger: @escaping @MainActor @Sendable () -> Void
+    ) -> Bool {
         unregister(hotkey)
         guard installEventHandlerIfNeeded() else { return false }
 
@@ -40,6 +45,7 @@ final class GlobalHotkeyManager {
 
         hotKeyRefs[hotkey.rawValue] = hotKey
         handlers.byID[hotkey.rawValue] = onTrigger
+        handlers.releaseByID[hotkey.rawValue] = onRelease
         return true
     }
 
@@ -51,6 +57,7 @@ final class GlobalHotkeyManager {
 
     func unregister(_ hotkey: GlobalHotkey) {
         handlers.byID[hotkey.rawValue] = nil
+        handlers.releaseByID[hotkey.rawValue] = nil
         if let hotKeyRef = hotKeyRefs.removeValue(forKey: hotkey.rawValue) {
             UnregisterEventHotKey(hotKeyRef)
         }
@@ -69,16 +76,16 @@ final class GlobalHotkeyManager {
     private func installEventHandlerIfNeeded() -> Bool {
         if eventHandlerRef != nil { return true }
 
-        var eventType = EventTypeSpec(
-            eventClass: OSType(kEventClassKeyboard),
-            eventKind: UInt32(kEventHotKeyPressed)
-        )
+        var eventTypes = [
+            EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed)),
+            EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyReleased)),
+        ]
         var handler: EventHandlerRef?
         let status = InstallEventHandler(
             GetApplicationEventTarget(),
             GlobalHotkeyManager.carbonHandler,
-            1,
-            &eventType,
+            2,
+            &eventTypes,
             Unmanaged.passUnretained(handlers).toOpaque(),
             &handler
         )
@@ -104,9 +111,14 @@ final class GlobalHotkeyManager {
         }
 
         let id = hotKeyID.id
+        let released = GetEventKind(event) == UInt32(kEventHotKeyReleased)
         let box = Unmanaged<HandlerBox>.fromOpaque(userData).takeUnretainedValue()
         Task { @MainActor in
-            box.byID[id]?()
+            if released {
+                box.releaseByID[id]?()
+            } else {
+                box.byID[id]?()
+            }
         }
         return noErr
     }

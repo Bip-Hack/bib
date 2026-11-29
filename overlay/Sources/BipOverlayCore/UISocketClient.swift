@@ -18,6 +18,12 @@ public final class UISocketClient: Sendable {
     /// UI -> core command that arms utterance capture (push-to-talk), as one NDJSON line without the newline.
     public static let triggerListenLine = #"{"type":"trigger_listen"}"#
 
+    /// UI -> core: Opt+B went down. The core listens until `releaseListenLine` (hold-to-talk).
+    public static let holdListenLine = #"{"type":"trigger_listen","hold":true}"#
+
+    /// UI -> core: Opt+B came up. The core ends the held capture and runs the turn.
+    public static let releaseListenLine = #"{"type":"release_listen"}"#
+
     /// UI -> core command asking the core to shut down. Cores that do not know it ignore the line.
     public static let quitLine = #"{"type":"quit"}"#
 
@@ -137,8 +143,14 @@ public final class UISocketClient: Sendable {
     /// Asks the core to start listening now: writes `{"type":"trigger_listen"}` plus a newline over the
     /// already-open `ui.sock` connection. Returns false when there is no open connection to write to.
     @discardableResult
-    public func sendTriggerListen() -> Bool {
-        send(line: Self.triggerListenLine)
+    public func sendTriggerListen(hold: Bool = false) -> Bool {
+        send(line: hold ? Self.holdListenLine : Self.triggerListenLine)
+    }
+
+    /// Hold-to-talk key released: writes `{"type":"release_listen"}`. False when there is no open connection.
+    @discardableResult
+    public func sendReleaseListen() -> Bool {
+        send(line: Self.releaseListenLine)
     }
 
     /// Sends a typed command from the floating Command Bar (`{"type":"text_command","text":"..."}\n`).

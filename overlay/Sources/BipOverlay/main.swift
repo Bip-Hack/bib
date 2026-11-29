@@ -194,8 +194,11 @@ final class OverlayAppDelegate: NSObject, NSApplicationDelegate {
 
         // Global push-to-talk: ⌥B, with ⌃⌥Space as a second key. Works from any focused app.
         for hotkey in [GlobalHotkey.pushToTalk, .pushToTalkAlternate] {
-            let registered = hotkeyManager.register(hotkey) { [weak self] in
-                self?.listenNow()
+            // Hold-to-talk: key down starts listening, key up ends the turn.
+            let registered = hotkeyManager.register(hotkey, onRelease: { [weak self] in
+                self?.viewModel?.releaseListen()
+            }) { [weak self] in
+                self?.listenNow(hold: true)
             }
             hotkeyReport.append("\(hotkey.display) listen \(registered ? "ok" : "FAILED")")
         }
@@ -329,8 +332,8 @@ final class OverlayAppDelegate: NSObject, NSApplicationDelegate {
 
     /// `⌥B`, `⌃⌥Space`, Menu Bar "Listen Now", and Command Bar mic button: one path, with an instant
     /// tactile "Tink" cue on success and a beep when no core is there to listen.
-    private func listenNow() {
-        if viewModel?.triggerListen() == true {
+    private func listenNow(hold: Bool = false) {
+        if viewModel?.triggerListen(hold: hold) == true {
             playListenCue()
         } else {
             NSSound.beep()

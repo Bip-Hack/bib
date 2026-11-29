@@ -48,6 +48,17 @@ final class PushToTalkTests: XCTestCase {
         XCTAssertEqual(object as? [String: String], ["type": "trigger_listen"])
     }
 
+    func testHoldToTalkLinesAreNDJSONTheCoreAccepts() throws {
+        for line in [UISocketClient.holdListenLine, UISocketClient.releaseListenLine] {
+            XCTAssertFalse(line.contains("\n"))
+        }
+        let hold = try JSONSerialization.jsonObject(with: Data(UISocketClient.holdListenLine.utf8)) as? [String: Any]
+        XCTAssertEqual(hold?["type"] as? String, "trigger_listen")
+        XCTAssertEqual(hold?["hold"] as? Bool, true)
+        let release = try JSONSerialization.jsonObject(with: Data(UISocketClient.releaseListenLine.utf8))
+        XCTAssertEqual(release as? [String: String], ["type": "release_listen"])
+    }
+
     func testSendTriggerListenWritesTheCommandOverTheOpenUISocket() async throws {
         let sockPath = "/tmp/bip_ptt_\(UUID().uuidString.prefix(8)).sock"
         let serverFD = try Self.listen(at: sockPath)

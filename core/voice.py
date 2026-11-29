@@ -3997,6 +3997,10 @@ def is_enable_hands_free_command(text: str) -> bool:
     return bool(_ENABLE_HANDS_FREE_RE.match(cleaned))
 
 
+HOLD_RELEASE_TAIL_MS = 200.0  # audio kept after Opt+B is released, so the last word is not clipped
+HOLD_MAX_CAPTURE_SEC = 30.0  # a held Opt+B never listens longer than this
+
+
 class LiveAudioController:
     """Live macOS microphone capture loop bridging sounddevice -> WakeWord -> VAD -> Whisper STT.
 
@@ -4085,6 +4089,10 @@ class LiveAudioController:
         self._capture_speech_frames: int = 0
         self._capture_silence_frames: int = 0
         self._capture_source: str = "wake"
+        # Hold-to-talk (29.11): while Opt+B is held the capture never ends on silence; releasing it ends the turn
+        # after a short tail so the last word is not clipped.
+        self._holding: bool = False
+        self._release_tail_frames: int | None = None
         self.last_capture_source: str = ""
         self.last_raw_transcript: str = ""
         self._last_rms_emit_frame: int = 0
@@ -4173,6 +4181,8 @@ class LiveAudioController:
     def _enter_capturing(self, *, source: str, include_preroll: bool) -> None:
         self._state = self.STATE_CAPTURING
         self._capture_source = source
+        self._holding = False
+        self._release_tail_frames = None
         self._capture_frames = list(self._preroll) if include_preroll else []
         self._capture_post_frames = 0
         self._capture_speech_frames = 0
@@ -4188,7 +4198,16 @@ class LiveAudioController:
         self._suppress_until_ts = -1e9
         return stopped
 
-    def trigger_ptt(self, *, source: str = "ptt", emit_status: bool = True) -> bool:
+    def release_ptt(self) -> bool:
+        """Opt+B released: end a held capture after a ~200 ms tail. False when nothing was being held."""
+        if self._state != self.STATE_CAPTURING or not self._holding:
+            return False
+        self._holding = False
+        self._release_tail_frames = max(1, int(round(HOLD_RELEASE_TAIL_MS / max(1.0, self.frame_ms))))
+        self._log("[ptt] Released — finishing")
+        return True
+
+    def trigger_ptt(self, *, source: str = "ptt", emit_status: bool = True, hold: bool = False) -> bool:
         """Manually arm utterance capture (Push-to-Talk via Opt+B / [Enter] / IPC `trigger_listen`).
 
         Immediately cuts off any active TTS playback (barge-in) and starts listening right away.
@@ -4198,19 +4217,28 @@ class LiveAudioController:
         stopped_tts = self._stop_tts_for_barge_in()
 
         if self._state == self.STATE_CAPTURING:
-            return False
-
-        if self._state == self.STATE_TRANSCRIBING:
-            if not (was_speaking or stopped_tts):
+            if self._capture_source in {"ptt", "enter", "ipc"}:
+                if hold and not self._holding:
+                    self._holding = True  # key auto-repeat or a second press while listening: keep holding
+                    self._release_tail_frames = None
+                    return True
                 return False
+            # 29.11 live: a hands-free follow-up capture (ambient chatter) swallowed Opt+B and was then dropped by
+            # the ambient gate. Push-to-talk always wins: restart the capture as push-to-talk.
+            self._log(f"[ptt] Took over a {self._capture_source} capture")
+            include_preroll = True
+        elif self._state == self.STATE_TRANSCRIBING:
+            # Barge-in: cut TTS, or arm the next turn while the current one is still running.
             self._barge_in_triggered = True
             self._drain_queue()
             include_preroll = False
-            self._log("[ptt] Barge-in: interrupted TTS playback")
+            self._log("[ptt] Barge-in: interrupted TTS playback" if (was_speaking or stopped_tts)
+                      else "[ptt] Barge-in: listening while the last turn finishes")
         else:
             include_preroll = not (was_speaking or was_echo_suppressed or stopped_tts)
 
         self._enter_capturing(source=source, include_preroll=include_preroll)
+        self._holding = bool(hold)
         if source == "ipc" and emit_status:
             self._log("[ptt] Triggered via IPC (Opt+Space)")
         self._log("[ptt] Listening... (speak now)")
@@ -4388,6 +4416,26 @@ class LiveAudioController:
         speech_ms = self._capture_speech_frames * self.frame_ms
         silence_ms = self._capture_silence_frames * self.frame_ms
         elapsed_sec = (self._capture_post_frames * self.frame_ms) / 1000.0
+
+        # 0. Hold-to-talk: only the key release (plus its short tail) or the hold cap ends the capture.
+        if self._release_tail_frames is not None:
+            self._release_tail_frames -= 1
+            if self._release_tail_frames > 0:
+                return
+            self._release_tail_frames = None
+            if self._capture_speech_frames > 0:
+                await self._finish_capture_and_transcribe()
+            else:
+                self._log("[mic] Released with no speech — idle")
+                self._enter_idle_wake()
+                self._drain_queue()
+                await self._emit_status("wake_armed" if self.wake_engine.enabled else "idle", 0.0)
+            return
+        if self._holding:
+            if elapsed_sec >= HOLD_MAX_CAPTURE_SEC:
+                self._holding = False
+                await self._finish_capture_and_transcribe()
+            return
 
         # 1. Normal end-of-utterance: enough speech followed by ~1050 ms silence
         if speech_ms >= self.min_speech_ms and silence_ms >= self.silence_end_ms:
