@@ -783,3 +783,18 @@ def test_browser_chord_without_a_browser_says_so() -> None:
     lane, _model, _traces, spoken = make_lane(mac)
     run(say(lane, "reload the page"))
     assert spoken == ["No browser window open."]
+
+
+def test_rapid_wallpaper_turns_stay_in_the_lane_when_it_knows_the_picture() -> None:
+    mac = FakeMac()
+    lane, *_ = make_lane(mac)
+    run(say(lane, "make a screenshot"))  # legacy single turn; the lane learns the path
+    lane.begin_turn("put it as wallpaper")
+    out = run(lane.handle("put it as wallpaper"))
+    assert out is not None and out["segments"][0]["kind"] == "wallpaper_set" and mac.wallpaper in mac.files
+    await_out = run(say(lane, "put the wallpaper back"))
+    assert await_out is not None and mac.wallpaper == "W0"
+    # Without a known picture the legacy camera/wallpaper path keeps the turn.
+    lane2, *_ = make_lane(FakeMac())
+    lane2.begin_turn("put it as wallpaper")
+    assert run(lane2.handle("put it as wallpaper")) is None

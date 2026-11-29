@@ -1523,7 +1523,7 @@ class ConversationLane:
         n_parsed = sum(1 for p in planned if p.action is not None)
         if not force and len(planned) > 1 and n_parsed == 1:
             return None  # "open spotify and play daft punk", "open slack and type hello": the existing compounds
-        if not force and len(planned) == 1 and self._legacy_owns(planned[0].action):
+        if not force and len(planned) == 1 and self._legacy_owns(planned[0].action, self.mem):
             self.pending_observe = planned[0].action
             return None
         return await self.run_plan(utterance, planned, stt_ms=stt_ms)
@@ -1590,9 +1590,16 @@ class ConversationLane:
         return self._finish(utterance, results, t0=t0, stt_ms=stt_ms)
 
     @staticmethod
-    def _legacy_owns(action: Action | None) -> bool:
+    def _legacy_owns(action: Action | None, mem: WorkingMemory | None = None) -> bool:
         if action is None or action.kind not in LEGACY_SINGLE_KINDS:
             return False
+        if mem is not None:
+            # The lane's wallpaper path sends no Apple Events (G49): keep it whenever the lane knows the picture
+            # (a screenshot or file it recorded) or holds the backup to restore.
+            if action.kind == "wallpaper_set" and mem.latest(("screenshot", "file")) is not None:
+                return False
+            if action.kind == "wallpaper_restore" and mem.wallpaper_changed:
+                return False
         return not any(action.args.get(k) for k in ("repeat", "correction", "target_app"))
 
     def _as_command(self, action: Action, text: str) -> str:
