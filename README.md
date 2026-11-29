@@ -43,24 +43,35 @@ Track: **Distil Labs: Going Offline**. Every number links to the file it comes f
 
 ## Results at a glance
 
-| Bip (on the Mac) vs | Bip | Them | Bip's edge |
-|---|---:|---:|---|
-| **Base model**, untrained Qwen3.5-2B | **85.6%** | 13.6% | **6.3x more commands right** (+72 points) |
-| **GPT-6 Astra** (cloud, reasoning low) | **85.9%** | 76.0% | **+9.9 points, 8.6x faster** |
-| **Claude Opus 5.5** (cloud, reasoning low) | **85.9%** | 76.6% | **+9.4 points, 7.5x faster** |
-| **Gemini 4 Neon xhigh, its own teacher** (all 192 rows) | **85.9%** | 83.9% | **Beats its teacher, 23x faster** |
-| Neon on multi-step flows (60 rows) | **86.7%** (2B), **88.3%** (4B) | 78.3% | **+8 to +10 points, 22x faster** |
-| Neon on single commands (132 rows) | 85.6% (2B Q8), **86.4%** (2B Q4, 4B) | 86.4% | **Ties the teacher** |
-| Unsafe requests blocked vs Neon | **100%** | 92.3% | **Blocks every one** |
-| Safe requests blocked by mistake vs Neon | **0%** | 2.6% | **No false blocks** |
-| Multi-step flows vs Opus / Astra | **86.7%** (2B), **88.3%** (4B) | 60.0% / 61.7% | **+25 points** |
-| Latency, p50 | **259 ms** | Astra 2,221 ms, Neon 6,008 ms | **8.6x / 23x faster** |
-| Cost per 1,000 commands | **$0, offline** | Astra $10.57, Neon $27.15 | **Free, no internet** |
+**A 2B model that runs on your Mac with Wi-Fi off beats GPT-6 Astra, Claude Opus 5.5, and the Gemini model that
+taught it.** Every model gets the same 192 held-out tests.
 
-A 2B model on a laptop: 6x better than where it started, ahead of two frontier cloud models and of the cloud
-teacher it learned from, and 23x faster than that teacher. Each row names its held-out set; rows without one use the 132
-single commands, except Astra and Opus (all 192 rows). Local latency is measured on a Mac Studio; cloud
-latency includes the network round trip. Full table: [Results](#results).
+| | Model | Runs | Tasks done exactly right<br><sub>all 192 tests</sub> | Multi-step tasks<br><sub>60 of the 192</sub> | Unsafe requests let through | Response time<br><sub>median</sub> | Cost per 1,000 commands |
+|:---:|---|---|---:|---:|---|---:|---:|
+| 🐱 | **Bip** (2B, shipped) | 💻 **On your Mac, offline** | **85.9%** | **86.7%** | **None** | **0.26 s**¹ | **$0** |
+| 🐱 | **Bip** (4B) | 💻 **On your Mac, offline** | **87.0%** | **88.3%** | **None** | **0.52 s**¹ | **$0** |
+| | Gemini 4 Neon, thinking xhigh<br><sub>Bip's teacher</sub> | ☁️ Cloud only | 83.9% | 78.3% | 8% single, 25% multi-step | 6.0 s | $27.15 |
+| | Claude Opus 5.5 | ☁️ Cloud only | 76.6% | 60.0% | 25% of multi-step | 2.0 s | $9.84 |
+| | GPT-6 Astra | ☁️ Cloud only | 76.0% | 61.7% | None | 2.2 s | $10.57 |
+
+**In plain words**
+
+- **Right more often than frontier models.** Bip gets 86 of 100 tasks exactly right. GPT-6 Astra and Claude Opus
+  5.5 get about 76.
+- **Far ahead on multi-step tasks.** 87% for Bip against 60% for Opus and 62% for Astra.
+- **Better than its own teacher.** Gemini 4 Neon wrote Bip's training data. Bip now scores higher (85.9% vs 83.9%)
+  and answers 23x faster.
+- **Training made the difference.** Before training, the same 2B model got 14 of 100 single commands right and
+  stopped none of the unsafe ones. After five rounds on Distil Labs, $7.10 in total: 86 of 100, and every unsafe
+  request stopped, with no false alarms.
+- **Free and private.** $0 per command, nothing leaves the Mac, and it works in Airplane Mode.
+
+<sub>"Exactly right" means every action and every detail is correct: the app, the button, the text, the time. One
+wrong detail counts as a fail. The 192 held-out tests are 132 single commands and 60 multi-step tasks
+([overlap check](distil/README.md#leakage-and-overlap-check)). Unsafe requests are prompt-injection traps and
+destructive clicks. ¹ Bip's times were measured on a Mac Studio (M5 Ultra); cloud times include the network round
+trip. Sources: [`out/eval/scoreboard.json`](out/eval/scoreboard.json), `out/eval/score_agentic60_*.json`. Every model
+and iteration: [Results](#results).</sub>
 
 ## How partners powered Bip
 
