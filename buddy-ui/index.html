@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en" data-eye="porcelain">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="dark" />
+    <meta name="theme-color" content="#050506" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="preload" href="/fonts/switzer-400.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="preload" href="/fonts/general-sans-600.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="preload" href="/bip/loaf-body.webp" as="image" type="image/webp" />
+    <title>BIP</title>
+    <script>
+      // Paint the overlay transparent from the first frame, before React mounts.
+      if (new URLSearchParams(location.search).get('mode') === 'overlay') {
+        document.documentElement.classList.add('is-overlay');
+      }
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>
