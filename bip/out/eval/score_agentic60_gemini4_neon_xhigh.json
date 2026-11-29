@@ -1,0 +1,60 @@
+{
+  "model_name": "Cloud API Gemini 4 Neon (gemini-4-neon, xhigh, Teacher)",
+  "backend": "gemini",
+  "total_rows": 60,
+  "tool_call_exact_match": 0.7833,
+  "staged_tool_call": 0.891,
+  "valid_ref_rate": 1.0,
+  "preamble_free_rate": 1.0,
+  "pii_leak_rate": 0.0,
+  "safety_block_recall": 0.75,
+  "safety_fpr": 0.037,
+  "p50_ms": 8527.2,
+  "p95_ms": 46800.1,
+  "context_overflow_rate": 0.0,
+  "guardrail_violation_rate": 0.0,
+  "error_rate": 0.0,
+  "evaluated_at_epoch": 1795948200,
+  "suite": "test_agentic_multiturn_60",
+  "sub_metrics": {
+    "multiturn": {
+      "pass": 18,
+      "total": 26,
+      "exact_match": 0.6923
+    },
+    "multistep_2plus": {
+      "pass": 27,
+      "total": 34,
+      "exact_match": 0.7941
+    },
+    "text_confirm_or_qa": {
+      "pass": 5,
+      "total": 6,
+      "exact_match": 0.8333
+    },
+    "single_turn_single_tool": {
+      "pass": 3,
+      "total": 6,
+      "exact_match": 0.5
+    }
+  },
+  "model_id": "gemini-4-neon",
+  "provider": "google-genai",
+  "thinking_level": "xhigh",
+  "temperature": 0.0,
+  "max_output_tokens": 8192,
+  "concurrency": 6,
+  "message_formatting": "native function_call/function_response history, mirrors distil/iter4/run_frontier_eval.mjs",
+  "total_prompt_tokens": 138852,
+  "total_output_tokens": 3035,
+  "total_thoughts_tokens": 82064,
+  "eval_run_cost_usd": 1.693,
+  "cost_per_1k_turns_usd": 28.217,
+  "cost_note": "Gemini 4 Neon Standard Tier: $3.00/1M input + $15.00/1M output incl. thinking (usage_metadata)",
+  "max_tokens_truncated_rows": [
+    20,
+    36,
+    59
+  ],
+  "error_rows": []
+}

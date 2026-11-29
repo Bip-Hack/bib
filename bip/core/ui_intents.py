@@ -91,7 +91,7 @@ STOP_WORDS = frozenset(
 WEAK_WORDS = frozenset({"all", "more", "new", "show", "see", "view", "go", "open", "ok"})
 CLICK_THRESHOLD = 0.45
 CLICK_MARGIN = 0.12
-RESNAPSHOT_MAX_ELEMENTS = 80
+RESNAPSHOT_MAX_ELEMENTS = 200  # web pages: toolbar, tabs and bookmarks alone fill 80
 
 _WORD_RE = re.compile(r"[a-z0-9]+")
 
@@ -511,9 +511,16 @@ async def try_quick_op(utterance: str, context: Any, daemon: Any) -> dict[str, A
     # the daemon (IPC, speech, trace), which desktop_control's matcher has no handle on; 0 model calls.
     from core import email_showcase as _email_showcase
 
-    email_res = await _email_showcase.try_email_showcase(utterance, context, daemon)
+    email_res = await _email_showcase.try_email_showcase(
+        _email_showcase.raw_or(utterance, daemon), context, daemon
+    )
     if email_res is not None:
         return email_res
+    from core import browser_route as _browser_route
+
+    browser_res = await _browser_route.try_browser_route(utterance, context, daemon)
+    if browser_res is not None:
+        return browser_res
     if "core.quick_ops" in sys.modules and sys.modules["core.quick_ops"] is None:
         return None  # explicitly absent
     # The package attribute first (a `monkeypatch.setattr(core, "quick_ops", fake)` seam), then the import

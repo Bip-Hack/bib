@@ -224,7 +224,8 @@ public final class UDSServer: @unchecked Sendable {
             let appName = params["app"]?.stringValue
             let goal = params["goal"]?.stringValue
             let maxElements = params["max_elements"]?.intValue ?? AXPruner.maxElementsDefault
-            let snap = axReader.captureSnapshot(appName: appName, goal: goal, maxElements: maxElements)
+            let pid = params["pid"]?.intValue.map { Int32(clamping: $0) }
+            let snap = axReader.captureSnapshot(appName: appName, goal: goal, maxElements: maxElements, pid: pid)
             return encodeResult(id: request.id, value: snap)
 
         case "execute_tool":

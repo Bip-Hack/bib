@@ -65,7 +65,7 @@ def scan_repo(root: pathlib.Path = ROOT) -> list[str]:
                     if pat.search(line):
                         findings.append(f"[SAST] {rel}:{lineno}: {label}")
 
-            if rel_path.parts[0] != "tests" and not path.name.startswith("test_"):
+            if rel_path.parts[0] not in ("tests", "benchmarks") and not path.name.startswith("test_"):  # benchmarks/: offline measurement scripts, never shipped; their asserts are checks like tests
                 try:
                     tree = ast.parse(text, filename=rel)
                 except SyntaxError as exc:

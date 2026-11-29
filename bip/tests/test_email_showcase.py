@@ -472,3 +472,66 @@ async def test_real_daemon_routes_every_phrase_to_the_showcase(tmp_path: pathlib
         finally:
             await daemon.stop()
             telemetry.close()
+
+
+# ---------------------------------------------------------------- live 10:41 regressions (structure only, no real text)
+
+
+@pytest.mark.parametrize("utt", [
+    "Can you open my last email? I wanna get myself Steam Deck",
+    "can you please open my last email",
+    "check my latest email, my friend sent something funny",
+])
+def test_trailing_chatter_still_claims(utt: str) -> None:
+    assert es.match_email_showcase(utt), utt
+
+
+def test_chatter_never_unlocks_a_guarded_request() -> None:
+    assert not es.match_email_showcase("open my last email and reply to it")
+    assert not es.match_email_showcase("delete my last email please")
+
+
+class CappedGmailNative(FakeGmailNative):
+    """Gmail as it is live: 50 chrome controls BEFORE the rows, a 40-element front snapshot (old cap) and a
+    pid-targeted `call("snapshot")` that returns the main Chrome's full tree."""
+
+    def __init__(self, **kw: Any) -> None:
+        super().__init__(**kw)
+        self.calls_by_pid: list[int] = []
+
+    async def snapshot(self, app: str | None = None, goal: str | None = None, max_elements: int = 40,
+                       *, timeout: float | None = None) -> dict[str, Any]:
+        snap = await super().snapshot(app, goal, max_elements, timeout=timeout)
+        filler = [{"ref": f"e{200 + i}", "role": "AXButton", "label": "x" * (5 + i % 7)} for i in range(50)]
+        snap["elements"] = (snap["elements"][:5] + filler + snap["elements"][5:])
+        if not self.calls_by_pid:
+            snap["elements"] = snap["elements"][:40]  # the front path: the old 40 cap, rows cut off
+        return snap
+
+    async def call(self, method: str, params: dict[str, Any], *, timeout: float | None = None) -> dict[str, Any]:
+        assert method == "snapshot"
+        self.calls_by_pid.append(int(params["pid"]))
+        snap = await self.snapshot(None, params.get("goal"), int(params.get("max_elements", 40)))
+        return {**snap, "pid": params["pid"]}
+
+
+async def test_rows_found_via_main_chrome_pid_when_gmail_chrome_fills_the_old_cap(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from core import chrome_profile
+
+    monkeypatch.setattr(chrome_profile, "read_ps", lambda: (
+        "  96426 /Applications/Google Chrome.app/Contents/MacOS/Google Chrome --profile-directory=Profile 1\n"
+        "  97747 /Applications/Google Chrome.app/Contents/MacOS/Google Chrome --user-data-dir=/tmp/t3 --no-first-run\n"
+    ))
+    native = CappedGmailNative()
+    d = FakeDaemon(native)
+    res = await es.try_email_showcase("Can you please open my last email", {}, d)
+    assert res is not None and res["status"] == "blocked", res and res["spoken_ack"]
+    assert set(native.calls_by_pid) == {96426}
+    assert native.calls == [("click", {"ref": "e10"})]
+    assert d.spoken == [es.LINE_INJECTION]
+
+
+def test_max_elements_asks_for_the_native_ceiling() -> None:
+    assert es.MAX_ELEMENTS == 200
