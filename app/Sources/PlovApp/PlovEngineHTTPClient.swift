@@ -607,7 +607,7 @@ enum PlovEngineHTTPClient {
         let destination: String
         /// The code itself when the engine runs in sandbox / offline preview mode.
         let sandboxHint: String?
-        /// False when the engine is unreachable and the local preview gate is used instead.
+        /// False only for the control room's offline preview hold, which never runs anything.
         let isLive: Bool
     }
 
@@ -650,7 +650,7 @@ enum PlovEngineHTTPClient {
     enum TwoFAVerdict: Sendable, Equatable {
         case verified
         case rejected(String)
-        /// Engine unreachable: the caller falls back to the offline preview gate.
+        /// Engine unreachable: the hold stays blocked (never falls back to the preview code).
         case unreachable
     }
 
