@@ -311,6 +311,7 @@ stop() { # pattern
 launch_app() { # model flags-string: Bip.app in app mode spawns daemon + overlay as ITS children (TCC = Bip.app)
   local envs=(--env "BIP_DAEMON_FLAGS=$2"); [ -n "$1" ] && envs+=(--env "BIP_MODEL_DIR=$1")
   [ "$WARMUP" = 1 ] && envs+=(--env "BIP_TCC_WARMUP=1")   # G42 only: one batch of Automation prompts
+  envs+=(--env "BIP_MASCOT=${BIP_MASCOT_ID:-loaf}")         # 29.11: the team's Loaf cat; BIP_MASCOT_ID=dot for the ball
   echo "=== deploy $SHORT $(date '+%F %T') app-mode flags='$2' ===" >> "$DLOG"
   open -g -n -a /Applications/Bip.app "${envs[@]}" --args --app </dev/null
 }
