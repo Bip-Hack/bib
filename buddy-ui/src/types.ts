@@ -1,3 +1,9 @@
+import type {
+  DrawStatusInfo,
+  DrawingPartMeta,
+  InteractiveDrawing,
+} from './f13/interactiveDrawing';
+
 /** Engine activity state on the wire (`state` in ws events). */
 export type BuddyActivityState = 'default' | 'working' | 'sleeping';
 
@@ -202,6 +208,20 @@ export interface PlovWsEvent {
   teach_goal?: string | null;
   teach_active_step?: number | null;
   teach_steps?: TeachStepWire[] | null;
+  drawing_id?: string | null;
+  drawing?: InteractiveDrawing | null;
+  part_id?: string | null;
+  part_name?: string | null;
+  part_narration?: string | null;
+  part?: DrawingPartMeta | null;
+  stroke_index?: number;
+  ttfs_ms?: number;
+  draw_mode?: 'auto' | 'f13' | 'local';
+  f13_configured?: boolean;
+  f13_live_ready?: boolean;
+  f13_key_status?: string;
+  f13_detail?: string;
+  f13_draw?: DrawStatusInfo | null;
 }
 
 export interface PlovCommandResponse {
@@ -250,6 +270,9 @@ export interface PlovCommandResponse {
   teach_goal?: string | null;
   teach_active_step?: number | null;
   teach_steps?: TeachStepWire[] | null;
+  drawing?: InteractiveDrawing | null;
+  drawing_id?: string | null;
+  ttfs_ms?: number;
 }
 
 export interface PendingApproval {

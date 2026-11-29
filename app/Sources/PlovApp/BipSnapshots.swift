@@ -16,8 +16,12 @@ enum BipSnapshotRunner {
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let renderer = BipSnapshotRenderer(directory: directory)
         // `--bip-snapshots <dir> answer` renders only the notch-answer set.
-        if arguments.dropFirst(flagIndex + 2).contains("answer") {
+        let extra = arguments.dropFirst(flagIndex + 2)
+        if extra.contains("answer") {
             renderer.renderNotchAnswers()
+        } else if extra.contains("polish") {
+            // `--bip-snapshots <dir> polish`: real MacBook Air 15" geometry, cutout outlined.
+            renderer.renderPolish()
         } else {
             renderer.renderAll()
             renderer.renderNotchAnswers()
@@ -149,6 +153,7 @@ private struct BipSnapshotRenderer {
         state.voicePermissionIssue = nil
         state.isGlassPanelOpen = false
         state.isNotchAnswerVisible = false
+        state.activeModelTier = "2B"
     }
 
     // MARK: Answers out of the notch
@@ -160,6 +165,58 @@ private struct BipSnapshotRenderer {
         Open the target settings, pick your team under Signing & Capabilities, then build again. \
         If the team list is empty, sign in to your Apple ID in Xcode settings first.
         """
+
+    /// MacBook Air 15": 1710 pt wide screen, camera cutout about 200 x 32 pt.
+    func renderPolish() {
+        let air15 = HardwareCutout(width: 200, height: 32)
+        func model() -> BibNotchModel {
+            let model = BibNotchModel()
+            model.edge = .top
+            model.joinedCutout = air15
+            return model
+        }
+        typealias Scene = (String, NotchDockState, (PlovAppState, BibNotchModel) -> Void)
+        let scenes: [Scene] = [
+            ("p01-folded", .collapsed, { _, _ in }),
+            ("p02-peek", .peek, { _, _ in }),
+            ("p03-hover-hint", .peek, { _, model in model.showsHint = true }),
+            ("p04-listening", .collapsed, { state, _ in
+                state.isVoiceListening = true
+                state.voiceInputLevel.update(rms: 0.1)
+            }),
+            ("p05-thinking", .collapsed, { state, _ in state.buddyState = .working }),
+            ("p06-thinking-8b", .collapsed, { state, _ in
+                state.buddyState = .working
+                state.activeModelTier = "8B"
+            }),
+            ("p07-speaking", .collapsed, { state, _ in state.isVoiceSpeaking = true }),
+            ("p08-pointing-clear", .collapsed, { state, _ in
+                state.beamMode = .active
+                state.targetRect = TargetRect(x: 600, y: 320, width: 180, height: 36)
+                state.actionLabel = "Search"
+            }),
+            ("p09-open", .expanded, { state, _ in state.latencyMs = 239 }),
+            ("p10-short-answer", .collapsed, { state, _ in
+                self.seedAnswer(Self.shortAnswer, prompt: "Hey, what's up?")
+                state.isNotchAnswerVisible = true
+                state.isVoiceSpeaking = true
+            }),
+            ("p11-plan-card", .collapsed, { state, _ in
+                state.pendingApproval = Self.sampleApproval(requiresConfirmation: false)
+            })
+        ]
+        for (name, dockState, configure) in scenes {
+            reset(dockState: dockState, theme: .porcelain)
+            let notch = model()
+            configure(state, notch)
+            let sceneSize = CGSize(width: 900, height: 440)
+            let view = BipSnapshotDesktop(size: sceneSize, edge: .top, cutout: air15, outlinesCutout: true) {
+                BibNotchView(state: state, model: notch, actions: noopNotchActions)
+                    .environment(\.notchRendersSettled, true)
+            }
+            save(view, size: sceneSize, name: name)
+        }
+    }
 
     func renderNotchAnswers() {
         let notchModel: (NotchEdge, Bool) -> BibNotchModel = { edge, joined in
@@ -540,6 +597,8 @@ private struct BipSnapshotDesktop<Content: View>: View {
     let size: CGSize
     let edge: NotchEdge
     let cutout: HardwareCutout?
+    /// Draws the camera cutout's outline above everything, so anything under it shows.
+    var outlinesCutout: Bool = false
     @ViewBuilder let content: Content
 
     var body: some View {
@@ -579,6 +638,20 @@ private struct BipSnapshotDesktop<Content: View>: View {
 
             content
                 .frame(maxHeight: .infinity, alignment: edge == .left ? .center : .top)
+
+            if outlinesCutout, let cutout {
+                // Red: the camera. Dashed: the 10 pt keep-clear zone around it.
+                ZStack {
+                    Rectangle()
+                        .stroke(Color.red, lineWidth: 1)
+                        .frame(width: cutout.width, height: cutout.height)
+                    Rectangle()
+                        .stroke(Color.red.opacity(0.6), style: StrokeStyle(lineWidth: 0.75, dash: [3, 3]))
+                        .frame(width: cutout.width + NotchLayout.cutoutClearance * 2, height: cutout.height)
+                }
+                .frame(maxHeight: .infinity, alignment: .top)
+                .allowsHitTesting(false)
+            }
         }
         .frame(width: size.width, height: size.height)
         .clipped()

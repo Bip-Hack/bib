@@ -396,6 +396,17 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
         }
 
         // `BIB_PANEL_DEMO=voice|typed|approval` picks the scenario (`1` means voice).
+        // `BIB_PREVIEW=teach|beam` starts the same preview as the menu item, for live testing.
+        if let preview = ProcessInfo.processInfo.environment["BIB_PREVIEW"], !preview.isEmpty {
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .seconds(1.5))
+                switch preview {
+                case "beam": self?.cycleDemoPreviewAndSync()
+                default: self?.startDemoTeachPreviewAndSync()
+                }
+            }
+        }
+
         if let demoFlag = ProcessInfo.processInfo.environment["BIB_PANEL_DEMO"], !demoFlag.isEmpty {
             let kind = BibGlassPanelController.DemoKind(rawValue: demoFlag) ?? .voice
             Task { @MainActor [weak self] in
