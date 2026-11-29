@@ -29,6 +29,7 @@ import json
 import os
 import pathlib
 import re
+import secrets
 import stat
 import subprocess
 import tempfile
@@ -120,6 +121,15 @@ ALLOWED_IMAGE_EXTENSIONS: frozenset[str] = frozenset(
 _SYSTEM_DESKTOP_PICTURE_ROOTS: tuple[pathlib.Path, ...] = (
     pathlib.Path("/System/Library/Desktop Pictures"),
     pathlib.Path("/Library/Desktop Pictures"),
+)
+
+_SYSTEM_STATIC_WALLPAPER_EXTENSIONS: frozenset[str] = frozenset(
+    {
+        ".heic",
+        ".jpg",
+        ".jpeg",
+        ".png",
+    }
 )
 
 _SYSTEM_DESKTOP_EXTRA_EXTENSIONS: frozenset[str] = frozenset({".madesktop"})
@@ -291,9 +301,31 @@ _SET_WALLPAPER_RE = re.compile(
     r"|\bput\s+(?:it|this|that|the\s+photo|this\s+photo|that\s+photo|the\s+picture|this\s+picture|that\s+picture|the\s+image)\s+"
     r"(?:on|onto|as)\s+(?:my\s+|the\s+)?desktop(?:\s+(?:wallpaper|background))?\b"
     r"|\bset\s+(?:as\s+)?(?:my\s+|the\s+)?desktop\s+(?:wallpaper|background)\b"
-    r"|\b(?:change|switch|update|set)\s+(?:my\s+|the\s+)?(?:desktop\s+)?(?:wallpaper|background)"
-    r"(?:\s+to\s+(?:it|this|that|this\s+photo|this\s+picture|the\s+photo|the\s+picture|a\s+new\s+(?:one|photo|picture|image)))?\b"
+    r"|\b(?:change|switch|update|set|pick|choose|give\s+me)\s+(?:to\s+)?(?:a\s+|my\s+|the\s+)?"
+    r"(?:(?:next|random|another|different|new)\s+)?(?:desktop\s+)?(?:wallpaper|background)"
+    r"(?:\s+to\s+(?:it|this|that|this\s+photo|this\s+picture|the\s+photo|the\s+picture|"
+    r"a\s+(?:new|random|different)\s+(?:one|photo|picture|image|wallpaper)))?\b"
+    r"|\b(?:next|random|another|different)\s+(?:desktop\s+)?(?:wallpaper|background)\b"
     r")",
+    re.IGNORECASE,
+)
+
+_SET_WALLPAPER_RANDOM_RE = re.compile(
+    r"\brandom\b",
+    re.IGNORECASE,
+)
+_SET_WALLPAPER_NEXT_RE = re.compile(
+    r"\b(?:next|another|different|new)\s+(?:desktop\s+)?(?:wallpaper|background|one)\b"
+    r"|\b(?:next|another|different)\s+(?:desktop\s+)?(?:wallpaper|background)\b",
+    re.IGNORECASE,
+)
+_SET_WALLPAPER_PHOTO_REF_RE = re.compile(
+    r"\b(?:use|put|set\s+(?:it|this|that|the\s+photo|this\s+photo|the\s+picture|this\s+picture|the\s+image)|"
+    r"make\s+(?:it|this|that)|to\s+(?:it|this|that|this\s+photo|this\s+picture|the\s+photo|the\s+picture))\b",
+    re.IGNORECASE,
+)
+_SET_WALLPAPER_CHANGE_RE = re.compile(
+    r"\b(?:change|switch|update)\s+(?:my\s+|the\s+)?(?:desktop\s+)?(?:wallpaper|background)\b",
     re.IGNORECASE,
 )
 
@@ -555,8 +587,19 @@ def detect_camera_wallpaper_intent(
 
     # 2. Set wallpaper
     if _SET_WALLPAPER_RE.search(normalized):
+        if _SET_WALLPAPER_RANDOM_RE.search(normalized):
+            wp_sub_action = "random_wallpaper"
+        elif _SET_WALLPAPER_NEXT_RE.search(normalized):
+            wp_sub_action = "next_wallpaper"
+        elif _SET_WALLPAPER_CHANGE_RE.search(normalized) and not _SET_WALLPAPER_PHOTO_REF_RE.search(
+            normalized
+        ):
+            wp_sub_action = "change_wallpaper"
+        else:
+            wp_sub_action = "photo"
         return CameraWallpaperIntent(
             action="set_wallpaper",
+            sub_action=wp_sub_action,
             spoken_ack=ACK_SET_WALLPAPER,
             raw_utterance=utterance,
             normalized_utterance=normalized,
@@ -1172,9 +1215,128 @@ class WallpaperManager:
         except Exception:
             pass
 
-    def set_wallpaper(self, image_path: str | pathlib.Path) -> dict[str, Any]:
+    def find_system_wallpaper(
+        self,
+        exclude_paths: Sequence[str | pathlib.Path] | None = None,
+        *,
+        mode: str = "next_wallpaper",
+        system_dirs: Sequence[pathlib.Path] | None = None,
+    ) -> pathlib.Path | None:
+        """Find a valid static macOS Desktop Picture (.heic/.jpg/.png) different from current."""
+        dirs = (
+            tuple(system_dirs)
+            if system_dirs is not None
+            else _SYSTEM_DESKTOP_PICTURE_ROOTS
+        )
+        validation_roots = list(self.restore_allowed_roots)
+        for d in dirs:
+            try:
+                rd = pathlib.Path(d).expanduser().resolve()
+                if rd not in validation_roots:
+                    validation_roots.append(rd)
+            except OSError:
+                continue
+
+        excluded_resolved: set[str] = set()
+        excluded_names: set[str] = set()
+        for raw_ex in exclude_paths or ():
+            ex_str = str(raw_ex or "").strip()
+            if not ex_str:
+                continue
+            excluded_resolved.add(ex_str)
+            excluded_names.add(pathlib.Path(ex_str).name.casefold())
+            try:
+                ex_res = str(pathlib.Path(ex_str).expanduser().resolve())
+                excluded_resolved.add(ex_res)
+                excluded_names.add(pathlib.Path(ex_res).name.casefold())
+            except OSError:
+                pass
+
+        all_candidates: list[pathlib.Path] = []
+        seen_paths: set[str] = set()
+        for directory in dirs:
+            try:
+                root_path = pathlib.Path(directory).expanduser()
+                if not root_path.exists() or not root_path.is_dir():
+                    continue
+            except (PermissionError, OSError):
+                continue
+
+            entries_seen = 0
+            queue: list[tuple[pathlib.Path, int]] = [(root_path, 0)]
+            while queue and entries_seen < MAX_SCAN_ENTRIES_PER_DIR:
+                current_dir, depth = queue.pop(0)
+                try:
+                    with os.scandir(current_dir) as it:
+                        for entry in it:
+                            entries_seen += 1
+                            if entries_seen > MAX_SCAN_ENTRIES_PER_DIR:
+                                break
+                            if entry.name.startswith("."):
+                                continue
+                            try:
+                                is_subdir = entry.is_dir(follow_symlinks=False)
+                            except (PermissionError, OSError):
+                                continue
+                            if is_subdir:
+                                if depth < MAX_SCAN_DEPTH and not _should_skip_scan_subdir(
+                                    entry.name
+                                ):
+                                    queue.append((pathlib.Path(entry.path), depth + 1))
+                                continue
+
+                            suffix = pathlib.Path(entry.name).suffix.lower()
+                            if suffix not in _SYSTEM_STATIC_WALLPAPER_EXTENSIONS:
+                                continue
+                            try:
+                                safe_file = validate_image_path(
+                                    entry.path,
+                                    allowed_roots=validation_roots,
+                                )
+                            except (ValueError, PermissionError, OSError):
+                                continue
+                            key = str(safe_file)
+                            if key not in seen_paths:
+                                seen_paths.add(key)
+                                all_candidates.append(safe_file)
+                except (PermissionError, OSError):
+                    continue
+
+        if not all_candidates:
+            return None
+
+        all_candidates.sort(key=lambda p: (p.name.casefold(), str(p)))
+
+        def _is_excluded(p: pathlib.Path) -> bool:
+            return str(p) in excluded_resolved or p.name.casefold() in excluded_names
+
+        different = [p for p in all_candidates if not _is_excluded(p)]
+        if not different:
+            return None
+
+        if mode == "random_wallpaper" and len(different) > 1:
+            return secrets.choice(different)
+
+        # Cycle cleanly to the next wallpaper after the current one in sorted order
+        for idx, cand in enumerate(all_candidates):
+            if _is_excluded(cand):
+                for offset in range(1, len(all_candidates)):
+                    nxt = all_candidates[(idx + offset) % len(all_candidates)]
+                    if not _is_excluded(nxt):
+                        return nxt
+                break
+
+        return different[0]
+
+    def set_wallpaper(
+        self,
+        image_path: str | pathlib.Path,
+        *,
+        allow_system_desktop: bool = False,
+    ) -> dict[str, Any]:
         """Validate `image_path`, preserve original wallpaper backup once, and apply wallpaper."""
-        safe_path = validate_image_path(image_path, allowed_roots=self._allowed_roots)
+        roots = self.restore_allowed_roots if allow_system_desktop else self._allowed_roots
+        safe_path = validate_image_path(image_path, allowed_roots=roots)
 
         existing_data = self._read_json_file(self.backup_path)
         existing_backup = self._load_active_backup()
@@ -1932,6 +2094,7 @@ async def execute_camera_wallpaper_intent(
     refresh_screen_fn: RefreshScreenFn | None = None,
     sleep_fn: SleepFn = asyncio.sleep,
     photo_search_dirs: Sequence[pathlib.Path] | None = None,
+    system_wallpaper_dirs: Sequence[pathlib.Path] | None = None,
     photo_wait_timeout_sec: float = 4.5,
     photo_poll_interval_sec: float = 0.25,
     capture_window_fn: CaptureWindowFn | None = None,
@@ -1986,9 +2149,25 @@ async def execute_camera_wallpaper_intent(
                 "tools": tools,
             }
 
-        await sleep_fn(0.35)
-        snapshot = await _call_refresh(refresh_screen_fn)
-        shutter_ref = find_shutter_button_ref(snapshot)
+        snapshot: Any = None
+        shutter_ref: str | None = None
+        if refresh_screen_fn is not None:
+            waited = 0.0
+            poll_step = 0.07
+            max_ready_wait = 0.35
+            while True:
+                snapshot = await _call_refresh(refresh_screen_fn)
+                front_app, _ = _extract_elements_and_app(snapshot)
+                shutter_ref = find_shutter_button_ref(snapshot)
+                if _is_photo_booth_front(front_app) or shutter_ref is not None:
+                    break
+                if waited + 1e-9 >= max_ready_wait:
+                    break
+                step_sleep = min(poll_step, max_ready_wait - waited)
+                await sleep_fn(step_sleep)
+                waited += step_sleep
+        else:
+            await sleep_fn(0.15)
 
         shutter_ok = False
         shutter_detail = ""
@@ -2230,11 +2409,60 @@ async def execute_camera_wallpaper_intent(
         }
 
     if action == "set_wallpaper":
-        photo_path = wm.load_last_photo()
-        if photo_path is None:
-            photo_path = wm.find_newest_photo(search_dirs=photo_search_dirs)
-            if photo_path is not None:
-                photo_path = wm.save_last_photo(photo_path)
+        sub = str(intent.sub_action or "photo")
+        photo_path: pathlib.Path | None = None
+        used_system_wallpaper = False
+
+        if sub not in {"next_wallpaper", "random_wallpaper"}:
+            photo_path = wm.load_last_photo()
+            if photo_path is None:
+                photo_path = wm.find_newest_photo(search_dirs=photo_search_dirs)
+                if photo_path is not None:
+                    photo_path = wm.save_last_photo(photo_path)
+
+        if photo_path is None and sub in {
+            "change_wallpaper",
+            "next_wallpaper",
+            "random_wallpaper",
+        }:
+            current_wallpapers = await _run_manager_call(wm, wm.get_current_wallpapers)
+            tools.append(
+                {
+                    "tool": "get_current_wallpapers",
+                    "args": {},
+                    "ok": True,
+                    "wallpapers": list(current_wallpapers),
+                    "detail": (
+                        f"Found {len(current_wallpapers)} current wallpaper(s)"
+                        if current_wallpapers
+                        else "No current wallpaper path reported"
+                    ),
+                }
+            )
+            photo_path = await _run_manager_call(
+                wm,
+                lambda: wm.find_system_wallpaper(
+                    exclude_paths=current_wallpapers,
+                    mode=sub,
+                    system_dirs=system_wallpaper_dirs,
+                ),
+            )
+            used_system_wallpaper = photo_path is not None
+            tools.append(
+                {
+                    "tool": "find_system_wallpaper",
+                    "args": {
+                        "mode": sub,
+                        "exclude_count": len(current_wallpapers),
+                    },
+                    "ok": photo_path is not None,
+                    "detail": (
+                        str(photo_path)
+                        if photo_path is not None
+                        else "No alternative system wallpaper found"
+                    ),
+                }
+            )
 
         if photo_path is None:
             return {
@@ -2242,12 +2470,18 @@ async def execute_camera_wallpaper_intent(
                 "action": action,
                 "spoken_ack": "I couldn't find a photo to use as your wallpaper.",
                 "photo_path": None,
-                "detail": "No recent photo available for wallpaper",
+                "detail": "No recent photo or system wallpaper available",
                 "tools": tools,
             }
 
         try:
-            result = await _run_manager_call(wm, wm.set_wallpaper, photo_path)
+            result = await _run_manager_call(
+                wm,
+                lambda: wm.set_wallpaper(
+                    photo_path,
+                    allow_system_desktop=used_system_wallpaper,
+                ),
+            )
         except ValueError as exc:
             tools.append(
                 {
@@ -2273,12 +2507,15 @@ async def execute_camera_wallpaper_intent(
                 "args": {"path": str(result.get("image_path") or photo_path)},
                 "ok": ok,
                 "backup_saved": bool(result.get("backup_saved")),
+                "previous_wallpapers": list(result.get("previous_wallpapers") or []),
+                "source": "system_desktop_pictures" if used_system_wallpaper else "user_photo",
                 "detail": str(result.get("error") or f"Wallpaper set to {photo_path.name}"),
             }
         )
         return {
             "ok": ok,
             "action": action,
+            "sub_action": sub,
             "spoken_ack": (intent.spoken_ack or ACK_SET_WALLPAPER)
             if ok
             else "I couldn't update your desktop wallpaper.",

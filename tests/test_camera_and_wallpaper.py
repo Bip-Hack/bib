@@ -1350,3 +1350,194 @@ async def test_open_photo_extracts_from_running_photo_booth_via_clipboard_and_ca
     )
     assert extracted is not None
     assert extracted.exists()
+
+
+# ---------------------------------------------------------------------------
+# 7. G7 (System Wallpaper Fallback / Next / Random) & G27 (Snappy Photo Booth Poll)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("utterance", "expected_sub"),
+    [
+        ("change the wallpaper", "change_wallpaper"),
+        ("change wallpaper", "change_wallpaper"),
+        ("next wallpaper", "next_wallpaper"),
+        ("random wallpaper", "random_wallpaper"),
+        ("use it as wallpaper", "photo"),
+    ],
+)
+def test_g7_detect_change_next_random_wallpaper_sub_actions(
+    utterance: str,
+    expected_sub: str,
+) -> None:
+    intent = detect_camera_wallpaper_intent(utterance)
+    assert intent is not None
+    assert intent.action == "set_wallpaper"
+    assert intent.sub_action == expected_sub
+
+
+@pytest.mark.asyncio
+async def test_g7_change_and_next_wallpaper_picks_different_system_picture_and_backs_up(
+    tmp_path: pathlib.Path,
+) -> None:
+    state_dir = tmp_path / "state"
+    empty_user_dir = tmp_path / "empty_photos"
+    empty_user_dir.mkdir()
+    sys_pics = tmp_path / "SystemDesktopPictures"
+    sys_pics.mkdir()
+
+    wp_a = _make_image(sys_pics / "Alpha.heic")
+    wp_b = _make_image(sys_pics / "Beta.jpg")
+    wp_c = _make_image(sys_pics / "Gamma.png")
+    _make_image(sys_pics / "Ignored.madesktop")
+    _make_image(sys_pics / "readme.txt")
+
+    desktop_state = {"wallpaper": str(wp_a.resolve())}
+
+    def fake_runner(argv: tuple[str, ...]) -> tuple[int, str, str]:
+        if argv[0] == "/usr/bin/osascript":
+            if argv[2] == _GET_WALLPAPERS_AS:
+                return (0, desktop_state["wallpaper"], "")
+            if argv[2] == _SET_WALLPAPER_AS:
+                desktop_state["wallpaper"] = argv[4]
+                return (0, "", "")
+        raise AssertionError(f"Unexpected runner argv: {argv}")
+
+    wm = WallpaperManager(state_dir=state_dir, runner=fake_runner, allowed_roots=[tmp_path])
+
+    async def fake_exec(tool: str, args: dict[str, Any]) -> dict[str, Any]:
+        return {"ok": True}
+
+    # 1. "change the wallpaper" with NO user photo -> picks Beta.jpg (different from Alpha.heic), backs up Alpha!
+    change_intent = detect_camera_wallpaper_intent("change the wallpaper")
+    assert change_intent is not None
+    res1 = await execute_camera_wallpaper_intent(
+        change_intent,
+        execute_tool_fn=fake_exec,
+        wallpaper_manager=wm,
+        sleep_fn=_noop_sleep,
+        photo_search_dirs=[empty_user_dir],
+        system_wallpaper_dirs=[sys_pics],
+    )
+    assert res1["ok"] is True
+    assert res1["photo_path"] == str(wp_b.resolve())
+    assert desktop_state["wallpaper"] == str(wp_b.resolve())
+    assert wm.backup_path.exists()
+    tool_names = [t["tool"] for t in res1["tools"]]
+    assert "get_current_wallpapers" in tool_names
+    assert "find_system_wallpaper" in tool_names
+    assert "set_wallpaper" in tool_names
+
+    # 2. "next wallpaper" even when a user photo exists -> cycles to Gamma.png, preserving original backup!
+    user_photo = _make_image(tmp_path / "Pictures" / "selfie.jpg")
+    wm.save_last_photo(user_photo)
+    next_intent = detect_camera_wallpaper_intent("next wallpaper")
+    assert next_intent is not None
+    res2 = await execute_camera_wallpaper_intent(
+        next_intent,
+        execute_tool_fn=fake_exec,
+        wallpaper_manager=wm,
+        sleep_fn=_noop_sleep,
+        photo_search_dirs=[tmp_path / "Pictures"],
+        system_wallpaper_dirs=[sys_pics],
+    )
+    assert res2["ok"] is True
+    assert res2["photo_path"] == str(wp_c.resolve())
+    assert desktop_state["wallpaper"] == str(wp_c.resolve())
+
+    # 3. "random wallpaper" picks a valid static image different from current (Gamma.png)
+    rand_intent = detect_camera_wallpaper_intent("random wallpaper")
+    assert rand_intent is not None
+    res3 = await execute_camera_wallpaper_intent(
+        rand_intent,
+        execute_tool_fn=fake_exec,
+        wallpaper_manager=wm,
+        sleep_fn=_noop_sleep,
+        photo_search_dirs=[tmp_path / "Pictures"],
+        system_wallpaper_dirs=[sys_pics],
+    )
+    assert res3["ok"] is True
+    assert res3["photo_path"] in {str(wp_a.resolve()), str(wp_b.resolve())}
+    assert res3["photo_path"] != str(wp_c.resolve())
+
+    # 4. Restore brings back the true original Alpha.heic!
+    restore_res = wm.restore_wallpaper()
+    assert restore_res["ok"] is True
+    assert desktop_state["wallpaper"] == str(wp_a.resolve())
+
+
+@pytest.mark.asyncio
+async def test_g27_take_photo_polls_refresh_screen_exiting_immediately_when_ready(
+    tmp_path: pathlib.Path,
+) -> None:
+    pb_dir = tmp_path / "pb"
+    pb_dir.mkdir()
+    wm = WallpaperManager(state_dir=tmp_path / "state", allowed_roots=[tmp_path])
+    captured = pb_dir / "snappy.jpg"
+
+    # Case 1: Photo Booth already frontmost on first refresh -> 0s initial sleep!
+    slept_fast: list[float] = []
+
+    async def exec_fast(tool: str, args: dict[str, Any]) -> dict[str, Any]:
+        if tool == "click":
+            _make_image(captured)
+            ts = time.time() + 1.0
+            os.utime(captured, (ts, ts))
+        return {"ok": True}
+
+    async def refresh_ready() -> dict[str, Any]:
+        return {
+            "front_app": "Photo Booth",
+            "elements": [{"ref": "e3", "role": "button", "title": "Take Photo"}],
+        }
+
+    intent = detect_camera_wallpaper_intent("take a photo")
+    assert intent is not None
+    res_fast = await execute_camera_wallpaper_intent(
+        intent,
+        execute_tool_fn=exec_fast,
+        wallpaper_manager=wm,
+        refresh_screen_fn=refresh_ready,
+        sleep_fn=lambda s: _record_async_sleep(slept_fast, s),
+        photo_search_dirs=[pb_dir],
+    )
+    assert res_fast["ok"] is True
+    assert slept_fast == []
+
+    # Case 2: Photo Booth becomes frontmost on 2nd poll -> only 1 step of 0.07s!
+    slept_one: list[float] = []
+    refresh_calls = {"n": 0}
+    captured2 = pb_dir / "snappy2.jpg"
+
+    async def exec_one(tool: str, args: dict[str, Any]) -> dict[str, Any]:
+        if tool == "click":
+            _make_image(captured2)
+            ts = time.time() + 2.0
+            os.utime(captured2, (ts, ts))
+        return {"ok": True}
+
+    async def refresh_second() -> dict[str, Any]:
+        refresh_calls["n"] += 1
+        if refresh_calls["n"] == 1:
+            return {"front_app": "Finder", "elements": []}
+        return {
+            "front_app": "Photo Booth",
+            "elements": [{"ref": "e5", "role": "button", "title": "Take Photo"}],
+        }
+
+    res_one = await execute_camera_wallpaper_intent(
+        intent,
+        execute_tool_fn=exec_one,
+        wallpaper_manager=wm,
+        refresh_screen_fn=refresh_second,
+        sleep_fn=lambda s: _record_async_sleep(slept_one, s),
+        photo_search_dirs=[pb_dir],
+    )
+    assert res_one["ok"] is True
+    assert slept_one == [0.07]
+
+
+async def _record_async_sleep(bucket: list[float], sec: float) -> None:
+    bucket.append(round(sec, 4))
+

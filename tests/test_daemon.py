@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import pathlib
 import tempfile
 from typing import Any
@@ -35,6 +36,9 @@ class _StubBrain:
     def __init__(self, calls: list[ParsedToolCall]) -> None:
         self._calls = list(calls)
         self.seen_contexts: list[str] = []
+
+    def begin_speculative_prefill(self, context: str, screen_text: str, window_id: Any) -> float:
+        return 0.0
 
     def generate_tool_calls(self, command_text: str, window_id: Any, **kwargs: Any) -> GenerationResult:
         self.seen_contexts.append(str(kwargs.get("context", "")))
@@ -581,3 +585,595 @@ async def test_execute_tool_episodic_recording_for_search_quit_open_file_and_not
         finally:
             await daemon.stop()
             telemetry.close()
+
+
+# ============================================================================
+# Wave 2 Tests: G1, G2, G14, G16, G24, G25, G26
+# ============================================================================
+
+
+@pytest.mark.asyncio
+async def test_g1_ptt_down_never_reuses_stale_front_app_or_window_id(
+    tmp_path: pathlib.Path,
+) -> None:
+    """G1: ptt_down without explicit front_app queries live app=None, clears stale window_id, and does not skip auto-refresh."""
+    with tempfile.TemporaryDirectory(dir="/tmp", prefix="bip_g1_") as short_dir:
+        sock = pathlib.Path(short_dir) / "ui.sock"
+        telemetry = TelemetryStore(db_path=tmp_path / "tel.sqlite3")
+        ep = EpisodicContext(tmp_path / "ep.json")
+
+        snapshot_calls: list[str | None] = []
+        live_snap: dict[str, Any] = {
+            "ok": True,
+            "front_app": "Slack",
+            "window_id": None,
+            "window_title": "",
+            "active_url": "",
+            "snapshot_id": "snap_slack_1",
+            "elements": [{"ref": "e1", "role": "textbox", "title": "Message #general", "focused": True}],
+        }
+
+        class LiveNativeClient:
+            async def snapshot(self, app: str | None = None, **kwargs: Any) -> dict[str, Any]:
+                snapshot_calls.append(app)
+                return dict(live_snap)
+
+            async def close(self) -> None:
+                pass
+
+        daemon = BipDaemon(
+            socket_path=sock,
+            telemetry=telemetry,
+            episodic=ep,
+            native_client=LiveNativeClient(),  # type: ignore[arg-type]
+            brain=_StubBrain([]),  # type: ignore[arg-type]
+            offline=True,
+        )
+        await daemon.start()
+        try:
+            # Seed stale previous turn state from Telegram (window_id=73492)
+            daemon.update_screen_snapshot(
+                [{"ref": "e9", "role": "button", "title": "Old Telegram Button"}],
+                front_app="Telegram",
+                window_id=73492,
+                window_title="Telegram Chat",
+                active_url="https://web.telegram.org",
+                snapshot_id="snap_tg_old",
+            )
+            assert daemon._context.window_id == 73492
+
+            # ptt_down without explicit front_app MUST query live snapshot(app=None), NOT snapshot(app="Telegram")!
+            await daemon.handle_ipc_command({"type": "ptt_down"})
+            assert snapshot_calls == [None]
+            assert daemon._skip_next_auto_refresh is False
+            assert daemon._context.front_app == "Slack"
+            # Old Telegram window_id / window_title / active_url MUST be dropped!
+            assert daemon._context.window_id == 0
+            assert daemon._context.window_title == ""
+            assert daemon._context.active_url == ""
+            assert [el.ref for el in daemon._context.screen_elements] == ["e1"]
+
+            # Next turn switches to Finder with empty window metadata -> still refreshes!
+            live_snap.update(
+                {
+                    "front_app": "Finder",
+                    "window_id": 8801,
+                    "window_title": "Downloads",
+                    "elements": [{"ref": "e2", "role": "button", "title": "Back"}],
+                }
+            )
+            await daemon.handle_utterance("check finder")
+            assert snapshot_calls == [None, None]
+            assert daemon._context.front_app == "Finder"
+            assert daemon._context.window_id == 8801
+            assert daemon._context.window_title == "Downloads"
+            assert [el.ref for el in daemon._context.screen_elements] == ["e2"]
+
+            # Explicit screen_elements injection (test/scripted path) DOES set _skip_next_auto_refresh=True
+            await daemon.handle_ipc_command(
+                {
+                    "type": "ptt_down",
+                    "front_app": "Figma",
+                    "window_id": 999,
+                    "window_title": "Board",
+                    "screen_elements": [{"ref": "e5", "role": "button", "title": "Share"}],
+                }
+            )
+            assert daemon._skip_next_auto_refresh is True
+            assert daemon._context.front_app == "Figma"
+            assert daemon._context.window_id == 999
+        finally:
+            await daemon.stop()
+            telemetry.close()
+
+
+@pytest.mark.asyncio
+async def test_g1_open_app_invalidates_stale_snapshot_and_refreshes_for_next_step(
+    tmp_path: pathlib.Path,
+) -> None:
+    """G1: open_app invalidates cached window_id/snapshot_id and refreshes before subsequent UI steps."""
+    with tempfile.TemporaryDirectory(dir="/tmp", prefix="bip_g1_open_") as short_dir:
+        sock = pathlib.Path(short_dir) / "ui.sock"
+        telemetry = TelemetryStore(db_path=tmp_path / "tel.sqlite3")
+        ep = EpisodicContext(tmp_path / "ep.json")
+
+        snap_idx = [0]
+        snaps = [
+            {
+                "ok": True,
+                "front_app": "Terminal",
+                "window_id": 111,
+                "window_title": "zsh",
+                "snapshot_id": "snap_term",
+                "elements": [{"ref": "e1", "role": "textbox", "title": "Prompt"}],
+            },
+            {
+                "ok": True,
+                "front_app": "Slack",
+                "window_id": 222,
+                "window_title": "Slack — #berlin",
+                "snapshot_id": "snap_slack",
+                "elements": [{"ref": "e1", "role": "textbox", "title": "Message #berlin", "focused": True}],
+            },
+        ]
+
+        class SwitchingNativeClient:
+            async def snapshot(self, app: str | None = None, **kwargs: Any) -> dict[str, Any]:
+                i = min(snap_idx[0], len(snaps) - 1)
+                snap_idx[0] += 1
+                return dict(snaps[i])
+
+            async def close(self) -> None:
+                pass
+
+        seen_tools: list[tuple[str, dict[str, Any], str | None]] = []
+
+        async def fake_exec(tool: str, args: dict[str, Any]) -> dict[str, Any]:
+            seen_tools.append((tool, dict(args), daemon._context.snapshot_id))
+            return {"ok": True, "detail": f"ok:{tool}"}
+
+        brain = _StubBrain(
+            [
+                ParsedToolCall(name="open_app", arguments={"app": "Slack"}),
+                ParsedToolCall(name="type_text", arguments={"ref": "e1", "text": "hello"}),
+            ]
+        )
+        daemon = BipDaemon(
+            socket_path=sock,
+            telemetry=telemetry,
+            episodic=ep,
+            native_client=SwitchingNativeClient(),  # type: ignore[arg-type]
+            brain=brain,  # type: ignore[arg-type]
+            tool_executor=fake_exec,
+            offline=True,
+        )
+        await daemon.start()
+        try:
+            res = await daemon.handle_utterance("open slack and type hello")
+            assert res["status"] == "ok"
+            # Step 1 ran on snap_term; step 2 MUST see refreshed Slack snapshot_id!
+            assert seen_tools[0][0] == "open_app"
+            assert seen_tools[1][0] == "type_text"
+            assert seen_tools[1][2] == "snap_slack"
+            assert daemon._context.front_app == "Slack"
+            assert daemon._context.window_id == 222
+        finally:
+            await daemon.stop()
+            telemetry.close()
+
+
+@pytest.mark.asyncio
+async def test_g16_browser_active_url_and_web_fallback_not_in_recent_apps(
+    tmp_path: pathlib.Path,
+) -> None:
+    """G16: refresh_context populates Chrome active_url; open_app web fallback records episodic web_visit, NOT recent_apps."""
+    with tempfile.TemporaryDirectory(dir="/tmp", prefix="bip_g16_") as short_dir:
+        sock = pathlib.Path(short_dir) / "ui.sock"
+        telemetry = TelemetryStore(db_path=tmp_path / "tel.sqlite3")
+        ep = EpisodicContext(tmp_path / "ep.json")
+
+        class ChromeNativeClient:
+            async def snapshot(self, app: str | None = None, **kwargs: Any) -> dict[str, Any]:
+                return {
+                    "ok": True,
+                    "front_app": "Google Chrome",
+                    "window_id": 505,
+                    "window_title": "YouTube",
+                    "active_url": "",
+                    "elements": [{"ref": "e1", "role": "textbox", "title": "Search"}],
+                }
+
+            async def close(self) -> None:
+                pass
+
+        async def web_fallback_exec(tool: str, args: dict[str, Any]) -> dict[str, Any]:
+            if tool == "open_app" and str(args.get("app", "")).lower() in {"youtube", "linkedin"}:
+                return {"ok": False, "detail": "Application not found"}
+            if tool == "open_url":
+                return {"ok": True, "detail": f"Opened {args['url']}"}
+            return {"ok": True, "detail": f"ok:{tool}"}
+
+        url_queries: list[str] = []
+
+        def fake_browser_url(app: str) -> str:
+            url_queries.append(app)
+            return "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+
+        brain = _StubBrain([ParsedToolCall(name="open_app", arguments={"app": "YouTube"})])
+        daemon = BipDaemon(
+            socket_path=sock,
+            telemetry=telemetry,
+            episodic=ep,
+            native_client=ChromeNativeClient(),  # type: ignore[arg-type]
+            brain=brain,  # type: ignore[arg-type]
+            tool_executor=web_fallback_exec,
+            browser_url_fn=fake_browser_url,
+            offline=True,
+        )
+        await daemon.start()
+        try:
+            refreshed = await daemon.refresh_context(timeout=0.5)
+            assert refreshed is True
+            assert url_queries == ["Google Chrome"]
+            assert daemon._context.active_url == "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+
+            res = await daemon.handle_utterance("open youtube", refresh_context=False)
+            assert res["status"] == "ok"
+            # YouTube MUST NOT be added to recent_apps as a native app!
+            assert all(a.lower() != "youtube" for a in daemon._context.recent_apps)
+            # Recorded as a web visit in episodic memory instead!
+            assert any(
+                a["kind"] == "web_visit" and a["undo_payload"].get("site") == "youtube"
+                for a in ep.recent_actions
+            )
+        finally:
+            await daemon.stop()
+            telemetry.close()
+
+
+@pytest.mark.asyncio
+async def test_g2_g14_safe_focused_typing_and_honest_unverified_acks(
+    tmp_path: pathlib.Path,
+) -> None:
+    """G2+G14: Refuse blind typing into wrong front window; record verified bool; never speak optimistic lies."""
+    with tempfile.TemporaryDirectory(dir="/tmp", prefix="bip_g2_") as short_dir:
+        sock = pathlib.Path(short_dir) / "ui.sock"
+        trace_file = tmp_path / "live_traces.jsonl"
+        telemetry = TelemetryStore(db_path=tmp_path / "tel.sqlite3")
+        ep = EpisodicContext(tmp_path / "ep.json")
+        voice = _FakeVoice()
+
+        raw_calls: list[tuple[str, dict[str, Any]]] = []
+
+        async def mismatched_exec(tool: str, args: dict[str, Any]) -> dict[str, Any]:
+            raw_calls.append((tool, dict(args)))
+            if tool == "type_text":
+                return {"ok": False, "error": "Unknown element ref e1"}
+            if tool == "open_app":
+                return {"ok": True, "detail": "activated"}
+            if tool == "scroll":
+                return {"ok": True, "verified": False, "detail": "scroll view did not move"}
+            return {"ok": True, "detail": f"ok:{tool}"}
+
+        # 1. Frontmost window switched to T3 Code (not Slack) and stays T3 Code -> MUST refuse blind typing!
+        daemon = BipDaemon(
+            socket_path=sock,
+            telemetry=telemetry,
+            episodic=ep,
+            brain=_StubBrain([ParsedToolCall(name="type_text", arguments={"ref": "e1", "text": "test"})]),  # type: ignore[arg-type]
+            voice_out=voice,  # type: ignore[arg-type]
+            tool_executor=mismatched_exec,
+            real_front_app_fn=lambda: ("T3 Code", None),
+            trace_log_path=trace_file,
+            offline=True,
+        )
+        daemon.update_context(front_app="Slack", window_id=55, window_title="#general")
+        await daemon.start()
+        try:
+            res = await daemon.handle_utterance("type test", refresh_context=False)
+            assert res["status"] == "error"
+            # NEVER called type_raw!
+            assert all(t != "type_raw" for t, _ in raw_calls)
+            assert voice.spoken
+            assert "all typed in" not in voice.spoken[-1].lower()
+            assert "typed" in voice.spoken[-1].lower() or "window" in voice.spoken[-1].lower()
+
+            # 2. Scroll returning ok=True, verified=False -> NEVER speaks "Scrolling right along!"
+            voice.spoken.clear()
+            daemon.brain = _StubBrain([ParsedToolCall(name="scroll", arguments={"direction": "down", "amount": 3})])  # type: ignore[assignment]
+            res_scroll = await daemon.handle_utterance("scroll down", refresh_context=False)
+            assert res_scroll["status"] == "ok"
+            assert voice.spoken
+            assert "scrolling right along" not in voice.spoken[-1].lower()
+            assert "didn't move" in voice.spoken[-1].lower()
+
+            # Verify live_traces.jsonl has `verified: bool` on EVERY step!
+            lines = [json.loads(ln) for ln in trace_file.read_text(encoding="utf-8").splitlines() if ln.strip()]
+            turn_records = [r for r in lines if r.get("event_type") == "turn"]
+            assert len(turn_records) == 2
+            assert turn_records[0]["steps"][0]["verified"] is False
+            assert turn_records[1]["steps"][0]["verified"] is False
+        finally:
+            await daemon.stop()
+            telemetry.close()
+
+
+@pytest.mark.asyncio
+async def test_g2_focused_typing_reactivates_intended_app_when_bip_overlay_front(
+    tmp_path: pathlib.Path,
+) -> None:
+    """G2: If BipOverlay stole focus before type_raw, re-activate intended app and type only once verified front."""
+    with tempfile.TemporaryDirectory(dir="/tmp", prefix="bip_g2r_") as short_dir:
+        sock = pathlib.Path(short_dir) / "ui.sock"
+        telemetry = TelemetryStore(db_path=tmp_path / "tel.sqlite3")
+        ep = EpisodicContext(tmp_path / "ep.json")
+
+        probe_states = ["BipOverlay", "Slack"]
+        probe_idx = [0]
+
+        def fake_front() -> tuple[str, dict[str, float] | None]:
+            i = min(probe_idx[0], len(probe_states) - 1)
+            probe_idx[0] += 1
+            return (probe_states[i], None)
+
+        exec_log: list[tuple[str, dict[str, Any]]] = []
+
+        async def fake_exec(tool: str, args: dict[str, Any]) -> dict[str, Any]:
+            exec_log.append((tool, dict(args)))
+            if tool == "type_text":
+                return {"ok": False, "error": "Unknown element ref e3"}
+            if tool == "open_app":
+                return {"ok": True, "detail": "activated Slack"}
+            if tool == "type_raw":
+                return {"ok": True, "verified": True, "detail": "typed into Slack"}
+            return {"ok": True}
+
+        daemon = BipDaemon(
+            socket_path=sock,
+            telemetry=telemetry,
+            episodic=ep,
+            tool_executor=fake_exec,
+            real_front_app_fn=fake_front,
+            offline=True,
+        )
+        daemon.update_context(front_app="Slack", window_id=88)
+        res = await daemon._execute_tool("t1", "type_text", {"ref": "e3", "text": "hello slack", "submit": False})
+        assert res["ok"] is True
+        assert res["verified"] is True
+        assert exec_log == [
+            ("type_text", {"ref": "e3", "text": "hello slack", "submit": False}),
+            ("open_app", {"app": "Slack"}),
+            ("type_raw", {"text": "hello slack", "submit": False}),
+        ]
+        telemetry.close()
+
+
+def test_g16_fetch_browser_active_url_sync_uses_static_osascript(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """G16: _fetch_browser_active_url_sync uses static /usr/bin/osascript and validates http(s) URL."""
+    seen_cmds: list[tuple[str, ...]] = []
+
+    class _FakeProc:
+        def __init__(self, rc: int, stdout: str) -> None:
+            self.returncode = rc
+            self.stdout = stdout
+
+    def fake_run(cmd: tuple[str, ...], **kwargs: Any) -> _FakeProc:
+        seen_cmds.append(tuple(cmd))
+        assert kwargs.get("timeout", 1.0) <= 0.2
+        return _FakeProc(0, "https://github.com/B0yko\n")
+
+    monkeypatch.setattr(daemon_mod.subprocess, "run", fake_run)
+    assert daemon_mod._fetch_browser_active_url_sync("Google Chrome") == "https://github.com/B0yko"
+    assert seen_cmds == [daemon_mod._BROWSER_ACTIVE_URL_OSASCRIPTS["google chrome"]]
+    assert daemon_mod._fetch_browser_active_url_sync("Terminal") == ""
+
+
+@pytest.mark.asyncio
+async def test_g24_continuation_fragment_merge_maps_and_spotify(
+    tmp_path: pathlib.Path,
+) -> None:
+    """G24: 'can you search the trip to paris' -> 'on google maps' merges within 30s and launches Google Maps!"""
+    with tempfile.TemporaryDirectory(dir="/tmp", prefix="bip_g24_") as short_dir:
+        sock = pathlib.Path(short_dir) / "ui.sock"
+        trace_file = tmp_path / "live_traces.jsonl"
+        telemetry = TelemetryStore(db_path=tmp_path / "tel.sqlite3")
+        ep = EpisodicContext(tmp_path / "ep.json")
+        fake_now = [1000.0]
+        executed: list[tuple[str, dict[str, Any]]] = []
+
+        async def fake_exec(tool: str, args: dict[str, Any]) -> dict[str, Any]:
+            executed.append((tool, dict(args)))
+            return {"ok": True, "detail": f"ok:{tool}"}
+
+        daemon = BipDaemon(
+            socket_path=sock,
+            telemetry=telemetry,
+            episodic=ep,
+            brain=_StubBrain([ParsedToolCall(name="web_search", arguments={"site": "google", "query": "trip to paris"})]),  # type: ignore[arg-type]
+            tool_executor=fake_exec,
+            clock=lambda: fake_now[0],
+            trace_log_path=trace_file,
+            enable_pipelines=True,
+            offline=False,
+        )
+        await daemon.start()
+        try:
+            # Turn 1: "can you search the trip to paris"
+            await daemon.handle_utterance("can you search the trip to paris", refresh_context=False)
+
+            # Turn 2 (12s later): "on google maps" -> merges & runs maps_directions pipeline!
+            fake_now[0] += 12.0
+            executed.clear()
+            r_maps = await daemon.handle_utterance("on google maps", refresh_context=False)
+            assert r_maps["status"] == "ok"
+            assert r_maps.get("pipeline") == "maps_directions"
+            assert any(
+                t == "open_url" and "google.com/maps" in str(a.get("url", "")) and "paris" in str(a.get("url", "")).lower()
+                for t, a in executed
+            )
+
+            # Turn 3: "play jazz" -> Turn 4 (5s later): "in spotify" -> merges & runs spotify_search_play!
+            fake_now[0] += 40.0  # outside previous 30s window
+            daemon.brain = _StubBrain([ParsedToolCall(name="media_control", arguments={"action": "play"})])  # type: ignore[assignment]
+            await daemon.handle_utterance("play jazz", refresh_context=False)
+            fake_now[0] += 5.0
+            executed.clear()
+            r_spot = await daemon.handle_utterance("in spotify", refresh_context=False)
+            assert r_spot["status"] == "ok"
+            assert r_spot.get("pipeline") == "spotify_search_play"
+
+            # After >30s window expires, fragment does NOT merge with prior turn
+            fake_now[0] += 45.0
+            merged, hint = daemon._maybe_merge_continuation("on youtube")
+            assert merged == "on youtube"
+            assert hint == ""
+        finally:
+            await daemon.stop()
+            telemetry.close()
+
+
+@pytest.mark.asyncio
+async def test_g25_non_nagging_quit_harmless_apps_keeps_risky_apps_confirmed(
+    tmp_path: pathlib.Path,
+) -> None:
+    """G25: Harmless utility apps quit without nagging when confirm_harmless_quit=False; risky apps ALWAYS confirm."""
+    with tempfile.TemporaryDirectory(dir="/tmp", prefix="bip_g25_") as short_dir:
+        sock = pathlib.Path(short_dir) / "ui.sock"
+        telemetry = TelemetryStore(db_path=tmp_path / "tel.sqlite3")
+        ep = EpisodicContext(tmp_path / "ep.json")
+        executed: list[tuple[str, dict[str, Any]]] = []
+
+        async def fake_exec(tool: str, args: dict[str, Any]) -> dict[str, Any]:
+            executed.append((tool, dict(args)))
+            return {"ok": True, "detail": f"quit:{args.get('app')}"}
+
+        daemon = BipDaemon(
+            socket_path=sock,
+            telemetry=telemetry,
+            episodic=ep,
+            brain=_StubBrain([ParsedToolCall(name="quit_app", arguments={"app": "Calculator"})]),  # type: ignore[arg-type]
+            tool_executor=fake_exec,
+            confirm_harmless_quit=False,
+            offline=True,
+        )
+        await daemon.start()
+        try:
+            # 1. Harmless utility app (Calculator) quits immediately without confirmation!
+            r_calc = await daemon.handle_utterance("quit calculator", refresh_context=False)
+            assert r_calc["status"] == "ok"
+            assert daemon._state != "confirm"
+            assert ("quit_app", {"app": "Calculator"}) in executed
+
+            # 2. Risky app (Keynote) MUST still require confirmation!
+            executed.clear()
+            daemon.brain = _StubBrain([ParsedToolCall(name="quit_app", arguments={"app": "Keynote"})])  # type: ignore[assignment]
+            r_keynote = await daemon.handle_utterance("quit keynote", refresh_context=False)
+            assert "quit_app" in r_keynote["tools"]
+            assert daemon._state == "confirm"
+            assert executed == []
+        finally:
+            await daemon.stop()
+            telemetry.close()
+
+
+@pytest.mark.asyncio
+async def test_g26_deterministic_fast_paths_record_full_context_and_steps(
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """G26: camera_wallpaper and desktop_control fast paths ALWAYS log full context and non-empty verified steps."""
+    with tempfile.TemporaryDirectory(dir="/tmp", prefix="bip_g26_") as short_dir:
+        sock = pathlib.Path(short_dir) / "ui.sock"
+        trace_file = tmp_path / "live_traces.jsonl"
+        telemetry = TelemetryStore(db_path=tmp_path / "tel.sqlite3")
+        ep = EpisodicContext(tmp_path / "ep.json")
+        shot_dir = tmp_path / "Desktop"
+        shot_dir.mkdir()
+
+        def fake_screencap_runner(argv: tuple[str, ...], timeout: float = 6.0) -> tuple[int, str, str]:
+            if argv[0] == "/usr/sbin/screencapture":
+                pathlib.Path(argv[2]).write_bytes(b"\x89PNG\r\n\x1a\nfake")
+            return (0, "", "")
+
+        async def fake_cw_exec(intent: Any, **kwargs: Any) -> dict[str, Any]:
+            return {
+                "ok": True,
+                "verified": True,
+                "wallpaper_path": str(shot_dir / "shot.png"),
+                "detail": "Wallpaper updated",
+                "spoken_ack": "Done! Set your wallpaper.",
+            }
+
+        monkeypatch.setattr(daemon_mod, "execute_camera_wallpaper_intent", fake_cw_exec)
+
+        daemon = BipDaemon(
+            socket_path=sock,
+            telemetry=telemetry,
+            episodic=ep,
+            trace_log_path=trace_file,
+            enable_pipelines=True,
+            offline=True,
+        )
+        daemon.wallpaper_manager = WallpaperManager(
+            state_dir=tmp_path / "wm_state",
+            allowed_roots=[tmp_path],
+        )
+        daemon._desktop_control_opts = {
+            "screenshot_dir": shot_dir,
+            "allowed_roots": [tmp_path],
+            "runner": fake_screencap_runner,
+        }
+        daemon.update_context(
+            front_app="Google Chrome",
+            window_id=777,
+            window_title="Berlin Demo",
+            active_url="https://example.org/demo",
+            screen_elements=[{"ref": "e1", "role": "button", "title": "Next"}],
+            ax_ms=14.5,
+        )
+        await daemon.start()
+        try:
+            # 1. Desktop control direct fast path (take_screenshot)
+            r_shot = await daemon.handle_utterance("take a screenshot", refresh_context=False)
+            assert r_shot["status"] == "ok"
+
+            # 2. Camera/wallpaper direct fast path (set_wallpaper)
+            r_wp = await daemon.handle_utterance("use it as wallpaper", refresh_context=False)
+            assert r_wp["status"] == "ok"
+
+            # 3. Local screen read fast path ("what is on my screen?")
+            r_read = await daemon.handle_utterance("what is on my screen?", refresh_context=False)
+            assert r_read["status"] == "ok"
+
+            records = [
+                json.loads(ln)
+                for ln in trace_file.read_text(encoding="utf-8").splitlines()
+                if ln.strip()
+            ]
+            turns = [r for r in records if r.get("event_type") == "turn"]
+            assert len(turns) == 3
+
+            for rec in turns:
+                ctx = rec.get("context")
+                assert isinstance(ctx, dict)
+                assert ctx["front_app"] == "Google Chrome"
+                assert ctx["window_id"] == 777
+                assert ctx["window_title"] == "Berlin Demo"
+                assert ctx["active_url"] == "https://example.org/demo"
+                assert ctx["ax_ms"] == 14.5
+                assert ctx["screen_elements_count"] == 1
+                steps = rec.get("steps")
+                assert isinstance(steps, list) and len(steps) >= 1
+                for st in steps:
+                    assert st.get("tool")
+                    assert "args" in st
+                    assert st.get("outcome") in {"ok", "error", "denied", "confirm_required"}
+                    assert isinstance(st.get("verified"), bool)
+                    assert "exec_ms" in st
+                    assert "detail" in st
+        finally:
+            await daemon.stop()
+            telemetry.close()
+

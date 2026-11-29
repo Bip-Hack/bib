@@ -242,11 +242,16 @@ public enum WindowCapture {
             if #available(macOS 26.0, *) {
                 config.captureResolution = .nominal
             }
-            return try await SCScreenshotManager.captureImage(
+            let image = try await SCScreenshotManager.captureImage(
                 contentFilter: filter,
                 configuration: config
             )
+            TCCHealthChecker.recordScreenCaptureGranted()
+            return image
         } catch {
+            if ScreenCaptureAccessProbe.isTCCDenialError(error) {
+                TCCHealthChecker.recordScreenCaptureDenied()
+            }
             return nil
         }
     }
@@ -330,6 +335,7 @@ public enum WindowCapture {
                 contentFilter: filter,
                 configuration: config
             )
+            TCCHealthChecker.recordScreenCaptureGranted()
             let redaction = redactPII(in: capturedImage)
             let finalImage = redaction.image
 
@@ -375,6 +381,9 @@ public enum WindowCapture {
                 redactionMs: redaction.redactionMs
             )
         } catch {
+            if ScreenCaptureAccessProbe.isTCCDenialError(error) {
+                TCCHealthChecker.recordScreenCaptureDenied()
+            }
             return WindowCaptureResult(
                 ok: false,
                 windowId: windowId,

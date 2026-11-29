@@ -394,8 +394,8 @@ def test_smart_scroll_main_vs_sidebar_targeting_and_ease_out_chunks() -> None:
     )
     assert res_main["ok"] is True
     assert res_main["method"] == "cg_pixel_smooth"
-    assert res_main["target_point"] == {"x": 680.0, "y": 450.0}
-    assert driver.moves == [(680.0, 450.0)]  # restore_cursor defaults to False
+    assert res_main["target_point"] == {"x": 600.0, "y": 450.0}
+    assert driver.moves == [(600.0, 450.0)]  # restore_cursor defaults to False
     assert 8 <= len(driver.scrolls) <= 12
     assert sum(-dy for dy, _dx in driver.scrolls) == res_main["total_px"]
     assert res_main["total_px"] == 705
@@ -1307,4 +1307,424 @@ def test_web_media_gating_recent_youtube_search_and_never_hijacks_spotify(
     clock.advance(601.0)
     assert ep.has_recent_search("youtube", max_age_sec=600) is False
     assert detect_desktop_intent("fullscreen", episodic=ep) is None
+
+
+# ---------------------------------------------------------------------------
+# 7. G17 (FS-03), G18 (FS-04/05), G19 (FS-06), G10, G13, G12 & G3 Tests
+# ---------------------------------------------------------------------------
+
+
+async def test_g17_lifo_exact_trash_path_undo_and_inode_guard(tmp_path: pathlib.Path) -> None:
+    dir_a = tmp_path / "A"
+    dir_b = tmp_path / "B"
+    dir_a.mkdir()
+    dir_b.mkdir()
+    trash = tmp_path / ".Trash"
+    ledger = tmp_path / "state" / "events.json"
+
+    ep = EpisodicContext(ledger, allowed_roots=[tmp_path])
+    file_a = dir_a / "notes.txt"
+    file_b = dir_b / "notes.txt"
+    file_a.write_text("from-A", encoding="utf-8")
+    file_b.write_text("from-B", encoding="utf-8")
+
+    mv_a = move_to_trash(file_a, ep, trash_dir=trash, allowed_roots=[tmp_path])
+    mv_b = move_to_trash(file_b, ep, trash_dir=trash, allowed_roots=[tmp_path])
+
+    assert mv_a["inode"] is not None
+    assert mv_b["inode"] is not None
+    assert mv_a["trash_path"] != mv_b["trash_path"]
+    assert ep.deleted_files[-1]["trash_path"] == mv_b["trash_path"]
+    assert ep.deleted_files[-1]["inode"] == mv_b["inode"]
+    assert ep.undo_stack[-1]["undo_payload"]["trash_path"] == mv_b["trash_path"]
+    assert ep.undo_stack[-1]["undo_payload"]["inode"] == mv_b["inode"]
+
+    # Reload from disk to simulate daemon restart
+    ep = EpisodicContext(ledger, allowed_roots=[tmp_path])
+    undo_intent = detect_desktop_intent("undo that", episodic=ep, front_app="Finder")
+    assert undo_intent is not None
+    assert undo_intent.action == "undo_last"
+
+    res1 = await execute_desktop_intent(
+        undo_intent,
+        episodic=ep,
+        trash_dir=trash,
+        allowed_roots=[tmp_path],
+    )
+    assert res1["ok"] is True
+    assert file_b.exists() and file_b.read_text(encoding="utf-8") == "from-B"
+    assert not file_a.exists()
+    assert pathlib.Path(mv_a["trash_path"]).exists()
+    assert "B" in res1["spoken_ack"] and "notes.txt" in res1["spoken_ack"]
+    # Exact entry removed from deleted_files; A's entry remains
+    assert len(ep.deleted_files) == 1
+    assert ep.deleted_files[0]["trash_path"] == mv_a["trash_path"]
+
+    # Second undo restores A/notes.txt
+    res2 = await execute_desktop_intent(
+        undo_intent,
+        episodic=ep,
+        trash_dir=trash,
+        allowed_roots=[tmp_path],
+    )
+    assert res2["ok"] is True
+    assert file_a.exists() and file_a.read_text(encoding="utf-8") == "from-A"
+    assert ep.deleted_files == []
+
+    # Inode mismatch refuses to restore swapped file at exact_trash_path
+    file_c = dir_a / "swap.txt"
+    file_c.write_text("original", encoding="utf-8")
+    mv_c = move_to_trash(file_c, ep, trash_dir=trash, allowed_roots=[tmp_path])
+    bad = recover_from_trash(
+        ep,
+        exact_trash_path=mv_c["trash_path"],
+        expected_original_path=mv_c["original_path"],
+        expected_inode=mv_c["inode"] + 99999,
+        trash_dir=trash,
+        allowed_roots=[tmp_path],
+    )
+    assert bad["ok"] is False
+    assert "inode" in bad["error"].lower()
+    assert not file_c.exists()
+
+
+async def test_g18_unicode_nfc_nfd_restore_and_no_unrelated_fallback(tmp_path: pathlib.Path) -> None:
+    import unicodedata
+
+    dir_a = tmp_path / "A"
+    dir_b = tmp_path / "B"
+    dir_a.mkdir()
+    dir_b.mkdir()
+    trash = tmp_path / ".Trash"
+    ep = EpisodicContext(tmp_path / "ep.json", allowed_roots=[tmp_path])
+
+    # Create files with Unicode names (including NFD-decomposed résumé.txt, Cyrillic, German)
+    nfd_resume = unicodedata.normalize("NFD", "résumé.txt")
+    f_resume = dir_a / nfd_resume
+    f_other = dir_b / "other.txt"
+    f_cyrillic = dir_a / "отчет.txt"
+    f_german = dir_b / "über (2).pdf"
+    f_resume.write_text("my-cv", encoding="utf-8")
+    f_other.write_text("other-data", encoding="utf-8")
+    f_cyrillic.write_text("cyrillic-data", encoding="utf-8")
+    f_german.write_text("german-data", encoding="utf-8")
+
+    move_to_trash(f_resume, ep, trash_dir=trash, allowed_roots=[tmp_path])
+    move_to_trash(f_other, ep, trash_dir=trash, allowed_roots=[tmp_path])
+    move_to_trash(f_cyrillic, ep, trash_dir=trash, allowed_roots=[tmp_path])
+    move_to_trash(f_german, ep, trash_dir=trash, allowed_roots=[tmp_path])
+
+    # 1. NFC utterance restores NFD résumé.txt and NEVER touches other.txt
+    nfc_phrase = unicodedata.normalize("NFC", "restore résumé.txt from Trash")
+    intent = detect_desktop_intent(nfc_phrase, episodic=ep, front_app="Finder")
+    assert intent is not None
+    assert intent.action == "recover_trash"
+    assert unicodedata.normalize("NFC", intent.params["target_name"]) == "résumé.txt"
+    res = await execute_desktop_intent(intent, episodic=ep, trash_dir=trash, allowed_roots=[tmp_path])
+    assert res["ok"] is True
+    assert not f_other.exists()
+    assert any(unicodedata.normalize("NFC", p.name) == "résumé.txt" for p in dir_a.iterdir())
+
+    # 2. Cyrillic & German with parentheses restore cleanly
+    for phrase, expected_dir, expected_name in [
+        ("restore отчет.txt from Trash", dir_a, "отчет.txt"),
+        ("restore über (2).pdf from Trash", dir_b, "über (2).pdf"),
+    ]:
+        it = detect_desktop_intent(phrase, episodic=ep, front_app="Finder")
+        assert it is not None
+        r = await execute_desktop_intent(it, episodic=ep, trash_dir=trash, allowed_roots=[tmp_path])
+        assert r["ok"] is True
+        assert any(unicodedata.normalize("NFC", p.name) == expected_name for p in expected_dir.iterdir())
+
+    # 3. Missing Unicode or ASCII explicit name NEVER falls back to restoring other.txt
+    for missing_phrase in ("restore missing.txt from Trash", "restore naïve.txt from Trash"):
+        miss_it = detect_desktop_intent(missing_phrase, episodic=ep, front_app="Finder")
+        assert miss_it is not None
+        miss_res = await execute_desktop_intent(
+            miss_it,
+            episodic=ep,
+            trash_dir=trash,
+            allowed_roots=[tmp_path],
+        )
+        assert miss_res["ok"] is False
+        assert "couldn't find" in miss_res["spoken_ack"].lower()
+        assert not f_other.exists()
+        assert (trash / "other.txt").exists()
+
+
+async def test_g19_ambiguous_trash_clarifies_and_followup_disambiguates(
+    tmp_path: pathlib.Path,
+) -> None:
+    clock = FakeClock()
+    dir_a = tmp_path / "A"
+    dir_b = tmp_path / "B"
+    dir_a.mkdir()
+    dir_b.mkdir()
+    trash = tmp_path / ".Trash"
+    ep = EpisodicContext(tmp_path / "ep.json", allowed_roots=[tmp_path], clock_fn=clock)
+
+    june = dir_a / "report-June.txt"
+    july = dir_b / "report-July.txt"
+    june.write_text("june-data", encoding="utf-8")
+    july.write_text("july-data", encoding="utf-8")
+    move_to_trash(june, ep, trash_dir=trash, allowed_roots=[tmp_path])
+    clock.advance(1.0)
+    move_to_trash(july, ep, trash_dir=trash, allowed_roots=[tmp_path])
+
+    # Ambiguous partial match -> MOVE NOTHING, list newest first, store pending_trash_choices
+    intent = detect_desktop_intent("restore report from Trash", episodic=ep, front_app="Finder")
+    assert intent is not None
+    res = await execute_desktop_intent(intent, episodic=ep, trash_dir=trash, allowed_roots=[tmp_path])
+    assert res["ok"] is False
+    assert res["needs_clarification"] is True
+    assert res["candidates"] == ["report-July.txt", "report-June.txt"]
+    assert "report-July.txt" in res["spoken_ack"]
+    assert "report-June.txt" in res["spoken_ack"]
+    assert not june.exists() and not july.exists()
+    assert len(ep.pending_trash_choices) == 2
+
+    # Follow-up "the June one" resolves strictly to report-June.txt and clears pending choices
+    followup = detect_desktop_intent("the June one", episodic=ep, front_app="Finder")
+    assert followup is not None
+    assert followup.action == "recover_trash"
+    assert followup.sub_action == "disambiguate"
+    res2 = await execute_desktop_intent(
+        followup,
+        episodic=ep,
+        trash_dir=trash,
+        allowed_roots=[tmp_path],
+    )
+    assert res2["ok"] is True
+    assert june.exists() and june.read_text(encoding="utf-8") == "june-data"
+    assert not july.exists()
+    assert (trash / "report-July.txt").exists()
+    assert ep.pending_trash_choices == []
+
+    # Ordinal follow-up ("the first one") + 120s TTL expiration
+    aug = dir_a / "report-Aug.txt"
+    aug.write_text("aug-data", encoding="utf-8")
+    move_to_trash(aug, ep, trash_dir=trash, allowed_roots=[tmp_path])
+    res_amb = await execute_desktop_intent(
+        intent,
+        episodic=ep,
+        trash_dir=trash,
+        allowed_roots=[tmp_path],
+    )
+    assert res_amb["needs_clarification"] is True
+    ord_intent = detect_desktop_intent("the first one", episodic=ep)
+    assert ord_intent is not None
+    assert ord_intent.sub_action == "disambiguate"
+    assert ord_intent.params["target_name"] == res_amb["candidates"][0]
+
+    # After 121s TTL, pending choices expire cleanly
+    clock.advance(121.0)
+    assert ep.pending_trash_choices == []
+    assert detect_desktop_intent("the first one", episodic=ep) is None
+
+
+@pytest.mark.parametrize(
+    ("phrase", "expected_url"),
+    [
+        ("open linkedin in browser", "https://www.linkedin.com"),
+        ("open linkedin in chrome", "https://www.linkedin.com"),
+        ("open linekdin", "https://www.linkedin.com"),
+        ("open githb in browser", "https://github.com"),
+        ("open github", "https://github.com"),
+        ("open gmail", "https://mail.google.com"),
+        ("open youtube", "https://www.youtube.com"),
+        ("open google maps", "https://maps.google.com"),
+        ("open stack overflow", "https://stackoverflow.com"),
+        ("open hacker news", "https://news.ycombinator.com"),
+        ("open whatsapp web", "https://web.whatsapp.com"),
+        ("open telegram web", "https://web.telegram.org"),
+        ("open example.com in browser", "https://example.com"),
+        ("open hackathon website", dc.HACKATHON_SUBMIT_URL),
+        ("open the hackathon website", dc.HACKATHON_SUBMIT_URL),
+        ("open big berlin hack", dc.HACKATHON_SUBMIT_URL),
+        ("open submission portal", dc.HACKATHON_SUBMIT_URL),
+    ],
+)
+async def test_g10_g13_open_web_site_fuzzy_and_known_urls(
+    phrase: str,
+    expected_url: str,
+    tmp_path: pathlib.Path,
+) -> None:
+    ep = EpisodicContext(tmp_path / "ep.json")
+    intent = detect_desktop_intent(phrase, episodic=ep)
+    assert intent is not None, f"Failed to detect open_web_site for {phrase!r}"
+    assert intent.action == "open_web_site"
+    assert intent.params["url"] == expected_url
+
+    tool_calls: list[tuple[str, dict[str, Any]]] = []
+
+    async def fake_exec(tool: str, args: dict[str, Any]) -> dict[str, Any]:
+        tool_calls.append((tool, args))
+        return {"ok": True}
+
+    res = await execute_desktop_intent(intent, episodic=ep, execute_tool_fn=fake_exec)
+    assert res["ok"] is True
+    assert res["url"] == expected_url
+    assert tool_calls == [("open_url", {"url": expected_url})]
+
+
+@pytest.mark.parametrize(
+    "native_phrase",
+    [
+        "open mail",
+        "open line",
+        "open spotify",
+        "open slack",
+        "open telegram",
+        "open notes",
+        "open calculator",
+    ],
+)
+def test_g10_native_apps_not_hijacked_by_fuzzy_web_services(native_phrase: str) -> None:
+    assert detect_desktop_intent(native_phrase) is None
+
+
+@pytest.mark.parametrize(
+    ("phrase", "front_app", "expected_app", "expected_shortcut", "expected_contact", "expected_msg"),
+    [
+        (
+            "write to Saved Messages that I am at Big Berlin Hack",
+            "Finder",
+            "Telegram",
+            "cmd+k",
+            "Saved Messages",
+            "I am at Big Berlin Hack",
+        ),
+        (
+            "write to my mom that im on hackathon",
+            "Telegram",
+            "Telegram",
+            "cmd+k",
+            "mom",
+            "im on hackathon",
+        ),
+        (
+            "message Sarah in slack that the build is green",
+            "Google Chrome",
+            "Slack",
+            "cmd+k",
+            "Sarah",
+            "the build is green",
+        ),
+        (
+            "in whatsapp text Alex I am outside",
+            "Finder",
+            "WhatsApp",
+            "cmd+f",
+            "Alex",
+            "I am outside",
+        ),
+        (
+            "draft a message to Bob in Messages saying see you soon",
+            "Finder",
+            "Messages",
+            "cmd+n",
+            "Bob",
+            "see you soon",
+        ),
+    ],
+)
+async def test_g12_safe_messaging_draft_never_auto_sends(
+    phrase: str,
+    front_app: str,
+    expected_app: str,
+    expected_shortcut: str,
+    expected_contact: str,
+    expected_msg: str,
+    tmp_path: pathlib.Path,
+) -> None:
+    ep = EpisodicContext(tmp_path / "ep.json")
+    intent = detect_desktop_intent(phrase, episodic=ep, front_app=front_app)
+    assert intent is not None, f"Failed to detect draft_message for {phrase!r}"
+    assert intent.action == "draft_message"
+    assert intent.params["app"] == expected_app
+    assert intent.params["search_shortcut"] == expected_shortcut
+    assert intent.params["contact"] == expected_contact
+    assert intent.params["message"] == expected_msg
+
+    tool_calls: list[tuple[str, dict[str, Any]]] = []
+    copied_payloads: list[bytes] = []
+
+    async def fake_exec(tool: str, args: dict[str, Any]) -> dict[str, Any]:
+        tool_calls.append((tool, args))
+        return {"ok": True}
+
+    def clip_runner(
+        argv: tuple[str, ...],
+        *,
+        input: bytes | None = None,
+        timeout: float = 1.5,
+    ) -> tuple[int, bytes, str]:
+        if argv == ("/usr/bin/pbpaste",):
+            return (0, b"prior-clip", "")
+        if argv == ("/usr/bin/pbcopy",):
+            if input is not None:
+                copied_payloads.append(input)
+            return (0, b"", "")
+        return (0, b"", "")
+
+    res = await execute_desktop_intent(
+        intent,
+        episodic=ep,
+        execute_tool_fn=fake_exec,
+        runner=clip_runner,
+        front_app=front_app,
+        sleep_fn=lambda _s: None,
+    )
+    assert res["ok"] is True
+    assert res["confirm_required"] is False
+    assert res["draft_ready"] is True
+    assert res["sent"] is False
+    assert res["spoken_ack"] == f"Draft ready for {expected_contact} — want me to send it?"
+
+    # Verify exact key sequence: shortcut -> cmd+v -> return (for contact) -> cmd+v (NO return for message!)
+    key_calls = [args["keys"] for tool, args in tool_calls if tool == "press_keys"]
+    assert key_calls == [expected_shortcut, "cmd+v", "return", "cmd+v"]
+    assert expected_contact.encode("utf-8") in copied_payloads
+    assert expected_msg.encode("utf-8") in copied_payloads
+
+    # Non-messaging front app without explicit app or Saved Messages must NOT trigger
+    assert detect_desktop_intent("write to Alex that hello", episodic=ep, front_app="Notes") is None
+
+
+@pytest.mark.parametrize(
+    ("phrase", "exp_dir", "exp_region", "exp_x"),
+    [
+        ("scroll chats up", "up", "sidebar", 280.0),
+        ("scroll channels up", "up", "sidebar", 280.0),
+        ("scroll dms down", "down", "sidebar", 280.0),
+        ("scroll sidebar", "down", "sidebar", 280.0),
+        ("scroll thread down", "down", "right", 880.0),
+        ("scroll threads", "down", "right", 880.0),
+        ("scroll messages", "down", "main", 600.0),
+    ],
+)
+async def test_g3_slack_telegram_scroll_regions(
+    phrase: str,
+    exp_dir: str,
+    exp_region: str,
+    exp_x: float,
+    tmp_path: pathlib.Path,
+) -> None:
+    ep = EpisodicContext(tmp_path / "ep.json")
+    intent = detect_desktop_intent(phrase, episodic=ep, front_app="Slack")
+    assert intent is not None, f"Failed to detect scroll for {phrase!r}"
+    assert intent.action == "smart_scroll"
+    assert intent.params["direction"] == exp_dir
+    assert intent.params["region"] == exp_region
+
+    driver = FakeScrollDriver(window_frame=(100.0, 50.0, 1000.0, 800.0), cursor_pos=(10.0, 10.0))
+    res = await execute_desktop_intent(
+        intent,
+        episodic=ep,
+        scroll_driver=driver,
+        sleep_fn=lambda _s: None,
+    )
+    assert res["ok"] is True
+    assert res["scroll"]["target_point"] == {"x": exp_x, "y": 450.0}
+
 

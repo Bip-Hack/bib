@@ -1768,11 +1768,15 @@ final class BipNativeTests: XCTestCase {
         XCTAssertEqual(evicted?.label, "Continue")
         XCTAssertEqual(evicted?.domId, "btn-continue")
 
-        // Unknown ref returns explicit STALE_REF error prefix for both click and type_text
+        // Unknown ref with no focused element returns explicit STALE_REF error prefix for both click and type_text
         let axReader = AXReader(snapshotStore: store)
         let timerMgr = TimerManager(playSoundOnComplete: false) { _ in }
         defer { timerMgr.cancelAll() }
-        let actions = MacActions(axReader: axReader, timerManager: timerMgr)
+        let actions = MacActions(
+            axReader: axReader,
+            timerManager: timerMgr,
+            typeTextIO: .noFocusedTargetForTesting
+        )
 
         let staleClick = await actions.execute(
             tool: "click",
@@ -2710,6 +2714,407 @@ final class BipNativeTests: XCTestCase {
         ctx.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
         let offset = (y * width + x) * 4
         return (buffer[offset], buffer[offset + 1], buffer[offset + 2])
+    }
+
+    // MARK: - G21: Honest Screen Recording TCC Probe
+
+    func testScreenCaptureAccessProbeDetectsRedactedNamesAndRecentDenial() {
+        let myPID: pid_t = 5000
+
+        // 1. Preflight false -> always false even if windows have names
+        XCTAssertFalse(ScreenCaptureAccessProbe.evaluate(
+            preflightGranted: false,
+            currentPID: myPID,
+            windows: [
+                ScreenCaptureProbeWindow(ownerPID: 1001, ownerName: "Finder", layer: 0, name: "Documents"),
+            ]
+        ))
+
+        // 2. Preflight true, but macOS redacted kCGWindowName (nil / empty) on all other apps' layer-0 windows -> false!
+        XCTAssertFalse(ScreenCaptureAccessProbe.evaluate(
+            preflightGranted: true,
+            currentPID: myPID,
+            windows: [
+                // Own process window name & system UI chrome must NOT spoof trust
+                ScreenCaptureProbeWindow(ownerPID: myPID, ownerName: "BipNative", layer: 0, name: "Bip"),
+                ScreenCaptureProbeWindow(ownerPID: 399, ownerName: "Window Server", layer: 24, name: "Menubar"),
+                ScreenCaptureProbeWindow(ownerPID: 400, ownerName: "Dock", layer: 0, name: "Dock"),
+                ScreenCaptureProbeWindow(ownerPID: 401, ownerName: "Control Center", layer: 25, name: "Clock"),
+                // Other user apps' layer-0 windows redacted when Screen Recording TCC is denied
+                ScreenCaptureProbeWindow(ownerPID: 643, ownerName: "Finder", layer: 0, name: nil),
+                ScreenCaptureProbeWindow(ownerPID: 999, ownerName: "Google Chrome", layer: 0, name: nil),
+                ScreenCaptureProbeWindow(ownerPID: 1002, ownerName: "Slack", layer: 0, name: "   "),
+            ]
+        ))
+
+        // 3. Preflight true + another app's layer-0 window exposes a non-empty name -> true!
+        XCTAssertTrue(ScreenCaptureAccessProbe.evaluate(
+            preflightGranted: true,
+            currentPID: myPID,
+            windows: [
+                ScreenCaptureProbeWindow(ownerPID: 643, ownerName: "Finder", layer: 0, name: nil),
+                ScreenCaptureProbeWindow(ownerPID: 999, ownerName: "Google Chrome", layer: 0, name: "Big Berlin Hack"),
+            ]
+        ))
+
+        // 4. Recent live ScreenCaptureKit TCC denial overrides stale preflight + named windows -> false!
+        XCTAssertFalse(ScreenCaptureAccessProbe.evaluate(
+            preflightGranted: true,
+            currentPID: myPID,
+            windows: [
+                ScreenCaptureProbeWindow(ownerPID: 999, ownerName: "Google Chrome", layer: 0, name: "Big Berlin Hack"),
+            ],
+            recentCaptureTCCDenied: true
+        ))
+
+        // 5. Empty desktop (zero other non-system layer-0 windows) avoids false negative when preflight is true
+        XCTAssertTrue(ScreenCaptureAccessProbe.evaluate(
+            preflightGranted: true,
+            currentPID: myPID,
+            windows: [
+                ScreenCaptureProbeWindow(ownerPID: myPID, ownerName: "BipNative", layer: 0, name: "Bip"),
+                ScreenCaptureProbeWindow(ownerPID: 399, ownerName: "Window Server", layer: 24, name: "Menubar"),
+            ]
+        ))
+
+        // 6. ScreenCaptureKit TCC denial error classification
+        let scUserDeclined = NSError(
+            domain: "com.apple.ScreenCaptureKit.SCStreamErrorDomain",
+            code: -3801,
+            userInfo: [NSLocalizedDescriptionKey: "The user declined TCCs for application, window, display capture"]
+        )
+        XCTAssertTrue(ScreenCaptureAccessProbe.isTCCDenialError(scUserDeclined))
+
+        let genericTextDenial = NSError(
+            domain: "TestDomain",
+            code: 1,
+            userInfo: [NSLocalizedDescriptionKey: "The user declined TCCs for application, window, display capture"]
+        )
+        XCTAssertTrue(ScreenCaptureAccessProbe.isTCCDenialError(genericTextDenial))
+
+        let unrelatedError = NSError(
+            domain: "TestDomain",
+            code: 2,
+            userInfo: [NSLocalizedDescriptionKey: "window_not_found"]
+        )
+        XCTAssertFalse(ScreenCaptureAccessProbe.isTCCDenialError(unrelatedError))
+
+        // 7. TCCHealthChecker live denial cache immediately forces screen_recording_trusted=false
+        defer { TCCHealthChecker.resetScreenCaptureProbeStateForTesting() }
+        TCCHealthChecker.recordScreenCaptureDenied()
+        XCTAssertFalse(TCCHealthChecker.verifyScreenRecordingTrusted())
+    }
+
+    // MARK: - G2: type_text Focused-Element Fallback, Secure Password Guard & Readback Verification
+
+    func testTextReadbackVerifierEdgeCases() {
+        XCTAssertTrue(TextReadbackVerifier.isVerified(typedText: "hello", readback: "hello"))
+        XCTAssertTrue(TextReadbackVerifier.isVerified(typedText: "hello", readback: "Say hello world"))
+        XCTAssertTrue(TextReadbackVerifier.isVerified(typedText: "5551234", readback: "(555) 123-4"))
+        XCTAssertFalse(TextReadbackVerifier.isVerified(typedText: "hello", readback: ""))
+        XCTAssertFalse(TextReadbackVerifier.isVerified(typedText: "hello", readback: "   "))
+        XCTAssertFalse(TextReadbackVerifier.isVerified(typedText: "hello", readback: nil))
+        XCTAssertFalse(TextReadbackVerifier.isVerified(typedText: "new", readback: "old", beforeValue: "old"))
+        XCTAssertTrue(TextReadbackVerifier.isVerified(typedText: "new", readback: "old new", beforeValue: "old"))
+
+        // shouldRetryViaPaste: true on empty or unchanged readable value, false on nil (unreadable) or match
+        XCTAssertTrue(TextReadbackVerifier.shouldRetryViaPaste(typedText: "hello", beforeValue: "", afterValue: ""))
+        XCTAssertTrue(TextReadbackVerifier.shouldRetryViaPaste(typedText: "hello", beforeValue: "draft", afterValue: "draft"))
+        XCTAssertFalse(TextReadbackVerifier.shouldRetryViaPaste(typedText: "hello", beforeValue: nil, afterValue: nil))
+        XCTAssertFalse(TextReadbackVerifier.shouldRetryViaPaste(typedText: "hello", beforeValue: "", afterValue: "hello"))
+    }
+
+    func testTypeTextFocusedElementFallbackTypesAndVerifiesReadback() async {
+        let state = LockedTypingRecorder(initialValue: "")
+        let io = TypeTextIO(
+            getFocusedTarget: {
+                TypeTextIO.FocusedTarget(
+                    info: FocusedElementInfo(
+                        role: "AXTextArea",
+                        subrole: "",
+                        label: "Message Slack",
+                        rect: RectDTO(x: 200, y: 700, w: 600, h: 44)
+                    ),
+                    readValue: { state.currentValue }
+                )
+            },
+            typeText: { text in
+                state.recordTyped(text)
+                state.currentValue = (state.currentValue ?? "") + text
+                return "cgevent_unicode"
+            },
+            pasteText: { text in
+                state.recordPasted(text)
+                state.currentValue = (state.currentValue ?? "") + text
+            },
+            sendReturn: {
+                state.recordReturn()
+                // Simulates Slack/Telegram clearing input box after pressing Return
+                state.currentValue = ""
+            }
+        )
+
+        let timerMgr = TimerManager(playSoundOnComplete: false) { _ in }
+        defer { timerMgr.cancelAll() }
+        let actions = MacActions(axReader: AXReader(), timerManager: timerMgr, typeTextIO: io)
+
+        let res = await actions.execute(
+            tool: "type_text",
+            args: [
+                "ref": .string("e99"),
+                "text": .string("Hello from Bip"),
+                "submit": .bool(true),
+            ],
+            snapshotId: "snap_missing"
+        )
+
+        XCTAssertTrue(res.ok, res.detail)
+        XCTAssertEqual(res.data?["fallback"]?.stringValue, "focused_element")
+        XCTAssertEqual(res.data?["verified"]?.boolValue, true)
+        XCTAssertEqual(res.data?["retried_paste"]?.boolValue, false)
+        XCTAssertEqual(state.typedCalls, ["Hello from Bip"])
+        XCTAssertEqual(state.returnCount, 1)
+    }
+
+    func testTypeTextFocusedElementFallbackBlocksSecurePasswordFields() async {
+        // Test BOTH role == AXSecureTextField AND subrole == AXSecureTextField
+        let cases: [(role: String, subrole: String)] = [
+            ("AXSecureTextField", ""),
+            ("AXTextField", "AXSecureTextField"),
+        ]
+
+        for testCase in cases {
+            let state = LockedTypingRecorder(initialValue: "")
+            let io = TypeTextIO(
+                getFocusedTarget: {
+                    TypeTextIO.FocusedTarget(
+                        info: FocusedElementInfo(
+                            role: testCase.role,
+                            subrole: testCase.subrole,
+                            label: "Password",
+                            rect: RectDTO(x: 300, y: 400, w: 260, h: 28)
+                        ),
+                        readValue: { nil }
+                    )
+                },
+                typeText: { text in
+                    state.recordTyped(text)
+                    return "cgevent_unicode"
+                },
+                pasteText: { text in
+                    state.recordPasted(text)
+                },
+                sendReturn: {
+                    state.recordReturn()
+                }
+            )
+
+            let timerMgr = TimerManager(playSoundOnComplete: false) { _ in }
+            defer { timerMgr.cancelAll() }
+            let actions = MacActions(axReader: AXReader(), timerManager: timerMgr, typeTextIO: io)
+
+            // 1. Without confirmed_secure -> MUST be blocked with status="blocked" and error mentioning "secure password field"
+            let blocked = await actions.execute(
+                tool: "type_text",
+                args: [
+                    "ref": .string("e1"),
+                    "text": .string("s3cr3t"),
+                ],
+                snapshotId: "snap_stale"
+            )
+            XCTAssertFalse(blocked.ok)
+            XCTAssertEqual(blocked.status, "blocked")
+            XCTAssertTrue(
+                (blocked.error ?? "").lowercased().contains("secure password field"),
+                "Expected error to mention 'secure password field', got: \(blocked.error ?? "nil")"
+            )
+            XCTAssertEqual(blocked.data?["fallback"]?.stringValue, "focused_element")
+            XCTAssertTrue(state.typedCalls.isEmpty, "Must never type into a blocked secure field")
+            XCTAssertTrue(state.pastedCalls.isEmpty, "Must never paste into a blocked secure field")
+
+            // 2. With confirmed_secure == true -> explicitly allowed
+            let allowed = await actions.execute(
+                tool: "type_text",
+                args: [
+                    "ref": .string("e1"),
+                    "text": .string("s3cr3t"),
+                    "confirmed_secure": .bool(true),
+                ],
+                snapshotId: "snap_stale"
+            )
+            XCTAssertTrue(allowed.ok, allowed.detail)
+            XCTAssertEqual(state.typedCalls, ["s3cr3t"])
+        }
+    }
+
+    func testTypeTextNormalRefRetriesViaClickAndPasteOnEmptyOrUnchangedReadback() async {
+        // Simulate Electron/Slack AXTextArea where initial typing/AXSetValue silently no-ops
+        // (readback stays empty), so normal type_text automatically clicks + pastes and verifies!
+        let store = SnapshotStore(maxSnapshots: 4)
+        let el = StoredAXElement(
+            ref: "e3",
+            elementBox: nil,
+            rect: RectDTO(x: 120, y: 640, w: 500, h: 48),
+            role: "AXTextArea",
+            label: "Message #general",
+            isSecure: false
+        )
+        store.save(snapshotId: "snap_slack", elements: [el])
+
+        let state = LockedTypingRecorder(initialValue: "")
+        let io = TypeTextIO(
+            getFocusedTarget: { nil },
+            typeText: { text in
+                // Simulate silent no-op on first pass (value stays empty!)
+                state.recordTyped(text)
+                return "cgevent_unicode"
+            },
+            pasteText: { text in
+                // Preserved clipboard paste actually inserts text into Electron AXTextArea
+                state.recordPasted(text)
+                state.currentValue = text
+            },
+            sendReturn: {
+                state.recordReturn()
+            },
+            clickPoint: { pt in
+                state.recordClick(pt)
+            },
+            readElementValue: { _ in
+                state.currentValue
+            }
+        )
+
+        let axReader = AXReader(snapshotStore: store)
+        let timerMgr = TimerManager(playSoundOnComplete: false) { _ in }
+        defer { timerMgr.cancelAll() }
+        let actions = MacActions(axReader: axReader, timerManager: timerMgr, typeTextIO: io)
+
+        let res = await actions.execute(
+            tool: "type_text",
+            args: [
+                "ref": .string("e3"),
+                "text": .string("Ship it!"),
+                "submit": .bool(true),
+            ],
+            snapshotId: "snap_slack"
+        )
+
+        XCTAssertTrue(res.ok, res.detail)
+        XCTAssertEqual(res.data?["verified"]?.boolValue, true)
+        XCTAssertEqual(res.data?["retried_paste"]?.boolValue, true)
+        XCTAssertEqual(res.data?["method"]?.stringValue, "pasteboard_cmd_v_retry")
+        XCTAssertEqual(state.typedCalls, ["Ship it!"])
+        XCTAssertEqual(state.pastedCalls, ["Ship it!"])
+        XCTAssertGreaterThanOrEqual(state.clickedPoints.count, 2)
+        XCTAssertEqual(state.returnCount, 1)
+
+        // When readback is nil (unreadable widget), do NOT double-paste
+        let unreadableState = LockedTypingRecorder(initialValue: nil)
+        let unreadableIO = TypeTextIO(
+            getFocusedTarget: { nil },
+            typeText: { text in
+                unreadableState.recordTyped(text)
+                return "cgevent_unicode"
+            },
+            pasteText: { text in
+                unreadableState.recordPasted(text)
+            },
+            sendReturn: {
+                unreadableState.recordReturn()
+            },
+            readElementValue: { _ in
+                unreadableState.currentValue
+            }
+        )
+        let actionsUnreadable = MacActions(axReader: axReader, timerManager: timerMgr, typeTextIO: unreadableIO)
+        let unreadableRes = await actionsUnreadable.execute(
+            tool: "type_text",
+            args: [
+                "ref": .string("e3"),
+                "text": .string("Opaque widget"),
+            ],
+            snapshotId: "snap_slack"
+        )
+        XCTAssertTrue(unreadableRes.ok, unreadableRes.detail)
+        XCTAssertEqual(unreadableRes.data?["verified"]?.boolValue, false)
+        XCTAssertEqual(unreadableRes.data?["retried_paste"]?.boolValue, false)
+        XCTAssertEqual(unreadableState.typedCalls, ["Opaque widget"])
+        XCTAssertTrue(unreadableState.pastedCalls.isEmpty)
+    }
+}
+
+private final class LockedTypingRecorder: @unchecked Sendable {
+    private let lock = NSLock()
+    private var _currentValue: String?
+    private var _typedCalls: [String] = []
+    private var _pastedCalls: [String] = []
+    private var _clickedPoints: [CGPoint] = []
+    private var _returnCount = 0
+
+    init(initialValue: String?) {
+        self._currentValue = initialValue
+    }
+
+    var currentValue: String? {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return _currentValue
+        }
+        set {
+            lock.lock()
+            _currentValue = newValue
+            lock.unlock()
+        }
+    }
+
+    var typedCalls: [String] {
+        lock.lock()
+        defer { lock.unlock() }
+        return _typedCalls
+    }
+
+    var pastedCalls: [String] {
+        lock.lock()
+        defer { lock.unlock() }
+        return _pastedCalls
+    }
+
+    var clickedPoints: [CGPoint] {
+        lock.lock()
+        defer { lock.unlock() }
+        return _clickedPoints
+    }
+
+    var returnCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return _returnCount
+    }
+
+    func recordTyped(_ text: String) {
+        lock.lock()
+        _typedCalls.append(text)
+        lock.unlock()
+    }
+
+    func recordPasted(_ text: String) {
+        lock.lock()
+        _pastedCalls.append(text)
+        lock.unlock()
+    }
+
+    func recordClick(_ point: CGPoint) {
+        lock.lock()
+        _clickedPoints.append(point)
+        lock.unlock()
+    }
+
+    func recordReturn() {
+        lock.lock()
+        _returnCount += 1
+        lock.unlock()
     }
 }
 

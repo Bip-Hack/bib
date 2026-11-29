@@ -29,6 +29,7 @@ from __future__ import annotations
 import asyncio
 import ctypes
 import datetime
+import difflib
 import inspect
 import json
 import os
@@ -39,6 +40,7 @@ import subprocess
 import tempfile
 import threading
 import time
+import unicodedata
 import urllib.parse
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -56,7 +58,10 @@ __all__ = [
     "DEFAULT_EPISODIC_PATH",
     "DESKTOP_ACTIONS",
     "EPISODIC_PATH_ENV",
+    "HACKATHON_SUBMIT_URL",
+    "KNOWN_WEB_SERVICES",
     "MAX_UNDO_STACK",
+    "PENDING_TRASH_CHOICES_TTL_SEC",
     "RECENT_SEARCH_TTL_SEC",
     "TRASHED_APP_REOPEN_TTL_SEC",
     "CoreGraphicsScrollDriver",
@@ -121,14 +126,134 @@ MAX_SEARCH_SCAN_ENTRIES = 2000
 MAX_UTTERANCE_CHARS = 512
 
 RECENT_SEARCH_TTL_SEC = 600.0  # 10 minutes
+PENDING_TRASH_CHOICES_TTL_SEC = 120.0  # 2 minutes
 TRASHED_APP_REOPEN_TTL_SEC = 86_400.0  # 24 hours
 DEFAULT_SUBPROCESS_TIMEOUT_SEC = 4.0
 DEFAULT_YOUTUBE_FETCH_TIMEOUT_SEC = 4.0
 MAX_YOUTUBE_HTML_BYTES = 512 * 1024
 
+HACKATHON_SUBMIT_URL = (
+    "https://hackathons.techeurope.io/events/"
+    "big-berlin-hack-350-builders-from-all-over-europe"
+)
+
+KNOWN_WEB_SERVICES: dict[str, tuple[str, str]] = {
+    "linkedin": ("LinkedIn", "https://www.linkedin.com"),
+    "github": ("GitHub", "https://github.com"),
+    "gmail": ("Gmail", "https://mail.google.com"),
+    "youtube": ("YouTube", "https://www.youtube.com"),
+    "google": ("Google", "https://www.google.com"),
+    "google maps": ("Google Maps", "https://maps.google.com"),
+    "google docs": ("Google Docs", "https://docs.google.com"),
+    "google drive": ("Google Drive", "https://drive.google.com"),
+    "google calendar": ("Google Calendar", "https://calendar.google.com"),
+    "notion": ("Notion", "https://www.notion.so"),
+    "chatgpt": ("ChatGPT", "https://chatgpt.com"),
+    "claude": ("Claude", "https://claude.ai"),
+    "figma": ("Figma", "https://www.figma.com"),
+    "linear": ("Linear", "https://linear.app"),
+    "reddit": ("Reddit", "https://www.reddit.com"),
+    "twitter": ("X", "https://x.com"),
+    "x": ("X", "https://x.com"),
+    "instagram": ("Instagram", "https://www.instagram.com"),
+    "netflix": ("Netflix", "https://www.netflix.com"),
+    "amazon": ("Amazon", "https://www.amazon.com"),
+    "wikipedia": ("Wikipedia", "https://www.wikipedia.org"),
+    "whatsapp web": ("WhatsApp Web", "https://web.whatsapp.com"),
+    "telegram web": ("Telegram Web", "https://web.telegram.org"),
+    "stack overflow": ("Stack Overflow", "https://stackoverflow.com"),
+    "stackoverflow": ("Stack Overflow", "https://stackoverflow.com"),
+    "hacker news": ("Hacker News", "https://news.ycombinator.com"),
+    "hackernews": ("Hacker News", "https://news.ycombinator.com"),
+}
+
+_KNOWN_URL_SHORTCUTS: dict[str, tuple[str, str]] = {
+    "hackathon website": ("Big Berlin Hack", HACKATHON_SUBMIT_URL),
+    "hackathon site": ("Big Berlin Hack", HACKATHON_SUBMIT_URL),
+    "hackathon page": ("Big Berlin Hack", HACKATHON_SUBMIT_URL),
+    "big berlin hack": ("Big Berlin Hack", HACKATHON_SUBMIT_URL),
+    "big berlin hack website": ("Big Berlin Hack", HACKATHON_SUBMIT_URL),
+    "big berlin hack page": ("Big Berlin Hack", HACKATHON_SUBMIT_URL),
+    "submission portal": ("Big Berlin Hack submission portal", HACKATHON_SUBMIT_URL),
+    "hackathon submission portal": ("Big Berlin Hack submission portal", HACKATHON_SUBMIT_URL),
+    "submit portal": ("Big Berlin Hack submission portal", HACKATHON_SUBMIT_URL),
+}
+
+_NATIVE_APP_GUARD_NAMES: frozenset[str] = frozenset(
+    {
+        "activity monitor",
+        "apple maps",
+        "apple music",
+        "apple notes",
+        "apple photos",
+        "arc",
+        "books",
+        "brave",
+        "brave browser",
+        "calculator",
+        "calendar",
+        "chrome",
+        "clock",
+        "cursor",
+        "discord",
+        "facetime",
+        "finder",
+        "firefox",
+        "freeform",
+        "google chrome",
+        "imessage",
+        "iterm",
+        "iterm2",
+        "keynote",
+        "line",
+        "mail",
+        "maps",
+        "messages",
+        "music",
+        "notes",
+        "numbers",
+        "obsidian",
+        "pages",
+        "photo booth",
+        "photobooth",
+        "photos",
+        "podcasts",
+        "preview",
+        "reminders",
+        "safari",
+        "settings",
+        "slack",
+        "spotify",
+        "stocks",
+        "system preferences",
+        "system settings",
+        "telegram",
+        "terminal",
+        "textedit",
+        "vs code",
+        "vscode",
+        "visual studio code",
+        "warp",
+        "weather",
+        "whatsapp",
+        "xcode",
+        "zoom",
+    }
+)
+
+_MESSAGING_APP_SPECS: dict[str, tuple[str, str]] = {
+    "telegram": ("Telegram", "cmd+k"),
+    "slack": ("Slack", "cmd+k"),
+    "whatsapp": ("WhatsApp", "cmd+f"),
+    "messages": ("Messages", "cmd+n"),
+    "imessage": ("Messages", "cmd+n"),
+}
+
 DESKTOP_ACTIONS: frozenset[str] = frozenset(
     {
         "open_folder",
+        "open_web_site",
+        "draft_message",
         "take_screenshot",
         "recover_trash",
         "reopen_app",
@@ -814,6 +939,19 @@ def _run_static_osascript(
 # ---------------------------------------------------------------------------
 
 
+def _norm_filename(name: str) -> str:
+    """Normalize a filename with Unicode NFC + casefold for macOS NFD/NFC parity."""
+    return unicodedata.normalize("NFC", strip_invisible_and_control(str(name or ""))).strip().casefold()
+
+
+def _norm_path_key(path: str | pathlib.Path) -> str:
+    """Canonical NFC string key for exact Trash path lookup across macOS NFD/NFC."""
+    raw = str(path or "").strip()
+    if not raw:
+        return ""
+    return unicodedata.normalize("NFC", raw)
+
+
 @dataclass(frozen=True)
 class TrashItem:
     """Structured metadata for an item currently sitting in `~/.Trash`."""
@@ -824,6 +962,7 @@ class TrashItem:
     mtime: float
     ctime: float
     original_path_hint: str = ""
+    inode: int | None = None
 
 
 class EpisodicContext:
@@ -856,6 +995,8 @@ class EpisodicContext:
             "running_apps_snapshot": [],
             "last_scroll_direction": "down",
             "last_scroll_region": "main",
+            "pending_trash_choices": [],
+            "pending_trash_choices_ts": 0.0,
         }
 
     @property
@@ -896,6 +1037,7 @@ class EpisodicContext:
                 "closed_tabs",
                 "undo_stack",
                 "recent_actions",
+                "pending_trash_choices",
             ):
                 val = parsed.get(list_key)
                 if isinstance(val, list):
@@ -909,6 +1051,9 @@ class EpisodicContext:
             last_reg = parsed.get("last_scroll_region")
             if isinstance(last_reg, str) and last_reg in {"main", "sidebar", "left", "right"}:
                 state["last_scroll_region"] = last_reg
+            ptc_ts = parsed.get("pending_trash_choices_ts")
+            if isinstance(ptc_ts, (int, float)) and not isinstance(ptc_ts, bool):
+                state["pending_trash_choices_ts"] = float(ptc_ts)
             self._data = state
 
     def _save(self) -> None:
@@ -993,6 +1138,39 @@ class EpisodicContext:
         with self._lock:
             return str(self._data.get("last_scroll_region", "main"))
 
+    @property
+    def pending_trash_choices(self) -> list[dict[str, Any]]:
+        return self.get_active_pending_trash_choices()
+
+    def get_active_pending_trash_choices(
+        self,
+        max_age_sec: float = PENDING_TRASH_CHOICES_TTL_SEC,
+    ) -> list[dict[str, Any]]:
+        with self._lock:
+            choices = self._data.get("pending_trash_choices") or []
+            if not choices:
+                return []
+            ts = float(self._data.get("pending_trash_choices_ts", 0.0) or 0.0)
+            if ts > 0.0 and (self._now() - ts) > float(max_age_sec):
+                return []
+            return [dict(item) for item in choices]
+
+    def set_pending_trash_choices(self, choices: Sequence[Mapping[str, Any]]) -> None:
+        with self._lock:
+            self._data["pending_trash_choices"] = [dict(item) for item in choices]
+            self._data["pending_trash_choices_ts"] = self._now() if choices else 0.0
+            self._save()
+
+    def clear_pending_trash_choices(self) -> None:
+        with self._lock:
+            if (
+                self._data.get("pending_trash_choices")
+                or float(self._data.get("pending_trash_choices_ts", 0.0) or 0.0) != 0.0
+            ):
+                self._data["pending_trash_choices"] = []
+                self._data["pending_trash_choices_ts"] = 0.0
+                self._save()
+
     # --- Recording Methods ---
 
     def record_deleted_file(
@@ -1000,15 +1178,24 @@ class EpisodicContext:
         original_path: str | pathlib.Path,
         trash_path: str | pathlib.Path,
         source: str = "bip",
+        *,
+        inode: int | None = None,
     ) -> dict[str, Any]:
-        """Record a deleted/trashed file with its exact original and Trash paths."""
+        """Record a deleted/trashed file with its exact original path, Trash path, and inode."""
         orig_str = str(original_path)
         trash_str = str(trash_path)
         name = pathlib.Path(orig_str).name or pathlib.Path(trash_str).name
+        resolved_inode: int | None = int(inode) if inode is not None else None
+        if resolved_inode is None:
+            try:
+                resolved_inode = int(os.lstat(trash_str).st_ino)
+            except OSError:
+                resolved_inode = None
         entry: dict[str, Any] = {
             "original_path": orig_str,
             "trash_path": trash_str,
             "name": name,
+            "inode": resolved_inode,
             "is_app": name.lower().endswith(".app"),
             "source": str(source or "bip"),
             "ts": self._now(),
@@ -1156,6 +1343,8 @@ class EpisodicContext:
         kind: str,
         summary: str,
         undo_payload: Mapping[str, Any] | None = None,
+        *,
+        push_undo: bool = True,
     ) -> dict[str, Any]:
         """Push an action onto the bounded 25-entry undo stack and recent log."""
         entry: dict[str, Any] = {
@@ -1165,10 +1354,11 @@ class EpisodicContext:
             "ts": self._now(),
         }
         with self._lock:
-            stack = self._data["undo_stack"]
-            stack.append(entry)
-            if len(stack) > MAX_UNDO_STACK:
-                del stack[:-MAX_UNDO_STACK]
+            if push_undo:
+                stack = self._data["undo_stack"]
+                stack.append(entry)
+                if len(stack) > MAX_UNDO_STACK:
+                    del stack[:-MAX_UNDO_STACK]
 
             recent = self._data["recent_actions"]
             recent.append(dict(entry))
@@ -1196,22 +1386,44 @@ class EpisodicContext:
             return dict(item)
 
     def mark_trash_restored(self, trash_path: str | pathlib.Path) -> None:
-        """Mark a restored trash path so future recoveries don't match stale records."""
+        """Remove the exact restored entry from `deleted_files` and mark `closed_apps` restored."""
         target_str = str(trash_path)
+        target_keys = {target_str, _norm_path_key(target_str)}
         try:
             target_resolved = str(pathlib.Path(target_str).resolve())
+            target_keys.add(target_resolved)
+            target_keys.add(_norm_path_key(target_resolved))
         except OSError:
-            target_resolved = target_str
+            pass
         with self._lock:
             changed = False
+            kept_deleted: list[dict[str, Any]] = []
             for item in self._data["deleted_files"]:
                 tp = str(item.get("trash_path", ""))
-                if tp in {target_str, target_resolved}:
-                    item["restored"] = True
+                tp_keys = {tp, _norm_path_key(tp)}
+                try:
+                    tp_res = str(pathlib.Path(tp).resolve())
+                    tp_keys.add(tp_res)
+                    tp_keys.add(_norm_path_key(tp_res))
+                except OSError:
+                    pass
+                if tp and (target_keys & tp_keys):
                     changed = True
+                    continue
+                kept_deleted.append(item)
+            if changed:
+                self._data["deleted_files"] = kept_deleted
+
             for item in self._data["closed_apps"]:
                 tp = str(item.get("trash_path", ""))
-                if tp in {target_str, target_resolved}:
+                tp_keys = {tp, _norm_path_key(tp)}
+                try:
+                    tp_res = str(pathlib.Path(tp).resolve())
+                    tp_keys.add(tp_res)
+                    tp_keys.add(_norm_path_key(tp_res))
+                except OSError:
+                    pass
+                if tp and (target_keys & tp_keys):
                     item["restored"] = True
                     changed = True
             if changed:
@@ -1262,38 +1474,51 @@ class EpisodicContext:
         if not resolved_trash.exists() or not resolved_trash.is_dir():
             return []
 
-        # Build lookup maps from ledger (newest entry wins)
+        # Build lookup maps from ledger (newest entry wins; exact trash_path NFC-normalized)
         hint_by_trash_path: dict[str, str] = {}
+        order_by_trash_path: dict[str, int] = {}
         hint_by_name: dict[str, str] = {}
         with self._lock:
-            for rec in self._data["deleted_files"]:
+            for idx, rec in enumerate(self._data["deleted_files"], start=1):
+                if rec.get("restored"):
+                    continue
                 orig = str(rec.get("original_path") or "").strip()
                 tp = str(rec.get("trash_path") or "").strip()
                 nm = str(rec.get("name") or "").strip()
-                if orig and tp:
-                    hint_by_trash_path[tp] = orig
+                if tp:
+                    tp_variants = {tp, _norm_path_key(tp)}
                     try:
-                        hint_by_trash_path[str(pathlib.Path(tp).resolve())] = orig
+                        tp_res = str(pathlib.Path(tp).resolve())
+                        tp_variants.add(tp_res)
+                        tp_variants.add(_norm_path_key(tp_res))
                     except OSError:
                         pass
+                    for variant in tp_variants:
+                        order_by_trash_path[variant] = idx
+                        if orig:
+                            hint_by_trash_path[variant] = orig
                 if orig and nm:
-                    hint_by_name[nm.lower()] = orig
+                    hint_by_name[_norm_filename(nm)] = orig
             for rec in self._data["closed_apps"]:
-                if not rec.get("was_trashed"):
+                if not rec.get("was_trashed") or rec.get("restored"):
                     continue
                 orig = str(rec.get("app_path") or "").strip()
                 tp = str(rec.get("trash_path") or "").strip()
                 app_name = str(rec.get("app_name") or "").strip()
                 if orig and tp:
-                    hint_by_trash_path[tp] = orig
+                    tp_variants = {tp, _norm_path_key(tp)}
                     try:
-                        hint_by_trash_path[str(pathlib.Path(tp).resolve())] = orig
+                        tp_res = str(pathlib.Path(tp).resolve())
+                        tp_variants.add(tp_res)
+                        tp_variants.add(_norm_path_key(tp_res))
                     except OSError:
                         pass
+                    for variant in tp_variants:
+                        hint_by_trash_path[variant] = orig
                 if orig and app_name:
-                    hint_by_name[f"{app_name.lower()}.app"] = orig
+                    hint_by_name[_norm_filename(f"{app_name}.app")] = orig
 
-        items: list[TrashItem] = []
+        items: list[tuple[TrashItem, int]] = []
         seen = 0
         try:
             with os.scandir(resolved_trash) as it:
@@ -1301,7 +1526,7 @@ class EpisodicContext:
                     seen += 1
                     if seen > MAX_TRASH_SCAN_ENTRIES:
                         break
-                    name = entry.name
+                    name = unicodedata.normalize("NFC", entry.name)
                     if name.startswith(".") or name == ".DS_Store":
                         continue
                     is_app = name.lower().endswith(".app")
@@ -1314,27 +1539,46 @@ class EpisodicContext:
                     except OSError:
                         continue
                     entry_path = str(pathlib.Path(entry.path))
-                    hint = hint_by_trash_path.get(entry_path) or hint_by_name.get(name.lower(), "")
+                    entry_nfc = _norm_path_key(entry_path)
+                    hint = (
+                        hint_by_trash_path.get(entry_path)
+                        or hint_by_trash_path.get(entry_nfc)
+                        or hint_by_name.get(_norm_filename(name), "")
+                    )
+                    ledger_order = order_by_trash_path.get(
+                        entry_path,
+                        order_by_trash_path.get(entry_nfc, 0),
+                    )
                     items.append(
-                        TrashItem(
-                            name=name,
-                            trash_path=entry_path,
-                            is_app=is_app,
-                            mtime=float(st.st_mtime),
-                            ctime=float(st.st_ctime),
-                            original_path_hint=hint,
+                        (
+                            TrashItem(
+                                name=name,
+                                trash_path=entry_path,
+                                is_app=is_app,
+                                mtime=float(st.st_mtime),
+                                ctime=float(st.st_ctime),
+                                original_path_hint=hint,
+                                inode=int(st.st_ino),
+                            ),
+                            ledger_order,
                         )
                     )
         except OSError:
             return []
 
         # Sort newest-first: group ctime into 2s buckets so real Trash moves (updated ctime)
-        # outrank older moves, while same-second synthetic mtime ordering works deterministically.
+        # outrank older moves, while mtime / ledger order break ties deterministically.
         items.sort(
-            key=lambda it: (int(it.ctime // 2), it.mtime, it.ctime, it.name),
+            key=lambda pair: (
+                int(pair[0].ctime // 2),
+                pair[0].mtime,
+                pair[0].ctime,
+                pair[1],
+                pair[0].name,
+            ),
             reverse=True,
         )
-        return items
+        return [pair[0] for pair in items]
 
     # --- Context Summary ---
 
@@ -1449,9 +1693,14 @@ def move_to_trash(
 
     dst = _unique_destination(resolved_trash, src.name)
     shutil.move(str(src), str(dst))
+    inode: int | None = None
+    try:
+        inode = int(dst.lstat().st_ino)
+    except OSError:
+        inode = None
 
     is_app = src.name.lower().endswith(".app")
-    episodic.record_deleted_file(str(src), str(dst), source="bip")
+    episodic.record_deleted_file(str(src), str(dst), source="bip", inode=inode)
     if is_app:
         episodic.record_closed_app(
             app_name=src.stem,
@@ -1467,6 +1716,7 @@ def move_to_trash(
                 "app_name": src.stem,
                 "original_path": str(src),
                 "trash_path": str(dst),
+                "inode": inode,
                 "name": src.name,
             },
         )
@@ -1477,6 +1727,7 @@ def move_to_trash(
             {
                 "original_path": str(src),
                 "trash_path": str(dst),
+                "inode": inode,
                 "name": src.name,
             },
         )
@@ -1486,32 +1737,180 @@ def move_to_trash(
         "name": src.name,
         "original_path": str(src),
         "trash_path": str(dst),
+        "inode": inode,
         "is_app": is_app,
     }
 
 
-def _match_trash_item_by_name(items: Sequence[TrashItem], target_name: str) -> TrashItem | None:
-    needle = strip_invisible_and_control(target_name).strip().lower()
+def _match_trash_items(items: Sequence[TrashItem], target_name: str) -> list[TrashItem]:
+    """Match Trash items against an explicit name using Unicode NFC + casefold.
+
+    Exact full-name or stem matches take precedence; otherwise returns ALL
+    partial/substring/token matches (in newest-first order) so ambiguous
+    matches can trigger clarification instead of silently moving a file.
+    """
+    needle = _norm_filename(target_name)
     if not needle:
-        return items[0] if items else None
-    # 1. Exact name or stem match
+        return list(items[:1])
+
+    # 1. Exact full filename or exact stem match (NFC + casefold)
+    exact: list[TrashItem] = []
     for item in items:
-        low = item.name.lower()
-        stem = pathlib.Path(item.name).stem.lower()
-        if low == needle or stem == needle:
-            return item
-    # 2. Substring match
+        norm_name = _norm_filename(item.name)
+        norm_stem = _norm_filename(pathlib.Path(item.name).stem)
+        if norm_name == needle or norm_stem == needle:
+            exact.append(item)
+    if exact:
+        return exact
+
+    # 2. Partial / substring / multi-token match across all Trash items
+    tokens = [tok for tok in needle.split() if tok]
+    partial: list[TrashItem] = []
     for item in items:
-        if needle in item.name.lower():
-            return item
-    return None
+        norm_name = _norm_filename(item.name)
+        if needle in norm_name or (len(tokens) > 1 and all(tok in norm_name for tok in tokens)):
+            partial.append(item)
+    return partial
+
+
+def _format_candidate_list(names: Sequence[str]) -> str:
+    shown = list(names[:5])
+    extra = len(names) - len(shown)
+    if not shown:
+        return ""
+    if len(shown) == 1:
+        return shown[0]
+    if extra > 0:
+        return f"{', '.join(shown)}, and {extra} more"
+    if len(shown) == 2:
+        return f"{shown[0]} and {shown[1]}"
+    return f"{', '.join(shown[:-1])}, and {shown[-1]}"
+
+
+def _lookup_exact_original_hint(
+    episodic: EpisodicContext,
+    trash_path: pathlib.Path,
+) -> str:
+    """Find original path strictly by exact trash_path (NFC-normalized), never basename."""
+    target_keys = {str(trash_path), _norm_path_key(trash_path)}
+    try:
+        res = str(trash_path.resolve())
+        target_keys.add(res)
+        target_keys.add(_norm_path_key(res))
+    except OSError:
+        pass
+
+    for rec in reversed(episodic.deleted_files):
+        if rec.get("restored"):
+            continue
+        tp = str(rec.get("trash_path") or "").strip()
+        if not tp:
+            continue
+        rec_keys = {tp, _norm_path_key(tp)}
+        try:
+            rec_res = str(pathlib.Path(tp).resolve())
+            rec_keys.add(rec_res)
+            rec_keys.add(_norm_path_key(rec_res))
+        except OSError:
+            pass
+        if target_keys & rec_keys:
+            orig = str(rec.get("original_path") or "").strip()
+            if orig:
+                return orig
+
+    for rec in reversed(episodic.closed_apps):
+        if rec.get("restored") or not rec.get("was_trashed"):
+            continue
+        tp = str(rec.get("trash_path") or "").strip()
+        if not tp:
+            continue
+        rec_keys = {tp, _norm_path_key(tp)}
+        try:
+            rec_res = str(pathlib.Path(tp).resolve())
+            rec_keys.add(rec_res)
+            rec_keys.add(_norm_path_key(rec_res))
+        except OSError:
+            pass
+        if target_keys & rec_keys:
+            orig = str(rec.get("app_path") or "").strip()
+            if orig:
+                return orig
+
+    return ""
+
+
+def _resolve_exact_trash_item(
+    episodic: EpisodicContext,
+    resolved_trash: pathlib.Path,
+    exact_trash_path: str | pathlib.Path,
+    *,
+    expected_original_path: str | pathlib.Path | None = None,
+    expected_inode: int | None = None,
+) -> tuple[TrashItem | None, str]:
+    """Validate and resolve a single exact item inside `resolved_trash` (no basename fallback)."""
+    raw_path = _validate_raw_path_string(os.fspath(exact_trash_path), "Exact trash path")
+    candidate = raw_path.expanduser()
+    try:
+        parent_resolved = candidate.parent.resolve()
+    except OSError:
+        return None, f"Trash path parent does not exist: {candidate}"
+    if not _is_within_root(parent_resolved, resolved_trash):
+        raise ValueError(f"Exact trash path escapes Trash directory: {candidate}")
+
+    actual_src: pathlib.Path | None = None
+    if candidate.exists() or candidate.is_symlink():
+        actual_src = candidate
+    else:
+        # Handle macOS NFD vs NFC encoding mismatch on the exact directory entry
+        wanted_nfc = _norm_path_key(candidate.name)
+        try:
+            with os.scandir(parent_resolved) as it:
+                for entry in it:
+                    if _norm_path_key(entry.name) == wanted_nfc:
+                        actual_src = pathlib.Path(entry.path)
+                        break
+        except OSError:
+            actual_src = None
+
+    if actual_src is None or (not actual_src.exists() and not actual_src.is_symlink()):
+        return None, f"Trash item no longer exists: {candidate.name}"
+
+    try:
+        st = actual_src.lstat()
+    except OSError as exc:
+        return None, f"Cannot stat Trash item: {exc}"
+
+    actual_inode = int(st.st_ino)
+    if expected_inode is not None and actual_inode != int(expected_inode):
+        return (
+            None,
+            f"Trash item inode mismatch for '{actual_src.name}'; refusing to restore wrong file.",
+        )
+
+    orig_hint = (
+        str(expected_original_path).strip()
+        if expected_original_path is not None and str(expected_original_path).strip()
+        else _lookup_exact_original_hint(episodic, actual_src)
+    )
+    name = unicodedata.normalize("NFC", actual_src.name)
+    return (
+        TrashItem(
+            name=name,
+            trash_path=str(actual_src),
+            is_app=name.lower().endswith(".app"),
+            mtime=float(st.st_mtime),
+            ctime=float(st.st_ctime),
+            original_path_hint=orig_hint,
+            inode=actual_inode,
+        ),
+        "",
+    )
 
 
 def _select_trash_candidate(
     episodic: EpisodicContext,
     resolved_trash: pathlib.Path,
     *,
-    target_name: str = "",
     only_apps: bool = False,
     allowed_roots: Sequence[pathlib.Path] | None = None,
 ) -> TrashItem | None:
@@ -1523,31 +1922,32 @@ def _select_trash_candidate(
     if not trash_items:
         return None
 
-    if target_name:
-        return _match_trash_item_by_name(trash_items, target_name)
-
     by_path: dict[str, TrashItem] = {}
     for item in trash_items:
         by_path[item.trash_path] = item
+        by_path[_norm_path_key(item.trash_path)] = item
         try:
-            by_path[str(pathlib.Path(item.trash_path).resolve())] = item
+            res = str(pathlib.Path(item.trash_path).resolve())
+            by_path[res] = item
+            by_path[_norm_path_key(res)] = item
         except OSError:
             pass
 
-    # Prefer newest matching item from EpisodicContext ledger that is still in Trash
+    # Prefer newest matching item from EpisodicContext ledger that is still in Trash (LIFO)
     if only_apps:
         for rec in reversed(episodic.closed_apps):
             if rec.get("restored") or not rec.get("was_trashed"):
                 continue
             tp = str(rec.get("trash_path") or "").strip()
-            if tp in by_path:
-                return by_path[tp]
+            candidate = by_path.get(tp) or by_path.get(_norm_path_key(tp))
+            if candidate is not None:
+                return candidate
     for rec in reversed(episodic.deleted_files):
         if rec.get("restored"):
             continue
         tp = str(rec.get("trash_path") or "").strip()
-        if tp in by_path:
-            candidate = by_path[tp]
+        candidate = by_path.get(tp) or by_path.get(_norm_path_key(tp))
+        if candidate is not None:
             if only_apps and not candidate.is_app:
                 continue
             return candidate
@@ -1609,8 +2009,12 @@ def recover_from_trash(
     episodic: EpisodicContext,
     *,
     target_name: str = "",
+    exact_trash_path: str | pathlib.Path | None = None,
+    expected_original_path: str | pathlib.Path | None = None,
+    expected_inode: int | None = None,
     only_apps: bool = False,
     open_trash_first: bool = False,
+    record_undo: bool = True,
     trash_dir: str | pathlib.Path | None = None,
     fallback_restore_dir: str | pathlib.Path | None = None,
     allowed_roots: Sequence[pathlib.Path] | None = None,
@@ -1627,23 +2031,75 @@ def recover_from_trash(
         )
         opened_trash = rc == 0
 
-    item = _select_trash_candidate(
-        episodic,
-        resolved_trash,
-        target_name=target_name,
-        only_apps=only_apps,
-        allowed_roots=allowed_roots,
-    )
-    if item is None:
-        return {
-            "ok": False,
-            "opened_trash": opened_trash,
-            "error": (
-                f"No matching item '{target_name}' found in Trash"
-                if target_name
-                else "Trash has no matching item to recover"
-            ),
-        }
+    item: TrashItem | None = None
+    clean_target = strip_invisible_and_control(str(target_name or "")).strip()
+
+    if exact_trash_path is not None and str(exact_trash_path).strip():
+        item, err_msg = _resolve_exact_trash_item(
+            episodic,
+            resolved_trash,
+            exact_trash_path,
+            expected_original_path=expected_original_path,
+            expected_inode=expected_inode,
+        )
+        if item is None:
+            return {
+                "ok": False,
+                "opened_trash": opened_trash,
+                "error": err_msg or "Exact Trash item not found",
+            }
+    elif clean_target:
+        trash_items = episodic.inspect_trash(
+            trash_dir=resolved_trash,
+            only_apps=only_apps,
+            allowed_roots=allowed_roots,
+        )
+        matches = _match_trash_items(trash_items, clean_target)
+        if len(matches) == 0:
+            return {
+                "ok": False,
+                "opened_trash": opened_trash,
+                "spoken_ack": f"Couldn't find '{clean_target}' in Trash.",
+                "error": f"Couldn't find '{clean_target}' in Trash.",
+            }
+        if len(matches) >= 2:
+            pending_choices = [
+                {
+                    "name": m.name,
+                    "trash_path": m.trash_path,
+                    "original_path": m.original_path_hint,
+                    "inode": m.inode,
+                }
+                for m in matches
+            ]
+            episodic.set_pending_trash_choices(pending_choices)
+            candidate_names = [m.name for m in matches]
+            listed = _format_candidate_list(candidate_names)
+            return {
+                "ok": False,
+                "needs_clarification": True,
+                "candidates": candidate_names,
+                "opened_trash": opened_trash,
+                "spoken_ack": (
+                    f"I found {len(matches)} matching files in Trash: {listed}. "
+                    "Which one should I restore?"
+                ),
+                "error": f"Multiple matching files in Trash: {', '.join(candidate_names)}",
+            }
+        item = matches[0]
+    else:
+        item = _select_trash_candidate(
+            episodic,
+            resolved_trash,
+            only_apps=only_apps,
+            allowed_roots=allowed_roots,
+        )
+        if item is None:
+            return {
+                "ok": False,
+                "opened_trash": opened_trash,
+                "error": "Trash has no matching item to recover",
+            }
 
     src = pathlib.Path(item.trash_path)
     if not src.exists() and not src.is_symlink():
@@ -1667,19 +2123,22 @@ def recover_from_trash(
         }
 
     episodic.mark_trash_restored(src)
+    episodic.clear_pending_trash_choices()
+    restored_name = unicodedata.normalize("NFC", dst.name)
     episodic.record_action(
         "recover_trash",
-        f"Restored {item.name} to {dst.parent}",
+        f"Restored {restored_name} to {dst.parent}",
         {
-            "name": item.name,
+            "name": restored_name,
             "restored_path": str(dst),
             "from_trash": str(src),
             "is_app": item.is_app,
         },
+        push_undo=record_undo,
     )
     return {
         "ok": True,
-        "name": item.name,
+        "name": restored_name,
         "trash_path": str(src),
         "restored_path": str(dst),
         "is_app": item.is_app,
@@ -2520,10 +2979,10 @@ def perform_smart_scroll(
         rx = 0.18
         pane_x_min, pane_x_max = wx + ww * 0.04, wx + ww * 0.34
     elif norm_region == "right":
-        rx = 0.80
+        rx = 0.78
         pane_x_min, pane_x_max = wx + ww * 0.62, wx + ww * 0.96
     else:
-        rx = 0.58
+        rx = 0.50
         pane_x_min, pane_x_max = wx + ww * 0.30, wx + ww * 0.92
 
     ry = 0.50
@@ -2683,11 +3142,12 @@ _RECOVER_TRASH_RE = re.compile(
     re.IGNORECASE,
 )
 _RECOVER_NAMED_FROM_TRASH_RE = re.compile(
-    r"\b(?:restore|recover)\s+(?P<name>[A-Za-z0-9 ._+-]{1,80}?)\s+from\s+(?:the\s+|my\s+)?(?:trash|trash\s*can|bin)\b",
+    r"\b(?:restore|recover|put\s+back|bring\s+back|get\s+back|untrash)\s+"
+    r"(?P<name>[^\r\n/]{1,160}?)\s+from\s+(?:the\s+|my\s+)?(?:trash|trash\s*can|bin)\b",
     re.IGNORECASE,
 )
 _RECOVER_AFTER_VERB_NAME_RE = re.compile(
-    r"\b(?:recover|restore|untrash)\s+(?P<name>[A-Za-z0-9._+-]{2,80})$",
+    r"\b(?:recover|restore|untrash)\s+(?P<name>[^\r\n/]{1,160})$",
     re.IGNORECASE,
 )
 _GENERIC_RECOVER_NOUNS: frozenset[str] = frozenset(
@@ -2698,13 +3158,45 @@ _GENERIC_RECOVER_NOUNS: frozenset[str] = frozenset(
         "file",
         "the file",
         "my file",
+        "a file",
         "last file",
         "the last file",
         "the last deleted file",
         "last deleted file",
+        "the deleted file",
+        "deleted file",
+        "the file i deleted",
+        "the file you deleted",
+        "the file i just deleted",
+        "the file you just deleted",
+        "file i just deleted",
+        "file you just deleted",
         "item",
+        "the item",
+        "the last item",
         "everything",
     }
+)
+_GENERIC_RECOVER_RE = re.compile(
+    r"^(?:"
+    r"it|that|this|everything"
+    r"|(?:the\s+|that\s+|my\s+|a\s+)?(?:last\s+)?(?:deleted\s+|trashed\s+|removed\s+)?"
+    r"(?:file|item|document|folder|thing)"
+    r"(?:\s+(?:that\s+)?(?:you|i)\s+(?:just\s+)?(?:deleted|trashed|removed))?"
+    r"|(?:what|the\s+one)\s+(?:you|i)\s+(?:just\s+)?(?:deleted|trashed|removed)"
+    r")$",
+    re.IGNORECASE,
+)
+_PENDING_CHOICE_ORDINAL_RE = re.compile(
+    r"^(?:(?:restore|recover|pick|choose|select)\s+)?(?:the\s+)?"
+    r"(?:(?P<ord>first|1st|second|2nd|third|3rd|fourth|4th|fifth|5th|last)(?:\s+(?:one|file|item))?"
+    r"|(?:number|option|#)\s*(?P<num>[1-9])|(?P<bare_num>[1-9]))$",
+    re.IGNORECASE,
+)
+_PENDING_CHOICE_UNRELATED_PREFIX_RE = re.compile(
+    r"^(?:open|go\s+to|scroll|take|make|capture|write|message|text|draft|"
+    r"new\s+tab|close|reload|refresh|delete|what|undo|put\s+it\s+back|revert|reopen|page)\b",
+    re.IGNORECASE,
 )
 
 # --- undo_last ---
@@ -2833,6 +3325,10 @@ _WEB_MEDIA_PATTERNS: tuple[tuple[str, str, str, re.Pattern[str], bool], ...] = (
 )
 
 # --- smart_scroll ---
+_SCROLL_REGION_TOKEN = (
+    r"sidebar|side\s+bar|chats?|channels?|dms?|direct\s+messages?|"
+    r"threads?|messages?|left\s+(?:pane|side)|right\s+(?:pane|side)"
+)
 _SMART_SCROLL_EDGE_RE = re.compile(
     r"\b(?:scroll|go|jump)\s+(?:all\s+the\s+way\s+)?to\s+(?:the\s+)?(?P<edge>top|bottom)\b"
     r"|\bscroll\s+all\s+the\s+way\s+(?P<edge_dir>up|down)\b",
@@ -2844,11 +3340,52 @@ _SMART_SCROLL_MORE_RE = re.compile(
 )
 _SMART_SCROLL_PAGE_RE = re.compile(r"^page\s+(?P<dir>up|down)$", re.IGNORECASE)
 _SMART_SCROLL_MAIN_RE = re.compile(
-    r"\bscroll\b(?:\s+(?:the\s+)?(?P<pre_region>sidebar|side\s+bar|chats?|channels?|left\s+(?:pane|side)|right\s+(?:pane|side)))?"
+    rf"\bscroll\b(?:\s+(?:the\s+)?(?P<pre_region>{_SCROLL_REGION_TOKEN}))?"
     r"(?:\s+(?P<pre_mod>way|a\s+lot|a\s+bit|a\s+little|slightly|further))?"
     r"\s+(?P<dir>up|down|left|right)\b"
-    r"(?:\s+(?:on\s+|in\s+)?(?:the\s+)?(?P<post_region>sidebar|side\s+bar|chats?|channels?|left\s+(?:pane|side)|right\s+(?:pane|side)))?"
+    rf"(?:\s+(?:on\s+|in\s+)?(?:the\s+)?(?P<post_region>{_SCROLL_REGION_TOKEN}))?"
     r"(?:\s+(?P<post_mod>a\s+lot|way\s+more|a\s+bit|a\s+little|slightly|more|further|far))?",
+    re.IGNORECASE,
+)
+_SMART_SCROLL_REGION_ONLY_RE = re.compile(
+    rf"^scroll\s+(?:the\s+)?(?P<region>{_SCROLL_REGION_TOKEN})"
+    r"(?:\s+(?P<mod>a\s+lot|a\s+bit|a\s+little|more|further))?$",
+    re.IGNORECASE,
+)
+
+# --- open_web_site (G10, G13) ---
+_OPEN_WEB_IN_BROWSER_RE = re.compile(
+    r"^(?:open|go\s+to|launch|visit)\s+(?:the\s+)?(?P<site>.+?)\s+"
+    r"(?:in|on|with)\s+(?:the\s+)?(?P<browser>browser|web\s+browser|chrome|google\s+chrome|"
+    r"safari|arc|firefox|brave(?:\s+browser)?)$",
+    re.IGNORECASE,
+)
+_OPEN_WEB_BARE_RE = re.compile(
+    r"^(?:open|go\s+to|visit)\s+(?:the\s+)?(?P<site>[A-Za-z0-9][A-Za-z0-9 ._-]{0,80})$",
+    re.IGNORECASE,
+)
+_DOMAIN_LIKE_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z]{2,})+$")
+
+# --- draft_message (G12) ---
+_DRAFT_LEADING_APP_RE = re.compile(
+    r"^(?:in|on)\s+(?P<app>telegram|slack|whatsapp|messages|imessage)[\s,]+(?P<rest>.+)$",
+    re.IGNORECASE,
+)
+_DRAFT_TRAILING_APP_RE = re.compile(
+    r"\s+(?:in|on)\s+(?P<app>telegram|slack|whatsapp|messages|imessage)$",
+    re.IGNORECASE,
+)
+_DRAFT_EXPLICIT_RE = re.compile(
+    r"^(?:write\s+to|message|draft\s+(?:a\s+)?message\s+to|text)\s+"
+    r"(?P<contact>.+?)\s+(?:that|saying)\s+(?P<msg>.+)$",
+    re.IGNORECASE,
+)
+_DRAFT_TEXT_SHORT_RE = re.compile(
+    r"^text\s+(?P<contact>saved\s+messages|[A-Za-z][A-Za-z0-9._-]{1,30})\s+(?P<msg>.+)$",
+    re.IGNORECASE,
+)
+_KINSHIP_CONTACT_RE = re.compile(
+    r"^my\s+(?P<rel>mom|mum|mother|dad|father|wife|husband|brother|sister|partner)$",
     re.IGNORECASE,
 )
 
@@ -2910,16 +3447,248 @@ _DELETE_FILE_RE = re.compile(
 )
 
 
-def _normalize_utterance(utterance: str) -> str:
+def _clean_utterance_preserve_case(utterance: str) -> str:
     if not isinstance(utterance, str):
         return ""
-    cleaned = strip_invisible_and_control(utterance)[:MAX_UTTERANCE_CHARS]
+    cleaned = unicodedata.normalize("NFC", strip_invisible_and_control(utterance)[:MAX_UTTERANCE_CHARS])
     cleaned = _WHITESPACE_RE.sub(" ", cleaned).strip()
     cleaned = _TRAILING_PUNCT_RE.sub("", cleaned).strip()
     cleaned = _LEADING_WRAPPER_RE.sub("", cleaned).strip()
     cleaned = _TRAILING_POLITE_RE.sub("", cleaned).strip()
     cleaned = _TRAILING_PUNCT_RE.sub("", cleaned).strip()
-    return cleaned.lower()
+    return cleaned
+
+
+def _normalize_utterance(utterance: str) -> str:
+    return _clean_utterance_preserve_case(utterance).lower()
+
+
+def _strip_surrounding_quotes(text: str) -> str:
+    s = text.strip()
+    pairs = {('"','"' ), ("'", "'"), ("`", "`"), ("\u201c", "\u201d"), ("\u2018", "\u2019")}
+    while len(s) >= 2 and (s[0], s[-1]) in pairs:
+        s = s[1:-1].strip()
+    return s
+
+
+def _extract_recover_target_name(
+    raw_clean: str,
+    *,
+    allow_after_verb: bool = False,
+    untrash_target: str = "",
+) -> str:
+    """Extract an explicit Unicode filename from a recover/restore utterance, or '' if generic."""
+    cand = ""
+    named_match = _RECOVER_NAMED_FROM_TRASH_RE.search(raw_clean)
+    if named_match:
+        cand = named_match.group("name").strip()
+    elif allow_after_verb:
+        after_match = _RECOVER_AFTER_VERB_NAME_RE.search(raw_clean)
+        if after_match:
+            cand = after_match.group("name").strip()
+    elif untrash_target:
+        cand = untrash_target.strip()
+
+    cand = _strip_surrounding_quotes(cand)
+    if not cand:
+        return ""
+
+    low = cand.lower()
+    if low in _GENERIC_RECOVER_NOUNS or _GENERIC_RECOVER_RE.fullmatch(low):
+        return ""
+
+    # Strip leading "the file " / "file " wrapper before an explicit filename
+    for prefix in ("the file ", "my file ", "file "):
+        if low.startswith(prefix):
+            rest = _strip_surrounding_quotes(cand[len(prefix):])
+            if rest and rest.lower() not in _GENERIC_RECOVER_NOUNS and not _GENERIC_RECOVER_RE.fullmatch(rest.lower()):
+                return rest
+
+    return cand
+
+
+def _resolve_pending_trash_choice(
+    normalized: str,
+    choices: Sequence[Mapping[str, Any]],
+) -> dict[str, Any] | None:
+    """Resolve a follow-up disambiguation utterance strictly against `pending_trash_choices`."""
+    if not choices or not normalized:
+        return None
+    if _PENDING_CHOICE_UNRELATED_PREFIX_RE.search(normalized):
+        return None
+
+    ord_match = _PENDING_CHOICE_ORDINAL_RE.fullmatch(normalized)
+    if ord_match:
+        ord_tok = (ord_match.group("ord") or "").lower()
+        num_tok = ord_match.group("num") or ord_match.group("bare_num") or ""
+        idx: int | None = None
+        if ord_tok == "last":
+            idx = len(choices) - 1
+        elif ord_tok in _ORDINALS:
+            idx = _ORDINALS[ord_tok] - 1
+        elif num_tok.isdigit():
+            idx = int(num_tok) - 1
+        if idx is not None and 0 <= idx < len(choices):
+            return dict(choices[idx])
+        return None
+
+    # Strip short conversational wrappers ("the June one", "restore report-June.txt")
+    stripped = re.sub(
+        r"^(?:(?:restore|recover|pick|choose|select)\s+)?(?:the\s+)?",
+        "",
+        normalized,
+        flags=re.IGNORECASE,
+    )
+    stripped = re.sub(r"\s+(?:one|file|item)$", "", stripped, flags=re.IGNORECASE).strip()
+    stripped = _strip_surrounding_quotes(stripped)
+    if not stripped or len(stripped.split()) > 6:
+        return None
+
+    needle = _norm_filename(stripped)
+    if not needle:
+        return None
+
+    # 1. Exact NFC-casefold match on filename or stem
+    exact = [
+        dict(c)
+        for c in choices
+        if _norm_filename(str(c.get("name", ""))) == needle
+        or _norm_filename(pathlib.Path(str(c.get("name", ""))).stem) == needle
+    ]
+    if len(exact) == 1:
+        return exact[0]
+
+    # 2. Unique substring / token match
+    tokens = [tok for tok in needle.split() if tok]
+    partial = [
+        dict(c)
+        for c in choices
+        if needle in _norm_filename(str(c.get("name", "")))
+        or (len(tokens) > 1 and all(tok in _norm_filename(str(c.get("name", ""))) for tok in tokens))
+    ]
+    if len(partial) == 1:
+        return partial[0]
+
+    return None
+
+
+def _resolve_web_service(
+    raw_site: str,
+    *,
+    explicit_browser: bool,
+) -> tuple[str, str, str] | None:
+    """Resolve a site name or known shortcut to `(site_key, display_name, url)`."""
+    key = _WHITESPACE_RE.sub(" ", raw_site.strip().lower())
+    if not key:
+        return None
+
+    # 1. Known URL shortcuts (G13)
+    if key in _KNOWN_URL_SHORTCUTS:
+        disp, url = _KNOWN_URL_SHORTCUTS[key]
+        return (key, disp, url)
+
+    # 2. Exact known web service match
+    if key in KNOWN_WEB_SERVICES:
+        if not explicit_browser and key in _NATIVE_APP_GUARD_NAMES:
+            return None
+        disp, url = KNOWN_WEB_SERVICES[key]
+        return (key, disp, url)
+
+    # 3. Direct domain when user explicitly asked to open in browser
+    if explicit_browser and _DOMAIN_LIKE_RE.fullmatch(key):
+        return (key, key, f"https://{key}")
+
+    # 4. Fuzzy match against known web services
+    if not explicit_browser:
+        if key in _NATIVE_APP_GUARD_NAMES or len(key) < 5:
+            return None
+        fuzzy_pool = [k for k in KNOWN_WEB_SERVICES if len(k) >= 4]
+        cutoff = 0.74
+    else:
+        fuzzy_pool = list(KNOWN_WEB_SERVICES.keys())
+        cutoff = 0.72
+
+    close = difflib.get_close_matches(key, fuzzy_pool, n=1, cutoff=cutoff)
+    if close:
+        matched_key = close[0]
+        disp, url = KNOWN_WEB_SERVICES[matched_key]
+        return (matched_key, disp, url)
+
+    return None
+
+
+def _detect_draft_message_intent(
+    raw_clean: str,
+    normalized: str,
+    *,
+    utterance: str,
+    front_app: str,
+) -> DesktopIntent | None:
+    """Detect safe messaging draft intents for Telegram, Slack, WhatsApp, or Messages."""
+    explicit_app = ""
+    working = raw_clean
+
+    lead_m = _DRAFT_LEADING_APP_RE.match(working)
+    if lead_m:
+        explicit_app = lead_m.group("app").strip().lower()
+        working = lead_m.group("rest").strip()
+
+    match = _DRAFT_EXPLICIT_RE.match(working) or _DRAFT_TEXT_SHORT_RE.match(working)
+    if not match:
+        return None
+
+    contact = match.group("contact").strip()
+    message = match.group("msg").strip()
+    if not contact or not message:
+        return None
+
+    # Optional "in telegram" / "in slack" attached to contact or trailing end of message
+    if not explicit_app:
+        c_app = _DRAFT_TRAILING_APP_RE.search(contact)
+        if c_app:
+            explicit_app = c_app.group("app").strip().lower()
+            contact = contact[: c_app.start()].strip()
+    if not explicit_app:
+        m_app = _DRAFT_TRAILING_APP_RE.search(message)
+        if m_app:
+            explicit_app = m_app.group("app").strip().lower()
+            message = message[: m_app.start()].strip()
+
+    if not contact or not message:
+        return None
+
+    # Strip leading "my " from kinship contacts ("my mom" -> "mom")
+    kin_m = _KINSHIP_CONTACT_RE.fullmatch(contact)
+    if kin_m:
+        contact = kin_m.group("rel")
+
+    front_low = str(front_app or "").strip().lower()
+    is_saved_messages = contact.lower() == "saved messages"
+
+    if explicit_app and explicit_app in _MESSAGING_APP_SPECS:
+        target_app, search_shortcut = _MESSAGING_APP_SPECS[explicit_app]
+    elif is_saved_messages:
+        target_app, search_shortcut = _MESSAGING_APP_SPECS["telegram"]
+    elif front_low in _MESSAGING_APP_SPECS:
+        target_app, search_shortcut = _MESSAGING_APP_SPECS[front_low]
+    else:
+        return None
+
+    return DesktopIntent(
+        action="draft_message",
+        sub_action=target_app.lower(),
+        params={
+            "app": target_app,
+            "search_shortcut": search_shortcut,
+            "contact": contact,
+            "message": message,
+            "explicit_app": bool(explicit_app or is_saved_messages),
+        },
+        spoken_ack=f"Draft ready for {contact} — want me to send it?",
+        confirm_required=False,
+        raw_utterance=utterance,
+        normalized_utterance=normalized,
+    )
 
 
 def _is_browser_front(front_app: str) -> bool:
@@ -2969,9 +3738,12 @@ def _map_scroll_region(raw_region: str | None) -> str:
     if not raw_region:
         return "main"
     low = raw_region.strip().lower()
-    if any(tok in low for tok in ("sidebar", "side bar", "chat", "channel", "left")):
+    if any(
+        tok in low
+        for tok in ("sidebar", "side bar", "chat", "channel", "dm", "direct message", "left")
+    ):
         return "sidebar"
-    if "right" in low:
+    if any(tok in low for tok in ("right", "thread")):
         return "right"
     return "main"
 
@@ -2986,13 +3758,38 @@ def detect_desktop_intent(
     """Detect a deterministic everyday macOS voice intent without hijacking other modules."""
     if not isinstance(utterance, str) or not utterance.strip():
         return None
-    normalized = _normalize_utterance(utterance)
+    raw_clean = _clean_utterance_preserve_case(utterance)
+    normalized = raw_clean.lower()
     if not normalized:
         return None
 
     # 0. Never collide with camera_and_wallpaper intents
     if _CAMERA_WALLPAPER_GUARD_RE.search(normalized):
         return None
+
+    # 0b. Pending Trash disambiguation follow-up (G19, within 120s)
+    if episodic is not None:
+        pending_choices = episodic.get_active_pending_trash_choices(
+            max_age_sec=PENDING_TRASH_CHOICES_TTL_SEC
+        )
+        if pending_choices:
+            chosen = _resolve_pending_trash_choice(normalized, pending_choices)
+            if chosen is not None:
+                return DesktopIntent(
+                    action="recover_trash",
+                    sub_action="disambiguate",
+                    params={
+                        "open_trash_first": False,
+                        "target_name": str(chosen.get("name") or ""),
+                        "exact_trash_path": str(chosen.get("trash_path") or ""),
+                        "expected_original_path": str(chosen.get("original_path") or ""),
+                        "expected_inode": chosen.get("inode"),
+                        "only_apps": False,
+                    },
+                    spoken_ack=f"Restoring {chosen.get('name', 'file')} from Trash.",
+                    raw_utterance=utterance,
+                    normalized_utterance=normalized,
+                )
 
     # 1. Read-only episodic status questions (`what_did_you_do`)
     if _WHAT_TRASH_RE.search(normalized):
@@ -3053,12 +3850,7 @@ def detect_desktop_intent(
 
     # 3. Recover file/item from Trash (`recover_trash`)
     if _RECOVER_GO_TO_TRASH_RE.search(normalized):
-        named_match = _RECOVER_NAMED_FROM_TRASH_RE.search(normalized) or (
-            _RECOVER_AFTER_VERB_NAME_RE.search(normalized)
-        )
-        target_name = named_match.group("name").strip() if named_match else ""
-        if target_name.lower() in _GENERIC_RECOVER_NOUNS:
-            target_name = ""
+        target_name = _extract_recover_target_name(raw_clean, allow_after_verb=True)
         return DesktopIntent(
             action="recover_trash",
             sub_action="open_and_recover",
@@ -3069,14 +3861,11 @@ def detect_desktop_intent(
         )
     rec_match = _RECOVER_TRASH_RE.search(normalized)
     if rec_match:
-        target_name = ""
-        named_match = _RECOVER_NAMED_FROM_TRASH_RE.search(normalized)
-        if named_match:
-            target_name = named_match.group("name").strip()
-        elif rec_match.groupdict().get("untrash_target"):
-            target_name = str(rec_match.group("untrash_target")).strip()
-        if target_name.lower() in _GENERIC_RECOVER_NOUNS:
-            target_name = ""
+        untrash_raw = ""
+        if rec_match.groupdict().get("untrash_target"):
+            m_untrash = re.search(r"\buntrash\s+(?P<t>.+)$", raw_clean, re.IGNORECASE)
+            untrash_raw = m_untrash.group("t").strip() if m_untrash else str(rec_match.group("untrash_target")).strip()
+        target_name = _extract_recover_target_name(raw_clean, untrash_target=untrash_raw)
         return DesktopIntent(
             action="recover_trash",
             sub_action="recover",
@@ -3212,6 +4001,19 @@ def detect_desktop_intent(
             raw_utterance=utterance,
             normalized_utterance=normalized,
         )
+    region_only_match = _SMART_SCROLL_REGION_ONLY_RE.fullmatch(normalized)
+    if region_only_match:
+        region = _map_scroll_region(region_only_match.group("region"))
+        mod = str(region_only_match.group("mod") or "").strip().lower()
+        amount = 6 if "a lot" in mod else (2 if "a bit" in mod or "a little" in mod else 3)
+        return DesktopIntent(
+            action="smart_scroll",
+            sub_action="down",
+            params={"direction": "down", "edge": "", "amount": amount, "region": region},
+            spoken_ack="Scrolling down.",
+            raw_utterance=utterance,
+            normalized_utterance=normalized,
+        )
 
     # 8. Browser navigation (`browser_nav`)
     browser_active = _is_browser_front(front_app) or bool(str(active_url or "").strip())
@@ -3228,6 +4030,16 @@ def detect_desktop_intent(
                 normalized_utterance=normalized,
             )
 
+    # 8b. Safe messaging draft flow (`draft_message`, G12 — NEVER auto-sends!)
+    draft_intent = _detect_draft_message_intent(
+        raw_clean,
+        normalized,
+        utterance=utterance,
+        front_app=front_app,
+    )
+    if draft_intent is not None:
+        return draft_intent
+
     # 9. Open common macOS folder (`open_folder`)
     folder_match = _OPEN_FOLDER_RE.fullmatch(normalized)
     if folder_match:
@@ -3240,6 +4052,69 @@ def detect_desktop_intent(
             raw_utterance=utterance,
             normalized_utterance=normalized,
         )
+
+    # 9b. Open web service / fuzzy web site / known URL shortcut (`open_web_site`, G10 & G13)
+    in_browser_match = _OPEN_WEB_IN_BROWSER_RE.fullmatch(normalized)
+    if in_browser_match:
+        resolved_web = _resolve_web_service(
+            in_browser_match.group("site"),
+            explicit_browser=True,
+        )
+        if resolved_web is not None:
+            site_key, display_name, url = resolved_web
+            raw_browser = in_browser_match.group("browser").strip().lower()
+            browser_app = (
+                "Google Chrome"
+                if raw_browser in {"chrome", "google chrome"}
+                else (
+                    "Safari"
+                    if raw_browser == "safari"
+                    else (
+                        "Arc"
+                        if raw_browser == "arc"
+                        else (
+                            "Firefox"
+                            if raw_browser == "firefox"
+                            else ("Brave Browser" if raw_browser.startswith("brave") else "")
+                        )
+                    )
+                )
+            )
+            return DesktopIntent(
+                action="open_web_site",
+                sub_action=site_key,
+                params={
+                    "site": site_key,
+                    "display_name": display_name,
+                    "url": url,
+                    "browser_app": browser_app,
+                },
+                spoken_ack=f"Opening {display_name}.",
+                raw_utterance=utterance,
+                normalized_utterance=normalized,
+            )
+
+    bare_web_match = _OPEN_WEB_BARE_RE.fullmatch(normalized)
+    if bare_web_match:
+        resolved_web = _resolve_web_service(
+            bare_web_match.group("site"),
+            explicit_browser=False,
+        )
+        if resolved_web is not None:
+            site_key, display_name, url = resolved_web
+            return DesktopIntent(
+                action="open_web_site",
+                sub_action=site_key,
+                params={
+                    "site": site_key,
+                    "display_name": display_name,
+                    "url": url,
+                    "browser_app": "",
+                },
+                spoken_ack=f"Opening {display_name}.",
+                raw_utterance=utterance,
+                normalized_utterance=normalized,
+            )
 
     # 10. Confirmation-gated delete (`delete_file_confirm`) — NEVER auto-deletes!
     del_match = _DELETE_FILE_RE.fullmatch(normalized)
@@ -3492,6 +4367,116 @@ def _format_what_did_you_do(
     return "Nothing recent recorded yet.", []
 
 
+async def _sleep_maybe_sync(
+    seconds: float,
+    sleep_fn: Callable[[float], Any] | None,
+) -> None:
+    if sleep_fn is not None:
+        res = sleep_fn(seconds)
+        if inspect.isawaitable(res):
+            await res
+        return
+    await asyncio.sleep(seconds)
+
+
+async def _async_type_text_direct(
+    text: str,
+    *,
+    submit: bool,
+    execute_tool_fn: ExecuteToolFn | None,
+    runner: CommandRunner | None,
+    driver: Any | None,
+    sleep_fn: Callable[[float], Any] | None,
+    tool_log: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Type `text` via `type_text_direct` (sync) or async `execute_tool_fn` + pbcopy/pbpaste."""
+    if execute_tool_fn is None:
+        sync_sleep = sleep_fn if (sleep_fn is not None and not inspect.iscoroutinefunction(sleep_fn)) else None
+        return type_text_direct(
+            text,
+            submit=submit,
+            runner=runner,
+            driver=driver if hasattr(driver, "post_key_chord") else None,
+            sleep_fn=sync_sleep,
+        )
+
+    if not text:
+        return {
+            "ok": False,
+            "method": "pbcopy_paste",
+            "chars": 0,
+            "submitted": False,
+            "clipboard_restored": False,
+            "detail": "Empty text",
+        }
+
+    prev_rc, prev_bytes, _prev_err = _run_clipboard_cmd(
+        ("/usr/bin/pbpaste",),
+        runner=runner,
+        timeout=1.5,
+    )
+    has_prev_clipboard = prev_rc == 0
+
+    copy_rc, _copy_out, copy_err = _run_clipboard_cmd(
+        ("/usr/bin/pbcopy",),
+        input_bytes=text.encode("utf-8"),
+        runner=runner,
+        timeout=1.5,
+    )
+    if copy_rc != 0:
+        return {
+            "ok": False,
+            "method": "pbcopy_paste",
+            "chars": len(text),
+            "submitted": False,
+            "clipboard_restored": False,
+            "detail": copy_err or "Clipboard copy failed",
+        }
+
+    paste_ok = False
+    submitted = False
+    restored = False
+    try:
+        paste_ok, _pdet, _ = await _call_tool(
+            execute_tool_fn,
+            "press_keys",
+            {"keys": "cmd+v"},
+            tool_log,
+        )
+        if paste_ok and submit:
+            await _sleep_maybe_sync(0.04, sleep_fn)
+            submitted, _sdet, _ = await _call_tool(
+                execute_tool_fn,
+                "press_keys",
+                {"keys": "return"},
+                tool_log,
+            )
+    finally:
+        if has_prev_clipboard:
+            await _sleep_maybe_sync(0.09, sleep_fn)
+            rest_rc, _rest_out, _rest_err = _run_clipboard_cmd(
+                ("/usr/bin/pbcopy",),
+                input_bytes=prev_bytes,
+                runner=runner,
+                timeout=1.5,
+            )
+            restored = rest_rc == 0
+
+    ok = paste_ok and (not submit or submitted)
+    return {
+        "ok": ok,
+        "method": "pbcopy_paste",
+        "chars": len(text),
+        "submitted": submitted,
+        "clipboard_restored": restored,
+        "detail": (
+            "Typed text via clipboard paste"
+            if ok
+            else ("Failed to paste text" if not paste_ok else "Pasted text but submit failed")
+        ),
+    }
+
+
 async def execute_desktop_intent(
     intent: DesktopIntent,
     *,
@@ -3547,6 +4532,198 @@ async def execute_desktop_intent(
             "confirm_required": False,
             "spoken_ack": intent.spoken_ack if ok else f"Could not open {folder_key}.",
             "detail": err if not ok else f"Opened {target_path}",
+            "tools": tool_log,
+        }
+
+    # 1b. open_web_site (G10 & G13)
+    if action == "open_web_site":
+        url = str(intent.params.get("url") or "").strip()
+        display_name = str(intent.params.get("display_name") or intent.sub_action or "website")
+        browser_app = str(intent.params.get("browser_app") or "").strip()
+        if not url.startswith(("https://", "http://")):
+            return {
+                "ok": False,
+                "action": action,
+                "sub_action": intent.sub_action,
+                "url": "",
+                "confirm_required": False,
+                "spoken_ack": f"Could not open {display_name}.",
+                "detail": f"Invalid URL: {url!r}",
+                "tools": tool_log,
+            }
+        if execute_tool_fn is not None:
+            ok, detail, _ = await _call_tool(execute_tool_fn, "open_url", {"url": url}, tool_log)
+        elif browser_app and _APP_NAME_SAFE_RE.fullmatch(browser_app):
+            rc, _out, detail = _run_cmd(
+                ("/usr/bin/open", "-a", browser_app, "--", url),
+                runner=runner,
+            )
+            ok = rc == 0
+        else:
+            rc, _out, detail = _run_cmd(("/usr/bin/open", "--", url), runner=runner)
+            ok = rc == 0
+        if ok:
+            episodic.record_action(
+                "open_web_site",
+                f"Opened {display_name}",
+                {"site": intent.sub_action, "url": url},
+            )
+        return {
+            "ok": ok,
+            "action": action,
+            "sub_action": intent.sub_action,
+            "site": intent.sub_action,
+            "url": url,
+            "confirm_required": False,
+            "spoken_ack": intent.spoken_ack if ok else f"Could not open {display_name}.",
+            "detail": detail or url,
+            "tools": tool_log,
+        }
+
+    # 1c. draft_message (G12 — safe messaging draft flow; NEVER presses Enter to send!)
+    if action == "draft_message":
+        target_app = str(intent.params.get("app") or "Telegram").strip()
+        search_shortcut = str(intent.params.get("search_shortcut") or "cmd+k").strip()
+        contact = str(intent.params.get("contact") or "").strip()
+        message = str(intent.params.get("message") or "").strip()
+        explicit_app = bool(intent.params.get("explicit_app", False))
+
+        if not contact or not message or not _APP_NAME_SAFE_RE.fullmatch(target_app):
+            return {
+                "ok": False,
+                "action": action,
+                "sub_action": intent.sub_action,
+                "confirm_required": False,
+                "draft_ready": False,
+                "sent": False,
+                "spoken_ack": "I need both a recipient and a message to draft.",
+                "detail": "Missing contact or message",
+                "tools": tool_log,
+            }
+
+        # Step 1: Activate target messaging app if explicitly named or not frontmost
+        if explicit_app or front_app.strip().lower() != target_app.lower():
+            if execute_tool_fn is not None:
+                open_ok, open_detail, _ = await _call_tool(
+                    execute_tool_fn,
+                    "open_app",
+                    {"app": target_app},
+                    tool_log,
+                )
+            else:
+                rc, _out, open_detail = _run_cmd(("/usr/bin/open", "-a", target_app), runner=runner)
+                open_ok = rc == 0
+            if not open_ok:
+                return {
+                    "ok": False,
+                    "action": action,
+                    "sub_action": target_app.lower(),
+                    "app": target_app,
+                    "contact": contact,
+                    "confirm_required": False,
+                    "draft_ready": False,
+                    "sent": False,
+                    "spoken_ack": f"Could not open {target_app}.",
+                    "detail": open_detail or f"Failed to open {target_app}",
+                    "tools": tool_log,
+                }
+            await _sleep_maybe_sync(0.25, sleep_fn)
+
+        # Step 2: Open contact search / new chat shortcut
+        if execute_tool_fn is not None:
+            search_ok, search_detail, _ = await _call_tool(
+                execute_tool_fn,
+                "press_keys",
+                {"keys": search_shortcut},
+                tool_log,
+            )
+        else:
+            cg_driver = (
+                scroll_driver
+                if hasattr(scroll_driver, "post_key_chord")
+                else CoreGraphicsScrollDriver()
+            )
+            search_ok = bool(cg_driver.post_key_chord(search_shortcut))  # type: ignore[union-attr]
+            search_detail = search_shortcut if search_ok else f"Failed to send {search_shortcut}"
+        if not search_ok:
+            return {
+                "ok": False,
+                "action": action,
+                "sub_action": target_app.lower(),
+                "app": target_app,
+                "contact": contact,
+                "confirm_required": False,
+                "draft_ready": False,
+                "sent": False,
+                "spoken_ack": f"Could not open contact search in {target_app}.",
+                "detail": search_detail,
+                "tools": tool_log,
+            }
+        await _sleep_maybe_sync(0.15, sleep_fn)
+
+        # Step 3: Type contact name + Return to switch into the right chat
+        contact_res = await _async_type_text_direct(
+            contact,
+            submit=True,
+            execute_tool_fn=execute_tool_fn,
+            runner=runner,
+            driver=scroll_driver,
+            sleep_fn=sleep_fn,
+            tool_log=tool_log,
+        )
+        if not contact_res.get("ok"):
+            return {
+                "ok": False,
+                "action": action,
+                "sub_action": target_app.lower(),
+                "app": target_app,
+                "contact": contact,
+                "confirm_required": False,
+                "draft_ready": False,
+                "sent": False,
+                "spoken_ack": f"Could not select {contact} in {target_app}.",
+                "detail": str(contact_res.get("detail") or "Contact entry failed"),
+                "tools": tool_log,
+            }
+        await _sleep_maybe_sync(0.25, sleep_fn)
+
+        # Step 4: Type draft message with submit=False — NEVER presses Enter to send!
+        msg_res = await _async_type_text_direct(
+            message,
+            submit=False,
+            execute_tool_fn=execute_tool_fn,
+            runner=runner,
+            driver=scroll_driver,
+            sleep_fn=sleep_fn,
+            tool_log=tool_log,
+        )
+        ok = bool(msg_res.get("ok"))
+        if ok:
+            episodic.record_action(
+                "draft_message",
+                f"Drafted message for {contact} in {target_app}",
+                {"app": target_app, "contact": contact},
+            )
+        return {
+            "ok": ok,
+            "action": action,
+            "sub_action": target_app.lower(),
+            "app": target_app,
+            "contact": contact,
+            "message_chars": len(message),
+            "confirm_required": False,
+            "draft_ready": ok,
+            "sent": False,
+            "spoken_ack": (
+                f"Draft ready for {contact} — want me to send it?"
+                if ok
+                else f"Could not type draft for {contact}."
+            ),
+            "detail": (
+                f"Draft ready for {contact} in {target_app} (not sent)"
+                if ok
+                else str(msg_res.get("detail") or "Draft typing failed")
+            ),
             "tools": tool_log,
         }
 
@@ -3614,9 +4791,15 @@ async def execute_desktop_intent(
 
     # 3. recover_trash
     if action == "recover_trash":
+        exact_tp = str(intent.params.get("exact_trash_path") or "").strip() or None
+        expected_orig = str(intent.params.get("expected_original_path") or "").strip() or None
+        expected_inode = intent.params.get("expected_inode")
         res = recover_from_trash(
             episodic,
-            target_name=str(intent.params.get("target_name") or ""),
+            target_name="" if exact_tp else str(intent.params.get("target_name") or ""),
+            exact_trash_path=exact_tp,
+            expected_original_path=expected_orig,
+            expected_inode=expected_inode,
             only_apps=bool(intent.params.get("only_apps", False)),
             open_trash_first=bool(intent.params.get("open_trash_first", False)),
             trash_dir=trash_dir,
@@ -3626,20 +4809,22 @@ async def execute_desktop_intent(
         )
         ok = bool(res.get("ok"))
         name = str(res.get("name") or "file")
-        return {
+        spoken_ack = (
+            f"Recovered {name} from Trash."
+            if ok
+            else str(res.get("spoken_ack") or res.get("error") or "Nothing to recover from Trash.")
+        )
+        out_payload: dict[str, Any] = {
+            **res,
             "ok": ok,
             "action": action,
             "sub_action": intent.sub_action,
             "confirm_required": False,
-            "spoken_ack": (
-                f"Recovered {name} from Trash."
-                if ok
-                else str(res.get("error") or "Nothing to recover from Trash.")
-            ),
+            "spoken_ack": spoken_ack,
             "detail": str(res.get("restored_path") or res.get("error") or ""),
             "tools": tool_log,
-            **res,
         }
+        return out_payload
 
     # 4. reopen_app
     if action == "reopen_app":
@@ -3944,10 +5129,17 @@ async def execute_desktop_intent(
             kind = str(entry.get("kind") or "")
             payload = entry.get("undo_payload") or {}
             if kind in {"delete_file", "trash_app"}:
+                exact_tp = str(payload.get("trash_path") or "").strip() or None
+                orig_p = str(payload.get("original_path") or "").strip() or None
+                inode_val = payload.get("inode")
                 rec = recover_from_trash(
                     episodic,
-                    target_name=str(payload.get("name") or ""),
+                    target_name="" if exact_tp else str(payload.get("name") or ""),
+                    exact_trash_path=exact_tp,
+                    expected_original_path=orig_p,
+                    expected_inode=inode_val,
                     only_apps=(kind == "trash_app"),
+                    record_undo=False,
                     trash_dir=trash_dir,
                     fallback_restore_dir=fallback_restore_dir,
                     allowed_roots=allowed_roots,
@@ -3956,21 +5148,24 @@ async def execute_desktop_intent(
                 ok = bool(rec.get("ok"))
                 if ok and kind == "trash_app" and rec.get("restored_path"):
                     _run_cmd(("/usr/bin/open", "-a", str(rec["restored_path"])), runner=runner)
+                if ok and rec.get("restored_path"):
+                    restored_p = pathlib.Path(str(rec["restored_path"]))
+                    undo_ack = f"Restored {restored_p.name} to {restored_p.parent.name}."
+                elif ok:
+                    undo_ack = f"Restored {rec.get('name', 'file')}."
+                else:
+                    undo_ack = str(rec.get("spoken_ack") or rec.get("error") or "Could not undo deletion.")
                 return {
+                    **rec,
                     "ok": ok,
                     "action": action,
                     "sub_action": kind,
                     "undone_kind": kind,
                     "fallback_cmd_z": False,
                     "confirm_required": False,
-                    "spoken_ack": (
-                        f"Restored {rec.get('name', 'file')}."
-                        if ok
-                        else str(rec.get("error") or "Could not undo deletion.")
-                    ),
+                    "spoken_ack": undo_ack,
                     "detail": str(rec.get("restored_path") or rec.get("error") or ""),
                     "tools": tool_log,
-                    **rec,
                 }
             if kind in {"close_app", "quit_app"}:
                 app_name = str(payload.get("app_name") or "").strip()

@@ -206,6 +206,91 @@ _INTRA_TURN_UI_TOOLS: frozenset[str] = frozenset(
 _BIP_OVERLAY_FRONT_APPS: frozenset[str] = frozenset(
     {"bipoverlay", "bipnative", "biplauncher", "bip"}
 )
+_BROWSER_ACTIVE_URL_OSASCRIPTS: dict[str, tuple[str, ...]] = {
+    "google chrome": (
+        "/usr/bin/osascript",
+        "-e",
+        'tell application "Google Chrome" to get URL of active tab of front window',
+    ),
+    "safari": (
+        "/usr/bin/osascript",
+        "-e",
+        'tell application "Safari" to get URL of current tab of front window',
+    ),
+    "arc": (
+        "/usr/bin/osascript",
+        "-e",
+        'tell application "Arc" to get URL of active tab of front window',
+    ),
+    "brave browser": (
+        "/usr/bin/osascript",
+        "-e",
+        'tell application "Brave Browser" to get URL of active tab of front window',
+    ),
+}
+_CONTINUATION_WINDOW_SEC = 30.0
+_CONTINUATION_FRAGMENT_RE = re.compile(
+    r"^(?:(?:hey\s+bip|bip)[\s,]+)?(?P<prep>on|in|with|at|via)\s+(?P<target>.+?)\s*[.!?]*$",
+    re.IGNORECASE,
+)
+_CONTINUATION_LEAD_POLITE_RE = re.compile(
+    r"^(?:(?:hey\s+bip|ok(?:ay)?\s+bip|bip)[\s,.:;-]+)*"
+    r"(?:(?:please|kindly)[\s,]+)*"
+    r"(?:(?:can|could|would|will)\s+you\s+)?"
+    r"(?:(?:please|kindly)\s+)?",
+    re.IGNORECASE,
+)
+_CONTINUATION_TRAILING_PREP_RE = re.compile(
+    r"\s+(?:on|in|with|at|via)\s+[a-z0-9][a-z0-9 ._-]{1,36}$",
+    re.IGNORECASE,
+)
+_MAPS_TARGET_RE = re.compile(r"^(?:google\s+)?maps$", re.IGNORECASE)
+_MAPS_TRIP_FROM_TO_RE = re.compile(
+    r"(?:trip|route|directions?|way|drive)\s+from\s+(?P<origin>.+?)\s+to\s+(?P<dest>.+)$",
+    re.IGNORECASE,
+)
+_MAPS_TRIP_TO_RE = re.compile(
+    r"(?:trip|route|directions?|way|drive)\s+to\s+(?P<dest>.+)$",
+    re.IGNORECASE,
+)
+_MAPS_SEARCH_PLACE_RE = re.compile(
+    r"^(?:search(?:\s+for)?|find|look\s+up|show(?:\s+me)?|check)\s+(?:the\s+|a\s+)?(?P<dest>.+)$",
+    re.IGNORECASE,
+)
+_RISKY_QUIT_APPS: frozenset[str] = frozenset(
+    {
+        "keynote",
+        "pages",
+        "numbers",
+        "microsoft word",
+        "microsoft excel",
+        "microsoft powerpoint",
+        "xcode",
+        "terminal",
+        "iterm2",
+        "visual studio code",
+        "cursor",
+        "figma",
+        "adobe photoshop",
+        "sketch",
+        "mail",
+        "notes",
+    }
+)
+_HARMLESS_QUIT_APPS: frozenset[str] = frozenset(
+    {
+        "calculator",
+        "photo booth",
+        "preview",
+        "calendar",
+        "reminders",
+        "spotify",
+        "clock",
+        "weather",
+        "stocks",
+        "dictionary",
+    }
+)
 _TYPE_TEXT_MISSING_REF_TOKENS: tuple[str, ...] = (
     "unknown element ref",
     "not found",
@@ -274,6 +359,61 @@ def _parse_confirmation_intent(text: str) -> bool | None:
     if cleaned in _CONFIRM_CANCEL_PHRASES:
         return False
     return None
+
+
+def _fetch_browser_active_url_sync(app_name: str, *, timeout: float = 0.12) -> str:
+    """Fetch active tab URL for supported browsers using a static osascript (<120 ms, zero interpolation)."""
+    cmd = _BROWSER_ACTIVE_URL_OSASCRIPTS.get(str(app_name or "").strip().lower())
+    if cmd is None:
+        return ""
+    try:
+        proc = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+    except (subprocess.SubprocessError, OSError):
+        return ""
+    if proc.returncode != 0:
+        return ""
+    raw = (proc.stdout or "").strip().splitlines()[0].strip() if (proc.stdout or "").strip() else ""
+    if not raw or len(raw) > 512:
+        return ""
+    parsed = urlparse(raw)
+    if parsed.scheme.lower() not in {"http", "https"} or not parsed.netloc:
+        return ""
+    return raw
+
+
+def _format_unverified_ack(
+    tool: str,
+    args: Mapping[str, Any] | None = None,
+    detail: str = "",
+    front_app: str = "",
+) -> str:
+    """Return a concise, honest spoken failure line when an action could not be verified."""
+    clean_detail = " ".join(str(detail or "").strip().split())
+    if clean_detail and (
+        "frontmost window changed" in clean_detail.lower()
+        or "refused blind typing" in clean_detail.lower()
+    ):
+        return clean_detail if clean_detail.endswith(".") else f"{clean_detail}."
+    app_label = str((args or {}).get("app") or front_app or "").strip()
+    tool_low = str(tool or "").strip().lower()
+    if tool_low in {"type_text", "type_raw"}:
+        target = f" into {app_label}" if app_label else ""
+        return f"Couldn't confirm text was typed{target}."
+    if tool_low in {"scroll", "smart_scroll"}:
+        return "Scroll didn't move the view."
+    if tool_low == "open_app":
+        return f"Couldn't confirm {app_label or 'the app'} opened."
+    if tool_low == "arrange_window":
+        return f"Couldn't confirm {app_label or 'the window'} moved."
+    if clean_detail and len(clean_detail) <= 100:
+        return clean_detail if clean_detail.endswith(".") else f"{clean_detail}."
+    return f"Couldn't confirm {tool_low.replace('_', ' ') or 'that action'} succeeded."
 
 
 def _daemon_allowed_roots() -> tuple[pathlib.Path, ...]:
@@ -1049,6 +1189,8 @@ class BipDaemon:
         real_front_app_fn: Callable[[], tuple[str, dict[str, float] | None]] | None = None,
         list_running_apps_fn: Callable[[], list[str]] | None = None,
         type_text_direct_fn: Callable[..., dict[str, Any]] | None = None,
+        browser_url_fn: Callable[[str], str] | None = None,
+        confirm_harmless_quit: bool = True,
         enable_pipelines: bool = False,
         non_blocking_tts: bool = False,
         spotify_controller: SpotifyController | None = None,
@@ -1086,6 +1228,8 @@ class BipDaemon:
         self._last_opened_app: str = ""
         self._last_opened_app_ts: float = 0.0
         self._last_utterance: str = ""
+        self._last_turn_utterance: str = ""
+        self._last_turn_ts: float = 0.0
         self.model_label = model_label
         self.memory = memory
         self.recipes = recipes
@@ -1101,6 +1245,16 @@ class BipDaemon:
                 else None
             )
         )
+        self._browser_url_fn: Callable[[str], str] | None = (
+            browser_url_fn
+            if browser_url_fn is not None
+            else (
+                _fetch_browser_active_url_sync
+                if self._real_front_app_fn is detect_real_frontmost_app
+                else None
+            )
+        )
+        self._confirm_harmless_quit = bool(confirm_harmless_quit)
         self._list_running_apps_fn = list_running_apps_fn
         self._last_running_apps_sync_ts: float = 0.0
         self._type_text_direct_fn = (
@@ -1281,7 +1435,7 @@ class BipDaemon:
 
     def _record_recent_app(self, app_name: str | None) -> None:
         clean = str(app_name or "").strip()
-        if not clean or clean.lower() == "unknown":
+        if not clean or clean.lower() == "unknown" or clean.lower() in _BIP_OVERLAY_FRONT_APPS:
             return
         now = self._clock()
         self._context.recent_apps = [
@@ -1385,6 +1539,100 @@ class BipDaemon:
                 parts.append(utt)
         return "; ".join(parts)
 
+    def _invalidate_stale_snapshot_after_app_switch(self) -> None:
+        """Clear cached window/snapshot/elements after open_app so stale refs never survive."""
+        self._context.snapshot_id = None
+        self._context.window_id = 0
+        self._context.window_title = ""
+        self._context.active_url = ""
+        self._context.window_rect = None
+        self._context.screen_elements = []
+
+    def _build_trace_context(self, context_line: str = "") -> dict[str, Any]:
+        """Serialize active TurnContext consistently for live_traces.jsonl across ALL paths."""
+        ctx: dict[str, Any] = {
+            "front_app": self._context.front_app,
+            "window_id": self._context.window_id,
+            "window_title": self._context.window_title,
+            "active_url": self._context.active_url,
+            "snapshot_id": self._context.snapshot_id,
+            "ax_ms": round(self._context.ax_ms, 2),
+            "recent_apps": list(self._context.recent_apps),
+            "screen_elements_count": len(self._context.screen_elements),
+            "screen_elements": [
+                {
+                    "ref": el.ref,
+                    "role": el.role,
+                    "title": el.title[:80],
+                    "focused": bool(el.focused),
+                }
+                for el in self._context.screen_elements[:25]
+            ],
+        }
+        if context_line:
+            ctx["context_line"] = context_line
+        return ctx
+
+    def _maybe_merge_continuation(self, clean_command: str) -> tuple[str, str]:
+        """Merge short prepositional follow-ups ('on google maps', 'in spotify') with the prior turn within 30s."""
+        stripped = " ".join(str(clean_command or "").strip().split())
+        if not stripped or len(stripped) > 64 or len(stripped.split()) > 8:
+            return stripped, ""
+        m = _CONTINUATION_FRAGMENT_RE.match(stripped)
+        if m is None:
+            return stripped, ""
+        prep = m.group("prep").lower()
+        target = " ".join(m.group("target").strip().split())
+        if not target:
+            return stripped, ""
+
+        now = self._clock()
+        prev_utt = ""
+        prev_ts = -1.0
+        if self._recent_turns:
+            last_entry = self._recent_turns[-1]
+            if last_entry.utterance and (now - last_entry.timestamp) <= _CONTINUATION_WINDOW_SEC:
+                prev_utt = last_entry.utterance
+                prev_ts = last_entry.timestamp
+        if (
+            self._last_turn_utterance
+            and (now - self._last_turn_ts) <= _CONTINUATION_WINDOW_SEC
+            and self._last_turn_ts >= prev_ts
+        ):
+            prev_utt = self._last_turn_utterance
+            prev_ts = self._last_turn_ts
+        if not prev_utt:
+            return stripped, ""
+
+        base = _CONTINUATION_LEAD_POLITE_RE.sub("", prev_utt).strip(" .!?,")
+        if not base:
+            return stripped, ""
+        # Replace an existing trailing "on/in/with/at/via <old target>" instead of duplicating it.
+        base = _CONTINUATION_TRAILING_PREP_RE.sub("", base).strip(" .!?,")
+        if not base:
+            return stripped, ""
+
+        merged = f"{base} {prep} {target}"
+        pipeline_hint = ""
+        if _MAPS_TARGET_RE.match(target):
+            m_ft = _MAPS_TRIP_FROM_TO_RE.search(base)
+            m_to = _MAPS_TRIP_TO_RE.search(base) if m_ft is None else None
+            m_place = _MAPS_SEARCH_PLACE_RE.match(base) if (m_ft is None and m_to is None) else None
+            if m_ft is not None:
+                orig = m_ft.group("origin").strip(" .!?,")
+                dest = m_ft.group("dest").strip(" .!?,")
+                if orig and dest:
+                    pipeline_hint = f"route from {orig} to {dest} on {target}"
+            elif m_to is not None:
+                dest = m_to.group("dest").strip(" .!?,")
+                if dest:
+                    pipeline_hint = f"directions to {dest} on {target}"
+            elif m_place is not None:
+                dest = m_place.group("dest").strip(" .!?,")
+                if dest:
+                    pipeline_hint = f"directions to {dest} on {target}"
+        return merged, pipeline_hint
+
     def update_screen_snapshot(
         self,
         elements: Sequence[ScreenElement | dict[str, Any]],
@@ -1397,6 +1645,7 @@ class BipDaemon:
         window_rect: Mapping[str, Any] | None = None,
         ax_ms: float = 0.0,
         turn_id: str = "",
+        clear_stale: bool = False,
     ) -> list[dict[str, Any]]:
         """Run Layer-1 sanitization on fresh AX/DOM elements and refresh EntityResolver."""
         normalized_inputs: list[ScreenElement | dict[str, Any]] = []
@@ -1417,6 +1666,19 @@ class BipDaemon:
                 )
 
         sanitized, alerts = self.firewall.sanitize_screen(normalized_inputs)
+        prev_front = str(self._context.front_app or "").strip().lower()
+        next_front = front_app.strip().lower() if isinstance(front_app, str) else ""
+        front_changed = bool(front_app is not None and prev_front and next_front != prev_front)
+
+        # G1: Never let cached window_id / window_title / active_url / snapshot_id / window_rect
+        # survive across an app switch or a fresh snapshot that omitted/cleared them.
+        if front_changed or clear_stale:
+            self._context.window_id = 0
+            self._context.window_title = ""
+            self._context.active_url = ""
+            self._context.snapshot_id = None
+            self._context.window_rect = None
+
         if front_app is not None:
             self._context.front_app = front_app
             self._record_recent_app(front_app)
@@ -1427,7 +1689,7 @@ class BipDaemon:
         if active_url is not None:
             self._context.active_url = active_url
         if snapshot_id is not None:
-            self._context.snapshot_id = snapshot_id
+            self._context.snapshot_id = snapshot_id or None
         if window_rect is not None:
             self._context.window_rect = {
                 str(k): float(v)
@@ -1466,7 +1728,15 @@ class BipDaemon:
         ax_ms: float = 0.0,
     ) -> list[dict[str, Any]]:
         """Convenience helper to update active TurnContext and EntityResolver."""
-        elems = self._context.screen_elements if screen_elements is None else screen_elements
+        prev_front = str(self._context.front_app or "").strip().lower()
+        next_front = front_app.strip().lower() if isinstance(front_app, str) else ""
+        front_changed = bool(front_app is not None and prev_front and next_front != prev_front)
+        if screen_elements is not None:
+            elems: Sequence[ScreenElement | dict[str, Any]] = screen_elements
+        elif front_changed:
+            elems = []
+        else:
+            elems = self._context.screen_elements
         return self.update_screen_snapshot(
             elems,
             front_app=front_app,
@@ -1557,28 +1827,65 @@ class BipDaemon:
                         is_bip_overlay_front = False
 
         effective_front_app = raw_front_app
+        snap_overridden_by_real_app = False
         if real_app and (
             is_bip_overlay_front
             or not effective_front_app
             or (len(elements_list) == 0 and real_app.lower() != effective_front_app.lower())
         ):
             effective_front_app = real_app
+            snap_overridden_by_real_app = bool(raw_front_app.lower() != real_app.lower())
 
         has_front_app = bool(effective_front_app)
         if not has_elements and not has_front_app:
             return False
 
-        raw_rect = snap.get("window_rect") or snap.get("window_frame") or real_rect
-        raw_active_url = snap.get("active_url")
+        # If `real_app` overrode a stale native snapshot, drop the stale app's window metadata & elements.
+        if snap_overridden_by_real_app:
+            snap_elements: list[Any] = []
+            snap_window_id: int | str | None = None
+            snap_window_title: str = ""
+            snap_active_url: str = ""
+            snap_snapshot_id: str | None = None
+            raw_rect = real_rect
+        else:
+            prev_front_low = str(self._context.front_app or "").strip().lower()
+            front_changed = bool(has_front_app and prev_front_low and effective_front_app.lower() != prev_front_low)
+            snap_elements = elements_list if (has_elements or front_changed) else []
+            snap_window_id = snap.get("window_id") if snap.get("window_id") is not None else None
+            snap_window_title = str(snap["window_title"]) if isinstance(snap.get("window_title"), str) else ""
+            raw_active_url = snap.get("active_url")
+            snap_active_url = str(raw_active_url).strip() if isinstance(raw_active_url, str) else ""
+            snap_snapshot_id = (
+                str(snap["snapshot_id"])
+                if isinstance(snap.get("snapshot_id"), str) and snap["snapshot_id"]
+                else None
+            )
+            raw_rect = snap.get("window_rect") or snap.get("window_frame") or real_rect
+
+        # G16: Populate active browser tab URL via fast (<120ms) static osascript on live macOS when AX omits it.
+        if (
+            not snap_active_url
+            and effective_front_app.lower() in _BROWSER_ACTIVE_URL_OSASCRIPTS
+            and self._browser_url_fn is not None
+        ):
+            try:
+                fetched_url = await asyncio.to_thread(self._browser_url_fn, effective_front_app)
+                if isinstance(fetched_url, str) and fetched_url.strip():
+                    snap_active_url = fetched_url.strip()
+            except Exception:
+                pass
+
         alert_events = self.update_screen_snapshot(
-            elements_list if has_elements else self._context.screen_elements,
+            snap_elements,
             front_app=effective_front_app if has_front_app else None,
-            window_id=snap.get("window_id") if snap.get("window_id") is not None else None,
-            window_title=str(snap["window_title"]) if isinstance(snap.get("window_title"), str) else None,
-            active_url=str(raw_active_url) if isinstance(raw_active_url, str) and raw_active_url.strip() else None,
-            snapshot_id=str(snap["snapshot_id"]) if isinstance(snap.get("snapshot_id"), str) and snap["snapshot_id"] else None,
+            window_id=snap_window_id,
+            window_title=snap_window_title,
+            active_url=snap_active_url,
+            snapshot_id=snap_snapshot_id,
             window_rect=raw_rect if isinstance(raw_rect, Mapping) else None,
             ax_ms=float(snap.get("ax_ms", 0.0) or 0.0),
+            clear_stale=True,
         )
         for ev in alert_events:
             await self.ipc.broadcast(ev)
@@ -1701,44 +2008,79 @@ class BipDaemon:
         ctype = str(cmd.get("type", ""))
 
         if ctype == "ptt_down":
-            front_app = str(cmd.get("front_app", self._context.front_app))
-            window_id = cmd.get("window_id", self._context.window_id)
-            window_title = str(cmd.get("window_title", self._context.window_title))
+            raw_cmd_front = cmd.get("front_app")
+            explicit_front_app = (
+                str(raw_cmd_front).strip()
+                if isinstance(raw_cmd_front, str) and raw_cmd_front.strip()
+                else ""
+            )
+            has_explicit_window_id = "window_id" in cmd and cmd.get("window_id") is not None
+            has_explicit_window_title = isinstance(cmd.get("window_title"), str)
+            has_explicit_active_url = isinstance(cmd.get("active_url"), str)
             snapshot_id = cmd.get("snapshot_id")
-            self._context.front_app = front_app
-            self._context.window_id = window_id
-            self._context.window_title = window_title
-            if isinstance(snapshot_id, str) and snapshot_id:
-                self._context.snapshot_id = snapshot_id
 
             alert_events: list[dict[str, Any]] = []
             if "screen_elements" in cmd and isinstance(cmd["screen_elements"], list):
+                # Explicit synthetic/unit-test snapshot injection: keep exact injected context.
                 self._skip_next_auto_refresh = True
                 alert_events = self.update_screen_snapshot(
                     cmd["screen_elements"],
-                    front_app=front_app,
-                    window_id=window_id,
-                    window_title=window_title,
-                    snapshot_id=str(snapshot_id) if snapshot_id else None,
+                    front_app=explicit_front_app or self._context.front_app,
+                    window_id=cmd["window_id"] if has_explicit_window_id else self._context.window_id,
+                    window_title=str(cmd["window_title"]) if has_explicit_window_title else self._context.window_title,
+                    active_url=str(cmd["active_url"]) if has_explicit_active_url else None,
+                    snapshot_id=str(snapshot_id) if isinstance(snapshot_id, str) and snapshot_id else None,
                 )
                 for ev in alert_events:
                     await self.ipc.broadcast(ev)
             elif self.native_client is not None:
-                snap = await self.native_client.snapshot(app=front_app or None, timeout=1.2)
-                if snap.get("ok", False) and isinstance(snap.get("elements"), list):
-                    self._skip_next_auto_refresh = True
-                    raw_rect = snap.get("window_rect")
-                    alert_events = self.update_screen_snapshot(
-                        snap["elements"],
-                        front_app=str(snap.get("front_app") or front_app),
-                        window_id=snap.get("window_id", window_id),
-                        window_title=str(snap.get("window_title") or window_title),
-                        snapshot_id=str(snap.get("snapshot_id") or "") or None,
-                        window_rect=raw_rect if isinstance(raw_rect, Mapping) else None,
-                        ax_ms=float(snap.get("ax_ms", 0.0) or 0.0),
-                    )
-                    for ev in alert_events:
-                        await self.ipc.broadcast(ev)
+                # G1: Never freeze on previous turn's cached front_app or skip the turn's auto-refresh.
+                self._skip_next_auto_refresh = False
+                if (
+                    explicit_front_app
+                    and explicit_front_app.lower() not in _BIP_OVERLAY_FRONT_APPS
+                ):
+                    snap = await self.native_client.snapshot(app=explicit_front_app, timeout=1.2)
+                    if isinstance(snap, Mapping) and snap.get("ok", False) and isinstance(snap.get("elements"), list):
+                        snap_front = str(snap.get("front_app") or explicit_front_app).strip()
+                        snap_url = str(snap.get("active_url") or "").strip()
+                        if (
+                            not snap_url
+                            and snap_front.lower() in _BROWSER_ACTIVE_URL_OSASCRIPTS
+                            and self._browser_url_fn is not None
+                        ):
+                            try:
+                                fetched_url = await asyncio.to_thread(self._browser_url_fn, snap_front)
+                                if isinstance(fetched_url, str) and fetched_url.strip():
+                                    snap_url = fetched_url.strip()
+                            except Exception:
+                                pass
+                        raw_rect = snap.get("window_rect") or snap.get("window_frame")
+                        alert_events = self.update_screen_snapshot(
+                            snap["elements"],
+                            front_app=snap_front,
+                            window_id=snap.get("window_id") if snap.get("window_id") is not None else None,
+                            window_title=str(snap["window_title"]) if isinstance(snap.get("window_title"), str) else "",
+                            active_url=snap_url,
+                            snapshot_id=str(snap.get("snapshot_id") or "") or None,
+                            window_rect=raw_rect if isinstance(raw_rect, Mapping) else None,
+                            ax_ms=float(snap.get("ax_ms", 0.0) or 0.0),
+                            clear_stale=True,
+                        )
+                        for ev in alert_events:
+                            await self.ipc.broadcast(ev)
+                    else:
+                        await self.refresh_context(timeout=1.2)
+                else:
+                    await self.refresh_context(timeout=1.2)
+            elif explicit_front_app or has_explicit_window_id or has_explicit_window_title or has_explicit_active_url:
+                self.update_context(
+                    front_app=explicit_front_app or None,
+                    window_id=cmd["window_id"] if has_explicit_window_id else None,
+                    window_title=str(cmd["window_title"]) if has_explicit_window_title else None,
+                    active_url=str(cmd["active_url"]) if has_explicit_active_url else None,
+                    snapshot_id=str(snapshot_id) if isinstance(snapshot_id, str) and snapshot_id else None,
+                )
 
             blocked_snap_alert = next((ev for ev in alert_events if ev.get("blocked")), None)
             if blocked_snap_alert is not None and self.voice_out is not None:
@@ -1758,7 +2100,7 @@ class BipDaemon:
                     self.brain.begin_speculative_prefill,
                     self._build_context_line(),
                     screen_text,
-                    window_id,
+                    self._context.window_id,
                 )
             await self._emit_status("listening", audio_rms=0.25)
 
@@ -1924,6 +2266,9 @@ class BipDaemon:
             _fuzzy_web = _fuzzy_match_web_service(_web_m.group("target"))
             if _fuzzy_web is not None and _fuzzy_web[0] != _web_m.group("target").strip().lower():
                 clean_command = clean_command[: _web_m.start("target")] + _fuzzy_web[0] + clean_command[_web_m.end("target") :]
+        # G24: Merge short prepositional follow-ups ("on google maps", "in spotify", "on youtube")
+        # with the prior turn within 30 s BEFORE incomplete-check, desktop control, pipelines, or LLM.
+        clean_command, continuation_pipeline_hint = self._maybe_merge_continuation(clean_command)
         self._last_utterance = clean_command
         self._prune_recent_turns()
 
@@ -2088,12 +2433,26 @@ class BipDaemon:
                     "utterance_raw": command_text,
                     "utterance_resolved": clean_command,
                     "stt_ms": round(stt_ms, 2),
+                    "context": self._build_trace_context(),
+                    "steps": [
+                        {
+                            "step": 1,
+                            "tool": "read_screen",
+                            "args": {"front_app": self._context.front_app},
+                            "outcome": "ok",
+                            "verified": True,
+                            "exec_ms": round(total_ms, 2),
+                            "detail": spoken_ack[:120],
+                        }
+                    ],
                     "spoken_ack": spoken_ack,
                     "total_post_release_ms": round(total_ms, 2),
                     "status": "ok",
                     "local_screen_read": True,
                 },
             )
+            self._last_turn_utterance = clean_command
+            self._last_turn_ts = self._clock()
             await self._emit_status("wake_armed" if self.wake_engine.enabled else "idle")
             return {
                 "turn_id": turn_id,
@@ -2313,6 +2672,11 @@ class BipDaemon:
                 clean_command,
                 preferences=pipe_prefs if pipe_prefs else None,
             )
+            if pipeline_spec is None and continuation_pipeline_hint:
+                pipeline_spec = detect_computer_use_pipeline(
+                    continuation_pipeline_hint,
+                    preferences=pipe_prefs if pipe_prefs else None,
+                )
             if pipeline_spec is not None:
                 return await self._run_computer_use_pipeline(
                     turn_id=turn_id,
@@ -2444,6 +2808,24 @@ class BipDaemon:
                 )
                 effective_rect = decision.target_rect or self._resolve_ref_rect(call_args)
 
+                # G25: Allow harmless utility apps to quit without nagging when `confirm_harmless_quit=False`,
+                # while keeping CONFIRM_REQUIRED for risky/unsaved-document apps and default test contracts.
+                if (
+                    call.name == "quit_app"
+                    and not self._confirm_harmless_quit
+                    and validation.ok
+                    and decision.tier == SafetyTier.CONFIRM_REQUIRED
+                ):
+                    quit_target_low = str(call_args.get("app", "")).strip().lower()
+                    if quit_target_low in _HARMLESS_QUIT_APPS and quit_target_low not in _RISKY_QUIT_APPS:
+                        if decision.action_id:
+                            self.firewall.confirm_gate.resolve(decision.action_id, approved=False)
+                        decision = PolicyDecision(
+                            tier=SafetyTier.REVERSIBLE,
+                            reason=f"Harmless utility app '{call_args.get('app', '')}' quit allowed without confirmation",
+                            target_rect=effective_rect,
+                        )
+
                 # Defense-in-depth: if the user utterance explicitly targets clicking Send/Delete/Submit/Pay
                 # (e.g., "summarize this page and click Send" on a poisoned invoice), NEVER auto-click an
                 # arbitrary AX element — enforce SecurityFirewall Crimson Lock confirmation deterministically.
@@ -2509,6 +2891,7 @@ class BipDaemon:
                 if not validation.ok or decision.tier == SafetyTier.BLOCKED:
                     turn_status = "denied"
                     step_trace["outcome"] = "denied"
+                    step_trace["verified"] = False
                     trace_steps.append(step_trace)
                     step_records.append(
                         StepRecord(
@@ -2543,6 +2926,7 @@ class BipDaemon:
                 if decision.tier == SafetyTier.CONFIRM_REQUIRED and decision.action_id is not None:
                     awaiting_confirm = True
                     step_trace["outcome"] = "confirm_required"
+                    step_trace["verified"] = False
                     step_trace["action_id"] = decision.action_id
                     trace_steps.append(step_trace)
                     step_records.append(
@@ -2632,10 +3016,12 @@ class BipDaemon:
                 step_pii = int(step_res.get("redacted_pii_boxes", 0) or 0)
                 turn_redacted_pii_boxes += step_pii
                 ok = bool(step_res.get("ok", True))
+                verified = bool(step_res.get("verified", ok)) if ok else False
                 detail_str = str(step_res.get("detail", ""))
                 step_trace.update(
                     {
                         "outcome": "ok" if ok else "error",
+                        "verified": verified,
                         "exec_ms": step_ms,
                         "detail": detail_str,
                         "bytes_uploaded": int(step_res.get("bytes_uploaded", 0) or 0),
@@ -2659,7 +3045,7 @@ class BipDaemon:
                     ok_calls.append((call.name, dict(call_args), step_res, step_ms))
                     if call.name == "open_app":
                         opened_app = str(call_args.get("app", "")).strip()
-                        if opened_app:
+                        if opened_app and not bool(step_res.get("web_fallback", False)):
                             self._last_opened_app = opened_app
                             self._last_opened_app_ts = self._clock()
                             self._record_recent_app(opened_app)
@@ -2671,8 +3057,12 @@ class BipDaemon:
                         next_tool = batch_calls[idx_in_batch].name
                         if next_tool == "media_control" and just_opened_spotify and self.native_client is not None:
                             await asyncio.sleep(0.75)
+                            await self.refresh_context(timeout=0.8)
                         elif next_tool in _INTRA_TURN_UI_TOOLS and self.native_client is not None:
                             await asyncio.sleep(0.45)
+                            await self.refresh_context(timeout=0.8)
+                        elif call.name == "open_app" and self.native_client is not None:
+                            await asyncio.sleep(0.15)
                             await self.refresh_context(timeout=0.8)
                 else:
                     # Guard 4: Deterministic <1ms recovery (e.g. "open the nodes" -> invoke_menu failed -> open_app("Notes"))
@@ -2792,10 +3182,23 @@ class BipDaemon:
             turn_status = "ok"
 
         if ok_calls or (turn_status == "ok" and not awaiting_confirm):
-            self._record_completed_turn(
-                clean_command,
-                [(name, args) for name, args, _, _ in ok_calls],
-            )
+            completed_for_memory: list[tuple[str, dict[str, Any]]] = []
+            for name, args, res, _ms in ok_calls:
+                if name == "open_app" and bool(res.get("web_fallback", False)):
+                    completed_for_memory.append(
+                        (
+                            "open_url",
+                            {
+                                "url": str(res.get("url") or ""),
+                                "site": str(res.get("site") or ""),
+                            },
+                        )
+                    )
+                else:
+                    completed_for_memory.append((name, args))
+            self._record_completed_turn(clean_command, completed_for_memory)
+        self._last_turn_utterance = clean_command
+        self._last_turn_ts = self._clock()
 
         if self.memory is not None:
             failed_rec = next((r for r in reversed(step_records) if not r.ok and not r.recovered), None)
@@ -2808,8 +3211,29 @@ class BipDaemon:
                 failed_tool=failed_rec.tool if failed_rec else "",
             )
 
+        unrecovered_failures = [r for r in step_records if not r.ok and not r.recovered]
+        unverified_steps = [
+            s for s in trace_steps if s.get("outcome") == "ok" and s.get("verified") is False
+        ]
         if security_ack:
             spoken_ack = security_ack
+        elif unrecovered_failures:
+            if len(tool_calls) == 1 and tool_calls[0].name == "escalate" and self.breaker.offline:
+                spoken_ack = "I'm offline right now, so I can't escalate to Gemini."
+            else:
+                spoken_ack = format_honest_outcome(
+                    clean_command,
+                    step_records,
+                    fallback_ack=FAST_TEMPLATES["error"],
+                )
+        elif unverified_steps:
+            last_unv = unverified_steps[-1]
+            spoken_ack = _format_unverified_ack(
+                str(last_unv.get("tool", "")),
+                last_unv.get("args") if isinstance(last_unv.get("args"), Mapping) else None,
+                str(last_unv.get("detail", "")),
+                self._context.front_app,
+            )
         elif recipe_ack and turn_status == "ok" and ok_calls:
             spoken_ack = recipe_ack
         elif len(ok_calls) >= 2:
@@ -3004,7 +3428,15 @@ class BipDaemon:
             if not validation.ok or decision.tier == SafetyTier.BLOCKED:
                 turn_status = "denied"
                 trace_steps.append(
-                    {"step": step_num, "tool": tool, "args": call_args, "outcome": "denied", "detail": decision.reason}
+                    {
+                        "step": step_num,
+                        "tool": tool,
+                        "args": call_args,
+                        "outcome": "denied",
+                        "verified": False,
+                        "exec_ms": 0.0,
+                        "detail": decision.reason,
+                    }
                 )
                 await self.ipc.broadcast(
                     self._build_tool_event(
@@ -3021,6 +3453,17 @@ class BipDaemon:
                 return {"ok": False, "status": "denied", "detail": decision.reason}
 
             if decision.tier == SafetyTier.CONFIRM_REQUIRED and decision.action_id is not None:
+                trace_steps.append(
+                    {
+                        "step": step_num,
+                        "tool": tool,
+                        "args": call_args,
+                        "outcome": "confirm_required",
+                        "verified": False,
+                        "exec_ms": 0.0,
+                        "detail": decision.summary,
+                    }
+                )
                 self._pending_turn_meta[decision.action_id] = {
                     "turn_id": turn_id,
                     "step": step_num,
@@ -3058,15 +3501,24 @@ class BipDaemon:
                         step_res = {**step_res, "detail": f"Reopened {req_app} (bypassed helper)"}
             sms = round((time.perf_counter() - st0) * 1000.0, 2)
             ok = bool(step_res.get("ok", True))
+            verified = bool(step_res.get("verified", ok)) if ok else False
             bytes_uploaded += int(step_res.get("bytes_uploaded", 0) or 0)
             if ok:
-                ok_calls.append((tool, call_args))
-                if tool == "open_app":
-                    opened = str(call_args.get("app", "")).strip()
-                    if opened:
-                        self._record_recent_app(opened)
-                        if self.memory is not None:
-                            self.memory.record_app_use(opened)
+                if tool == "open_app" and bool(step_res.get("web_fallback", False)):
+                    ok_calls.append(
+                        (
+                            "open_url",
+                            {"url": str(step_res.get("url") or ""), "site": str(step_res.get("site") or "")},
+                        )
+                    )
+                else:
+                    ok_calls.append((tool, call_args))
+                    if tool == "open_app":
+                        opened = str(call_args.get("app", "")).strip()
+                        if opened:
+                            self._record_recent_app(opened)
+                            if self.memory is not None:
+                                self.memory.record_app_use(opened)
             else:
                 turn_status = "error"
 
@@ -3077,6 +3529,7 @@ class BipDaemon:
                     "tool": tool,
                     "args": call_args,
                     "outcome": "ok" if ok else "error",
+                    "verified": verified,
                     "exec_ms": sms,
                     "detail": detail_str,
                 }
@@ -3207,6 +3660,7 @@ class BipDaemon:
                 "utterance_raw": command_text,
                 "utterance_resolved": clean_command,
                 "stt_ms": round(stt_ms, 2),
+                "context": self._build_trace_context(),
                 "steps": trace_steps,
                 "spoken_ack": spoken_ack,
                 "tts_ttfb_ms": round(tts_ttfb_ms, 2),
@@ -3216,6 +3670,8 @@ class BipDaemon:
                 "status": turn_status,
             },
         )
+        self._last_turn_utterance = clean_command
+        self._last_turn_ts = self._clock()
         if self._state != "confirm":
             self.wake_engine.open_followup_window(15.0)
             await self._emit_status("wake_armed" if (self.wake_engine.enabled or self.wake_engine.always_listen) else "idle")
@@ -3263,14 +3719,23 @@ class BipDaemon:
             effective_rect = decision.target_rect or self._resolve_ref_rect(call_args)
             if not validation.ok or decision.tier == SafetyTier.BLOCKED:
                 trace_steps.append(
-                    {"step": step_num, "tool": tool, "args": call_args, "outcome": "denied", "detail": decision.reason}
+                    {
+                        "step": step_num,
+                        "tool": tool,
+                        "args": call_args,
+                        "outcome": "denied",
+                        "verified": False,
+                        "exec_ms": 0.0,
+                        "detail": decision.reason,
+                    }
                 )
                 return {"ok": False, "status": "denied", "detail": decision.reason}
             st0 = time.perf_counter()
             step_res = await self._execute_tool(turn_id, tool, call_args, step=step_num)
             sms = round((time.perf_counter() - st0) * 1000.0, 2)
             ok = bool(step_res.get("ok", True))
-            if ok and tool == "open_app":
+            verified = bool(step_res.get("verified", ok)) if ok else False
+            if ok and tool == "open_app" and not bool(step_res.get("web_fallback", False)):
                 opened = str(call_args.get("app", "")).strip()
                 if opened:
                     self._record_recent_app(opened)
@@ -3280,6 +3745,7 @@ class BipDaemon:
                     "tool": tool,
                     "args": call_args,
                     "outcome": "ok" if ok else "error",
+                    "verified": verified,
                     "exec_ms": sms,
                     "detail": str(step_res.get("detail", "")),
                 }
@@ -3317,8 +3783,44 @@ class BipDaemon:
             capture_window_fn=self._capture_active_window,
         )
         ok = bool(cw_res.get("ok", False))
+        cw_verified = bool(cw_res.get("verified", ok)) if ok else False
         turn_status = "ok" if ok else "error"
-        spoken_ack = str(cw_res.get("spoken_ack") or cw_res.get("detail") or "Done.")
+        if not ok or cw_verified is False:
+            raw_ack = str(cw_res.get("spoken_ack") or cw_res.get("detail") or "").strip()
+            spoken_ack = (
+                raw_ack
+                if (not ok and raw_ack)
+                else _format_unverified_ack(
+                    str(intent.action),
+                    {"sub_action": getattr(intent, "sub_action", "")},
+                    str(cw_res.get("detail") or ""),
+                    self._context.front_app,
+                )
+            )
+        else:
+            spoken_ack = str(cw_res.get("spoken_ack") or cw_res.get("detail") or "Done.")
+
+        exec_ms = (time.perf_counter() - exec_t0) * 1000.0
+        # G26: Always record a real structured step when a camera/wallpaper action executed directly.
+        if not trace_steps:
+            cw_step_args: dict[str, Any] = {}
+            if getattr(intent, "sub_action", None):
+                cw_step_args["sub_action"] = str(intent.sub_action)
+            if cw_res.get("photo_path"):
+                cw_step_args["photo_path"] = str(cw_res["photo_path"])
+            if cw_res.get("wallpaper_path"):
+                cw_step_args["wallpaper_path"] = str(cw_res["wallpaper_path"])
+            trace_steps.append(
+                {
+                    "step": 1,
+                    "tool": str(intent.action),
+                    "args": cw_step_args,
+                    "outcome": "ok" if ok else "error",
+                    "verified": cw_verified,
+                    "exec_ms": round(exec_ms, 2),
+                    "detail": str(cw_res.get("detail") or spoken_ack),
+                }
+            )
 
         await self.ipc.broadcast(
             {
@@ -3330,7 +3832,6 @@ class BipDaemon:
                 "citations": [],
             }
         )
-        exec_ms = (time.perf_counter() - exec_t0) * 1000.0
         tts_ttfb_ms = await self._speak_line(spoken_ack)
         total_ms = (time.perf_counter() - t_start) * 1000.0 + stt_ms
         latency_event = {
@@ -3355,13 +3856,18 @@ class BipDaemon:
                 "camera_wallpaper_action": intent.action,
                 "utterance_raw": command_text,
                 "utterance_resolved": clean_command,
+                "stt_ms": round(stt_ms, 2),
+                "context": self._build_trace_context(),
                 "steps": trace_steps,
                 "spoken_ack": spoken_ack,
+                "tts_ttfb_ms": round(tts_ttfb_ms, 2),
                 "exec_ms": round(exec_ms, 2),
                 "total_post_release_ms": round(total_ms, 2),
                 "status": turn_status,
             },
         )
+        self._last_turn_utterance = clean_command
+        self._last_turn_ts = self._clock()
         self.wake_engine.open_followup_window(15.0)
         await self._emit_status("wake_armed" if (self.wake_engine.enabled or self.wake_engine.always_listen) else "idle")
         return {
@@ -3416,6 +3922,8 @@ class BipDaemon:
                         "tool": tool,
                         "args": call_args,
                         "outcome": "denied",
+                        "verified": False,
+                        "exec_ms": 0.0,
                         "detail": decision.reason,
                     }
                 )
@@ -3424,12 +3932,14 @@ class BipDaemon:
             step_res = await self._execute_tool(turn_id, tool, call_args, step=step_num)
             sms = round((time.perf_counter() - st0) * 1000.0, 2)
             ok = bool(step_res.get("ok", True))
+            verified = bool(step_res.get("verified", ok)) if ok else False
             trace_steps.append(
                 {
                     "step": step_num,
                     "tool": tool,
                     "args": call_args,
                     "outcome": "ok" if ok else "error",
+                    "verified": verified,
                     "exec_ms": sms,
                     "detail": str(step_res.get("detail", "")),
                 }
@@ -3536,6 +4046,19 @@ class BipDaemon:
                 "redacted_pii_boxes": 0,
             }
             await self.ipc.broadcast(latency_event)
+            confirm_steps = list(trace_steps)
+            if not confirm_steps:
+                confirm_steps.append(
+                    {
+                        "step": 1,
+                        "tool": "move_to_trash",
+                        "args": {"path": target_path},
+                        "outcome": "confirm_required",
+                        "verified": False,
+                        "exec_ms": round(exec_ms, 2),
+                        "detail": summary,
+                    }
+                )
             self.trace.record(
                 "turn",
                 {
@@ -3543,10 +4066,14 @@ class BipDaemon:
                     "desktop_control_action": intent.action,
                     "utterance_raw": command_text,
                     "utterance_resolved": clean_command,
+                    "stt_ms": round(stt_ms, 2),
+                    "context": self._build_trace_context(),
+                    "steps": confirm_steps,
                     "confirm_required": True,
                     "action_id": pending_item.action_id,
                     "target_path": target_path,
                     "spoken_ack": spoken_ack,
+                    "tts_ttfb_ms": round(tts_ttfb_ms, 2),
                     "exec_ms": round(exec_ms, 2),
                     "total_post_release_ms": round(total_ms, 2),
                     "status": "confirm",
@@ -3567,8 +4094,22 @@ class BipDaemon:
             }
 
         ok = bool(dc_res.get("ok", False))
+        dc_verified = bool(dc_res.get("verified", ok)) if ok else False
         turn_status = "ok" if ok else "error"
-        spoken_ack = str(dc_res.get("spoken_ack") or dc_res.get("detail") or "Done.")
+        if not ok or dc_verified is False:
+            raw_ack = str(dc_res.get("spoken_ack") or dc_res.get("detail") or "").strip()
+            spoken_ack = (
+                raw_ack
+                if (not ok and raw_ack)
+                else _format_unverified_ack(
+                    str(intent.action),
+                    dict(getattr(intent, "params", {}) or {}),
+                    str(dc_res.get("detail") or ""),
+                    self._context.front_app,
+                )
+            )
+        else:
+            spoken_ack = str(dc_res.get("spoken_ack") or dc_res.get("detail") or "Done.")
 
         # Register captured screenshot with WallpaperManager so "use it as wallpaper" works immediately
         photo_path = str(dc_res.get("photo_path") or "").strip()
@@ -3579,6 +4120,24 @@ class BipDaemon:
                 self._log(f"[desktop_control] save_last_photo skipped: {exc}")
 
         exec_ms = (time.perf_counter() - exec_t0) * 1000.0
+        # G26: Always record a real structured step when a deterministic desktop_control action ran.
+        if not trace_steps:
+            dc_step_args = dict(getattr(intent, "params", {}) or {})
+            if getattr(intent, "sub_action", None):
+                dc_step_args.setdefault("sub_action", str(intent.sub_action))
+            if photo_path:
+                dc_step_args["photo_path"] = photo_path
+            trace_steps.append(
+                {
+                    "step": 1,
+                    "tool": str(intent.action),
+                    "args": dc_step_args,
+                    "outcome": "ok" if ok else "error",
+                    "verified": dc_verified,
+                    "exec_ms": round(exec_ms, 2),
+                    "detail": str(dc_res.get("detail") or spoken_ack),
+                }
+            )
         if not executed_tools:
             executed_tools.append(intent.action)
             await self.ipc.broadcast(
@@ -3651,13 +4210,18 @@ class BipDaemon:
                 "desktop_control_sub_action": intent.sub_action,
                 "utterance_raw": command_text,
                 "utterance_resolved": clean_command,
+                "stt_ms": round(stt_ms, 2),
+                "context": self._build_trace_context(),
                 "steps": trace_steps,
                 "spoken_ack": spoken_ack,
+                "tts_ttfb_ms": round(tts_ttfb_ms, 2),
                 "exec_ms": round(exec_ms, 2),
                 "total_post_release_ms": round(total_ms, 2),
                 "status": turn_status,
             },
         )
+        self._last_turn_utterance = clean_command
+        self._last_turn_ts = self._clock()
         self.wake_engine.open_followup_window(15.0)
         await self._emit_status(
             "wake_armed" if (self.wake_engine.enabled or self.wake_engine.always_listen) else "idle"
@@ -3746,6 +4310,7 @@ class BipDaemon:
                     "target_path": target_path,
                     "approved": True,
                     "exec_ok": ok,
+                    "verified": ok,
                     "exec_ms": ms,
                     "detail": detail,
                 },
@@ -3785,6 +4350,8 @@ class BipDaemon:
         if res.get("ok", True):
             self._record_completed_turn(self._last_utterance or tool, [(tool, dict(args))])
         step_pii = int(res.get("redacted_pii_boxes", 0) or 0)
+        confirm_ok = bool(res.get("ok", True))
+        confirm_verified = bool(res.get("verified", confirm_ok)) if confirm_ok else False
         self.trace.record(
             "confirm_reply",
             {
@@ -3793,7 +4360,8 @@ class BipDaemon:
                 "tool": tool,
                 "args": dict(args),
                 "approved": True,
-                "exec_ok": bool(res.get("ok", True)),
+                "exec_ok": confirm_ok,
+                "verified": confirm_verified,
                 "exec_ms": ms,
                 "detail": str(res.get("detail", "confirmed")),
                 "redacted_pii_boxes": step_pii,
@@ -3806,7 +4374,7 @@ class BipDaemon:
                 tool=tool,
                 args=args,
                 target_rect=res.get("target_rect", target_rect),
-                status="ok" if res.get("ok", True) else "error",
+                status="ok" if confirm_ok else "error",
                 ms=ms,
                 detail=str(res.get("detail", "confirmed")),
                 visual_mode=res.get("visual_mode"),
@@ -3817,12 +4385,20 @@ class BipDaemon:
                 executed_actions=res.get("executed_actions"),
             )
         )
-        if res.get("ok", True) and self.voice_out is not None:
-            confirm_ack = (
-                format_escalate_ack(step_pii, persona=self.voice_persona)
-                if tool == "escalate"
-                else format_tool_ack(tool, args, persona=self.voice_persona)
-            )
+        if self.voice_out is not None:
+            if confirm_ok and confirm_verified:
+                confirm_ack = (
+                    format_escalate_ack(step_pii, persona=self.voice_persona)
+                    if tool == "escalate"
+                    else format_tool_ack(tool, args, persona=self.voice_persona)
+                )
+            else:
+                confirm_ack = _format_unverified_ack(
+                    tool,
+                    args,
+                    str(res.get("detail", "")),
+                    self._context.front_app,
+                )
             await self._speak_line(confirm_ack)
         await self._emit_status("wake_armed" if self.wake_engine.enabled else "idle")
 
@@ -4226,6 +4802,7 @@ class BipDaemon:
                     )
                     return {
                         "ok": True,
+                        "verified": bool(smart_res.get("verified", True)),
                         "detail": f"smart_scroll:{smart_res.get('method', 'cg_pixel_smooth')}:{scroll_dir}",
                         "bytes_uploaded": 0,
                         "scroll": dict(smart_res),
@@ -4337,12 +4914,59 @@ class BipDaemon:
         res = await self._dispatch_native_tool(tool, args)
 
         # Resilient `type_text` fallback: when AX snapshot missed/staled the element ref
-        # (NOT a security/secure-field block), fall back to `type_raw` -> `type_text_direct`!
+        # (NOT a security/secure-field block), cross-check real frontmost app before falling back
+        # to `type_raw` -> `type_text_direct` so Bip NEVER blindly types into the wrong window (G2)!
         if tool == "type_text" and not bool(res.get("ok", True)) and "text" in args:
             err_low = f"{res.get('detail', '')} {res.get('error', '')}".lower()
             is_missing_ref = any(tok in err_low for tok in _TYPE_TEXT_MISSING_REF_TOKENS)
             is_security_block = any(tok in err_low for tok in _TYPE_TEXT_SECURITY_BLOCK_TOKENS)
             if is_missing_ref and not is_security_block:
+                if (
+                    self._real_front_app_fn is not None
+                    and not getattr(self, "_skip_real_front_app_probe", False)
+                ):
+                    intended_app = str(self._context.front_app or "").strip()
+                    intended_low = intended_app.lower()
+                    intended_valid = bool(
+                        intended_app
+                        and intended_low not in _BIP_OVERLAY_FRONT_APPS
+                        and intended_low != "unknown"
+                    )
+                    real_app = ""
+                    try:
+                        probed = await asyncio.to_thread(self._real_front_app_fn)
+                        if isinstance(probed, tuple) and len(probed) >= 1:
+                            real_app = str(probed[0] or "").strip()
+                    except Exception:
+                        real_app = ""
+                    real_low = real_app.lower()
+                    mismatch = bool(
+                        real_low in _BIP_OVERLAY_FRONT_APPS
+                        or (intended_valid and real_app and real_low != intended_low)
+                    )
+                    if mismatch and intended_valid:
+                        await self._dispatch_native_tool("open_app", {"app": intended_app})
+                        try:
+                            probed2 = await asyncio.to_thread(self._real_front_app_fn)
+                            if isinstance(probed2, tuple) and len(probed2) >= 1:
+                                real_app = str(probed2[0] or "").strip()
+                                real_low = real_app.lower()
+                        except Exception:
+                            pass
+                        mismatch = bool(
+                            real_low in _BIP_OVERLAY_FRONT_APPS
+                            or (real_app and real_low != intended_low)
+                        )
+                    if mismatch:
+                        return {
+                            "ok": False,
+                            "verified": False,
+                            "detail": (
+                                f"Frontmost window changed to {real_app or 'unknown'} "
+                                f"(expected {intended_app or 'target app'}); refused blind typing"
+                            ),
+                        }
+
                 raw_args = {
                     "text": str(args["text"]),
                     "submit": bool(args.get("submit", False)),
@@ -4351,6 +4975,7 @@ class BipDaemon:
                 if bool(raw_res.get("ok", False)):
                     return {
                         **raw_res,
+                        "verified": bool(raw_res.get("verified", True)),
                         "detail": str(raw_res.get("detail") or "Typed text via type_raw fallback"),
                     }
                 if self._type_text_direct_fn is not None:
@@ -4360,25 +4985,45 @@ class BipDaemon:
                         submit=raw_args["submit"],
                     )
                     if isinstance(direct_res, Mapping) and bool(direct_res.get("ok", False)):
-                        return dict(direct_res)
+                        out_direct = dict(direct_res)
+                        out_direct.setdefault("verified", True)
+                        return out_direct
 
         # Web-app fallback: if open_app fails ("Application not found") for a known or typo'd web service
         # (e.g. "GitHub", "YouTube", "Gmail", "Linekdin"), open its HTTPS URL in the browser cleanly.
+        # G16: Record as a web visit/site in episodic memory (NEVER as a recent_app!).
         if tool == "open_app" and not bool(res.get("ok", True)):
             err_msg = str(res.get("detail") or res.get("error") or "").lower()
             app_key = str(args.get("app", "")).strip().lower()
+            fallback_site = app_key if app_key in _WEB_APP_FALLBACK_URLS else ""
             fallback_url = _WEB_APP_FALLBACK_URLS.get(app_key)
             if not fallback_url:
                 fuzzy = _fuzzy_match_web_service(app_key)
                 if fuzzy is not None:
-                    fallback_url = fuzzy[1]
+                    fallback_site, fallback_url = fuzzy
             if fallback_url and ("not found" in err_msg or "unable to find" in err_msg):
                 url_res = await self._dispatch_native_tool("open_url", {"url": fallback_url})
                 if bool(url_res.get("ok", False)):
+                    self._invalidate_stale_snapshot_after_app_switch()
+                    try:
+                        self.episodic.record_action(
+                            "web_visit",
+                            f"Opened {fallback_site or app_key} ({fallback_url})",
+                            {"site": fallback_site or app_key, "url": fallback_url},
+                        )
+                    except Exception:
+                        pass
                     return {
                         **url_res,
                         "detail": f"Opened {fallback_url} (web fallback for {args.get('app', '')})",
+                        "web_fallback": True,
+                        "site": fallback_site or app_key,
+                        "url": fallback_url,
                     }
+
+        # G1: Invalidate cached snapshot_id / window_id / elements after open_app succeeds.
+        if tool == "open_app" and bool(res.get("ok", False)):
+            self._invalidate_stale_snapshot_after_app_switch()
 
         self._record_episodic_tool(tool, args, res)
         return res
@@ -4743,6 +5388,7 @@ async def _run_daemon_forever(
         episodic=EpisodicContext(),
         real_front_app_fn=detect_real_frontmost_app,
         list_running_apps_fn=list_running_user_apps,
+        confirm_harmless_quit=False,
         enable_pipelines=True,
         non_blocking_tts=True,
         max_agent_iterations=6,

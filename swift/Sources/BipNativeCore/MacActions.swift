@@ -1446,20 +1446,155 @@ public enum SafeProcessRunner {
     }
 }
 
+// MARK: - Focused-Element Fallback & Readback Verification (Pure, Unit-Tested)
+
+public struct FocusedElementInfo: Equatable, Sendable {
+    public let role: String
+    public let subrole: String
+    public let label: String
+    public let rect: RectDTO?
+
+    public init(
+        role: String,
+        subrole: String = "",
+        label: String = "",
+        rect: RectDTO? = nil
+    ) {
+        self.role = role
+        self.subrole = subrole
+        self.label = label
+        self.rect = rect
+    }
+
+    public var isSecure: Bool {
+        role == "AXSecureTextField" || subrole == "AXSecureTextField"
+    }
+}
+
+public enum TextReadbackVerifier {
+    /// Returns `true` when `readback` confirms `typedText` was inserted:
+    /// - contains `typedText` (or its trimmed form), OR
+    /// - is non-empty and changed relative to `beforeValue` (covers fields that format/normalize input).
+    public static func isVerified(
+        typedText: String,
+        readback: String?,
+        beforeValue: String? = nil
+    ) -> Bool {
+        guard let readback else { return false }
+        let trimmedTyped = typedText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmedTyped.isEmpty {
+            return true
+        }
+        if readback.contains(typedText) || readback.contains(trimmedTyped) {
+            return true
+        }
+        guard !readback.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return false
+        }
+        if let beforeValue, readback == beforeValue {
+            return false
+        }
+        return true
+    }
+
+    /// Returns `true` when a readable field remained empty or completely unchanged after typing
+    /// (e.g. Electron/Chrome/Slack/Telegram `AXTextArea` where `AXSetValue` / `AXFocused` silently no-oped).
+    /// Returns `false` when `afterValue` is `nil` (unreadable) so we never double-paste into opaque controls.
+    public static func shouldRetryViaPaste(
+        typedText: String,
+        beforeValue: String?,
+        afterValue: String?
+    ) -> Bool {
+        let trimmedTyped = typedText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedTyped.isEmpty else { return false }
+        guard let afterValue else { return false }
+
+        if afterValue.contains(typedText) || afterValue.contains(trimmedTyped) {
+            return false
+        }
+        if afterValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return true
+        }
+        if let beforeValue, afterValue == beforeValue {
+            return true
+        }
+        return false
+    }
+}
+
+/// Injectable I/O hooks for `type_text` so unit tests can exercise focused-element fallback,
+/// secure-field blocking, and readback-driven paste retry without sending live HID events.
+public struct TypeTextIO: Sendable {
+    public struct FocusedTarget: Sendable {
+        public let info: FocusedElementInfo
+        public let readValue: @Sendable () -> String?
+        public let focusElement: @Sendable () -> Void
+
+        public init(
+            info: FocusedElementInfo,
+            readValue: @escaping @Sendable () -> String?,
+            focusElement: @escaping @Sendable () -> Void = {}
+        ) {
+            self.info = info
+            self.readValue = readValue
+            self.focusElement = focusElement
+        }
+    }
+
+    public let getFocusedTarget: @Sendable () -> FocusedTarget?
+    public let typeText: @Sendable (_ text: String) -> String
+    public let pasteText: @Sendable (_ text: String) -> Void
+    public let sendReturn: @Sendable () -> Void
+    public let clickPoint: @Sendable (_ point: CGPoint) -> Void
+    public let sleepMs: @Sendable (_ ms: Int) -> Void
+    public let readElementValue: (@Sendable (_ ref: String) -> String?)?
+
+    public init(
+        getFocusedTarget: @escaping @Sendable () -> FocusedTarget?,
+        typeText: @escaping @Sendable (_ text: String) -> String,
+        pasteText: @escaping @Sendable (_ text: String) -> Void,
+        sendReturn: @escaping @Sendable () -> Void,
+        clickPoint: @escaping @Sendable (_ point: CGPoint) -> Void = { _ in },
+        sleepMs: @escaping @Sendable (_ ms: Int) -> Void = { _ in },
+        readElementValue: (@Sendable (_ ref: String) -> String?)? = nil
+    ) {
+        self.getFocusedTarget = getFocusedTarget
+        self.typeText = typeText
+        self.pasteText = pasteText
+        self.sendReturn = sendReturn
+        self.clickPoint = clickPoint
+        self.sleepMs = sleepMs
+        self.readElementValue = readElementValue
+    }
+
+    /// Deterministic test helper representing an environment with no focused UI element.
+    public static var noFocusedTargetForTesting: TypeTextIO {
+        TypeTextIO(
+            getFocusedTarget: { nil },
+            typeText: { _ in "cgevent_unicode" },
+            pasteText: { _ in },
+            sendReturn: {}
+        )
+    }
+}
+
 // MARK: - Native macOS 26 Actions Engine
 
 public final class MacActions: @unchecked Sendable {
     public let axReader: AXReader
     public let timerManager: TimerManager
+    private let typeTextIO: TypeTextIO?
     private let dndLock = NSLock()
     private var lastDNDState = false
 
     public init(
         axReader: AXReader,
-        timerManager: TimerManager
+        timerManager: TimerManager,
+        typeTextIO: TypeTextIO? = nil
     ) {
         self.axReader = axReader
         self.timerManager = timerManager
+        self.typeTextIO = typeTextIO
     }
 
     /// Dispatches any of the 19 local native tools by name + JSON args.
@@ -2775,6 +2910,28 @@ public final class MacActions: @unchecked Sendable {
             baseDir = NSHomeDirectory()
         }
 
+        let scope = URL(fileURLWithPath: baseDir, isDirectory: true).standardizedFileURL.resolvingSymlinksInPath()
+        let prefix = scope.path.hasSuffix("/") ? scope.path : scope.path + "/"
+        func existingScopedPath(_ path: String) -> Bool {
+            guard let url = PathValidator.validateHomePath(path), url.path.hasPrefix(prefix) else { return false }
+            return FileManager.default.fileExists(atPath: url.path)
+        }
+        // A freshly saved or renamed file may not have reached Spotlight yet.
+        var exact: [String] = []
+        if folder?.isEmpty == false, !query.contains("/"), !query.contains("\0"), query != ".", query != ".." {
+            let path = scope.appendingPathComponent(query).path
+            if existingScopedPath(path) { exact.append(path) }
+        }
+        func found(_ paths: [String]) -> ToolExecutionResult {
+            ToolExecutionResult(
+                ok: true,
+                tool: "find_files",
+                ms: elapsedMs(since: start),
+                detail: "Found \(paths.count) file(s) matching '\(query)'",
+                data: ["files": .array(paths.map { .string($0) })]
+            )
+        }
+
         do {
             let res = try SafeProcessRunner.run(
                 executablePath: "/usr/bin/mdfind",
@@ -2782,6 +2939,7 @@ public final class MacActions: @unchecked Sendable {
                 timeoutSec: 5.0
             )
             guard res.exitCode == 0 else {
+                if !exact.isEmpty { return found(exact) }
                 return fail("find_files", start, "mdfind failed: \(res.stderr.trimmingCharacters(in: .whitespacesAndNewlines))")
             }
 
@@ -2791,24 +2949,21 @@ public final class MacActions: @unchecked Sendable {
                 .filter { !$0.isEmpty }
                 .prefix(200)
 
+            var seen = Set(exact)
             let sorted = rawPaths
                 .compactMap { path -> (String, Date)? in
+                    guard seen.insert(path).inserted, existingScopedPath(path) else { return nil }
                     let url = URL(fileURLWithPath: path)
                     let vals = try? url.resourceValues(forKeys: [.contentModificationDateKey])
                     return (path, vals?.contentModificationDate ?? .distantPast)
                 }
                 .sorted { $0.1 > $1.1 }
-                .prefix(20)
+                .prefix(20 - exact.count)
                 .map { $0.0 }
 
-            return ToolExecutionResult(
-                ok: true,
-                tool: "find_files",
-                ms: elapsedMs(since: start),
-                detail: "Found \(sorted.count) file(s) matching '\(query)'",
-                data: ["files": .array(sorted.map { .string($0) })]
-            )
+            return found(exact + sorted)
         } catch {
+            if !exact.isEmpty { return found(exact) }
             return fail("find_files", start, error.localizedDescription)
         }
     }
@@ -3339,7 +3494,7 @@ public final class MacActions: @unchecked Sendable {
         }
     }
 
-    // MARK: - 16. type_text(ref, text, submit) — Auto-Wait Stable Target + STALE_REF 1-shot Self-Healing
+    // MARK: - 16. type_text(ref, text, submit) — Auto-Wait + Readback Verify + Focused-Element Fallback
 
     private func typeText(
         ref: String,
@@ -3365,13 +3520,12 @@ public final class MacActions: @unchecked Sendable {
         if let sid = snapshotId,
            let evicted = axReader.snapshotStore.lookupExpired(ref: ref, snapshotId: sid) {
             if evicted.isSecure && !allowSecure {
-                return ToolExecutionResult(
-                    ok: false,
-                    tool: "type_text",
-                    status: "denied",
-                    ms: elapsedMs(since: start),
-                    detail: "Blocked typing into AXSecureTextField without explicit confirmation",
-                    error: "secure_text_field_blocked"
+                return securePasswordFieldBlocked(
+                    targetRect: nil,
+                    fallback: nil,
+                    role: evicted.role,
+                    subrole: nil,
+                    start: start
                 )
             }
             if let fresh = regroundElement(role: evicted.role, label: evicted.label, domId: evicted.domId) {
@@ -3387,7 +3541,130 @@ public final class MacActions: @unchecked Sendable {
             }
         }
 
+        // Stale/empty snapshot fallback: type into the system's currently focused UI element
+        // (e.g. Telegram, Slack, Mail "Add Account" modal sheet) with strict secure-field guard.
+        if let fallbackResult = performFocusedElementFallbackTypeText(
+            originalRef: ref,
+            text: text,
+            submit: submit,
+            allowSecure: allowSecure,
+            start: start
+        ) {
+            return fallbackResult
+        }
+
         return staleRefFailure("type_text", ref: ref, start: start)
+    }
+
+    private func securePasswordFieldBlocked(
+        targetRect: RectDTO?,
+        fallback: String?,
+        role: String?,
+        subrole: String?,
+        start: CFAbsoluteTime
+    ) -> ToolExecutionResult {
+        var data: [String: JSONValue] = [:]
+        if let fallback { data["fallback"] = .string(fallback) }
+        if let role, !role.isEmpty { data["role"] = .string(role) }
+        if let subrole, !subrole.isEmpty { data["subrole"] = .string(subrole) }
+        return ToolExecutionResult(
+            ok: false,
+            tool: "type_text",
+            status: "blocked",
+            ms: elapsedMs(since: start),
+            detail: "Refused typing into secure password field (AXSecureTextField) without explicit confirmation",
+            targetRect: targetRect,
+            data: data.isEmpty ? nil : data,
+            error: "Refused typing into secure password field (AXSecureTextField)"
+        )
+    }
+
+    private func performFocusedElementFallbackTypeText(
+        originalRef: String,
+        text: String,
+        submit: Bool,
+        allowSecure: Bool,
+        start: CFAbsoluteTime
+    ) -> ToolExecutionResult? {
+        guard let focusedTarget = resolveFocusedTarget() else {
+            return nil
+        }
+
+        let info = focusedTarget.info
+        // CRITICAL SECURITY: never type into AXSecureTextField without explicit confirmation.
+        if info.isSecure && !allowSecure {
+            return securePasswordFieldBlocked(
+                targetRect: info.rect,
+                fallback: "focused_element",
+                role: info.role,
+                subrole: info.subrole,
+                start: start
+            )
+        }
+
+        let beforeValue: String? = info.isSecure ? nil : focusedTarget.readValue()
+
+        // Type via CGEvent unicode keystrokes / clipboard-preserving paste (never AXSetValue-only).
+        var method = dispatchTypeText(text)
+        var retriedPaste = false
+        sleepMilliseconds(30)
+
+        var afterValue: String? = info.isSecure ? nil : focusedTarget.readValue()
+        if !info.isSecure,
+           method != "pasteboard_cmd_v",
+           TextReadbackVerifier.shouldRetryViaPaste(
+               typedText: text,
+               beforeValue: beforeValue,
+               afterValue: afterValue
+           ) {
+            focusedTarget.focusElement()
+            dispatchPasteText(text)
+            retriedPaste = true
+            method = "pasteboard_cmd_v_retry"
+            sleepMilliseconds(30)
+            afterValue = focusedTarget.readValue()
+        }
+
+        var verified = info.isSecure
+            ? false
+            : TextReadbackVerifier.isVerified(
+                typedText: text,
+                readback: afterValue,
+                beforeValue: beforeValue
+            )
+
+        if submit {
+            sleepMilliseconds(8)
+            dispatchSendReturn()
+            if !verified && !info.isSecure {
+                sleepMilliseconds(30)
+                let postSubmitValue = focusedTarget.readValue()
+                verified = TextReadbackVerifier.isVerified(
+                    typedText: text,
+                    readback: postSubmitValue,
+                    beforeValue: beforeValue
+                )
+            }
+        }
+
+        let targetName = !info.label.isEmpty ? info.label : (!info.role.isEmpty ? info.role : originalRef)
+        let detail = "Typed \(text.count) chars into focused element \(targetName)\(submit ? " + Return" : "") (fallback=focused_element, verified=\(verified))"
+
+        return ToolExecutionResult(
+            ok: true,
+            tool: "type_text",
+            ms: elapsedMs(since: start),
+            detail: detail,
+            targetRect: info.rect,
+            data: [
+                "method": .string(method),
+                "chars": .int(text.count),
+                "fallback": .string("focused_element"),
+                "verified": .bool(verified),
+                "retried_paste": .bool(retriedPaste),
+                "role": .string(info.role),
+            ]
+        )
     }
 
     private func performTypeText(
@@ -3399,21 +3676,29 @@ public final class MacActions: @unchecked Sendable {
         regrounded: Bool,
         start: CFAbsoluteTime
     ) -> ToolExecutionResult {
-        if stored.isSecure && !allowSecure {
-            return ToolExecutionResult(
-                ok: false,
-                tool: "type_text",
-                status: "denied",
-                ms: elapsedMs(since: start),
-                detail: "Blocked typing into AXSecureTextField without explicit confirmation",
+        var isSecureTarget = stored.isSecure
+        if let el = stored.elementBox?.element {
+            let liveRole = axStringAttribute(el, kAXRoleAttribute)
+            let liveSubrole = axStringAttribute(el, kAXSubroleAttribute)
+            if liveRole == "AXSecureTextField" || liveSubrole == "AXSecureTextField" {
+                isSecureTarget = true
+            }
+        }
+
+        if isSecureTarget && !allowSecure {
+            return securePasswordFieldBlocked(
                 targetRect: stored.rect,
-                error: "secure_text_field_blocked"
+                fallback: nil,
+                role: stored.role,
+                subrole: nil,
+                start: start
             )
         }
 
         var targetRect = stored.rect
+        let elementRef = stored.elementBox?.element
 
-        if let el = stored.elementBox?.element {
+        if let el = elementRef {
             AXUIElementSetMessagingTimeout(el, AXReader.perElementTimeout)
 
             switch waitForStableElementDetailed(el) {
@@ -3429,6 +3714,15 @@ public final class MacActions: @unchecked Sendable {
                         regrounded: true,
                         start: start
                     )
+                }
+                if let fallbackResult = performFocusedElementFallbackTypeText(
+                    originalRef: originalRef,
+                    text: text,
+                    submit: submit,
+                    allowSecure: allowSecure,
+                    start: start
+                ) {
+                    return fallbackResult
                 }
                 return staleRefFailure("type_text", ref: originalRef, start: start)
 
@@ -3458,6 +3752,15 @@ public final class MacActions: @unchecked Sendable {
                         start: start
                     )
                 }
+                if let fallbackResult = performFocusedElementFallbackTypeText(
+                    originalRef: originalRef,
+                    text: text,
+                    submit: submit,
+                    allowSecure: allowSecure,
+                    start: start
+                ) {
+                    return fallbackResult
+                }
                 return staleRefFailure("type_text", ref: originalRef, start: start)
             }
 
@@ -3476,6 +3779,15 @@ public final class MacActions: @unchecked Sendable {
                             start: start
                         )
                     }
+                    if let fallbackResult = performFocusedElementFallbackTypeText(
+                        originalRef: originalRef,
+                        text: text,
+                        submit: submit,
+                        allowSecure: allowSecure,
+                        start: start
+                    ) {
+                        return fallbackResult
+                    }
                     return staleRefFailure("type_text", ref: originalRef, start: start)
 
                 case .valid(let liveFrame):
@@ -3486,16 +3798,91 @@ public final class MacActions: @unchecked Sendable {
                 }
 
                 if targetRect.w > 0 && targetRect.h > 0 {
-                    performSyntheticClick(at: targetRect.center)
-                    usleep(15_000)
+                    dispatchClick(at: targetRect.center)
+                    sleepMilliseconds(15)
                 }
             }
         } else if targetRect.w > 0 && targetRect.h > 0 {
-            performSyntheticClick(at: targetRect.center)
-            usleep(15_000)
+            dispatchClick(at: targetRect.center)
+            sleepMilliseconds(15)
+            // Defense-in-depth for OCR-targeted clicks: if click landed in a secure field, refuse.
+            if let focused = resolveFocusedTarget(), focused.info.isSecure && !allowSecure {
+                return securePasswordFieldBlocked(
+                    targetRect: targetRect,
+                    fallback: nil,
+                    role: focused.info.role,
+                    subrole: focused.info.subrole,
+                    start: start
+                )
+            }
         }
 
-        let method = typeIntoFocusedElement(text, submit: submit)
+        func readCurrentValue() -> String? {
+            if isSecureTarget { return nil }
+            if let el = elementRef {
+                return readAXValueString(el)
+            }
+            if let reader = typeTextIO?.readElementValue {
+                return reader(originalRef)
+            }
+            return resolveFocusedTarget()?.readValue()
+        }
+
+        let beforeValue = readCurrentValue()
+        var method = dispatchTypeText(text)
+        var retriedPaste = false
+        sleepMilliseconds(30)
+
+        var afterValue = readCurrentValue()
+        // If typing/AXSetValue returned success on an Electron/web AXTextArea yet readback is still
+        // empty or unchanged, retry via focused click + clipboard-preserving paste.
+        if !isSecureTarget,
+           TextReadbackVerifier.shouldRetryViaPaste(
+               typedText: text,
+               beforeValue: beforeValue,
+               afterValue: afterValue
+           ) {
+            if let el = elementRef {
+                if case .valid(let liveFrame) = probeElementFrame(el) {
+                    targetRect = RectDTO(cgRect: liveFrame)
+                }
+            }
+            if targetRect.w > 0 && targetRect.h > 0 {
+                dispatchClick(at: targetRect.center)
+                sleepMilliseconds(20)
+            }
+            if let el = elementRef {
+                _ = AXUIElementSetAttributeValue(el, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+            }
+            dispatchPasteText(text)
+            retriedPaste = true
+            method = "pasteboard_cmd_v_retry"
+            sleepMilliseconds(30)
+            afterValue = readCurrentValue()
+        }
+
+        var verified = isSecureTarget
+            ? false
+            : TextReadbackVerifier.isVerified(
+                typedText: text,
+                readback: afterValue,
+                beforeValue: beforeValue
+            )
+
+        if submit {
+            sleepMilliseconds(8)
+            dispatchSendReturn()
+            if !verified && !isSecureTarget {
+                sleepMilliseconds(30)
+                let postSubmitValue = readCurrentValue()
+                verified = TextReadbackVerifier.isVerified(
+                    typedText: text,
+                    readback: postSubmitValue,
+                    beforeValue: beforeValue
+                )
+            }
+        }
+
         let targetName = stored.label.isEmpty ? originalRef : stored.label
         let detail = "Typed \(text.count) chars into \(targetName)\(submit ? " + Return" : "")\(regrounded ? " (regrounded)" : "")"
 
@@ -3509,8 +3896,138 @@ public final class MacActions: @unchecked Sendable {
                 "method": .string(method),
                 "chars": .int(text.count),
                 "regrounded": .bool(regrounded),
+                "verified": .bool(verified),
+                "retried_paste": .bool(retriedPaste),
             ]
         )
+    }
+
+    private func resolveFocusedTarget() -> TypeTextIO.FocusedTarget? {
+        if let io = typeTextIO {
+            return io.getFocusedTarget()
+        }
+        guard let focusedEl = systemFocusedUIElement() else {
+            return nil
+        }
+        let role = axStringAttribute(focusedEl, kAXRoleAttribute)
+        let subrole = axStringAttribute(focusedEl, kAXSubroleAttribute)
+        let labelCandidates = [
+            axStringAttribute(focusedEl, kAXTitleAttribute),
+            axStringAttribute(focusedEl, kAXDescriptionAttribute),
+            axStringAttribute(focusedEl, kAXPlaceholderValueAttribute),
+        ]
+        let label = labelCandidates.first(where: { !$0.isEmpty }) ?? ""
+        let rect = windowFrame(focusedEl).map { RectDTO(cgRect: $0) }
+        let info = FocusedElementInfo(role: role, subrole: subrole, label: label, rect: rect)
+        let box = AXElementBox(focusedEl)
+        return TypeTextIO.FocusedTarget(
+            info: info,
+            readValue: { [weak self] in
+                self?.readAXValueString(box.element)
+            },
+            focusElement: {
+                _ = AXUIElementSetAttributeValue(box.element, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+            }
+        )
+    }
+
+    private func systemFocusedUIElement() -> AXUIElement? {
+        let systemWide = AXUIElementCreateSystemWide()
+        AXUIElementSetMessagingTimeout(systemWide, AXReader.perElementTimeout)
+        var focusedRef: CFTypeRef?
+        let sysErr = AXUIElementCopyAttributeValue(
+            systemWide,
+            kAXFocusedUIElementAttribute as CFString,
+            &focusedRef
+        )
+        if sysErr == .success,
+           let obj = focusedRef,
+           CFGetTypeID(obj) == AXUIElementGetTypeID() {
+            let el = obj as! AXUIElement
+            AXUIElementSetMessagingTimeout(el, AXReader.perElementTimeout)
+            return el
+        }
+
+        // Fallback: query focused UI element directly on the frontmost user application
+        // (covers modal sheets / Electron apps when system-wide returns kAXErrorNoValue).
+        guard AXIsProcessTrusted(),
+              let frontApp = axReader.resolveFrontmostUserApp()?.app ?? NSWorkspace.shared.frontmostApplication else {
+            return nil
+        }
+        let appEl = AXUIElementCreateApplication(frontApp.processIdentifier)
+        AXUIElementSetMessagingTimeout(appEl, AXReader.perElementTimeout)
+        var appFocusedRef: CFTypeRef?
+        let appErr = AXUIElementCopyAttributeValue(
+            appEl,
+            kAXFocusedUIElementAttribute as CFString,
+            &appFocusedRef
+        )
+        guard appErr == .success,
+              let obj = appFocusedRef,
+              CFGetTypeID(obj) == AXUIElementGetTypeID() else {
+            return nil
+        }
+        let el = obj as! AXUIElement
+        AXUIElementSetMessagingTimeout(el, AXReader.perElementTimeout)
+        return el
+    }
+
+    private func readAXValueString(_ element: AXUIElement) -> String? {
+        var ref: CFTypeRef?
+        let err = AXUIElementCopyAttributeValue(element, kAXValueAttribute as CFString, &ref)
+        guard err == .success, let obj = ref else {
+            return nil
+        }
+        if let s = obj as? String {
+            return s
+        }
+        if let attr = obj as? NSAttributedString {
+            return attr.string
+        }
+        if let num = obj as? NSNumber {
+            return num.stringValue
+        }
+        return nil
+    }
+
+    private func dispatchTypeText(_ text: String) -> String {
+        if let io = typeTextIO {
+            return io.typeText(text)
+        }
+        return typeIntoFocusedElement(text, submit: false)
+    }
+
+    private func dispatchPasteText(_ text: String) {
+        if let io = typeTextIO {
+            io.pasteText(text)
+            return
+        }
+        pasteViaPreservedPasteboard(text)
+    }
+
+    private func dispatchSendReturn() {
+        if let io = typeTextIO {
+            io.sendReturn()
+            return
+        }
+        postSingleKey(CGKeyCode(kVK_Return))
+    }
+
+    private func dispatchClick(at point: CGPoint) {
+        if let io = typeTextIO {
+            io.clickPoint(point)
+            return
+        }
+        performSyntheticClick(at: point)
+    }
+
+    private func sleepMilliseconds(_ ms: Int) {
+        if let io = typeTextIO {
+            io.sleepMs(ms)
+            return
+        }
+        guard ms > 0 else { return }
+        usleep(UInt32(ms * 1000))
     }
 
     private func typeIntoFocusedElement(_ text: String, submit: Bool) -> String {
