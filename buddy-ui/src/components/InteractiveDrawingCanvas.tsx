@@ -19,6 +19,8 @@ interface InteractiveDrawingCanvasProps {
   drawing: InteractiveDrawing | null;
   streaming: boolean;
   streamingStrokeCount: number;
+  streamingPartialSvg?: string | null;
+  fallbackReason?: string | null;
   highlightedPartId: string | null;
   drawStatus: DrawStatusInfo | null;
   reducedMotion: boolean;
@@ -39,6 +41,8 @@ export function InteractiveDrawingCanvas({
   drawing,
   streaming,
   streamingStrokeCount,
+  streamingPartialSvg = null,
+  fallbackReason = null,
   highlightedPartId,
   drawStatus,
   reducedMotion,
@@ -52,9 +56,10 @@ export function InteractiveDrawingCanvas({
   const [walking, setWalking] = useState(false);
   const [copied, setCopied] = useState(false);
 
+  const rawMarkup = drawing?.svg || (streaming ? streamingPartialSvg || '' : '');
   const safeSvg = useMemo(
-    () => (drawing?.svg ? sanitizeSvgMarkup(drawing.svg) : ''),
-    [drawing?.svg],
+    () => (rawMarkup ? sanitizeSvgMarkup(rawMarkup) : ''),
+    [rawMarkup],
   );
 
   const activePartId = hoveredPartId ?? highlightedPartId ?? drawing?.parts?.[0]?.id ?? null;
@@ -133,6 +138,7 @@ export function InteractiveDrawingCanvas({
   };
 
   const isF13Live = drawing?.provider === 'f13';
+  const activeFallback = drawing?.f13_fallback_reason || fallbackReason;
   const currentMode = drawStatus?.draw_mode ?? 'auto';
   const nextMode: 'auto' | 'f13' | 'local' =
     currentMode === 'auto' ? 'local' : currentMode === 'local' ? 'f13' : 'auto';
@@ -153,12 +159,25 @@ export function InteractiveDrawingCanvas({
             {isF13Live ? <Sparkles size={11} /> : <Cpu size={11} />}
             <span>
               {streaming
-                ? `DRAWING · STROKE ${streamingStrokeCount + 1}`
+                ? `DRAWING · STROKE ${Math.max(1, streamingStrokeCount)}`
                 : isF13Live
                   ? 'F13 · LIVE SVG'
-                  : 'LOCAL DSL · 0 B'}
+                  : '4B DSL · 0 B'}
             </span>
           </span>
+          {Boolean(activeFallback) && (
+            <span
+              className="bib-draw-badge"
+              style={{
+                background: 'rgba(245, 196, 67, 0.18)',
+                border: '1px solid rgba(245, 196, 67, 0.5)',
+                color: '#fde68a',
+              }}
+              title={drawing?.f13_fallback_detail || `Online fallback (${activeFallback})`}
+            >
+              <span>FALLBACK · 4B LOCAL</span>
+            </span>
+          )}
           <h3 className="bib-draw-card__title">
             {drawing?.title || 'Sketching explanation…'}
           </h3>

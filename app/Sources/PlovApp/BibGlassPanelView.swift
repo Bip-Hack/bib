@@ -128,7 +128,7 @@ struct BibGlassPanelView: View {
 
     /// Before anything is asked the panel is a slim type-to-Bib bar.
     private var isBarMode: Bool {
-        !session.hasTurns && !session.isAwaitingAnswer && !state.isVoiceListening
+        !session.hasTurns && !session.isAwaitingAnswer && !state.isVoiceListening && !state.drawingOverlay.isVisible
     }
 
     private var showsFollowUpBar: Bool {
@@ -399,7 +399,13 @@ struct BibGlassPanelView: View {
                 turnView(turn, previous: index > 0 ? turns[index - 1] : nil)
             }
 
-            if session.isAwaitingAnswer {
+            if state.drawingOverlay.isVisible {
+                DrawingOverlayCardView(drawingState: state.drawingOverlay, embeddedInPanel: true)
+                    .padding(.top, 18)
+                    .transition(.opacity.combined(with: .offset(y: 6)))
+            }
+
+            if session.isAwaitingAnswer && !state.drawingOverlay.isVisible {
                 BibThinkingLabel(reduceMotion: reduceMotion)
                     .padding(.top, 26)
                     .transition(.opacity)
@@ -424,6 +430,7 @@ struct BibGlassPanelView: View {
         .padding(.bottom, 14)
         .frame(maxWidth: .infinity, alignment: .leading)
         .animation(reduceMotion ? BibPanelMotion.reduced : BibPanelMotion.morph, value: session.isAwaitingAnswer)
+        .animation(reduceMotion ? BibPanelMotion.reduced : BibPanelMotion.morph, value: state.drawingOverlay.isVisible)
         .animation(reduceMotion ? BibPanelMotion.reduced : BibPanelMotion.morph, value: state.pendingApproval?.actionId)
     }
 

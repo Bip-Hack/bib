@@ -71,6 +71,9 @@ final class BipLiveVerifyRunner {
             if mode == "notch-band" {
                 await runNotchBandSuite()
             }
+            if mode == "drawing-live" {
+                await runLiveDrawingClip()
+            }
             pointerWindow?.orderOut(nil)
             backdropWindow?.orderOut(nil)
             NSApplication.shared.terminate(nil)
@@ -150,6 +153,93 @@ final class BipLiveVerifyRunner {
         notchController.refreshPlacement()
         notchController.refreshBackdropSample()
         state.syncNotchActivity()
+    }
+
+    private func runLiveDrawingClip() async {
+        guard let screen = NSScreen.main ?? NSScreen.screens.first else { return }
+        notchController.suspendsPointerTracking = true
+        defer { notchController.suspendsPointerTracking = false }
+
+        let env = ProcessInfo.processInfo.environment
+        let prompt = env["BIP_LIVE_DRAW_PROMPT"] ?? "Explain OAuth 2.0 with a diagram"
+        let clipName = env["BIP_LIVE_DRAW_CLIP_NAME"] ?? "drawing-live"
+        let maxDuration = Double(env["BIP_LIVE_DRAW_MAX_SEC"] ?? "18.0") ?? 18.0
+
+        installBackdrop(theme: .dark, showsHardwareCutout: true)
+        resetScene(simulateNotch: true, edge: .top)
+        for _ in 0..<25 {
+            if state.connectionState == .connected { break }
+            try? await Task.sleep(for: .milliseconds(150))
+        }
+        if let anchor = notchController.panelAnchor {
+            glassPanelController.presentChatPanel(anchoredTo: anchor.frame, edge: anchor.edge)
+        }
+        try? await Task.sleep(for: .milliseconds(250))
+
+        let fullBounds = CGRect(x: 0, y: 0, width: screen.frame.width, height: screen.frame.height)
+        let url = outputDirectory.appendingPathComponent("\(clipName).mp4")
+        try? FileManager.default.removeItem(at: url)
+        let width = Int(fullBounds.width)
+        let height = Int(fullBounds.height)
+        guard let writer = try? AVAssetWriter(outputURL: url, fileType: .mp4) else { return }
+
+        let settings: [String: Any] = [
+            AVVideoCodecKey: AVVideoCodecType.h264,
+            AVVideoWidthKey: width,
+            AVVideoHeightKey: height,
+            AVVideoCompressionPropertiesKey: [AVVideoAverageBitRateKey: 6_000_000]
+        ]
+        let input = AVAssetWriterInput(mediaType: .video, outputSettings: settings)
+        input.expectsMediaDataInRealTime = false
+        let attrs: [String: Any] = [
+            kCVPixelBufferPixelFormatTypeKey as String: Int(kCVPixelFormatType_32BGRA),
+            kCVPixelBufferWidthKey as String: width,
+            kCVPixelBufferHeightKey as String: height
+        ]
+        let adaptor = AVAssetWriterInputPixelBufferAdaptor(
+            assetWriterInput: input,
+            sourcePixelBufferAttributes: attrs
+        )
+        guard writer.canAdd(input) else { return }
+        writer.add(input)
+        writer.startWriting()
+        writer.startSession(atSourceTime: .zero)
+
+        let fps: Int32 = 24
+        let frameStep = 1.0 / Double(fps)
+        let maxFrames = Int((maxDuration * Double(fps)).rounded())
+        let startUptime = ProcessInfo.processInfo.systemUptime
+        var submitted = false
+        var completedAtUptime: TimeInterval?
+
+        for frameIndex in 0..<maxFrames {
+            let targetElapsed = Double(frameIndex) * frameStep
+            let nowElapsed = ProcessInfo.processInfo.systemUptime - startUptime
+            if targetElapsed > nowElapsed {
+                try? await Task.sleep(for: .seconds(targetElapsed - nowElapsed))
+            }
+            let liveElapsed = ProcessInfo.processInfo.systemUptime - startUptime
+            if !submitted && liveElapsed >= 0.25 {
+                submitted = true
+                glassPanelController.ask(prompt)
+            }
+            if submitted && completedAtUptime == nil && state.drawingOverlay.activeDrawing != nil {
+                completedAtUptime = ProcessInfo.processInfo.systemUptime
+            }
+            if input.isReadyForMoreMediaData,
+               let cgImage = Self.captureScreenCGImage(bounds: fullBounds),
+               let pb = Self.makePixelBuffer(from: cgImage, width: width, height: height, pool: adaptor.pixelBufferPool) {
+                let pts = CMTime(value: CMTimeValue(frameIndex), timescale: fps)
+                adaptor.append(pb, withPresentationTime: pts)
+            }
+            if let doneTime = completedAtUptime, ProcessInfo.processInfo.systemUptime - doneTime >= 1.5 {
+                break
+            }
+        }
+
+        input.markAsFinished()
+        await writer.finishWriting()
+        captureStills(prefix: clipName)
     }
 
     // MARK: - Stills Suite (Light & Dark Wallpapers + Notch / Non-Notch / Side Dock / Freeze)

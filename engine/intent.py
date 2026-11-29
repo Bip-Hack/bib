@@ -17,13 +17,15 @@ from dataclasses import dataclass
 from typing import Literal
 
 try:
+    from .drawing_dsl import is_draw_prompt
     from .make_reel import is_reel_prompt
     from .system_control import is_system_control_request
 except ImportError:
+    from drawing_dsl import is_draw_prompt
     from make_reel import is_reel_prompt
     from system_control import is_system_control_request
 
-TurnKind = Literal["chat", "action", "teach", "approve", "reject", "undo", "clarify"]
+TurnKind = Literal["chat", "action", "teach", "draw", "approve", "reject", "undo", "clarify"]
 
 # Whisper and Apple STT regularly hear the wake name "Bib" as one of these.
 _WAKE_NAME_RE = re.compile(
@@ -151,6 +153,9 @@ def classify_turn(transcript: str, *, has_pending_action: bool = False) -> TurnI
     if is_vague_reference(prompt):
         return TurnIntent("clarify", prompt, "vague_reference")
 
+    if is_draw_prompt(prompt):
+        return TurnIntent("draw", prompt, "draw_request")
+
     if _TEACH_RE.search(prompt):
         return TurnIntent("teach", prompt, "teach_request")
 
@@ -208,4 +213,9 @@ _QUESTION_START_RE = re.compile(
 def is_conversational_question(prompt: str) -> bool:
     """A chat turn phrased as a question ("are you smarter than siri") needs no UI decision call."""
     text = strip_wake_name(prompt)
-    return bool(_QUESTION_START_RE.match(text)) and not _ACTION_START_RE.match(text) and not _TEACH_RE.search(text)
+    return (
+        bool(_QUESTION_START_RE.match(text))
+        and not _ACTION_START_RE.match(text)
+        and not _TEACH_RE.search(text)
+        and not is_draw_prompt(text)
+    )

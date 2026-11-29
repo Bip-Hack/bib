@@ -106,6 +106,8 @@ export function OverlayView({ engine, eye, reducedMotion }: OverlayViewProps) {
                 drawing={engine.activeDrawing}
                 streaming={engine.drawingStreaming}
                 streamingStrokeCount={engine.drawingStrokeCount}
+                streamingPartialSvg={engine.drawingPartialSvg}
+                fallbackReason={engine.drawingFallbackReason}
                 highlightedPartId={engine.highlightedPartId}
                 drawStatus={engine.drawStatus}
                 reducedMotion={reducedMotion}

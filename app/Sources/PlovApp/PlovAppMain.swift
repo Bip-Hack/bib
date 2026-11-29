@@ -522,6 +522,9 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
             onEvent: { [weak self] event in
                 guard let self else { return }
                 self.state.apply(event: event)
+                if event.eventType == "draw_start" {
+                    self.glassPanelController?.showDrawingPanelIfNeeded(prompt: event.prompt)
+                }
                 if self.state.pendingApproval != nil {
                     self.glassPanelController?.showApprovalCardIfNeeded()
                 }
@@ -535,6 +538,7 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
                         self.controlRoomController?.refreshEngineCapabilities()
                     }
                     Task { @MainActor [weak self] in
+                        guard self?.state.persistsPreferences == true else { return }
                         await self?.settingsStore?.syncEverythingToEngine()
                     }
                 }
@@ -926,6 +930,7 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
 
     private func clearBeamAndSync() {
         let activeSessionId = state.teachSession?.sessionId
+        let hadDrawing = state.drawingOverlay.isVisible
         let baseURL = state.engineBaseURL
         state.clearBeam()
         webViewBridge?.pushOverlayEvent(
@@ -939,6 +944,11 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
         if let activeSessionId, !activeSessionId.hasPrefix("demo-") {
             Task {
                 await PlovEngineHTTPClient.clearTeach(baseURL: baseURL, sessionId: activeSessionId)
+            }
+        }
+        if hadDrawing {
+            Task {
+                await PlovEngineHTTPClient.clearDrawing(baseURL: baseURL)
             }
         }
     }

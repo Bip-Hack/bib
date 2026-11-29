@@ -175,6 +175,8 @@ export interface PlovEngineSnapshot {
   activeDrawing: InteractiveDrawing | null;
   drawingStreaming: boolean;
   drawingStrokeCount: number;
+  drawingPartialSvg: string | null;
+  drawingFallbackReason: string | null;
   highlightedPartId: string | null;
   drawStatus: DrawStatusInfo | null;
   requestDrawing: (prompt: string, options?: { mode?: 'auto' | 'f13' | 'local'; walkthrough?: boolean }) => Promise<void>;
@@ -653,6 +655,8 @@ export function usePlovEngine(): PlovEngineSnapshot {
   const [activeDrawing, setActiveDrawing] = useState<InteractiveDrawing | null>(null);
   const [drawingStreaming, setDrawingStreaming] = useState<boolean>(false);
   const [drawingStrokeCount, setDrawingStrokeCount] = useState<number>(0);
+  const [drawingPartialSvg, setDrawingPartialSvg] = useState<string | null>(null);
+  const [drawingFallbackReason, setDrawingFallbackReason] = useState<string | null>(null);
   const [highlightedPartId, setHighlightedPartId] = useState<string | null>(null);
   const [drawStatus, setDrawStatus] = useState<DrawStatusInfo | null>(null);
   const localCompareRoundsRef = useRef<CompareResult[]>([]);
@@ -1007,6 +1011,9 @@ export function usePlovEngine(): PlovEngineSnapshot {
         return;
       }
       if (event.type === 'draw_start') {
+        setActiveDrawing(null);
+        setDrawingPartialSvg(null);
+        setDrawingFallbackReason(event.f13_fallback_reason ?? null);
         setDrawingStreaming(true);
         setDrawingStrokeCount(0);
         setBusy(true);
@@ -1023,10 +1030,18 @@ export function usePlovEngine(): PlovEngineSnapshot {
         setDrawingStrokeCount((prev) =>
           typeof event.stroke_index === 'number' ? Math.max(prev, event.stroke_index + 1) : prev + 1,
         );
+        if (typeof event.partial_svg === 'string' && event.partial_svg.includes('<svg')) {
+          setDrawingPartialSvg(event.partial_svg);
+        }
+        if (event.f13_fallback_reason) {
+          setDrawingFallbackReason(event.f13_fallback_reason);
+        }
         return;
       }
       if (event.type === 'draw_complete' && event.drawing) {
         setDrawingStreaming(false);
+        setDrawingPartialSvg(null);
+        setDrawingFallbackReason(event.drawing.f13_fallback_reason ?? event.f13_fallback_reason ?? null);
         setActiveDrawing(event.drawing);
         setHighlightedPartId(event.drawing.parts?.[0]?.id ?? null);
         setBusy(false);
@@ -1052,6 +1067,8 @@ export function usePlovEngine(): PlovEngineSnapshot {
       }
       if (event.type === 'draw_clear') {
         setActiveDrawing(null);
+        setDrawingPartialSvg(null);
+        setDrawingFallbackReason(null);
         setDrawingStreaming(false);
         setHighlightedPartId(null);
         return;
@@ -1998,7 +2015,7 @@ export function usePlovEngine(): PlovEngineSnapshot {
 
       try {
         const controller = new AbortController();
-        const timeout = window.setTimeout(() => controller.abort(), 25000);
+        const timeout = window.setTimeout(() => controller.abort(), 45000);
         let response: Response;
         try {
           response = await fetch(`${ENGINE_HTTP_BASE}/api/command`, {
@@ -2046,6 +2063,13 @@ export function usePlovEngine(): PlovEngineSnapshot {
         if (data.model) setModelName(data.model);
         applyPersonaAndTierFields(data);
         applyCompareFields(data);
+        if (data.drawing) {
+          setDrawingStreaming(false);
+          setDrawingPartialSvg(null);
+          setDrawingFallbackReason(data.drawing.f13_fallback_reason ?? null);
+          setActiveDrawing(data.drawing);
+          setHighlightedPartId(data.drawing.parts?.[0]?.id ?? null);
+        }
         const nextTeach = parseTeachSession(data);
         if (nextTeach !== undefined) setTeach(nextTeach);
         if (data.source_mode === 'online' || data.online_search === true) {
@@ -2508,6 +2532,8 @@ export function usePlovEngine(): PlovEngineSnapshot {
     activeDrawing,
     drawingStreaming,
     drawingStrokeCount,
+    drawingPartialSvg,
+    drawingFallbackReason,
     highlightedPartId,
     drawStatus,
     requestDrawing,

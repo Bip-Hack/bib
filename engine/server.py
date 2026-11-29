@@ -550,7 +550,7 @@ class ResearchSearchRequest(BaseModel):
 class DrawRequest(BaseModel):
     prompt: str = Field(..., min_length=1, max_length=1500)
     mode: Literal["auto", "f13", "local"] | None = None
-    accent: str | None = "#4FD1FF"
+    accent: str | None = None
     include_screen: bool = False
     use_llm: bool = True
     pid: int | None = None
@@ -2409,6 +2409,7 @@ async def lifespan(_app: FastAPI):
     finally:
         await voice_daemon.stop_whisper_server()
         await compare_manager.stop_trained_server()
+        await model_router.stop_draw_4b_tier()
         await model_router.stop_deep_tier()
         await http_client.aclose()
         http_client = None
@@ -3021,6 +3022,24 @@ async def _run_multistep_command(
 @app.post("/api/command", response_model=None)
 async def run_command_endpoint(req: CommandRequest) -> Any:
     assert http_client is not None
+    should_route_draw = req.draw_mode is True or (
+        req.draw_mode is None
+        and not is_safety_context(req.prompt)
+        and _find_destructive_keyword(req.prompt) is None
+        and is_draw_prompt(req.prompt, has_lasso=req.lasso_rect is not None)
+    )
+    if should_route_draw and not req.stream:
+        draw_req = DrawRequest(
+            prompt=req.prompt,
+            include_screen=req.lasso_rect is not None,
+            pid=req.pid,
+            app=req.app,
+            max_nodes=min(req.max_nodes, 120),
+            lasso_rect=req.lasso_rect,
+            voice_enabled=req.voice_enabled,
+        )
+        return await _run_draw_pipeline(draw_req)
+
     if req.stream and req.teach_mode is not True:
         stream_req = VoiceStreamTurnRequest(
             prompt=req.prompt,
@@ -3107,26 +3126,6 @@ async def run_command_endpoint(req: CommandRequest) -> Any:
             dry_run=bool(req.dry_run or settings_store.dry_run),
             voice_enabled=req.voice_enabled,
         )
-
-    if (
-        req.draw_mode is True
-        or (
-            req.draw_mode is None
-            and not is_safety_context(req.prompt)
-            and _find_destructive_keyword(req.prompt) is None
-            and is_draw_prompt(req.prompt, has_lasso=req.lasso_rect is not None)
-        )
-    ):
-        draw_req = DrawRequest(
-            prompt=req.prompt,
-            include_screen=req.lasso_rect is not None,
-            pid=req.pid,
-            app=req.app,
-            max_nodes=min(req.max_nodes, 120),
-            lasso_rect=req.lasso_rect,
-            voice_enabled=req.voice_enabled,
-        )
-        return await _run_draw_pipeline(draw_req)
 
     total_start = time.perf_counter()
     effective_spicy = persona_state.spicy_mode if req.spicy_mode is None else bool(req.spicy_mode)
@@ -4958,6 +4957,27 @@ async def _prepare_draw_screen_context(
     return app_name, window_title, elements, lasso_match, ax_ms
 
 
+async def _resolve_draw_llm_target(*, use_llm: bool) -> tuple[str, str, bool]:
+    """Resolve the offline Drawing DSL endpoint, lazily loading trained 4B within 16 GB budget."""
+    assert http_client is not None
+    if not use_llm:
+        return LLAMA_BASE_URL, "BIP 4B · Distil", False
+
+    # Keep 16 GB unified memory clean before loading the 4B Drawing DSL model (~3.1 GB).
+    if _deep_prewarm_task is not None and not _deep_prewarm_task.done():
+        _deep_prewarm_task.cancel()
+    if not compare_manager.enabled:
+        await compare_manager.stop_trained_server()
+
+    draw_url, draw_label, _fallback = await model_router.ensure_draw_4b_ready(http_client)
+    if draw_url:
+        return draw_url, draw_label, True
+
+    llama_ready, model_info = await check_llama_health(http_client)
+    model_label = model_info.get("model_name") or "Qwen3.5-2B"
+    return LLAMA_BASE_URL, model_label, llama_ready
+
+
 async def _run_draw_pipeline(req: DrawRequest) -> dict[str, Any]:
     global _active_draw_walkthrough_task
     assert http_client is not None
@@ -4965,24 +4985,78 @@ async def _run_draw_pipeline(req: DrawRequest) -> dict[str, Any]:
         _active_draw_walkthrough_task.cancel()
 
     app_name, window_title, elements, lasso_match, ax_ms = await _prepare_draw_screen_context(req)
-    llama_ready, model_info = await check_llama_health(http_client)
-    model_label = model_info.get("model_name") or "Qwen3.5-2B"
     should_speak = req.voice_enabled if req.voice_enabled is not None else voice_daemon.enabled
 
+    # Only spin up the lazy 4B server if we are not going to complete purely online via F13.
+    effective_draw_mode = (req.mode or f13_draw_manager.mode).strip().lower()
+    if settings_store.offline_only:
+        effective_draw_mode = "local"
+    draw_status = f13_draw_manager.get_status()
+    likely_local = effective_draw_mode == "local" or not draw_status.get("f13_live_ready")
+    if likely_local and req.use_llm:
+        draw_llama_url, model_label, llm_ready = await _resolve_draw_llm_target(use_llm=True)
+    else:
+        draw_llama_url, model_label, llm_ready = LLAMA_BASE_URL, "BIP 4B · Distil", bool(req.use_llm)
+
     final_drawing: dict[str, Any] | None = None
-    async for ev in f13_draw_manager.stream_generate(
-        req.prompt,
-        mode=req.mode,
-        llama_url=LLAMA_BASE_URL,
-        model_label=model_label,
-        app_name=app_name,
-        window_title=window_title,
-        elements=elements,
-        lasso_match=lasso_match,
-        accent=req.accent,
-        use_llm=bool(req.use_llm and llama_ready),
-        client=http_client,
-    ):
+    fallback_seen: dict[str, Any] | None = None
+
+    async def _stream_with_lazy_4b():
+        nonlocal draw_llama_url, model_label, llm_ready, fallback_seen
+        resolved_mode = (
+            "local"
+            if settings_store.offline_only
+            else (req.mode or f13_draw_manager.mode).strip().lower()
+        )
+        if resolved_mode != "local":
+            completed_online = False
+            try_online = resolved_mode == "f13" or (
+                resolved_mode == "auto" and draw_status.get("f13_configured")
+            )
+            if try_online:
+                async for online_ev in f13_draw_manager.stream_f13_online(
+                    req.prompt,
+                    app_name=app_name,
+                    window_title=window_title,
+                    elements=elements,
+                    lasso_match=lasso_match,
+                    accent=req.accent,
+                    allow_probe_non_sk=True,
+                    client=http_client,
+                ):
+                    if online_ev.get("event") == "fallback":
+                        fallback_seen = online_ev
+                        yield online_ev
+                        break
+                    if online_ev.get("event") == "complete":
+                        completed_online = True
+                    yield online_ev
+                if completed_online:
+                    return
+
+        if req.use_llm and not likely_local:
+            draw_llama_url, model_label, llm_ready = await _resolve_draw_llm_target(use_llm=True)
+
+        async for local_ev in f13_draw_manager.stream_local_dsl(
+            req.prompt,
+            llama_url=draw_llama_url,
+            model_label=model_label,
+            app_name=app_name,
+            window_title=window_title,
+            elements=elements,
+            lasso_match=lasso_match,
+            use_llm=bool(req.use_llm and llm_ready),
+            client=http_client,
+        ):
+            if fallback_seen:
+                local_ev["f13_fallback_reason"] = fallback_seen.get("reason")
+                local_ev["f13_fallback_detail"] = fallback_seen.get("detail")
+                if local_ev.get("event") == "complete":
+                    local_ev["drawing"]["f13_fallback_reason"] = fallback_seen.get("reason")
+                    local_ev["drawing"]["f13_fallback_detail"] = fallback_seen.get("detail")
+            yield local_ev
+
+    async for ev in _stream_with_lazy_4b():
         kind = ev.get("event")
         if kind == "start":
             await hub.broadcast(
@@ -4995,6 +5069,8 @@ async def _run_draw_pipeline(req: DrawRequest) -> dict[str, Any]:
                     "provider": ev.get("provider"),
                     "source_mode": ev.get("source_mode"),
                     "source_label": ev.get("source_label"),
+                    "f13_fallback_reason": ev.get("f13_fallback_reason"),
+                    "cloud_fallback": bool(ev.get("f13_fallback_reason")),
                     "prompt": req.prompt,
                     "bytes_sent_cloud": ev.get("bytes_sent_cloud", 0),
                     "timestamp": _utc_now(),
@@ -5011,9 +5087,11 @@ async def _run_draw_pipeline(req: DrawRequest) -> dict[str, Any]:
                     "drawing_id": ev.get("drawing_id"),
                     "provider": ev.get("provider"),
                     "stroke_index": ev.get("stroke_index"),
+                    "shape": ev.get("shape"),
                     "part": ev.get("part"),
                     "part_svg": ev.get("part_svg"),
                     "partial_svg": ev.get("partial_svg"),
+                    "f13_fallback_reason": ev.get("f13_fallback_reason"),
                     "ttfs_ms": ev.get("ttfs_ms"),
                     "timestamp": _utc_now(),
                 },
@@ -5069,6 +5147,8 @@ async def _run_draw_pipeline(req: DrawRequest) -> dict[str, Any]:
         "risk": "safe",
         "source_mode": final_drawing.get("source_mode", "offline"),
         "source_label": final_drawing.get("source_label"),
+        "f13_fallback_reason": final_drawing.get("f13_fallback_reason"),
+        "cloud_fallback": bool(final_drawing.get("f13_fallback_reason")),
         "bytes_sent_cloud": bytes_sent,
         "prompt": req.prompt,
         "app": app_name or "BIP Canvas",
@@ -5088,7 +5168,11 @@ async def _run_draw_pipeline(req: DrawRequest) -> dict[str, Any]:
 
 @app.get("/api/draw/status")
 async def get_draw_status() -> dict[str, Any]:
-    return f13_draw_manager.get_status()
+    status = f13_draw_manager.get_status()
+    if http_client is not None:
+        router_status = await model_router.get_status(http_client, fast_ready=None)
+        status["draw_4b_tier"] = router_status.get("draw_4b_tier")
+    return status
 
 
 @app.post("/api/draw/mode")
@@ -5302,24 +5386,48 @@ async def stream_drawing(req: DrawRequest) -> StreamingResponse:
     """True SSE stream emitting progressive strokes (`start` -> `stroke`* -> `complete`)."""
     assert http_client is not None
     app_name, window_title, elements, lasso_match, _ = await _prepare_draw_screen_context(req)
-    llama_ready, model_info = await check_llama_health(http_client)
-    model_label = model_info.get("model_name") or "Qwen3.5-2B"
+    effective_mode = "local" if settings_store.offline_only else req.mode
+    draw_status = f13_draw_manager.get_status()
+    likely_local = (effective_mode or f13_draw_manager.mode) == "local" or not draw_status.get("f13_live_ready")
+    if likely_local and req.use_llm:
+        draw_llama_url, model_label, llm_ready = await _resolve_draw_llm_target(use_llm=True)
+    else:
+        draw_llama_url, model_label, llm_ready = LLAMA_BASE_URL, "BIP 4B · Distil", bool(req.use_llm)
 
     async def _gen():
         async for ev in f13_draw_manager.stream_generate(
             req.prompt,
-            mode=req.mode,
-            llama_url=LLAMA_BASE_URL,
+            mode=effective_mode,
+            llama_url=draw_llama_url,
             model_label=model_label,
             app_name=app_name,
             window_title=window_title,
             elements=elements,
             lasso_match=lasso_match,
             accent=req.accent,
-            use_llm=bool(req.use_llm and llama_ready),
+            use_llm=bool(req.use_llm and llm_ready),
             client=http_client,
         ):
-            if ev.get("event") == "stroke":
+            if ev.get("event") == "start":
+                await hub.broadcast(
+                    {
+                        "type": "draw_start",
+                        "state": "working",
+                        "beam": "active",
+                        "action": "draw",
+                        "drawing_id": ev.get("drawing_id"),
+                        "provider": ev.get("provider"),
+                        "source_mode": ev.get("source_mode"),
+                        "source_label": ev.get("source_label"),
+                        "f13_fallback_reason": ev.get("f13_fallback_reason"),
+                        "cloud_fallback": bool(ev.get("f13_fallback_reason")),
+                        "prompt": req.prompt,
+                        "bytes_sent_cloud": ev.get("bytes_sent_cloud", 0),
+                        "timestamp": _utc_now(),
+                    },
+                    update_last_event=False,
+                )
+            elif ev.get("event") == "stroke":
                 await hub.broadcast(
                     {
                         "type": "draw_stroke",
@@ -5342,6 +5450,11 @@ async def stream_drawing(req: DrawRequest) -> StreamingResponse:
                         "drawing_id": drawing.get("drawing_id"),
                         "drawing": drawing,
                         "speech": drawing.get("summary"),
+                        "model": drawing.get("model"),
+                        "source_mode": drawing.get("source_mode", "offline"),
+                        "source_label": drawing.get("source_label"),
+                        "f13_fallback_reason": drawing.get("f13_fallback_reason"),
+                        "cloud_fallback": bool(drawing.get("f13_fallback_reason")),
                         "latency_ms": drawing.get("total_ms"),
                         "ttfs_ms": drawing.get("ttfs_ms"),
                         "bytes_sent_cloud": drawing.get("bytes_sent_cloud", 0),
@@ -5772,6 +5885,12 @@ async def _iter_voice_stream_turn(req: VoiceStreamTurnRequest):
     if intent.kind == "clarify" and req.lasso_rect is not None:
         # "Click this" with a circled region is not vague: the lasso is the referent.
         intent = type(intent)("action", intent.prompt, "lasso_referent")
+    if (
+        intent.kind == "chat"
+        and req.lasso_rect is not None
+        and is_draw_prompt(intent.prompt, has_lasso=True)
+    ):
+        intent = type(intent)("draw", intent.prompt, "lasso_draw")
     if intent.kind == "chat" and system_control.owns(intent.prompt):
         # "it's still on" right after a Wi-Fi/volume change re-checks and retries; it is not banter.
         intent = type(intent)("action", intent.prompt, "system_control_followup")
@@ -5900,6 +6019,22 @@ async def _iter_voice_action_turn(req: VoiceStreamTurnRequest, kind: str, prompt
                 mode="local",
                 voice_enabled=should_speak,
             )
+        elif (
+            kind == "draw"
+            and not is_safety_context(prompt)
+            and _find_destructive_keyword(prompt) is None
+        ):
+            result = await _run_draw_pipeline(
+                DrawRequest(
+                    prompt=prompt,
+                    include_screen=req.lasso_rect is not None,
+                    pid=req.pid,
+                    app=req.app,
+                    lasso_rect=req.lasso_rect,
+                    voice_enabled=False,
+                )
+            )
+            speech = str(result.get("speech") or "Diagram ready.")
         else:
             if (
                 not is_safety_context(prompt)

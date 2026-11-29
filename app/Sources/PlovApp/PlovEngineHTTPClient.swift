@@ -212,6 +212,14 @@ enum PlovEngineHTTPClient {
         _ = try? await URLSession.shared.data(for: request)
     }
 
+    static func clearDrawing(baseURL: URL) async {
+        let url = baseURL.appendingPathComponent("api/draw/clear")
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 3.0
+        _ = try? await URLSession.shared.data(for: request)
+    }
+
     static func streamVoiceTurn(
         baseURL: URL,
         prompt: String,
@@ -279,7 +287,7 @@ enum PlovEngineHTTPClient {
         let url = baseURL.appendingPathComponent("api/command")
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
-        request.timeoutInterval = 30.0
+        request.timeoutInterval = 45.0
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try JSONEncoder().encode(
             CommandPayload(

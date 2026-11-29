@@ -195,6 +195,12 @@ final class BibGlassPanelController {
             state.isNotchAnswerVisible = false
             return
         }
+        if state.drawingOverlay.isVisible {
+            voiceRoutesToNotch = false
+            state.isNotchAnswerVisible = false
+            present(focusInput: false)
+            return
+        }
         if NotchAnswerLayout.fits(last.text) && notchHostsAnswers() {
             if !state.isNotchAnswerVisible {
                 withAnimation(Self.morphAnimation) {
@@ -252,6 +258,22 @@ final class BibGlassPanelController {
         if approvalIsDockedInNotch() || (!isShown && controlRoomOwnsConversation()) {
             return
         }
+        present(focusInput: false)
+    }
+
+    /// Opens the attached glass panel when a live F13 or 4B DSL drawing begins streaming.
+    func showDrawingPanelIfNeeded(prompt: String?) {
+        if !isShown && controlRoomOwnsConversation() {
+            return
+        }
+        if !session.hasTurns, let prompt, !prompt.isEmpty {
+            session.beginExchange()
+            session.setUserText(prompt, live: false)
+            session.beginAwaitingAnswer()
+        }
+        session.isExpanded = true
+        voiceRoutesToNotch = false
+        state.isNotchAnswerVisible = false
         present(focusInput: false)
     }
 
@@ -583,6 +605,7 @@ final class BibGlassPanelController {
         state.isCommandSubmitting = true
         state.lastErrorMessage = nil
         state.commandAnswer = nil
+        state.drawingOverlay.clear()
         let targetPID = state.capturedTargetPID
         let baseURL = state.engineBaseURL
         let teachEnabled = state.isTeachModeEnabled

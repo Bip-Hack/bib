@@ -66,6 +66,12 @@ struct BipControlRoomStage: View {
         VStack(spacing: variant == .hold ? 10 : 6) {
             mascot
             voiceSurface
+            if state.drawingOverlay.isVisible, variant != .hold {
+                DrawingOverlayCardView(drawingState: state.drawingOverlay, embeddedInPanel: true)
+                    .frame(maxWidth: 560)
+                    .padding(.top, 12)
+                    .transition(.opacity.combined(with: .offset(y: 6)))
+            }
             if let teach = state.teachSession, !teach.steps.isEmpty, variant != .hold {
                 BipTeachSteps(session: teach)
                     .padding(.top, 14)
