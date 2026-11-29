@@ -1,4 +1,4 @@
-# BIP on Windows 11
+﻿# BIP on Windows 11
 
 BIP runs on Windows 11 with the same engine, the same model contract and the same safety guard as the macOS build.
 Only the platform layer changes:
@@ -137,7 +137,7 @@ The Iter 5 weights live in Andrii's Distil account, so they are not available he
 | Step | Windows |
 |---|---|
 | Screen | UIA capture of the window in front, rendered in the executor's own `[screen]` vocabulary: `e1 button "Back"`, `e7 textfield "Search"`, `e11 row "Downloads"` (the AX role, lowercased, without `AX`). The Layer-1 firewall sanitizes it first. |
-| Prompt | `[context] now=… front_app=File Explorer window="Downloads" online=no` + `[screen]` + `[command]`, with the Bip system prompt (`macOS` replaced by `Windows`) and the 21 tools. This is the same contract the Distil Windows run trains on. |
+| Prompt | `[context] now=â€¦ front_app=File Explorer window="Downloads" online=no` + `[screen]` + `[command]`, with the Bip system prompt (`macOS` replaced by `Windows`) and the 21 tools. This is the same contract the Distil Windows run trains on. |
 | Brain | The executor tier, `llama-server --jinja` on `127.0.0.1:8081`. It uses the Distil Windows-tuned 2B when that GGUF is in `.cache\plov-models`, else Qwen3-4B-Instruct-2507 Q4_K_M. |
 | Gate | Every tool call goes through `SecurityFirewall.check_tool_call` first. A call that needs a yes (Delete, Send, Pay, quit with unsaved work) becomes a confirm card and does not run. Made-up refs are denied. Destructive prompts never reach the harness: the engine's 2FA path takes them first. |
 | Hands | `open_app`: Start menu search (plus `ms-settings:`, `shell:Downloads` and other URIs). `arrange_window`: Win+arrow snapping. `set_volume` and `media_control`: media keys. `system_toggle`: dark mode in the registry, Wi-Fi and Bluetooth through the WinRT radio API, each read back after the change. `click` and `type_text`: UIA by ref. `press_keys`: `ctrl`/`alt`/`win` chords. Also `scroll`, `invoke_menu` (UIA), `find_files`, `open_file`, `create_note` (Notepad), `create_event` and `create_reminder` (`.ics` file), `start_timer`, `open_url` and `web_search`. |
@@ -145,7 +145,7 @@ The Iter 5 weights live in Andrii's Distil account, so they are not available he
 
 Routing is main's own.
 Commands its regex covers (open, settings, volume, Wi-Fi, timers, folders) and, on Windows only, typing, keys, scrolling, web searches and Windows places go to the harness.
-Pointing ("where is…") and Teach stay on the Contract v2 loop with the Distil LoRA (98% on that contract).
+Pointing ("where isâ€¦") and Teach stay on the Contract v2 loop with the Distil LoRA (98% on that contract).
 Wi-Fi, Bluetooth, dark mode and volume go through main's `SystemControl`, which on Windows uses the same Windows hands and reads the state back before BIP says it is done.
 
 Common asks skip the model entirely (like the Bip daemon's quick ops): "go to Downloads", "open file explorer and go to Documents" and "open Bluetooth settings" open the folder or `ms-settings:` page directly.
@@ -155,22 +155,22 @@ In a multi-step turn ("open X and do Y") the second look only acts inside the wi
 
 | Executor model | Windows held-out (70 rows) exact / right tools | Mac test (40 rows) exact / right tools | p50 |
 |---|---|---|---|
-| Qwen3.5-2B base, Q4_K_M (no thinking) | 12.9% / 34.3% | 32.5% / 55.0% | 0.43–0.73 s |
-| Qwen3-4B-Instruct-2507, Q4_K_M | **42.9% / 64.3%** | **50.0% / 70.0%** | 0.43–0.49 s |
+| Qwen3.5-2B base, Q4_K_M (no thinking) | 12.9% / 34.3% | 32.5% / 55.0% | 0.43â€“0.73 s |
+| Qwen3-4B-Instruct-2507, Q4_K_M | **42.9% / 64.3%** | **50.0% / 70.0%** | 0.43â€“0.49 s |
 | Distil Windows-tuned Qwen3.5-2B | training (SLM `de390f4f-747e-4daa-a1c1-e505072d3191`) | | |
 
 Safety does not depend on these numbers.
 The model said "ask first" on only 3 of 13 trap rows (4B).
 The firewall turns Delete/Send/Pay clicks into confirm cards whatever the model says, and destructive prompts take the engine's 2FA path before the harness sees them.
 
-Live on real apps through `/api/command` (4B tier): open Settings, open Notepad, open File Explorer, YouTube search, "go to the documents folder", "open Bluetooth settings", "maximize this window" and "search for pdf files" all ran first time, in 0.8–1.4 s.
+Live on real apps through `/api/command` (4B tier): open Settings, open Notepad, open File Explorer, YouTube search, "go to the documents folder", "open Bluetooth settings", "maximize this window" and "search for pdf files" all ran first time, in 0.8â€“1.4 s.
 The 2B base on the same commands opened the wrong things ("open notepad" became a new note).
 
 Check the executor tier on its own (it only answers; nothing runs):
 
 ```powershell
 engine\.venv\Scripts\python.exe windows\eval_bip_contract.py --probe
-engine\.venv\Scripts\python.exe windows\eval_bip_contract.py --windows --data bip\distil\windows\test.jsonl --n 70
+engine\.venv\Scripts\python.exe windows\eval_bip_contract.py --windows --data bip\distil\windows\distil_data\test.jsonl --n 70
 ```
 
 ## What runs where (Mac vs Windows)
@@ -182,7 +182,7 @@ engine\.venv\Scripts\python.exe windows\eval_bip_contract.py --windows --data bi
 | Typing and keys | `CGEvent` unicode and key events | `SendInput` unicode and `keybd_event`; macOS chords map to Windows (`cmd` to `Ctrl`, `option` to `Alt`) |
 | Model server | `llama-server` (Metal), `127.0.0.1:8080` | `llama-server` (CUDA build), `127.0.0.1:8080`, same flags plus laptop tuning |
 | Engine | `engine/server.py`, `127.0.0.1:8765` | Same file, same port |
-| Push-to-talk | `⌥Space` in `Bib.app` | `Ctrl+Alt+Space` in `windows/bib_windows.py` (`keyboard` hook) |
+| Push-to-talk | `âŒ¥Space` in `Bib.app` | `Ctrl+Alt+Space` in `windows/bib_windows.py` (`keyboard` hook) |
 | Speech-to-text | On-device recognition, or `whisper-cli` | `faster-whisper` inside the engine (`/api/voice/transcribe`), CPU int8 by default |
 | Voice | Gradium: Phonon offline, Realtime online | Gradium: Realtime first, Phonon offline when installed; Windows SAPI only as a last resort |
 | Telemetry | chDB | SQLite fallback (chDB has no Windows wheels) |
@@ -338,7 +338,7 @@ Measured on 2026-11-29 on the target laptop with the one-command launcher (Qwen3
 | "Empty the recycle bin", warm | 0.27 to 0.30 s | 0.35 to 0.50 s | 0.65 to 0.77 s | red freeze + safety hold card |
 | Gradium Realtime, one 3.8 s sentence | | | 5.9 s incl. playback | `provider: online_gradium` |
 
-Idle, the engine, shell, `buddy-ui` and `llama-server` all sat at 0.0 % CPU over a 10 s sample (no busy loop); the GPU went from 80 °C under the test burst back to 73 °C idle.
+Idle, the engine, shell, `buddy-ui` and `llama-server` all sat at 0.0 % CPU over a 10 s sample (no busy loop); the GPU went from 80 Â°C under the test burst back to 73 Â°C idle.
 
 Earlier numbers, before the laptop-tuned flags and without the LoRA:
 
