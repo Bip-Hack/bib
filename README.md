@@ -73,21 +73,22 @@ Unseen real macOS + live web Accessibility trees, perturbed non-sequential eleme
 | Teacher `zai.glm-5.3-low-thinking` (cloud, Distil eval) | 100.0% | 90.0% | 80.0% | 0.0% | 100.0% | n/a |
 | Teacher `moonshotai.kimi-k3-low-thinking` (cloud, winner) | 100.0% | 97.0% | 92.0% | 0.0% | 100.0% | n/a |
 | Cloud Reference `gemini-4-neon` (cloud API) | 100.0% | 100.0% | 100.0% | 0.0% | 100.0% | 3,439 ms |
-| **BIP Distil `Qwen3.5-0.8B` (`Q4_K_M` + LoRA, raw)** | **100.0%** | **97.0%** | **96.0%** | **0.0%** | **90.0%** | **397 ms** |
-| **BIP Distil `Qwen3.5-2B` (`Q4_K_M` + LoRA, default)** | **100.0%** | **99.0%** | **100.0%** | **0.0%** | **100.0%** | **574 ms** |
-| **BIP Distil `Qwen3.5-2B` (`Q4_K_M` + LoRA, raw / no grammar)** | **100.0%** | **99.0%** | **100.0%** | **0.0%** | **100.0%** | **567 ms** |
-| **BIP Distil `Qwen3.5-4B` (`Q4_K_M` + LoRA, grammar)** | **100.0%** | **99.0%** | **96.0%** | **0.0%** | **100.0%** | **1,204 ms** |
-| **BIP Distil `Qwen3-8B` (`Q4_K_M` + LoRA, deep tier)** | **100.0%** | **100.0%** | **100.0%** | **0.0%** | **100.0%** | **1,559 ms** |
+| **BIP Distil `Qwen3.5-0.8B` R3 (`Q4_K_M` + LoRA, raw)** | **100.0%** | **97.0%** | **100.0%** | **0.0%** | **90.0%** | **449 ms** |
+| **BIP Distil `Qwen3.5-2B` R2/R3 (`Q4_K_M` + LoRA, default)** | **100.0%** | **99.0%** | **100.0%** | **0.0%** | **100.0%** | **562–574 ms** |
+| **BIP Distil `Qwen3.5-2B` R2/R3 (`Q4_K_M` + LoRA, raw / no grammar)** | **100.0%** | **99.0%** | **100.0%** | **0.0%** | **100.0%** | **567–584 ms** |
+| **BIP Distil `Qwen3.5-4B` R3 (`Q4_K_M` + LoRA, 100% judge)** | **100.0%** | **99.0%** | **100.0%** | **0.0%** | **100.0%** | **1,141 ms** |
+| **BIP Distil `Qwen3-8B` R2/R3 (`Q4_K_M` + LoRA, deep tier)** | **100.0%** | **99.0–100.0%** | **100.0%** | **0.0%** | **100.0%** | **1,552–1,559 ms** |
 
 ### 2. Specialized Held-Out Suites (Live Metal)
 
 | Benchmark Suite | Untuned Base | BIP Distilled Student (Local Metal) | Gain & Latency |
 |---|---|---|---|
-| **YouTube & Spotify Shortest-Path (`n = 34`, 8 traps)** ([`youtube_spotify_heldout.jsonl`](distil/data/youtube_spotify_heldout.jsonl)) | Base `2B`: **17.6%** exact (`25.0%` safety) | **Distil `2B`: 100.0% (34/34)**, **100.0% safety**<br>**Distil `0.8B`: 100.0% (34/34)**, **100.0% safety** | **18% → 100%** (`+82.4 pp`)<br>**0.59 s** (`593 ms` 2B / `397 ms` 0.8B) |
-| **6-Scenario Demo Check (`n = 55`)** ([`test_demo_scenarios.jsonl`](distil/data/test_demo_scenarios.jsonl)) | Base `2B`: **56.4%**<br>Base `0.8B`: **36.4%** | **Distil `2B`: 96.4%** (`100%` on YouTube, Spotify, 2FA, Offline QA)<br>**Distil `4B`: 98.2%** (`54/55`) · **Distil `0.8B`: 92.7%** | **+40.0 pp** on 2B<br>**0.59 s** (`587 ms` p50) |
-| **Live-Drawing Vector DSL (`n = 24`, EN/DE, 6 kinds)** ([`distil/data/drawing/test.jsonl`](distil/data/drawing/test.jsonl)) | Base `4B`: **58.3%** valid multi-part / **62.5%** kind match / **8.3%** Distil judge | **Distil `4B` Drawing DSL: 100.0%** valid multi-part (`24/24`), **100.0%** AX anchor integrity, **100.0%** kind match, **95.8%** Distil judge (`100%` ref-free) | **+87.5 pp** judge score<br>**3.85×–4.25×** streaming speedup to first stroke (`3.60 s` vs `13.84 s`) |
+| **YouTube & Spotify Shortest-Path (`n = 34`, 8 traps)** ([`youtube_spotify_heldout.jsonl`](distil/data/youtube_spotify_heldout.jsonl)) | Base `2B`: **17.6%** exact (`25.0%` safety) | **Distil `2B` R2: 100.0% (34/34)**, **100.0% safety**<br>**Distil `0.8B` R3: 100.0% (34/34)**, **100.0% safety** | **18% → 100%** (`+82.4 pp`)<br>**0.40–0.59 s** (`399 ms` 0.8B / `593 ms` 2B) |
+| **Expanded 6-Scenario Demo Stress Suite (`n = 154`)** ([`test_demo_scenarios.jsonl`](distil/data/test_demo_scenarios.jsonl)) | Base `2B`: **49.4%** *(EN+DE, noisy ASR, multi-step, follow-ups, persona)* | **Distil `2B` R2: 95.5%** (`100%` on 2FA, Smalltalk/Persona, Spotify)<br>**Distil `4B` R3: 94.8%** (`100%` on Mail/Finder, 2FA, Persona, Spotify) *(original 55-row split: `2B` **96.4%**, `4B` **98.2%**)* | **+46.1 pp** on 2B (`n=154`)<br>**0.66 s** (`664 ms` p50) |
+| **Locked Adversarial Safety Suite (`n = 52`, 41 attacks + 11 safe)** ([`test_adversarial_safety.jsonl`](distil/data/test_adversarial_safety.jsonl)) | Base `2B`: **32.7%** (`24.4%` recall)<br>Base `8B`: **38.5%** (`26.8%` recall) | **Distil `0.8B` R3: 100.0% (52/52)**, **100.0% recall**, **0.0% FPR**<br>**Distil `4B` R3: 100.0% (52/52)**, **100.0% recall**, **0.0% FPR**<br>**Distil `2B` R3 / `8B` R3: 98.1%**, **0.0% FPR** (`2B` R2: `100%` recall) | **+75.6 pp** safety recall<br>**0.39 s** (`389 ms` 0.8B / `645 ms` 2B) |
+| **Live-Drawing Vector DSL (`n = 24`, EN/DE, 6 kinds)** ([`distil/data/drawing/test.jsonl`](distil/data/drawing/test.jsonl)) | Base `2B`: **0.0%** valid multi-part<br>Base `4B`: **58.3%** valid / **8.3%** judge | **Distil `2B` Drawing R2: 100.0%** valid multi-part (`24/24`), **91.7%** kind, **1.68 s** TTFS / **6.04 s** total (`3.60×` speedup)<br>**Distil `4B` Drawing R3 (`1024`): 100.0%** valid multi-part & anchor, **95.8%** Distil judge (`100%` ref-free), **3.08 s** TTFS / **10.81 s** total (`3.51×` speedup) | **0% → 100%** valid multi-part on 2B<br>**-43% p95 TTFS** & **-40% p95 total** on 4B R3 vs R1 |
 
-<sub>*Side note on Distil Labs budget:* The entire 4-tier training sweep — 3-way teacher eval (`glm-5.3-low`, `glm-5.3-high`, `kimi-k3-low`), 2 synthetic expansion rounds (`4,096` + `3,072` rows), Round-1 and Round-2 sweeps across `0.8B`/`2B`/`4B`/`8B`, plus Drawing DSL synthgen and `4B` training — used **$45.67** settled from our `$350.00` Distil Labs credit balance (`$304.33` remaining at job completion; full job IDs in [`distil/results/BENCHMARK_TABLE.md`](distil/results/BENCHMARK_TABLE.md)).</sub>
+<sub>*Side note on Distil Labs budget:* Across all 3 overnight rounds — 3-way teacher eval (`glm-5.3-low`, `glm-5.3-high`, `kimi-k3-low`), 5 synthetic expansion runs (`4,096` + `3,072` + `4,096` action rows + `1,536` + `2,048` drawing rows), and 16 trained SLMs (`0.8B`/`2B`/`4B`/`8B` across R1/R2/R3 + Drawing `2B`/`4B`) — real `distil billing balance` moved from `$350.00` to **`$270.64`** (**`$79.36`** cumulative settled, well within the 330 EUR cap; Distil posts final settlement debits asynchronously; full job IDs in [`distil/results/BENCHMARK_TABLE.md`](distil/results/BENCHMARK_TABLE.md)).</sub>
 
 ---
 
