@@ -113,6 +113,9 @@ final class PlovAppState {
     var notchScreenRect: CGRect?
     /// The outline drawn inside `notchScreenRect`, so overlay light can skip exactly the body.
     var notchSilhouette: NotchSilhouette?
+    /// The body plus its docked cards (Clear pill, caption, plan, settings) in global
+    /// top-left (CG) coordinates, so overlay HUDs can sit below everything the notch shows.
+    var notchOccupiedScreenRect: CGRect?
     /// Screen edge the notch currently docks on, so the screen-edge glow blooms from it.
     var notchEdge: NotchEdge = .top
     /// True when BIP has been pulled out of the notch to live freely on the desktop.
@@ -146,6 +149,11 @@ final class PlovAppState {
     var isSpicyMode: Bool = true
     var activeModelTier: String = "2B"
     var isCompareModeEnabled: Bool = false
+    /// The Settings > Demo switch. Compare state from the engine only shows while this is on.
+    var isCompareModeOptedIn: Bool = false
+    /// Called when the engine reports compare mode on without the Settings switch, so the app
+    /// can turn the engine's base-model run back off.
+    var onUnrequestedCompareMode: (@MainActor () -> Void)?
     var isTrainedModelAvailable: Bool = false
     var isTrainedFallbackToBase: Bool = true
     var activeComparison: CompareResult?
@@ -395,8 +403,11 @@ final class PlovAppState {
         cleared: Bool = false
     ) {
         if let enabled {
-            isCompareModeEnabled = enabled
-            if !enabled {
+            if enabled && !isCompareModeOptedIn {
+                onUnrequestedCompareMode?()
+            }
+            isCompareModeEnabled = enabled && isCompareModeOptedIn
+            if !isCompareModeEnabled {
                 activeComparison = nil
             }
         }
@@ -408,7 +419,7 @@ final class PlovAppState {
         }
         if cleared {
             activeComparison = nil
-        } else if let comparison {
+        } else if let comparison, isCompareModeOptedIn {
             activeComparison = comparison
         }
         if let scoreboard {

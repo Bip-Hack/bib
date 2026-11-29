@@ -29,6 +29,9 @@ final class BibSettingsStore {
             if settings.screenEdgeGlowEnabled != oldValue.screenEdgeGlowEnabled {
                 onScreenEdgeGlowChanged?(settings.screenEdgeGlowEnabled)
             }
+            if settings.compareModeEnabled != oldValue.compareModeEnabled {
+                onCompareModeChanged?(settings.compareModeEnabled)
+            }
             if settings.effectiveBrainMode != oldValue.effectiveBrainMode {
                 onBrainModeChanged?(settings.effectiveBrainMode)
                 syncEngineImmediately()
@@ -66,6 +69,7 @@ final class BibSettingsStore {
     var onSpeakRepliesChanged: (@MainActor (Bool) -> Void)?
     var onSpicyModeChanged: (@MainActor (Bool) -> Void)?
     var onScreenEdgeGlowChanged: (@MainActor (Bool) -> Void)?
+    var onCompareModeChanged: (@MainActor (Bool) -> Void)?
     var onBrainModeChanged: (@MainActor (BibBrainMode) -> Void)?
     var onHandoffStatusChanged: (@MainActor (BibCloudHandoffStatus, Bool) -> Void)?
 
@@ -357,6 +361,9 @@ final class BibSettingsStore {
         if let resp = await PlovEngineHTTPClient.pushSettings(baseURL: baseURL, payload: payload) {
             applyCloudStatus(resp.cloud_brain)
         }
+        // The engine can start with compare on (`--compare`, `BIB_COMPARE_MODE`); the Settings
+        // switch decides, so a plain launch never doubles every command with a base-model run.
+        _ = await PlovEngineHTTPClient.toggleCompareMode(baseURL: baseURL, enabled: settings.compareModeEnabled)
         await refreshModelsStatus()
         await refreshHistory()
     }

@@ -11,6 +11,8 @@ struct CompareOverlayLayerView: View {
     let primaryScreenHeight: CGFloat
     let topSafeInset: CGFloat
     let isPrimaryScreen: Bool
+    /// Where the score pill sits: below the notch, its cards and an attached panel.
+    var hudTop: CGFloat? = nil
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -69,7 +71,7 @@ struct CompareOverlayLayerView: View {
                     trainedAvailable: trainedAvailable
                 )
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                .padding(.top, max(44, topSafeInset + 14))
+                .padding(.top, hudTop ?? max(44, topSafeInset + 14))
                 .transition(.opacity)
             }
         }
@@ -278,7 +280,8 @@ private struct BibGlowTargetMarkerView: View {
     }
 }
 
-/// Quiet black scoreboard at top-center while Base vs BIP compare mode is on.
+/// Base vs BIP score while Settings > Demo > Compare is on: one black capsule docked under
+/// whatever BIP shows at the top of the screen, in the notch's own ink.
 struct CompareScoreboardHUDView: View {
     let comparison: CompareResult?
     let scoreboard: CompareScoreboard
@@ -289,87 +292,72 @@ struct CompareScoreboardHUDView: View {
     var body: some View {
         let fallbackActive = !trainedAvailable || (comparison?.trainedFallbackToBase ?? false)
 
-        VStack(spacing: 6) {
-            HStack(spacing: 12) {
-                Text("Base vs BIP")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(BipInk.bone)
+        HStack(spacing: 12) {
+            Text("Base vs BIP")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(BipInk.mute)
 
-                Text(fallbackActive ? "Fallback" : "Trained")
+            side(
+                name: "BIP",
+                correct: scoreboard.bibCorrect,
+                averageMs: scoreboard.bibAvgMs,
+                lastVerdict: comparison?.bib.correct,
+                isBIP: true
+            )
+
+            side(
+                name: "Base",
+                correct: scoreboard.baseCorrect,
+                averageMs: scoreboard.baseAvgMs,
+                lastVerdict: comparison?.base.correct,
+                isBIP: false
+            )
+
+            if fallbackActive {
+                Text("Base model only")
                     .font(.system(size: 10.5, weight: .medium))
-                    .foregroundStyle(fallbackActive ? BipInk.think : BipInk.mute)
-                    .padding(.horizontal, 7)
-                    .frame(height: 18)
-                    .background(BipInk.ink3, in: Capsule())
-
-                Rectangle()
-                    .fill(BipInk.lineStrong)
-                    .frame(width: 0.5, height: 14)
-
-                // Base running tally
-                HStack(spacing: 5) {
-                    Circle()
-                        .stroke(BipInk.mute, style: StrokeStyle(lineWidth: 1, dash: [2, 2]))
-                        .frame(width: 7, height: 7)
-                    Text("Base \(scoreboard.baseCorrect)/\(scoreboard.rounds)")
-                        .font(.system(size: 11.5, weight: .medium, design: .monospaced))
-                        .foregroundStyle(BipInk.mute)
-                    if scoreboard.baseAvgMs > 0 {
-                        Text("\(scoreboard.baseAvgMs) ms")
-                            .font(.system(size: 10.5, design: .monospaced))
-                            .foregroundStyle(BipInk.faint)
-                    }
-                }
-
-                // BIP running tally: the one light
-                HStack(spacing: 5) {
-                    Circle()
-                        .fill(theme.glow)
-                        .frame(width: 7, height: 7)
-                        .shadow(color: theme.glow.opacity(0.8), radius: 3)
-                    Text("BIP \(scoreboard.bibCorrect)/\(scoreboard.rounds)")
-                        .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(BipInk.bone)
-                    if scoreboard.bibAvgMs > 0 {
-                        Text("\(scoreboard.bibAvgMs) ms")
-                            .font(.system(size: 10.5, design: .monospaced))
-                            .foregroundStyle(BipInk.mute)
-                    }
-                }
-
-                if scoreboard.bibWins > 0 {
-                    Text("BIP +\(scoreboard.bibWins)")
-                        .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(BipInk.ok)
-                }
-            }
-
-            if let comparison {
-                HStack(spacing: 8) {
-                    Text("Base \(comparison.base.correct ? "✓" : "✗") \(comparison.base.targetLabel.isEmpty ? comparison.base.action : comparison.base.targetLabel) (\(comparison.base.latencyMs) ms)")
-                        .foregroundStyle(comparison.base.correct ? BipInk.mute : BipInk.danger.opacity(0.9))
-                    Text("·")
-                        .foregroundStyle(BipInk.faint)
-                    Text("BIP \(comparison.bib.correct ? "✓" : "✗") \(comparison.bib.targetLabel.isEmpty ? comparison.bib.action : comparison.bib.targetLabel) (\(comparison.bib.latencyMs) ms)")
-                        .foregroundStyle(comparison.bib.correct ? BipInk.bone : BipInk.danger.opacity(0.9))
-                }
-                .font(.system(size: 11))
-                .lineLimit(1)
+                    .foregroundStyle(BipInk.think)
+                    .help("The trained BIP model is not loaded, so both sides run the base model.")
             }
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 9)
-        .background(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .fill(BipInk.ink0)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 18, style: .continuous)
-                        .strokeBorder(
-                            LinearGradient(colors: [Color.white.opacity(0.15), Color.white.opacity(0.05)], startPoint: .top, endPoint: .bottom),
-                            lineWidth: 0.75
-                        )
-                )
-        )
-        .shadow(color: .black.opacity(0.45), radius: 16, y: 7)
+        .padding(.horizontal, 14)
+        .frame(height: 30)
+        .background(Capsule(style: .continuous).fill(BipInk.notch))
+        .overlay(Capsule(style: .continuous).strokeBorder(Color.white.opacity(0.12), lineWidth: 0.75))
+        .shadow(color: .black.opacity(0.35), radius: 10, y: 4)
+        .fixedSize()
+        .accessibilityElement(children: .combine)
+    }
+
+    private func side(name: String, correct: Int, averageMs: Int, lastVerdict: Bool?, isBIP: Bool) -> some View {
+        HStack(spacing: 6) {
+            if isBIP {
+                Circle()
+                    .fill(theme.glow)
+                    .frame(width: 6, height: 6)
+                    .shadow(color: theme.glow.opacity(0.7), radius: 3)
+            } else {
+                Circle()
+                    .stroke(BipInk.mute, style: StrokeStyle(lineWidth: 1, dash: [2, 1.6]))
+                    .frame(width: 6, height: 6)
+            }
+            Text(name)
+                .font(.system(size: 11.5, weight: .semibold))
+                .foregroundStyle(isBIP ? BipInk.bone : BipInk.mute)
+            Text("\(correct)/\(scoreboard.rounds)")
+                .font(.system(size: 11.5, weight: .medium).monospacedDigit())
+                .foregroundStyle(isBIP ? BipInk.bone : BipInk.mute)
+            if averageMs > 0 {
+                Text("\(averageMs) ms")
+                    .font(.system(size: 10.5).monospacedDigit())
+                    .foregroundStyle(BipInk.faint)
+            }
+            if let lastVerdict {
+                Image(systemName: lastVerdict ? "checkmark" : "xmark")
+                    .font(.system(size: 9, weight: .bold))
+                    .foregroundStyle(lastVerdict ? BipInk.ok : BipInk.danger)
+                    .accessibilityLabel(lastVerdict ? "last round right" : "last round wrong")
+            }
+        }
     }
 }

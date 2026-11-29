@@ -11,8 +11,9 @@ import SwiftUI
 /// (`OverlayWindow` Metal SDF glow, `BibNotchPanel`, `KeyableCommandPanel` `NSVisualEffectView`)
 /// composited by macOS WindowServer over Light and Dark desktop scenes, capturing both
 /// PNG stills and H.264 MP4 recordings without requiring Screen Recording TCC permission.
-/// `BIP_LIVE_VERIFY_MODE` picks `stills`, `videos`, `notch-drag`, `all` (those three), or
-/// `notch-band` (the top band at hardware-notch height in every presentation).
+/// `BIP_LIVE_VERIFY_MODE` picks `stills`, `videos`, `notch-drag`, `all` (those three),
+/// `notch-band` (the top band at hardware-notch height in every presentation), or `compare`
+/// (the Base vs BIP pill against every top surface).
 @MainActor
 final class BipLiveVerifyRunner {
     enum WallpaperTheme: String, CaseIterable {
@@ -73,6 +74,9 @@ final class BipLiveVerifyRunner {
             }
             if mode == "drawing-live" {
                 await runLiveDrawingClip()
+            }
+            if mode == "compare" {
+                await runCompareSuite()
             }
             pointerWindow?.orderOut(nil)
             backdropWindow?.orderOut(nil)
@@ -422,6 +426,86 @@ final class BipLiveVerifyRunner {
                 captureNotchCrop(name: "\(prefix)-5-answer")
             }
         }
+        resetScene(simulateNotch: false, edge: .top)
+    }
+
+    // MARK: - Base vs BIP Compare Pill Suite
+
+    /// The compare score with a real round on screen, over the folded notch, an answer grown
+    /// out of the notch, and the attached glass panel, so the pill is checked against every
+    /// surface it has to stay clear of.
+    private func runCompareSuite() async {
+        notchController.suspendsPointerTracking = true
+        defer { notchController.suspendsPointerTracking = false }
+        guard let screen = NSScreen.main ?? NSScreen.screens.first else { return }
+        let frame = screen.frame
+        let round = CompareResult(
+            roundId: "verify",
+            prompt: "Export as PNG",
+            appName: "Preview",
+            base: CompareSideResult(
+                side: "base", label: "Base", model: "qwen3.5-2b", action: "click",
+                targetLabel: "Cancel",
+                targetRect: TargetRect(x: Double(frame.width * 0.30), y: Double(frame.height * 0.55), width: 120, height: 34),
+                latencyMs: 342, correct: false
+            ),
+            bib: CompareSideResult(
+                side: "bib", label: "BIP", model: "bip-distil", action: "click",
+                targetLabel: "Export PNG",
+                targetRect: TargetRect(x: Double(frame.width * 0.58), y: Double(frame.height * 0.55), width: 140, height: 34),
+                latencyMs: 184, correct: true
+            )
+        )
+        let board = CompareScoreboard(
+            rounds: 3, baseCorrect: 1, baseIncorrect: 2, bibCorrect: 3, bibIncorrect: 0,
+            baseAccuracyPct: 33, bibAccuracyPct: 100, baseAvgMs: 351, bibAvgMs: 188, bibWins: 2
+        )
+
+        // Default: the engine reports compare on (a `--compare` launch) but Settings > Demo is
+        // off, so nothing may show.
+        installBackdrop(theme: .light, showsHardwareCutout: true)
+        resetScene(simulateNotch: true, edge: .top)
+        state.isCompareModeOptedIn = false
+        state.applyCompareStatus(enabled: true, trainedAvailable: true, comparison: round, scoreboard: board)
+        state.syncNotchActivity()
+        try? await Task.sleep(for: .milliseconds(700))
+        captureStills(prefix: "compare-light-0-default-off")
+
+        for theme in WallpaperTheme.allCases {
+            installBackdrop(theme: theme, showsHardwareCutout: true)
+
+            resetScene(simulateNotch: true, edge: .top)
+            state.isCompareModeOptedIn = true
+            state.applyCompareStatus(enabled: true, trainedAvailable: true, comparison: round, scoreboard: board)
+            state.syncNotchActivity()
+            try? await Task.sleep(for: .milliseconds(700))
+            captureStills(prefix: "compare-\(theme.rawValue)-1-folded")
+
+            state.panelSession.setUserText("Export this as a PNG", live: false)
+            state.panelSession.setBibText("Clicked Export PNG for you.", revealInstantly: true)
+            state.panelSession.finishBibTurn()
+            state.isNotchAnswerVisible = true
+            state.syncNotchActivity()
+            try? await Task.sleep(for: .milliseconds(800))
+            captureStills(prefix: "compare-\(theme.rawValue)-2-answer")
+
+            resetScene(simulateNotch: true, edge: .top)
+            state.applyCompareStatus(enabled: true, trainedAvailable: true, comparison: round, scoreboard: board)
+            state.panelSession.setUserText("Why did the base model miss?", live: false)
+            state.panelSession.setBibText(
+                "It picked Cancel because both buttons sit in the same sheet. BIP was trained on export dialogs, so it went straight for Export PNG.",
+                revealInstantly: true
+            )
+            state.panelSession.finishBibTurn()
+            if let anchor = notchController.panelAnchor {
+                glassPanelController.presentChatPanel(anchoredTo: anchor.frame, edge: anchor.edge)
+            }
+            state.syncNotchActivity()
+            try? await Task.sleep(for: .milliseconds(800))
+            captureStills(prefix: "compare-\(theme.rawValue)-3-panel")
+        }
+        state.applyCompareStatus(enabled: false, cleared: true)
+        state.isCompareModeOptedIn = false
         resetScene(simulateNotch: false, edge: .top)
     }
 

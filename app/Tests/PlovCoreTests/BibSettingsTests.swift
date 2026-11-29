@@ -267,4 +267,16 @@ struct BibSettingsTests {
         #expect(fallbackEvent.cloudFallback == true)
         #expect(fallbackEvent.handoffStatus == "offline_fallback")
     }
+
+    @Test("Base vs BIP compare is off by default and stays off for settings saved before it existed")
+    func compareModeIsOptIn() throws {
+        #expect(BibSettings().compareModeEnabled == false)
+        let legacy = try JSONDecoder().decode(BibSettings.self, from: Data(#"{"spicyMode":false}"#.utf8))
+        #expect(legacy.compareModeEnabled == false)
+        #expect(legacy.spicyMode == false)
+        var enabled = BibSettings()
+        enabled.compareModeEnabled = true
+        let roundTrip = try JSONDecoder().decode(BibSettings.self, from: JSONEncoder().encode(enabled))
+        #expect(roundTrip.compareModeEnabled)
+    }
 }

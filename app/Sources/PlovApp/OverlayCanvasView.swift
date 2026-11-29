@@ -161,7 +161,8 @@ struct OverlayCanvasView: View {
                         screenFrame: screenFrame,
                         primaryScreenHeight: primaryScreenHeight,
                         topSafeInset: topSafeInset,
-                        isPrimaryScreen: isPrimaryScreen
+                        isPrimaryScreen: isPrimaryScreen,
+                        hudTop: compareHUDTop
                     )
                     .transition(.opacity)
                 } else if !state.hasActiveAnnotations, let targetLocalRect = mappedTargetRect {
@@ -203,7 +204,7 @@ struct OverlayCanvasView: View {
                     trainedAvailable: state.isTrainedModelAvailable
                 )
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                .padding(.top, max(44, topSafeInset + 14))
+                .padding(.top, compareHUDTop)
                 .transition(.opacity)
             }
 
@@ -297,6 +298,21 @@ struct OverlayCanvasView: View {
             screenFrame: screenFrame,
             primaryScreenHeight: primaryScreenHeight
         )
+    }
+
+    /// Top of the Base vs BIP pill: under the notch and every card docked to it, and under a
+    /// glass panel hanging from it, so the score never lands on top of an answer.
+    private var compareHUDTop: CGFloat {
+        let gap: CGFloat = 10
+        let centerBand = CGRect(x: screenFrame.width / 2 - 240, y: 0, width: 480, height: 160)
+        var top = max(44, topSafeInset + 14)
+        let occupied = state.notchOccupiedScreenRect.flatMap {
+            ScreenCoordinateMapper.cgRectToOverlayLocal($0, screenFrame: screenFrame, primaryScreenHeight: primaryScreenHeight)
+        }
+        for rect in [occupied, localPanelRect].compactMap({ $0 }) where rect.intersects(centerBand) {
+            top = max(top, rect.maxY + gap)
+        }
+        return top
     }
 
     /// The whole screen except BIP's docked body. This window sits above the notch, so

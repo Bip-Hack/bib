@@ -542,6 +542,7 @@ final class BibNotchController {
         guard isStarted, let panel, let primaryHeight = NSScreen.screens.first?.frame.height else {
             state.notchScreenRect = nil
             state.notchSilhouette = nil
+            state.notchOccupiedScreenRect = nil
             return
         }
         let regions = BibNotchScene.regions(state: state, model: model)
@@ -564,6 +565,16 @@ final class BibNotchController {
         )
         if state.notchSilhouette != silhouette {
             state.notchSilhouette = silhouette
+        }
+        let appKitOccupied = NotchLayout.globalRect(regions.occupied, panelFrame: panel.frame)
+        let cgOccupied = CGRect(
+            x: appKitOccupied.minX,
+            y: primaryHeight - appKitOccupied.maxY,
+            width: appKitOccupied.width,
+            height: appKitOccupied.height
+        )
+        if state.notchOccupiedScreenRect != cgOccupied {
+            state.notchOccupiedScreenRect = cgOccupied
         }
     }
 

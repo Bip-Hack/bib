@@ -1139,6 +1139,19 @@ struct BibSettingsView: View {
                     }
                 }
             }
+
+            BibSettingsSectionCard(
+                title: "Demo",
+                subtitle: "For showing BIP on stage; everyday use leaves these off"
+            ) {
+                BibSettingsToggleRow(
+                    title: "Compare Base vs BIP",
+                    subtitle: "Also runs each command on the untuned base model and shows the score under the notch. Slower. ⌥⌘C toggles it.",
+                    symbolName: "rectangle.split.2x1",
+                    symbolTint: Color(red: 1.0, green: 0.72, blue: 0.36),
+                    isOn: $store.settings.compareModeEnabled
+                )
+            }
         }
     }
 

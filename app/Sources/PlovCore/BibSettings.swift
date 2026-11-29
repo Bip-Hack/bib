@@ -534,6 +534,11 @@ public struct BibSettings: Codable, Equatable, Sendable {
     public var browserProfileName: String = ""
     public var browserProfileEmail: String = ""
 
+    // Demo
+    /// Runs every command on the base model too and shows the Base vs BIP scoreboard.
+    /// A demo tool, so it is off until someone turns it on in Settings.
+    public var compareModeEnabled: Bool = false
+
     public init() {}
 
     /// Tolerant decoding: settings saved by an older build (missing newer keys) keep every value
@@ -586,6 +591,7 @@ public struct BibSettings: Codable, Equatable, Sendable {
         browserModeEnabled = value(.browserModeEnabled, defaults.browserModeEnabled)
         browserProfileName = value(.browserProfileName, defaults.browserProfileName)
         browserProfileEmail = value(.browserProfileEmail, defaults.browserProfileEmail)
+        compareModeEnabled = value(.compareModeEnabled, defaults.compareModeEnabled)
     }
 
     public var effectiveBrainMode: BibBrainMode {

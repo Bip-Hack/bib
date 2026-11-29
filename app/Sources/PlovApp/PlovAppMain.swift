@@ -37,6 +37,7 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
     private var menuBarController: MenuBarController?
     private var speechInputController: SpeechInputController?
     private var settingsStore: BibSettingsStore?
+    private var isTurningOffEngineCompare = false
     private var settingsWindowController: BibSettingsWindowController?
     private var controlRoomController: BipControlRoomWindowController?
     private var dictationController: DictationController?
@@ -55,6 +56,7 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
         state.isVoiceEnabled = settingsStore.settings.speakReplies
         state.isSpicyMode = settingsStore.settings.spicyMode
         state.isScreenEdgeGlowEnabled = settingsStore.settings.screenEdgeGlowEnabled
+        state.isCompareModeOptedIn = settingsStore.settings.compareModeEnabled
         state.brainMode = settingsStore.settings.effectiveBrainMode
         switch settingsStore.settings.placement {
         case .notch:
@@ -296,6 +298,12 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
         }
         settingsStore.onBrainModeChanged = { [weak self] mode in
             self?.state.brainMode = mode
+        }
+        settingsStore.onCompareModeChanged = { [weak self] enabled in
+            self?.applyCompareModeSetting(enabled)
+        }
+        state.onUnrequestedCompareMode = { [weak self] in
+            self?.turnOffUnrequestedEngineCompare()
         }
         state.onScreenEdgeGlowPreferenceDidChange = { [weak settingsStore] enabled in
             settingsStore?.absorbExternalScreenEdgeGlowState(enabled: enabled)
@@ -786,8 +794,30 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    /// ⌥⌘C, the menu and the notch deck flip the persisted Settings > Demo switch, which
+    /// then drives the engine through `applyCompareModeSetting`.
     private func toggleCompareModeAndSync() {
-        let targetEnabled = !state.isCompareModeEnabled
+        guard let settingsStore else {
+            applyCompareModeSetting(!state.isCompareModeOptedIn)
+            return
+        }
+        settingsStore.settings.compareModeEnabled.toggle()
+    }
+
+    /// Engine compare mode left on by a `--compare` launch or another client: switch it back
+    /// off once, without touching the user's setting.
+    private func turnOffUnrequestedEngineCompare() {
+        guard !isTurningOffEngineCompare else { return }
+        isTurningOffEngineCompare = true
+        let baseURL = state.engineBaseURL
+        Task { @MainActor [weak self] in
+            _ = await PlovEngineHTTPClient.toggleCompareMode(baseURL: baseURL, enabled: false)
+            self?.isTurningOffEngineCompare = false
+        }
+    }
+
+    private func applyCompareModeSetting(_ targetEnabled: Bool) {
+        state.isCompareModeOptedIn = targetEnabled
         state.applyCompareStatus(enabled: targetEnabled, cleared: !targetEnabled)
         state.syncNotchActivity()
         let baseURL = state.engineBaseURL
@@ -807,6 +837,15 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func previewCompareAndSync() {
+        // Previewing the overlay is asking for compare mode, so it turns the Demo switch on
+        // (and stays visible there to turn off again).
+        if !state.isCompareModeOptedIn {
+            if let settingsStore {
+                settingsStore.settings.compareModeEnabled = true
+            } else {
+                state.isCompareModeOptedIn = true
+            }
+        }
         let baseURL = state.engineBaseURL
         Task { @MainActor [weak self] in
             guard let self else { return }

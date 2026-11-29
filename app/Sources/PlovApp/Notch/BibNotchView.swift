@@ -224,6 +224,13 @@ enum BibNotchScene {
         var presentation: NotchPresentation
         var morph: BipFloatingMorphMetrics
         var cardDirection: NotchCardDirection
+
+        /// The body and every card docked to it, in panel coordinates.
+        var occupied: CGRect {
+            [planCard, clearPill, caption, hint, permission, settings]
+                .compactMap { $0 }
+                .reduce(body) { $0.union($1) }
+        }
     }
 
     static func regions(state: PlovAppState, model: BibNotchModel) -> Regions {
