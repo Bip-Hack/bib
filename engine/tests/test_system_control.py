@@ -157,7 +157,7 @@ def test_state_questions_and_followups_are_recognized() -> None:
 def test_wifi_off_is_executed_verified_and_reported() -> None:
     mac = FakeMac(wifi=True)
     lane = _lane(mac)
-    outcome = _run(lane.handle("just turn off the Wi-Fi settings"))
+    outcome = _run(lane.handle("just turn off the Wi-Fi settings", spicy=False))
     assert mac.executed == [("system_toggle", {"setting": "wifi", "state": "off"})]
     assert mac.state["wifi"] is False
     assert outcome.ok and outcome.steps[0].verified is True
@@ -167,7 +167,7 @@ def test_wifi_off_is_executed_verified_and_reported() -> None:
 def test_wifi_that_stays_on_is_reported_as_still_on() -> None:
     mac = FakeMac(wifi=True)
     mac.ignore_changes = True
-    outcome = _run(_lane(mac).handle("turn off the wifi"))
+    outcome = _run(_lane(mac).handle("turn off the wifi", spicy=False))
     assert not outcome.ok
     assert outcome.steps[0].executed and outcome.steps[0].verified is False
     assert "still on" in outcome.speech
@@ -178,10 +178,10 @@ def test_still_on_followup_rechecks_and_retries_once() -> None:
     mac = FakeMac(wifi=True)
     mac.ignore_changes = True
     lane = _lane(mac)
-    _run(lane.handle("turn off the wifi"))
+    _run(lane.handle("turn off the wifi", spicy=False))
     mac.ignore_changes = False  # the retry goes through
     assert lane.owns("It's still on")
-    outcome = _run(lane.handle("It's still on"))
+    outcome = _run(lane.handle("It's still on", spicy=False))
     assert outcome.kind == "followup"
     assert mac.executed[-1] == ("system_toggle", {"setting": "wifi", "state": "off"})
     assert mac.state["wifi"] is False
@@ -191,9 +191,9 @@ def test_still_on_followup_rechecks_and_retries_once() -> None:
 def test_followup_when_already_done_does_not_flip_it_back() -> None:
     mac = FakeMac(wifi=True)
     lane = _lane(mac)
-    _run(lane.handle("wifi off"))
+    _run(lane.handle("wifi off", spicy=False))
     count = len(mac.executed)
-    outcome = _run(lane.handle("it's still on"))
+    outcome = _run(lane.handle("it's still on", spicy=False))
     assert len(mac.executed) == count
     assert mac.state["wifi"] is False
     assert outcome.speech == "Checked again: Wi-Fi off."
@@ -205,7 +205,7 @@ def test_followup_without_recent_change_is_not_owned() -> None:
 
 def test_missing_native_executor_says_nothing_changed() -> None:
     mac = FakeMac(wifi=True)
-    outcome = _run(_lane(mac, available=False).handle("turn off the wifi"))
+    outcome = _run(_lane(mac, available=False).handle("turn off the wifi", spicy=False))
     assert outcome.kind == "unavailable"
     assert mac.executed == []
     assert "didn't change anything" in outcome.speech
@@ -213,14 +213,14 @@ def test_missing_native_executor_says_nothing_changed() -> None:
 
 def test_native_error_is_reported_plainly() -> None:
     mac = FakeMac(wifi=True)
-    outcome = _run(_lane(mac, error="CoreWLAN setPower failed").handle("turn off the wifi"))
+    outcome = _run(_lane(mac, error="CoreWLAN setPower failed").handle("turn off the wifi", spicy=False))
     assert not outcome.executed
     assert outcome.speech.startswith("I couldn't change Wi-Fi.")
 
 
 def test_demo_chain_runs_every_step_with_read_back() -> None:
     mac = FakeMac(dark_mode=False, volume=60)
-    outcome = _run(_lane(mac).handle("dark mode, volume twenty-five, five minute timer"))
+    outcome = _run(_lane(mac).handle("dark mode, volume twenty-five, five minute timer", spicy=False))
     assert [tool for tool, _ in mac.executed] == ["system_toggle", "set_volume", "start_timer"]
     assert mac.state["dark_mode"] is True and mac.state["volume"] == 25
     assert outcome.ok
@@ -228,13 +228,13 @@ def test_demo_chain_runs_every_step_with_read_back() -> None:
 
 
 def test_unverifiable_toggle_is_reported_as_sent_not_done() -> None:
-    outcome = _run(_lane(FakeMac()).handle("do not disturb on"))
+    outcome = _run(_lane(FakeMac()).handle("do not disturb on", spicy=False))
     assert outcome.steps[0].executed and outcome.steps[0].verified is None
     assert outcome.speech == "Sent the Do Not Disturb switch, but I can't check it from here."
 
 
 def test_state_question_reads_real_state() -> None:
-    outcome = _run(_lane(FakeMac(wifi=False)).handle("is wifi on?"))
+    outcome = _run(_lane(FakeMac(wifi=False)).handle("is wifi on?", spicy=False))
     assert outcome.kind == "state_query"
     assert outcome.speech == "Wi-Fi is off right now."
 
@@ -288,8 +288,20 @@ def test_honesty_guard_replaces_the_first_claim_and_drops_the_rest() -> None:
 def test_followup_after_a_chain_never_restarts_the_timer() -> None:
     mac = FakeMac(dark_mode=False, volume=60)
     lane = _lane(mac)
-    _run(lane.handle("dark mode, volume twenty-five, five minute timer"))
-    outcome = _run(lane.handle("it's still on"))
+    _run(lane.handle("dark mode, volume twenty-five, five minute timer", spicy=False))
+    outcome = _run(lane.handle("it's still on", spicy=False))
     assert [tool for tool, _ in mac.executed].count("start_timer") == 1
     assert outcome.speech == "Checked again: Dark mode on. Volume at 25."
     assert len(lane.last_calls) == 3  # the remembered request stays whole for the next follow-up
+
+
+def test_spicy_mode_keeps_the_facts_and_adds_bips_attitude() -> None:
+    mac = FakeMac(wifi=True)
+    done = _run(_lane(mac).handle("turn off the wifi", spicy=True))
+    assert done.speech.startswith("Wi-Fi off. ")
+    assert any(word in done.speech.lower() for word in ("damn", "hell"))
+    mac.ignore_changes = True
+    mac.state["wifi"] = True
+    failed = _run(_lane(mac).handle("turn off the wifi", spicy=True))
+    assert "Wi-Fi is still on" in failed.speech
+    assert failed.speech.split(" ")[0] in {"Damn.", "Shit.", "Ugh,"}

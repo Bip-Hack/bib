@@ -282,3 +282,49 @@ def test_failed_harness_tool_is_reported_not_retried_elsewhere(engine: dict[str,
     assert body["executed"] is False
     assert body["speech"] == "I looked everywhere, no Spotify here."
     assert body["routing_reason"] == "bip_executor"
+
+
+def test_executor_mode_switch_keeps_our_models_selectable(engine: dict[str, Any]) -> None:
+    try:
+        with TestClient(server.app) as client:
+            body = client.post("/api/executor/mode", json={"mode": "plov"}).json()
+            assert body["bip"]["mode"] == "plov" and body["bip"]["enabled"] is False
+            assert server.bip_executor.should_route("open calculator") is False
+            assert client.post("/api/executor/mode", json={"mode": "nope"}).status_code == 422
+    finally:
+        server.bip_executor.set_mode("auto")
+
+
+def test_health_and_results_say_which_model_did_what(engine: dict[str, Any]) -> None:
+    with TestClient(server.app) as client:
+        roles = client.get("/api/executor/status").json()["model_roles"]
+        body = client.post("/api/command", json={"prompt": "turn off the wifi", "voice_enabled": False}).json()
+    assert set(roles) >= {"executor", "planner", "persona", "system_control"}
+    assert roles["persona"]["by"] == "BIP (Distil)" and roles["planner"]["by"] == "BIP (Distil)"
+    assert body["model_roles"]["system_control"]["label"].startswith("BipNative")
+
+
+def test_safe_actions_run_without_asking_by_default() -> None:
+    from settings_store import EngineSettingsStore
+
+    assert EngineSettingsStore.__dataclass_fields__["approval_policy"].default == "risky_only"
+
+
+def test_typed_command_goes_executor_first_then_speaks(engine: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    from bip_executor import BipToolStep, BipTurnResult
+
+    async def _opened(_text: str, **_kw: Any) -> Any:
+        return BipTurnResult(ok=True, steps=[BipToolStep(tool="open_app", args={"app": "Calculator"}, status="ok", detail="", ms=84.0)])
+
+    async def _must_not_run(*_a: Any, **_kw: Any):
+        raise AssertionError("executor-first: no other route may run before the Bip harness")
+
+    monkeypatch.setattr(server.bip_executor, "should_route", lambda _p: True)
+    monkeypatch.setattr(server.bip_executor, "run_turn", _opened)
+    monkeypatch.setattr(server, "_resolve_browser_route", _must_not_run)
+    monkeypatch.setattr(server, "query_local_llm", _must_not_run)
+    with TestClient(server.app) as client:
+        body = client.post("/api/command", json={"prompt": "open calculator", "voice_enabled": False}).json()
+    assert body["executed"] is True and body["routing_reason"] == "bip_executor"
+    assert body["speech"] == "Calculator is open."
+    assert body["model"] == "Bip Iter5 2B (MLX executor)"

@@ -34,6 +34,8 @@ DEFAULT_TURN_TIMEOUT_SEC = 25.0
 _STREAM_LIMIT_BYTES = 4 * 1024 * 1024
 
 EXECUTOR_MODES = ("auto", "bip", "plov")
+# Shown in the notch UI and health: the action model is Andrii's Distil Iter 5 2B, not BIP's own 2B.
+BIP_EXECUTOR_LABEL = "Bip Iter5 2B (MLX executor)"
 
 # Tool calls that changed something on the Mac. `web_answer`/`find_files` only read.
 _MUTATING_TOOLS = frozenset(
@@ -179,6 +181,11 @@ class BipExecutor:
     @property
     def enabled(self) -> bool:
         return self.mode != "plov"
+
+    def set_mode(self, mode: str) -> str:
+        """auto: Bip harness when it is up | bip: always | plov: BIP's own trained models only."""
+        self.mode = resolve_executor_mode(mode)
+        return self.mode
 
     def sockets_present(self) -> bool:
         return self.ui_socket.exists() and self.native_socket.exists()

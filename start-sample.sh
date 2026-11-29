@@ -40,6 +40,10 @@ VOICE_MODE="${PLOV_VOICE_MODE:-offline_phonon}"
 LAUNCH_APP="${PLOV_LAUNCH_APP:-1}"
 LAUNCH_UI="${PLOV_LAUNCH_UI:-1}"
 BIP_HARNESS="${PLOV_BIP_HARNESS:-1}"
+BIP_DOWNLOAD="${PLOV_BIP_DOWNLOAD:-1}"
+BIP_OVERLAY="${PLOV_BIP_OVERLAY:-1}"
+BIP_RELEASE_REPO="${BIP_RELEASE_REPO:-B0yko/bip}"
+BIP_RELEASE_URL="${BIP_RELEASE_URL:-https://github.com/B0yko/bip/releases/download/models-iter5}"
 BIP_CACHE_DIR="$HOME/Library/Caches/Bip"
 BIP_NATIVE_SOCK="${BIP_NATIVE_SOCK:-$BIP_CACHE_DIR/native.sock}"
 BIP_UI_SOCK="${BIP_UI_SOCK:-$BIP_CACHE_DIR/ui.sock}"
@@ -82,7 +86,9 @@ Starts the 100% local BIP Mac prototype stack on 127.0.0.1:
 Environment overrides:
   PLOV_MODEL_PATH          Explicit 2B GGUF file path
   PLOV_MODEL_DIR           Fast model cache directory (default: ~/.cache/plov-models)
-  PLOV_8B_MODEL_PATH       Explicit ~8B GGUF file path (loaded lazily on :8081)
+  PLOV_8B_MODEL_PATH       Explicit deep-tier GGUF (default: Qwen3.5-4B + newest BIP 4B LoRA, lazy on :8081)
+  PLOV_8B_LORA_PATH        Explicit deep-tier LoRA (default: newest bib-qwen3.5-4b-r*/bib-4b-r* adapter)
+  PLOV_DEEP_ALLOW_OVER_4B  0 (default: deep tier stays <= 4B) | 1 (allow an 8B/9B base)
   PLOV_8B_PORT             Lazy 8B llama-server port (default: 8081)
   PLOV_8B_IDLE_UNLOAD_SEC  Seconds before idle 8B tier unloads to free RAM (default: 300)
   PLOV_CHAT_TIER           auto (default: warm 8B for chat, instant 2B fallback) | 2b | 8b
@@ -96,6 +102,8 @@ Environment overrides:
   PLOV_BIP_HARNESS         1 (default: BipNative + Bip daemon executor from bip/) | 0
   PLOV_EXECUTOR            auto (default: Bip harness when up) | bip | plov
   BIP_MODEL_DIR            Explicit Distil MLX executor dir (default: Iter 5 2B, Q4 on <=16 GB, Q8 above)
+  PLOV_BIP_DOWNLOAD        1 (default: fetch the Iter 5 2B MLX executor when missing: Q4 ~1.1 GB on 16 GB, Q8 ~2.0 GB on >= 24 GB; SHA256-checked) | 0
+  PLOV_BIP_OVERLAY         1 (default: Andrii's BipOverlay draws pointing, highlights and mascot states) | 0
 EOF
             exit 0
             ;;
@@ -150,8 +158,14 @@ fi
 
 # Auto-discover optional lazy 8B GGUF (never starts at boot; engine/router.py spawns on demand).
 # Explicitly exclude LoRA / adapter GGUFs so a trained 8B adapter is never launched as a base model.
+# Judging rule: every default model is <= 4B. The deep tier (chat, multi-step planner, Teach) is our
+# trained 4B: Qwen3.5-4B plus the newest BIP 4B Distil LoRA, which engine/router.py attaches on spawn.
+# An 8B/9B base is only used with PLOV_DEEP_ALLOW_OVER_4B=1 or an explicit PLOV_8B_MODEL_PATH.
 if [[ -z "$MODEL_8B_PATH" || ! -f "$MODEL_8B_PATH" ]]; then
-    FOUND_8B="$(find "$MODEL_8B_CACHE_DIR" "$MODEL_CACHE_DIR" -maxdepth 2 -type f \( -iname '*qwen3.5*8b*.gguf' -o -iname '*qwen3*8b*.gguf' -o -iname '*8b*.gguf' \) ! -iname '*0.8b*' ! -iname '*lora*' ! -iname '*adapter*' ! -name '*.part' 2>/dev/null | sort | head -n 1 || true)"
+    FOUND_8B="$(find "$MODEL_CACHE_DIR" "$MODEL_8B_CACHE_DIR" -maxdepth 2 -type f -iname '*qwen3.5*4b*.gguf' ! -iname '*lora*' ! -iname '*adapter*' ! -name '*.part' 2>/dev/null | sort | head -n 1 || true)"
+    if [[ -z "$FOUND_8B" && "${PLOV_DEEP_ALLOW_OVER_4B:-0}" == "1" ]]; then
+        FOUND_8B="$(find "$MODEL_8B_CACHE_DIR" "$MODEL_CACHE_DIR" -maxdepth 2 -type f \( -iname '*qwen3.5*8b*.gguf' -o -iname '*qwen3*8b*.gguf' -o -iname '*8b*.gguf' \) ! -iname '*0.8b*' ! -iname '*lora*' ! -iname '*adapter*' ! -name '*.part' 2>/dev/null | sort | head -n 1 || true)"
+    fi
     if [[ -n "$FOUND_8B" ]]; then
         MODEL_8B_PATH="$FOUND_8B"
     fi
@@ -304,8 +318,43 @@ discover_bip_model() {
     done
 }
 
+# Andrii's Distil Iter 5 2B executor from the B0yko/bip models-iter5 release: Q8 (~2.0 GB) on Macs
+# with >= 24 GB, Q4 (~1.1 GB) on 16 GB Macs.
+fetch_bip_model() {
+    local mem_gb quant
+    mem_gb=$(( $(sysctl -n hw.memsize 2>/dev/null || echo 0) / 1073741824 ))
+    if (( mem_gb >= 24 )); then quant="q8-g64"; else quant="q4-g64"; fi
+    local name="bip-mlx-iter5-qwen35-2b-$quant.tar"
+    local dest="$BIP_DIR/models/distil_iter5_qwen35_2b/mlx"
+    local tmp="$BIP_DIR/models/.download"
+    mkdir -p "$tmp" "$dest"
+    echo "[plov] Downloading Bip executor model $name (${mem_gb} GB RAM)..."
+    # B0yko/bip is private: an authenticated gh download first, then plain curl for a public mirror.
+    local fetched=0
+    if command -v gh >/dev/null 2>&1 && gh release download models-iter5 -R "${BIP_RELEASE_REPO}" \
+        -p "$name" -p SHA256SUMS.txt -D "$tmp" --clobber 2>/dev/null; then
+        fetched=1
+    elif curl -fL -C - --progress-bar -o "$tmp/$name" "$BIP_RELEASE_URL/$name" \
+        && curl -fsSL -o "$tmp/SHA256SUMS.txt" "$BIP_RELEASE_URL/SHA256SUMS.txt"; then
+        fetched=1
+    fi
+    if [[ "$fetched" != "1" ]]; then
+        echo "[plov] WARNING: Bip model download failed (B0yko/bip is private: run 'gh auth login' with access); the executor runs in rule mode."
+        return 1
+    fi
+    if ! (cd "$tmp" && grep "  $name\$" SHA256SUMS.txt | shasum -a 256 -c - >/dev/null); then
+        echo "[plov] WARNING: Bip model checksum mismatch; deleting the download."
+        rm -f "$tmp/$name"
+        return 1
+    fi
+    tar -xf "$tmp/$name" -C "$dest" && rm -f "$tmp/$name" && echo "[plov] Bip executor model ready."
+}
+
 if [[ "$BIP_HARNESS" == "1" && -d "$BIP_DIR/core" ]]; then
     mkdir -p "$BIP_CACHE_DIR" && chmod 700 "$BIP_CACHE_DIR"
+    if [[ "$BIP_DOWNLOAD" == "1" && -z "$(discover_bip_model)" ]]; then
+        fetch_bip_model || true
+    fi
     BIP_NATIVE_BIN="$BIP_DIR/swift/.build/release/BipNative"
     if [[ ! -x "$BIP_NATIVE_BIN" ]]; then
         echo "[plov] Building BipNative (bip/swift)..."
@@ -333,6 +382,22 @@ if [[ "$BIP_HARNESS" == "1" && -d "$BIP_DIR/core" ]]; then
         (cd "$BIP_DIR" && PYTHONUNBUFFERED=1 HF_HUB_OFFLINE=1 exec .venv/bin/python -m core.daemon "${BIP_DAEMON_ARGS[@]}") \
             >/tmp/plov-bip-daemon.log 2>&1 </dev/null &
         PIDS+=("$!")
+        # BipOverlay draws the executor's cursor choreography, target highlights and mascot states from
+        # ui.sock next to the notch. The notch keeps input and speech: no menu bar, no speech bubbles,
+        # no push-to-talk or command-bar hotkeys (BIP_OVERLAY_HOTKEYS=0). It reconnects until ui.sock is up.
+        if [[ "$BIP_OVERLAY" == "1" ]]; then
+            BIP_OVERLAY_BIN="$BIP_DIR/overlay/.build/release/BipOverlay"
+            if [[ ! -x "$BIP_OVERLAY_BIN" || "$BIP_DIR/overlay/Sources/BipOverlay/main.swift" -nt "$BIP_OVERLAY_BIN" ]]; then
+                echo "[plov] Building BipOverlay (bip/overlay)..."
+                swift build -c release --package-path "$BIP_DIR/overlay" >/tmp/plov-bipoverlay-build.log 2>&1 \
+                    || echo "[plov] WARNING: BipOverlay build failed (see /tmp/plov-bipoverlay-build.log)"
+            fi
+            if [[ -x "$BIP_OVERLAY_BIN" ]]; then
+                BIP_OVERLAY_HOTKEYS=0 "$BIP_OVERLAY_BIN" --socket "$BIP_UI_SOCK" --no-menu-bar --no-bubbles \
+                    >/tmp/plov-bipoverlay.log 2>&1 </dev/null &
+                PIDS+=("$!")
+            fi
+        fi
     else
         echo "[plov] Bip harness unavailable; the engine keeps its own executor."
     fi
@@ -428,7 +493,7 @@ else
 echo "  Fast Tier (2B warm): http://127.0.0.1:$LLAMA_PORT  ($MODEL_BASENAME · $MODEL_TIER)"
 fi
 if [[ -n "$MODEL_8B_PATH" && -f "$MODEL_8B_PATH" ]]; then
-echo "  Deep Tier (8B):      http://127.0.0.1:$MODEL_8B_PORT  ($(basename "$MODEL_8B_PATH") · chat=${PLOV_CHAT_TIER:-auto}, idle unload ${MODEL_8B_IDLE_UNLOAD_SEC}s)"
+echo "  Deep Tier (planner): http://127.0.0.1:$MODEL_8B_PORT  ($(basename "$MODEL_8B_PATH") + newest BIP 4B LoRA · chat=${PLOV_CHAT_TIER:-auto}, idle unload ${MODEL_8B_IDLE_UNLOAD_SEC}s)"
 else
 echo "  Deep Tier (8B lazy): not cached (graceful 2B fallback; download via ./start-sample.sh --download-8b)"
 fi

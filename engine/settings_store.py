@@ -200,7 +200,8 @@ class EngineSettingsStore:
     roast_level: int = 2
 
     # Safety
-    approval_policy: ApprovalPolicy = "always"
+    # Safe actions run without asking; destructive, sending, money and 2FA actions still confirm.
+    approval_policy: ApprovalPolicy = "risky_only"
     vonage_phone: str = ""
     dry_run: bool = False
 

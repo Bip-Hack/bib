@@ -47,7 +47,7 @@ try:
     )
     from .grounding import browser_search_decision, clarify_options_for_vague, command_shortcut, direct_decision, task_entry_candidates, ground_decision, labels_match, rank_candidates
     from .intent import classify_turn, detect_language, is_conversational_question, is_vague_reference, needs_screen_context, strip_wake_name
-    from .bip_executor import BipExecutor, BipTurnResult
+    from .bip_executor import BIP_EXECUTOR_LABEL, BipExecutor, BipTurnResult
     from .system_control import SystemControl, SystemControlOutcome
     from .persona import (
         BIB_NAME,
@@ -62,6 +62,7 @@ try:
         render_mishit_speech,
         render_safety_confirmation_speech,
         render_tool_chain_speech,
+        spicy_failure,
     )
     from .multistep import (
         PLAN_JSON_SCHEMA,
@@ -76,6 +77,7 @@ try:
     from .quick_answers import quick_answer
     from .router import (
         DEEP_TIER,
+        discover_deep_lora,
         FAST_TIER,
         ModelRouter,
         TierName,
@@ -126,7 +128,7 @@ except ImportError:
     )
     from grounding import browser_search_decision, clarify_options_for_vague, command_shortcut, direct_decision, task_entry_candidates, ground_decision, labels_match, rank_candidates
     from intent import classify_turn, detect_language, is_conversational_question, is_vague_reference, needs_screen_context, strip_wake_name
-    from bip_executor import BipExecutor, BipTurnResult
+    from bip_executor import BIP_EXECUTOR_LABEL, BipExecutor, BipTurnResult
     from system_control import SystemControl, SystemControlOutcome
     from persona import (
         BIB_NAME,
@@ -141,6 +143,7 @@ except ImportError:
         render_mishit_speech,
         render_safety_confirmation_speech,
         render_tool_chain_speech,
+        spicy_failure,
     )
     from multistep import (
         PLAN_JSON_SCHEMA,
@@ -155,6 +158,7 @@ except ImportError:
     from quick_answers import quick_answer
     from router import (
         DEEP_TIER,
+        discover_deep_lora,
         FAST_TIER,
         ModelRouter,
         TierName,
@@ -1701,6 +1705,34 @@ system_control = SystemControl()
 bip_executor = BipExecutor()
 
 
+def _model_roles() -> dict[str, dict[str, Any]]:
+    """Which model does what in the fused stack (shown in health, executor status and results)."""
+    deep_model = model_router.resolve_8b_model_path()
+    deep_lora = discover_deep_lora(deep_model)
+    executor_on = bip_executor.enabled and bip_executor.sockets_present()
+    return {
+        "executor": {
+            "label": BIP_EXECUTOR_LABEL if executor_on else f"{DEFAULT_MODEL_NAME} (BIP pipeline)",
+            "by": "Andrii Boiko (bip/)" if executor_on else "BIP",
+            "runtime": "MLX + BipNative" if executor_on else "llama-server + plov-ax",
+            "mode": bip_executor.mode,
+        },
+        "planner": {
+            "label": (deep_lora.stem if deep_lora else (deep_model.stem if deep_model else "not cached")),
+            "base": deep_model.name if deep_model else "",
+            "by": "BIP (Distil)",
+            "runtime": "llama-server (lazy deep tier)",
+        },
+        "persona": {
+            # start-sample.sh names the trained LoRA ("bib-distil-2b-lora") when one is attached.
+            "label": os.environ.get("PLOV_MODEL_NAME", "").strip() or DEFAULT_MODEL_NAME,
+            "by": "BIP (Distil)",
+            "runtime": "llama-server (warm fast tier) + BIP spicy templates",
+        },
+        "system_control": {"label": "BipNative (deterministic, read back)", "by": "Andrii Boiko (bip/) + BIP"},
+    }
+
+
 def _executor_result_event(
     req: "CommandRequest",
     *,
@@ -1729,6 +1761,7 @@ def _executor_result_event(
     )
     event.update(
         {
+            "model_roles": _model_roles(),
             "action": action,
             "action_id": action_id or f"bipx_{uuid.uuid4().hex[:10]}",
             "beam": "done" if ok else "alert",
@@ -1823,8 +1856,8 @@ async def _run_bip_harness_turn(req: "CommandRequest", *, spicy: bool, started: 
             "action": "thinking",
             "target_rect": None,
             "latency_ms": 0,
-            "speech": "On it...",
-            "model": "Bip executor",
+            "speech": "",
+            "model": BIP_EXECUTOR_LABEL,
             "risk": "low",
             "prompt": req.prompt,
             "timestamp": _utc_now(),
@@ -1844,7 +1877,7 @@ async def _run_bip_harness_turn(req: "CommandRequest", *, spicy: bool, started: 
         for step in result.steps
     ]
     failed = [step for step in result.steps if step.status in {"error", "denied"}]
-    model_label = str((result.latency or {}).get("model") or "distil-qwen35-2b")
+    model_label = BIP_EXECUTOR_LABEL
     action_id: str | None = None
     if result.confirm is not None:
         bip_action_id = str(result.confirm.get("action_id") or "")
@@ -1865,13 +1898,13 @@ async def _run_bip_harness_turn(req: "CommandRequest", *, spicy: bool, started: 
             "created_at": time.time(),
         }
         summary = str(result.confirm.get("summary") or "do that").rstrip(".")
-        speech = f"{summary}? Say yes and I'll do it."
+        speech = f"{summary}? Say yes and I'll do it." if not spicy else f"{summary}? Say yes and I'll do the damn thing."
     elif executed:
         speech = render_tool_chain_speech([(step.tool, step.args) for step in executed], spicy_mode=spicy)
         if failed:
-            speech += " " + (result.spoken[-1] if result.spoken else "One step didn't work.")
+            speech += " " + spicy_failure(result.spoken[-1] if result.spoken else "One step didn't work.", spicy_mode=spicy)
     else:
-        speech = result.spoken[-1] if result.spoken else "I couldn't do that one."
+        speech = spicy_failure(result.spoken[-1] if result.spoken else "I couldn't do that one.", spicy_mode=spicy)
     target_rect = next((step.target_rect for step in reversed(executed) if step.target_rect), None)
     event = _executor_result_event(
         req,
@@ -1898,7 +1931,11 @@ async def _approve_bip_pending(action_id: str, pending: dict[str, Any], *, appro
     speech = (
         render_tool_chain_speech([(step.tool, step.args) for step in executed], spicy_mode=persona_state.spicy_mode)
         if executed
-        else ("Cancelled." if not approved else (result.spoken[-1] if result.spoken else "That didn't go through."))
+        else (
+            "Cancelled."
+            if not approved
+            else spicy_failure(result.spoken[-1] if result.spoken else "That didn't go through.", spicy_mode=persona_state.spicy_mode)
+        )
     )
     event = {
         "type": "result",
@@ -2425,6 +2462,7 @@ async def get_health() -> dict[str, Any]:
     )
     return {
         "status": "ok",
+        "model_roles": _model_roles(),
         "offline": not cloud_status["effective_enabled"] or not cloud_status["network_online"],
         "llama_ready": llama_ready,
         "llama_url": LLAMA_BASE_URL,
@@ -3008,6 +3046,30 @@ async def run_command_endpoint(req: CommandRequest) -> Any:
         if system_result is not None:
             return system_result
 
+    # Executor first: anything the Bip harness's 21 tools cover runs on Andrii's Distil Iter 5 2B and
+    # BipNative before any other route, then BIP says one line about the real result. Destructive
+    # prompts, dry runs, lasso turns, explicit Teach/Draw/Reel requests and questions keep their routes.
+    if (
+        req.teach_mode is not True
+        and req.draw_mode is not True
+        and req.lasso_rect is None
+        and not (req.dry_run or settings_store.dry_run)
+        and not is_safety_context(req.prompt)
+        and _find_destructive_keyword(req.prompt) is None
+        and not is_conversational_question(req.prompt)
+        and not is_teach_prompt(req.prompt)
+        and not is_reel_prompt(req.prompt)
+        and not is_draw_prompt(req.prompt, has_lasso=False)
+        and bip_executor.should_route(req.prompt)
+    ):
+        bip_first = await _run_bip_harness_turn(
+            req,
+            spicy=persona_state.spicy_mode if req.spicy_mode is None else bool(req.spicy_mode),
+            started=time.perf_counter(),
+        )
+        if bip_first is not None:
+            return bip_first
+
     # Browser mode runs before teach routing so "open Gmail and show me how to make a filter"
     # opens the site and guides on the live page instead of planning on the current window.
     browser_route = await _resolve_browser_route(req.prompt, req.pid, teach_mode=req.teach_mode)
@@ -3295,21 +3357,6 @@ async def run_command_endpoint(req: CommandRequest) -> Any:
             if should_speak and answer_text:
                 voice_daemon.speak_nonblocking(answer_text, play=True)
             return {"ok": True, **online_event, "exec_result": None}
-
-    # 0b2. Bip execution harness (bip/): commands its 21 tools cover run on the Distil Iter 5 2B executor,
-    #      the deterministic firewall and BipNative. Destructive prompts keep the engine's 2FA path.
-    if (
-        not pre_safety
-        and _find_destructive_keyword(req.prompt) is None
-        and not effective_dry_run
-        and req.lasso_rect is None
-        and req.teach_mode is not True
-        and not is_conversational_question(req.prompt)
-        and bip_executor.should_route(req.prompt)
-    ):
-        bip_result = await _run_bip_harness_turn(req, spicy=effective_spicy, started=total_start)
-        if bip_result is not None:
-            return bip_result
 
     # 0c. Optional Cloud Brain (Gemini / Anthropic) — Offline by default.
     #     In `gemini` mode: Gemini 3.5 Flash for answers (Neon for hard cases).
@@ -5867,7 +5914,8 @@ async def _iter_voice_action_turn(req: VoiceStreamTurnRequest, kind: str, prompt
                 )
             else:
                 routing = decide_initial_route(prompt)
-                if routing.tier == DEEP_TIER and should_speak:
+                executor_turn = system_control.owns(prompt) or bip_executor.should_route(prompt)
+                if routing.tier == DEEP_TIER and should_speak and not executor_turn:
                     filler = persona_state.escalation_filler(
                         safety_override=is_safety_context(prompt),
                         reason=routing.reason,
@@ -6733,11 +6781,23 @@ async def update_settings(req: SettingsUpdateRequest) -> dict[str, Any]:
     }
 
 
+class ExecutorModeRequest(BaseModel):
+    mode: Literal["auto", "bip", "plov"]
+
+
+@app.post("/api/executor/mode")
+async def set_executor_mode(req: ExecutorModeRequest) -> dict[str, Any]:
+    """Pick the action model at runtime: Bip's Distil 2B harness (bip), BIP's own trained models (plov), or auto."""
+    bip_executor.set_mode(req.mode)
+    return await executor_status()
+
+
 @app.get("/api/executor/status")
 async def executor_status() -> dict[str, Any]:
     """Bip harness health: daemon and BipNative sockets, executor mode, pending confirmation."""
     return {
         "ok": True,
+        "model_roles": _model_roles(),
         "bip": bip_executor.status(),
         "system_control": {
             "native_socket": str(getattr(system_control.native, "socket_path", "")),

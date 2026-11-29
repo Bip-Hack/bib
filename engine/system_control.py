@@ -25,9 +25,9 @@ from pathlib import Path
 from typing import Any, Awaitable, Callable
 
 try:
-    from .persona import render_tool_chain_speech
+    from .persona import render_tool_chain_speech, spicy_failure
 except ImportError:
-    from persona import render_tool_chain_speech
+    from persona import render_tool_chain_speech, spicy_failure
 
 BIP_ROOT = Path(__file__).resolve().parent.parent / "bip"
 DEFAULT_NATIVE_SOCKET = Path.home() / "Library" / "Caches" / "Bip" / "native.sock"
@@ -491,7 +491,9 @@ class SystemControl:
         retryable = [call for call in self.last_calls if _expected(call, None) is not None]
         if not retryable:
             return SystemControlOutcome(
-                handled=True, kind="followup", speech="I can't read that one back on this Mac, so tell me what to switch."
+                handled=True,
+                kind="followup",
+                speech=spicy_failure("I can't read that one back on this Mac, so tell me what to switch.", spicy_mode=spicy),
             )
         last_calls = self.last_calls
         outcome = await self._run_calls(retryable, spicy=spicy, retry=True)
@@ -506,14 +508,14 @@ class SystemControl:
             return SystemControlOutcome(
                 handled=True,
                 kind="unavailable",
-                speech="My Mac controls aren't running right now, so I didn't change anything.",
+                speech=spicy_failure("My Mac controls aren't running right now, so I didn't change anything.", spicy_mode=spicy),
             )
         firewall = self.firewall
         if firewall is None:
             return SystemControlOutcome(
                 handled=True,
                 kind="unavailable",
-                speech="My safety check isn't loaded, so I didn't change anything.",
+                speech=spicy_failure("My safety check isn't loaded, so I didn't change anything.", spicy_mode=spicy),
             )
         steps: list[StepOutcome] = []
         for call in calls:
@@ -569,15 +571,18 @@ class SystemControl:
             lines.append(("Checked again: " if retry else "") + done)
         for step in unverifiable:
             lines.append(f"Sent the {_label(str(step.call.args.get('setting')))} switch, but I can't check it from here.")
+        failures: list[str] = []
         for step in steps:
             if step.truthful_ok:
                 continue
             setting = str(step.call.args.get("setting") or ("volume" if step.call.tool == "set_volume" else step.call.tool))
             name = _label(setting)
             if step.blocked_reason:
-                lines.append(f"I didn't touch {name}: {step.blocked_reason}.")
+                failures.append(f"I didn't touch {name}: {step.blocked_reason}.")
             elif step.error:
-                lines.append(f"I couldn't change {name}. {step.error.rstrip('.')}.")
+                failures.append(f"I couldn't change {name}. {step.error.rstrip('.')}.")
             elif step.verified is False:
-                lines.append(f"I tried, but {name} is still {_state_word(setting, step.observed)}. macOS didn't take it.")
-        return " ".join(line for line in lines if line).strip() or "I didn't change anything."
+                failures.append(f"I tried, but {name} is still {_state_word(setting, step.observed)}. macOS didn't take it.")
+        if failures:
+            lines.append(spicy_failure(" ".join(failures), spicy_mode=spicy))
+        return " ".join(line for line in lines if line).strip() or spicy_failure("I didn't change anything.", spicy_mode=spicy)

@@ -36,3 +36,13 @@ def _isolate_browser_mode_from_real_desktop(monkeypatch: pytest.MonkeyPatch) -> 
         return None
 
     monkeypatch.setattr(server.browser_runner.controller, "frontmost_app", _no_frontmost_app)
+
+
+@pytest.fixture(autouse=True)
+def _strict_approval_policy_for_card_flow_tests(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The product default is `risky_only` (safe actions run without asking); the approval-card flow
+    tests exercise the stricter `always` policy, so they pin it explicitly."""
+    server = sys.modules.get("server")
+    if server is None or not hasattr(server, "settings_store"):
+        return
+    monkeypatch.setattr(server.settings_store, "approval_policy", "always")
