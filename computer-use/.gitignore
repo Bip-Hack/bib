@@ -1,0 +1,38 @@
+# Environments & secrets (NEVER commit)
+.env
+.env.*
+*.key
+*.pem
+*.p12
+*.cert
+
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Swift / macOS
+.build/
+.swiftpm/
+*.xcodeproj/
+*.xcworkspace/
+DerivedData/
+.DS_Store
+
+# Models, datasets, telemetry & runtime state
+models/
+slm-out/
+runs/
+data/
+*.gguf
+*.safetensors
+*.bin
+*.mlpackage
+*.chdb
+*.chdb-*
+*.db
+*.wav
+*.pcm

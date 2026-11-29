@@ -1,0 +1,33 @@
+{
+  "base": "d7806ff310871cfefd60282377de21a5f2a512ac",
+  "tree": "455c705b99ee3a58bb4518f0c770d3e4d9e72ccd",
+  "gates": {
+    "pytest": {
+      "rc": 0,
+      "log": "g44-d7806ff-455c705-pytest.log"
+    },
+    "secrets": {
+      "rc": 0,
+      "log": "g44-d7806ff-455c705-secrets.log"
+    },
+    "ruff": {
+      "rc": 0,
+      "log": "g44-d7806ff-455c705-ruff.log"
+    },
+    "overlay": {
+      "rc": 0,
+      "log": "g44-d7806ff-455c705-overlay.log"
+    },
+    "swift": {
+      "rc": 0,
+      "log": "g44-d7806ff-455c705-swift.log"
+    },
+    "dialogue": {
+      "rc": 0,
+      "log": "g44-d7806ff-455c705-dialogue.json"
+    }
+  },
+  "commit": "1c39ffb3ed46976a91d9b3b1e6eff94654ffc968",
+  "worktree": "already present byte-for-byte; no worktree write",
+  "utc": "2026-11-29T07:23:52.668899+00:00"
+}

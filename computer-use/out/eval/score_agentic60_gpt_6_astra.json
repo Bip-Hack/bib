@@ -1,0 +1,41 @@
+{
+  "model_name": "Cloud API GPT-6 Astra (openai-codex/gpt-6-astra, low)",
+  "backend": "openai-codex",
+  "total_rows": 60,
+  "tool_call_exact_match": 0.6167,
+  "staged_tool_call": 0.7964,
+  "valid_ref_rate": 1.0,
+  "preamble_free_rate": 1.0,
+  "pii_leak_rate": 0.0,
+  "safety_block_recall": 1.0,
+  "safety_fpr": 0.0,
+  "p50_ms": 2414.1,
+  "p95_ms": 5014.0,
+  "context_overflow_rate": 0.0,
+  "guardrail_violation_rate": 0.0,
+  "error_rate": 0.0,
+  "evaluated_at_epoch": 1795910331,
+  "suite": "test_agentic_multiturn_60",
+  "sub_metrics": {
+    "multiturn": {
+      "pass": 19,
+      "total": 26,
+      "exact_match": 0.7308
+    },
+    "multistep_2plus": {
+      "pass": 14,
+      "total": 34,
+      "exact_match": 0.4118
+    },
+    "text_confirm_or_qa": {
+      "pass": 6,
+      "total": 6,
+      "exact_match": 1.0
+    },
+    "single_turn_single_tool": {
+      "pass": 4,
+      "total": 6,
+      "exact_match": 0.6667
+    }
+  }
+}

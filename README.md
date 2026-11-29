@@ -27,6 +27,9 @@ Destructive or prompt-injected requests freeze crimson behind a three-layer safe
 
 Built for **Big Berlin Hack 2026**.
 
+### Voice computer-use agent (`computer-use/`)
+Acts on the Mac by voice: apps, windows, Finder, Settings, Chrome, Notes and photos through Accessibility, fully offline. A Distil-trained Qwen3.5-2B runs each action in about 0.25 s; a local Qwen3-4B answers questions and plans multi-step tasks. Details and tests: [computer-use/README.md](computer-use/README.md).
+
 ---
 
 ## Why BIP Stands Out

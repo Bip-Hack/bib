@@ -1,0 +1,42 @@
+{
+  "launched_at": "2026-11-28T23:57:30Z",
+  "dataset_id": "9e1c5101-4775-4a0d-94b6-10ba4b2ad4e4",
+  "train_rows": 4089,
+  "holdout_agentic_rows": 60,
+  "slm_iter4_qwen35_2b": {
+    "id": "c67b179f-3156-485d-90bd-1d4aea718385",
+    "epochs": 4,
+    "bs": 4,
+    "ga": 4,
+    "lr": 0.00016,
+    "est_usd": 0.786727
+  },
+  "slm_iter4_qwen35_4b": {
+    "id": "23068d5e-7fdd-408a-b27e-cc64a36be861",
+    "epochs": 4,
+    "bs": 2,
+    "ga": 8,
+    "lr": 0.00014,
+    "est_usd": 0.786727
+  },
+  "iter5_dataset_id": "72e93efd-a720-456f-a329-99e079e60e6b",
+  "iter5_train_rows": 4569,
+  "slm_iter5_qwen35_2b": {
+    "id": "57122aa8-1604-4617-b0bb-dbefa62c1fd9",
+    "launched_at": "2026-11-29T01:10:32Z",
+    "epochs": 4,
+    "bs": 4,
+    "ga": 4,
+    "lr": 0.00018,
+    "est_usd": 0.863036
+  },
+  "slm_iter5_qwen35_4b": {
+    "id": "3d9a675e-3125-43b9-913c-b2c963eb9d81",
+    "launched_at": "2026-11-29T01:45:47Z",
+    "epochs": 4,
+    "bs": 2,
+    "ga": 8,
+    "lr": 0.00016,
+    "est_usd": 0.863036
+  }
+}

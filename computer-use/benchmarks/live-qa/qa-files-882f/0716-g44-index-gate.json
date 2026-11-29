@@ -1,0 +1,31 @@
+{
+  "base": "6d42edf4c5499088ce1dcbbfe4c387a8ff9f2ad2",
+  "tree": "6496658d9959ddb1370ba5307e181aa832f892c1",
+  "gates": {
+    "pytest": {
+      "rc": 1,
+      "sec": 30.6,
+      "log": "0716-g44-gate-pytest.log"
+    },
+    "secrets": {
+      "rc": 0,
+      "sec": 0.4,
+      "log": "0716-g44-gate-secrets.log"
+    },
+    "ruff": {
+      "rc": 0,
+      "sec": 0.0,
+      "log": "0716-g44-gate-ruff.log"
+    },
+    "swift": {
+      "rc": 0,
+      "sec": 13.7,
+      "log": "0716-g44-gate-swift.log"
+    },
+    "overlay": {
+      "rc": 1,
+      "sec": 22.4,
+      "log": "0716-g44-gate-overlay.log"
+    }
+  }
+}

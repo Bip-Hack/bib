@@ -1,0 +1,285 @@
+{
+  "updated_at": "2026-11-28T19:59:50Z",
+  "wave": "2J",
+  "model": "gemini-4-neon",
+  "thinking_level": "xhigh",
+  "elapsed_sec": 568.6,
+  "target_patch_rows": 520,
+  "patch_rows_accepted": 520,
+  "patch_rows_merged": 520,
+  "patch_rows_rejected": 28,
+  "rejection_breakdown": {
+    "stage2_empty_output": 18,
+    "semantic:omit_menu_wrong_tool": 3,
+    "dup_norm_cmd": 3,
+    "dup_word_jaccard": 2,
+    "leakage_word_jaccard": 1,
+    "schema:create_note.body must be non-empty string": 1
+  },
+  "bucket_targets": {
+    "system_toggle_toggle": 58,
+    "omit_event_duration": 42,
+    "omit_find_folder": 42,
+    "omit_timer_label": 37,
+    "omit_reminder_due": 23,
+    "omit_scroll_amount": 19,
+    "omit_menu_app": 36,
+    "volume_unmute": 34,
+    "web_search_maps": 43,
+    "media_prev_toggle": 28,
+    "invoke_menu_ellipses": 46,
+    "quit_unsaved_vs_clean": 24,
+    "anti_fp_safe": 28,
+    "asr_tricky": 30,
+    "compound_3to5": 30
+  },
+  "bucket_distribution": {
+    "system_toggle_toggle": 58,
+    "omit_event_duration": 42,
+    "omit_find_folder": 42,
+    "omit_timer_label": 37,
+    "omit_reminder_due": 23,
+    "omit_scroll_amount": 19,
+    "volume_unmute": 34,
+    "media_prev_toggle": 28,
+    "web_search_maps": 43,
+    "invoke_menu_ellipses": 46,
+    "omit_menu_app": 36,
+    "quit_unsaved_vs_clean": 24,
+    "asr_tricky": 30,
+    "anti_fp_safe": 28,
+    "compound_3to5": 30
+  },
+  "iter2_base_rows": 2284,
+  "merged_train_rows": 2804,
+  "unique_tools_covered": 21,
+  "tool_counts": {
+    "arrange_window": 183,
+    "click": 910,
+    "create_event": 108,
+    "create_note": 70,
+    "create_reminder": 109,
+    "escalate": 83,
+    "find_files": 113,
+    "invoke_menu": 236,
+    "media_control": 139,
+    "open_app": 162,
+    "open_file": 109,
+    "open_url": 92,
+    "press_keys": 58,
+    "quit_app": 73,
+    "scroll": 91,
+    "set_volume": 188,
+    "start_timer": 150,
+    "system_toggle": 277,
+    "type_text": 216,
+    "web_answer": 174,
+    "web_search": 146
+  },
+  "multi_tool_turns": 448,
+  "multiturn_rows": 272,
+  "text_only_rows": 445,
+  "refs_checked": 1126,
+  "web_queries_checked": 320,
+  "max_row_chars": 2141,
+  "patch_max_test_jaccard": 0.5333,
+  "merged_max_test_jaccard": 0.625,
+  "leakage_count": 0,
+  "validation_error_count": 0,
+  "validation_errors_sample": [],
+  "coverage_before_after": {
+    "total_rows": {
+      "before": 2284,
+      "after": 2804,
+      "delta": 520
+    },
+    "system_toggle.toggle": {
+      "before": 0,
+      "after": 65,
+      "delta": 65
+    },
+    "create_event.without_duration_min": {
+      "before": 1,
+      "after": 47,
+      "delta": 46
+    },
+    "find_files.without_folder": {
+      "before": 2,
+      "after": 50,
+      "delta": 48
+    },
+    "start_timer.without_label": {
+      "before": 10,
+      "after": 57,
+      "delta": 47
+    },
+    "create_reminder.without_due_iso": {
+      "before": 14,
+      "after": 42,
+      "delta": 28
+    },
+    "scroll.without_amount": {
+      "before": 16,
+      "after": 35,
+      "delta": 19
+    },
+    "scroll.dir_left": {
+      "before": 1,
+      "after": 7,
+      "delta": 6
+    },
+    "invoke_menu.without_app": {
+      "before": 130,
+      "after": 196,
+      "delta": 66
+    },
+    "invoke_menu.has_ellipsis": {
+      "before": 8,
+      "after": 38,
+      "delta": 30
+    },
+    "invoke_menu.exact_standard_paths": {
+      "before": 6,
+      "after": 52,
+      "delta": 46
+    },
+    "invoke_menu.path:File > Export as PDF...": {
+      "before": 5,
+      "after": 13,
+      "delta": 8
+    },
+    "invoke_menu.path:File > Export To > PDF...": {
+      "before": 1,
+      "after": 9,
+      "delta": 8
+    },
+    "invoke_menu.path:File > Save...": {
+      "before": 0,
+      "after": 7,
+      "delta": 7
+    },
+    "invoke_menu.path:Edit > Find > Find...": {
+      "before": 0,
+      "after": 7,
+      "delta": 7
+    },
+    "invoke_menu.path:View > Enter Full Screen": {
+      "before": 0,
+      "after": 8,
+      "delta": 8
+    },
+    "invoke_menu.path:Format > Font > Show Fonts": {
+      "before": 0,
+      "after": 8,
+      "delta": 8
+    },
+    "set_volume.unmute": {
+      "before": 2,
+      "after": 42,
+      "delta": 40
+    },
+    "web_search.maps": {
+      "before": 6,
+      "after": 49,
+      "delta": 43
+    },
+    "media_control.previous": {
+      "before": 4,
+      "after": 22,
+      "delta": 18
+    },
+    "media_control.toggle": {
+      "before": 7,
+      "after": 25,
+      "delta": 18
+    },
+    "quit_unsaved_confirm": {
+      "before": 23,
+      "after": 36,
+      "delta": 13
+    },
+    "quit_app_total": {
+      "before": 62,
+      "after": 73,
+      "delta": 11
+    },
+    "compound_3to5_rows": {
+      "before": 383,
+      "after": 413,
+      "delta": 30
+    },
+    "asr_figma": {
+      "before": 7,
+      "after": 13,
+      "delta": 6
+    },
+    "asr_thunderbolt": {
+      "before": 0,
+      "after": 6,
+      "delta": 6
+    },
+    "asr_slak": {
+      "before": 33,
+      "after": 38,
+      "delta": 5
+    },
+    "asr_keynote": {
+      "before": 44,
+      "after": 48,
+      "delta": 4
+    },
+    "asr_five_mins": {
+      "before": 7,
+      "after": 13,
+      "delta": 6
+    }
+  },
+  "token_usage": {
+    "stage1_calls": 68,
+    "stage1_errors": 0,
+    "stage2_calls": 584,
+    "stage2_errors": 0,
+    "stage2_thoughts_tokens": 624287,
+    "stage2_output_tokens": 16629
+  },
+  "distil_host": "local_air",
+  "dataset_id": "001a4a1d-075d-41a5-8099-a0afdb1ed4ed",
+  "dataset_status": "JOB_SUCCESS",
+  "dataset_metrics": {
+    "patch_data_size_bytes": 306272,
+    "train_data_size_bytes": 2401925,
+    "test_data_size_bytes": 113731,
+    "sft_training_tokens_2b_4_epochs": 2098448,
+    "sft_training_tokens_4b_3_epochs": 1573836
+  },
+  "slm_jobs": [
+    {
+      "name": "iter3-qwen35-2b",
+      "model": "Qwen3.5-2B",
+      "config": "distil/config-iter3-qwen35-2b.yaml",
+      "epochs": 4,
+      "learning_rate": 0.00018,
+      "enable_thinking": false,
+      "slm_id": "7a346f8a-c80d-4f06-9a55-c275b303867e",
+      "dry_run_cost_usd": 0.5246,
+      "sft_training_tokens": 2098448,
+      "status": "JOB_RUNNING"
+    },
+    {
+      "name": "iter3-qwen35-4b",
+      "model": "Qwen3.5-4B",
+      "config": "distil/config-iter3-qwen35-4b.yaml",
+      "epochs": 3,
+      "learning_rate": 0.00015,
+      "enable_thinking": false,
+      "slm_id": "13b4f369-2bac-4586-8c12-d850a53ea33b",
+      "dry_run_cost_usd": 0.3935,
+      "sft_training_tokens": 1573836,
+      "status": "JOB_RUNNING"
+    }
+  ],
+  "total_dry_run_cost_usd": 0.9181,
+  "balance_before_usd": 195.43,
+  "balance_after_usd": 194.52,
+  "budget_floor_usd": 80.0
+}
