@@ -1856,8 +1856,8 @@ async def _run_bip_harness_turn(req: "CommandRequest", *, spicy: bool, started: 
             "action": "thinking",
             "target_rect": None,
             "latency_ms": 0,
-            "speech": "On it...",
-            "model": "Bip executor",
+            "speech": "",
+            "model": BIP_EXECUTOR_LABEL,
             "risk": "low",
             "prompt": req.prompt,
             "timestamp": _utc_now(),
@@ -3046,6 +3046,30 @@ async def run_command_endpoint(req: CommandRequest) -> Any:
         if system_result is not None:
             return system_result
 
+    # Executor first: anything the Bip harness's 21 tools cover runs on Andrii's Distil Iter 5 2B and
+    # BipNative before any other route, then BIP says one line about the real result. Destructive
+    # prompts, dry runs, lasso turns, explicit Teach/Draw/Reel requests and questions keep their routes.
+    if (
+        req.teach_mode is not True
+        and req.draw_mode is not True
+        and req.lasso_rect is None
+        and not (req.dry_run or settings_store.dry_run)
+        and not is_safety_context(req.prompt)
+        and _find_destructive_keyword(req.prompt) is None
+        and not is_conversational_question(req.prompt)
+        and not is_teach_prompt(req.prompt)
+        and not is_reel_prompt(req.prompt)
+        and not is_draw_prompt(req.prompt, has_lasso=False)
+        and bip_executor.should_route(req.prompt)
+    ):
+        bip_first = await _run_bip_harness_turn(
+            req,
+            spicy=persona_state.spicy_mode if req.spicy_mode is None else bool(req.spicy_mode),
+            started=time.perf_counter(),
+        )
+        if bip_first is not None:
+            return bip_first
+
     # Browser mode runs before teach routing so "open Gmail and show me how to make a filter"
     # opens the site and guides on the live page instead of planning on the current window.
     browser_route = await _resolve_browser_route(req.prompt, req.pid, teach_mode=req.teach_mode)
@@ -3333,21 +3357,6 @@ async def run_command_endpoint(req: CommandRequest) -> Any:
             if should_speak and answer_text:
                 voice_daemon.speak_nonblocking(answer_text, play=True)
             return {"ok": True, **online_event, "exec_result": None}
-
-    # 0b2. Bip execution harness (bip/): commands its 21 tools cover run on the Distil Iter 5 2B executor,
-    #      the deterministic firewall and BipNative. Destructive prompts keep the engine's 2FA path.
-    if (
-        not pre_safety
-        and _find_destructive_keyword(req.prompt) is None
-        and not effective_dry_run
-        and req.lasso_rect is None
-        and req.teach_mode is not True
-        and not is_conversational_question(req.prompt)
-        and bip_executor.should_route(req.prompt)
-    ):
-        bip_result = await _run_bip_harness_turn(req, spicy=effective_spicy, started=total_start)
-        if bip_result is not None:
-            return bip_result
 
     # 0c. Optional Cloud Brain (Gemini / Anthropic) — Offline by default.
     #     In `gemini` mode: Gemini 3.5 Flash for answers (Neon for hard cases).
@@ -5905,7 +5914,8 @@ async def _iter_voice_action_turn(req: VoiceStreamTurnRequest, kind: str, prompt
                 )
             else:
                 routing = decide_initial_route(prompt)
-                if routing.tier == DEEP_TIER and should_speak:
+                executor_turn = system_control.owns(prompt) or bip_executor.should_route(prompt)
+                if routing.tier == DEEP_TIER and should_speak and not executor_turn:
                     filler = persona_state.escalation_filler(
                         safety_override=is_safety_context(prompt),
                         reason=routing.reason,
