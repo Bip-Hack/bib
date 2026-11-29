@@ -152,7 +152,7 @@ public struct OverlayAnnotation: Sendable, Equatable, Codable, Identifiable {
     public var color: AnnotationColorToken
     /// 0-based narration beat index controlling progressive voice-synced reveal.
     public var beatIndex: Int?
-    /// Intra-beat choreography stagger in milliseconds (e.g. arrow 0ms -> ring 130ms -> badge 210ms).
+    /// Intra-beat choreography stagger in milliseconds (arrow 0 -> spotlight 140 -> ring 220 -> badge 320).
     public var revealDelayMs: Int?
 
     public init(
@@ -195,11 +195,18 @@ public struct OverlayAnnotation: Sendable, Equatable, Codable, Identifiable {
         if let revealDelayMs {
             return max(0, revealDelayMs)
         }
+        return Self.defaultRevealDelayMs(for: kind)
+    }
+
+    /// Drawing order inside one beat. The arrow head rides the drawing tip, the spotlight fades
+    /// in as it nears the target, the ring is drawn once it lands, the badge arrives last.
+    /// Mirrors `REVEAL_DELAY_MS` in `engine/teach.py`.
+    public static func defaultRevealDelayMs(for kind: AnnotationKind) -> Int {
         switch kind {
         case .arrow: return 0
-        case .spotlight: return 90
-        case .ring: return 130
-        case .stepBadge: return 210
+        case .spotlight: return 140
+        case .ring: return 220
+        case .stepBadge: return 320
         }
     }
 
@@ -291,7 +298,7 @@ public enum TeachAnnotationBuilder {
                     status: status,
                     color: color,
                     beatIndex: index,
-                    revealDelayMs: 90
+                    revealDelayMs: OverlayAnnotation.defaultRevealDelayMs(for: .spotlight)
                 )
             )
 
@@ -306,7 +313,7 @@ public enum TeachAnnotationBuilder {
                         status: status,
                         color: color,
                         beatIndex: index,
-                        revealDelayMs: 130
+                        revealDelayMs: OverlayAnnotation.defaultRevealDelayMs(for: .ring)
                     )
                 )
             }
@@ -321,7 +328,7 @@ public enum TeachAnnotationBuilder {
                     status: status,
                     color: color,
                     beatIndex: index,
-                    revealDelayMs: 0
+                    revealDelayMs: OverlayAnnotation.defaultRevealDelayMs(for: .arrow)
                 )
             )
 
@@ -335,7 +342,7 @@ public enum TeachAnnotationBuilder {
                     status: status,
                     color: color,
                     beatIndex: index,
-                    revealDelayMs: 210
+                    revealDelayMs: OverlayAnnotation.defaultRevealDelayMs(for: .stepBadge)
                 )
             )
         }

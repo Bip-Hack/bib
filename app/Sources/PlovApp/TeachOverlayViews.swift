@@ -4,6 +4,11 @@ import SwiftUI
 /// Click-through animated vector overlay layer for Bib's offline Screen Drawing & Teach Mode.
 /// Renders progressive, voice-synced spotlights, organic hand-drawn rings, flowing curved Bezier
 /// arrows, and auto-positioned numbered step badges anchored strictly to real macOS AX rects.
+///
+/// Legibility: every coloured stroke sits on a thin dark casing, and a soft dim with a cut-out
+/// frames the active step, so the drawings read on white documents as well as dark apps.
+/// GPU: glows are filter-free stacked strokes; only opacity breathes, and the one per-frame
+/// `TimelineView` left is the small comet on the active arrow.
 struct TeachOverlayLayerView: View {
     let annotations: [OverlayAnnotation]
     let screenFrame: CGRect
@@ -22,8 +27,16 @@ struct TeachOverlayLayerView: View {
         let arrows = localItems.filter { $0.annotation.kind == .arrow }
         let badges = computeBadgePlacements(from: localItems.filter { $0.annotation.kind == .stepBadge })
         let plovikAnchor = CGPoint(x: screenFrame.width * 0.5, y: max(54, topSafeInset + 22))
+        let activeFocus = (spotlights + rings).first { displayStatusFor($0.annotation) == .active }
+        let activeFocusRect = activeFocus?.localRect
 
         ZStack(alignment: .topLeading) {
+            TeachSpotlightScrimView(
+                holeRect: activeFocusRect?.insetBy(dx: -9, dy: -9),
+                screenSize: screenFrame.size,
+                reduceMotion: reduceMotion
+            )
+
             ForEach(spotlights) { item in
                 let displayStatus = displayStatusFor(item.annotation)
                 SpotlightAnnotationView(
@@ -58,6 +71,7 @@ struct TeachOverlayLayerView: View {
                 )
                 CurvedArrowAnnotationView(
                     geometry: geometry,
+                    screenSize: screenFrame.size,
                     status: displayStatus,
                     accent: item.annotation.color,
                     revealDelayMs: item.annotation.resolvedRevealDelayMs,
@@ -172,6 +186,8 @@ struct TeachProgressBannerView: View {
     let session: TeachSessionState
     var isVoiceSpeaking: Bool = false
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     var body: some View {
         let accent = session.isCompleted
             ? BeamPalette.forMode(.done)
@@ -194,21 +210,24 @@ struct TeachProgressBannerView: View {
                         .font(.system(size: 11.5, weight: .bold, design: .monospaced))
                         .monospacedDigit()
                         .foregroundStyle(accent.highlight)
+                        .contentTransition(.numericText())
 
                     Text(current.title)
                         .font(.system(size: 12, weight: .semibold, design: .rounded))
                         .foregroundStyle(.white)
                         .lineLimit(1)
+                        .contentTransition(.opacity)
                 }
 
                 HStack(spacing: 4) {
                     ForEach(Array(session.steps.enumerated()), id: \.element.id) { idx, step in
                         let isRevealed = !session.isProgressiveReveal || idx < session.revealedBeatCount
                         let isSpokenBeat = idx == session.currentNarrationBeat && !session.isCompleted
-                        Circle()
+                        Capsule(style: .continuous)
                             .fill(dotColor(for: step.status, isRevealed: isRevealed, isSpokenBeat: isSpokenBeat))
                             .frame(
-                                width: (step.status == .active || isSpokenBeat) ? 7.5 : 5.5,
+                                // The spoken beat stretches into a short pill so the eye finds it.
+                                width: isSpokenBeat ? 14 : ((step.status == .active) ? 7.5 : 5.5),
                                 height: (step.status == .active || isSpokenBeat) ? 7.5 : 5.5
                             )
                     }
@@ -226,6 +245,7 @@ struct TeachProgressBannerView: View {
                     .lineLimit(2)
                     .multilineTextAlignment(.center)
                     .frame(maxWidth: 420)
+                    .contentTransition(.opacity)
             }
         }
         .padding(.horizontal, 15)
@@ -243,6 +263,8 @@ struct TeachProgressBannerView: View {
         )
         .shadow(color: .black.opacity(0.45), radius: 16, y: 6)
         .shadow(color: accent.primary.opacity(0.32), radius: 14, y: 4)
+        .animation(reduceMotion ? PlovMotion.reducedFade : PlovMotion.targetSnap, value: session.currentNarrationBeat)
+        .animation(reduceMotion ? PlovMotion.reducedFade : PlovMotion.glassSettle, value: session.narrationSentence)
         .allowsHitTesting(false)
     }
 
@@ -260,6 +282,132 @@ struct TeachProgressBannerView: View {
     }
 }
 
+// MARK: - Shared drawing primitives
+
+/// Motion for Teach drawings. Draw-on strokes use a strong ease-out so the pen starts fast and
+/// settles onto the target; entrances reuse the app's critically damped springs.
+private enum TeachMotion {
+    static let arrowDrawOnSeconds: Double = 0.46
+    static let arrowDrawOn: Animation = .timingCurve(0.23, 1.0, 0.32, 1.0, duration: arrowDrawOnSeconds)
+    static let ringDrawOn: Animation = .timingCurve(0.23, 1.0, 0.32, 1.0, duration: 0.48)
+    static let breathe: Animation = .easeInOut(duration: 1.5).repeatForever(autoreverses: true)
+
+    /// Transaction for resetting a draw-on to zero without animating backwards.
+    static var instant: Transaction {
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        return transaction
+    }
+    /// Thin dark casing under every coloured stroke: invisible on dark apps, a crisp edge on white.
+    static let casing = Color.black.opacity(0.32)
+    static let casingExtraWidth: CGFloat = 2.2
+}
+
+/// Filter-free glow: four widening, fading strokes of the same path. Close to a blur halo,
+/// but plain vector strokes, so breathing it costs no per-frame blur pass on the GPU that
+/// `llama-server` shares.
+private struct SoftGlowStroke<S: Shape>: View {
+    let shape: S
+    let color: Color
+    let width: CGFloat
+
+    var body: some View {
+        ZStack {
+            shape.stroke(color.opacity(0.07), style: Self.style(width))
+            shape.stroke(color.opacity(0.10), style: Self.style(width * 0.7))
+            shape.stroke(color.opacity(0.14), style: Self.style(width * 0.45))
+            shape.stroke(color.opacity(0.20), style: Self.style(width * 0.22))
+        }
+    }
+
+    private static func style(_ lineWidth: CGFloat) -> StrokeStyle {
+        StrokeStyle(lineWidth: lineWidth, lineCap: .round, lineJoin: .round)
+    }
+}
+
+/// Slow breathing for the active step's halo. Only opacity animates, through SwiftUI's
+/// animation system, so the body is not re-evaluated every frame the way a 60fps
+/// `TimelineView` is. Holds still under Reduce Motion.
+private struct BreathingGlow<Content: View>: View {
+    let reduceMotion: Bool
+    let content: Content
+
+    @State private var breathing = false
+
+    init(reduceMotion: Bool, @ViewBuilder content: () -> Content) {
+        self.reduceMotion = reduceMotion
+        self.content = content()
+    }
+
+    var body: some View {
+        content
+            .opacity(reduceMotion ? 0.85 : (breathing ? 1.0 : 0.45))
+            .onAppear {
+                guard !reduceMotion else { return }
+                withAnimation(TeachMotion.breathe) {
+                    breathing = true
+                }
+            }
+    }
+}
+
+// MARK: - Spotlight Scrim
+
+/// Full-screen rectangle with a rounded cut-out. The hole is animatable, so it glides from
+/// step to step instead of jumping.
+private struct SpotlightScrimShape: Shape {
+    var hole: CGRect
+    let cornerRadius: CGFloat
+
+    var animatableData: CGRect.AnimatableData {
+        get { hole.animatableData }
+        set { hole.animatableData = newValue }
+    }
+
+    func path(in rect: CGRect) -> Path {
+        var path = Path(rect)
+        if hole.width > 1 && hole.height > 1 {
+            path.addRoundedRect(
+                in: hole,
+                cornerSize: CGSize(width: cornerRadius, height: cornerRadius),
+                style: .continuous
+            )
+        }
+        return path
+    }
+}
+
+/// Soft coach-mark dim around the active step. It gives the glowing strokes contrast on light
+/// windows and barely registers on dark ones. One static vector fill with no blur filter,
+/// so it costs nothing per frame once settled.
+private struct TeachSpotlightScrimView: View {
+    let holeRect: CGRect?
+    let screenSize: CGSize
+    let reduceMotion: Bool
+
+    /// Last hole shown, kept so the dim fades out around it instead of snapping shut.
+    @State private var lastHole: CGRect = .zero
+
+    var body: some View {
+        let hole = holeRect ?? lastHole
+
+        SpotlightScrimShape(hole: hole, cornerRadius: 14)
+            .fill(Color.black.opacity(0.18), style: FillStyle(eoFill: true))
+            // Under Reduce Motion the hole moves without gliding; only the dim fades.
+            .animation(reduceMotion ? nil : PlovMotion.glassSettle, value: hole)
+            .opacity(holeRect == nil ? 0 : 1)
+            .animation(reduceMotion ? PlovMotion.reducedFade : PlovMotion.glassSettle, value: holeRect == nil)
+            .frame(width: screenSize.width, height: screenSize.height)
+            .allowsHitTesting(false)
+            .onAppear {
+                if let holeRect { lastHole = holeRect }
+            }
+            .onChange(of: holeRect) { _, newValue in
+                if let newValue { lastHole = newValue }
+            }
+    }
+}
+
 // MARK: - Spotlight Annotation
 
 private struct SpotlightAnnotationView: View {
@@ -273,22 +421,45 @@ private struct SpotlightAnnotationView: View {
 
     var body: some View {
         let palette = paletteFor(accent: accent, status: status)
-        let expanded = rect.insetBy(dx: -5, dy: -5)
+        let expanded = rect.insetBy(dx: -6, dy: -6)
         let shape = RoundedRectangle(cornerRadius: 11, style: .continuous)
+        let isActive = status == .active
+        let opacity: Double = switch status {
+        case .active: 1.0
+        case .completed: 0.5
+        case .upcoming: 0.4
+        }
 
-        Group {
-            if status == .active && !reduceMotion {
-                TimelineView(.animation(minimumInterval: 1.0 / 60.0)) { timeline in
-                    let t = timeline.date.timeIntervalSinceReferenceDate
-                    let pulse = 0.78 + 0.22 * (0.5 + 0.5 * sin(t * 2.8))
-                    spotlightContent(shape: shape, palette: palette, pulse: pulse)
+        ZStack {
+            shape
+                .fill(palette.primary.opacity(isActive ? 0.08 : 0.04))
+
+            if isActive {
+                BreathingGlow(reduceMotion: reduceMotion) {
+                    SoftGlowStroke(shape: shape, color: palette.secondary, width: 14)
                 }
+            }
+
+            if status == .upcoming {
+                let dashed = StrokeStyle(lineWidth: 1.6, lineCap: .round, dash: [6, 5])
+                shape.stroke(TeachMotion.casing, style: StrokeStyle(lineWidth: 1.6 + TeachMotion.casingExtraWidth, lineCap: .round, dash: [6, 5]))
+                shape.stroke(palette.secondary.opacity(0.75), style: dashed)
             } else {
-                spotlightContent(shape: shape, palette: palette, pulse: 1.0)
+                let lineWidth: CGFloat = isActive ? 2.0 : 1.4
+                shape.stroke(TeachMotion.casing, lineWidth: lineWidth + TeachMotion.casingExtraWidth)
+                shape.stroke(
+                    LinearGradient(
+                        colors: [palette.highlight, palette.secondary, palette.primary],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    ),
+                    lineWidth: lineWidth
+                )
             }
         }
+        .opacity(opacity)
         .frame(width: expanded.width, height: expanded.height)
-        .scaleEffect(revealed || reduceMotion ? 1.0 : 0.94)
+        .scaleEffect(revealed || reduceMotion ? 1.0 : 0.96)
         .opacity(revealed || reduceMotion ? 1.0 : 0.0)
         .position(x: expanded.midX, y: expanded.midY)
         .onAppear {
@@ -301,49 +472,6 @@ private struct SpotlightAnnotationView: View {
                 }
             }
         }
-    }
-
-    @ViewBuilder
-    private func spotlightContent(
-        shape: RoundedRectangle,
-        palette: BeamPalette,
-        pulse: Double
-    ) -> some View {
-        let baseOpacity: Double = switch status {
-        case .active: 1.0 * pulse
-        case .completed: 0.48
-        case .upcoming: 0.36
-        }
-
-        ZStack {
-            shape
-                .fill(palette.primary.opacity(status == .active ? 0.11 * pulse : 0.05))
-
-            if status == .active {
-                shape
-                    .stroke(palette.primary.opacity(0.45 * pulse), lineWidth: 8)
-                    .blur(radius: 10)
-            }
-
-            if status == .upcoming {
-                shape
-                    .stroke(
-                        palette.secondary.opacity(0.7),
-                        style: StrokeStyle(lineWidth: 1.6, lineCap: .round, dash: [6, 5])
-                    )
-            } else {
-                shape
-                    .stroke(
-                        LinearGradient(
-                            colors: [palette.highlight, palette.secondary, palette.primary],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        ),
-                        lineWidth: status == .active ? 2.2 : 1.5
-                    )
-            }
-        }
-        .opacity(baseOpacity)
     }
 }
 
@@ -383,18 +511,35 @@ private struct OrganicRingAnnotationView: View {
     var body: some View {
         let palette = paletteFor(accent: accent, status: status)
         let ring = AnnotationGeometry.organicRing(around: rect, seed: stepSeed)
-        let shape = OrganicRingShape(points: ring.points)
+        let drawn = OrganicRingShape(points: ring.points).trim(from: 0, to: drawProgress)
+        let isActive = status == .active
+        let lineWidth: CGFloat = isActive ? 2.8 : 2.0
+        let penStyle = StrokeStyle(lineWidth: lineWidth, lineCap: .round, lineJoin: .round)
+        let casingStyle = StrokeStyle(lineWidth: lineWidth + TeachMotion.casingExtraWidth, lineCap: .round, lineJoin: .round)
+        let opacity: Double = switch status {
+        case .active: 1.0
+        case .completed: 0.6
+        case .upcoming: 0.34
+        }
 
         ZStack {
-            if status == .active && !reduceMotion {
-                TimelineView(.animation(minimumInterval: 1.0 / 60.0)) { timeline in
-                    let t = timeline.date.timeIntervalSinceReferenceDate
-                    let glow = 0.72 + 0.28 * (0.5 + 0.5 * sin(t * 3.1))
-                    ringStrokes(shape: shape, palette: palette, glow: glow)
+            if isActive {
+                BreathingGlow(reduceMotion: reduceMotion) {
+                    SoftGlowStroke(shape: drawn, color: palette.secondary, width: 16)
                 }
-            } else {
-                ringStrokes(shape: shape, palette: palette, glow: 1.0)
             }
+
+            drawn.stroke(TeachMotion.casing, style: casingStyle)
+
+            // Crisp luminous pen stroke
+            drawn.stroke(
+                LinearGradient(
+                    colors: [palette.highlight, palette.secondary, palette.primary],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                ),
+                style: penStyle
+            )
 
             if status == .completed {
                 Image(systemName: "checkmark.circle.fill")
@@ -402,94 +547,93 @@ private struct OrganicRingAnnotationView: View {
                     .foregroundStyle(Color(red: 0.19, green: 0.82, blue: 0.35))
                     .background(Circle().fill(.black.opacity(0.85)).padding(-1))
                     .position(x: ring.boundingRect.maxX - 4, y: ring.boundingRect.minY + 4)
+                    .transition(
+                        reduceMotion ? .opacity : .scale(scale: 0.6).combined(with: .opacity)
+                    )
             }
         }
+        .opacity(opacity)
         .onAppear {
-            if reduceMotion {
-                drawProgress = 1
-            } else {
-                drawProgress = 0
-                let delay = Double(revealDelayMs) / 1000.0
-                withAnimation(.timingCurve(0.23, 1.0, 0.32, 1.0, duration: 0.44).delay(delay)) {
-                    drawProgress = 1
-                }
-            }
+            drawOn(after: Double(revealDelayMs) / 1000.0)
         }
-        .onChange(of: status) { _, _ in
-            if reduceMotion {
-                drawProgress = 1
-            } else if status == .active {
-                drawProgress = 0
-                withAnimation(.timingCurve(0.23, 1.0, 0.32, 1.0, duration: 0.42)) {
-                    drawProgress = 1
-                }
+        .onChange(of: status) { _, newStatus in
+            if newStatus == .active {
+                drawOn(after: 0)
             } else {
                 drawProgress = 1
             }
         }
     }
 
-    @ViewBuilder
-    private func ringStrokes(shape: OrganicRingShape, palette: BeamPalette, glow: Double) -> some View {
-        let opacity: Double = switch status {
-        case .active: 1.0
-        case .completed: 0.58
-        case .upcoming: 0.32
+    private func drawOn(after delay: Double) {
+        guard !reduceMotion else {
+            drawProgress = 1
+            return
         }
-
-        ZStack {
-            // Soft outer glow halo
-            shape
-                .trim(from: 0, to: drawProgress)
-                .stroke(
-                    palette.primary.opacity(0.55 * glow),
-                    style: StrokeStyle(lineWidth: status == .active ? 9 : 5, lineCap: .round, lineJoin: .round)
-                )
-                .blur(radius: status == .active ? 8 : 5)
-
-            // Crisp luminous pen stroke
-            shape
-                .trim(from: 0, to: drawProgress)
-                .stroke(
-                    LinearGradient(
-                        colors: [palette.highlight, palette.secondary, palette.primary],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    ),
-                    style: StrokeStyle(lineWidth: status == .active ? 2.8 : 2.0, lineCap: .round, lineJoin: .round)
-                )
+        // Reset first, animate on the next main-actor turn: set in one update, SwiftUI folds
+        // 1 -> 0 -> 1 into no change and the re-draw on a newly active step never shows.
+        withTransaction(TeachMotion.instant) {
+            drawProgress = 0
         }
-        .opacity(opacity)
+        Task { @MainActor in
+            withAnimation(TeachMotion.ringDrawOn.delay(delay)) {
+                drawProgress = 1
+            }
+        }
     }
 }
 
 // MARK: - Curved Bezier Arrow Annotation
 
-private struct CurvedBezierShaftShape: Shape {
+/// The shaft drawn up to `progress`. Uses the exact sub-curve (de Casteljau split), so the
+/// growing stroke keeps the final curve's shape.
+private struct ArrowShaftShape: Shape {
     let geometry: CurvedArrowGeometry
+    var progress: CGFloat
+
+    var animatableData: CGFloat {
+        get { progress }
+        set { progress = newValue }
+    }
 
     func path(in rect: CGRect) -> Path {
         var path = Path()
+        guard progress > 0.001 else { return path }
         path.move(to: geometry.start)
-        path.addQuadCurve(to: geometry.end, control: geometry.control)
+        path.addQuadCurve(
+            to: geometry.samplePoint(at: progress),
+            control: geometry.partialControlPoint(upTo: progress)
+        )
         return path
     }
 }
 
-private struct CurvedArrowHeadShape: Shape {
+/// The arrowhead riding the drawing tip, turned along the curve. It grows in over the first
+/// fifth of the stroke so it never shows up as a lone chevron at the target before the shaft.
+private struct ArrowHeadShape: Shape {
     let geometry: CurvedArrowGeometry
+    var progress: CGFloat
+
+    var animatableData: CGFloat {
+        get { progress }
+        set { progress = newValue }
+    }
 
     func path(in rect: CGRect) -> Path {
         var path = Path()
-        path.move(to: geometry.leftWing)
-        path.addLine(to: geometry.end)
-        path.addLine(to: geometry.rightWing)
+        let scale = min(1, progress / 0.2)
+        guard scale > 0.01 else { return path }
+        let wings = geometry.headWings(at: progress, scale: scale)
+        path.move(to: wings.left)
+        path.addLine(to: geometry.samplePoint(at: progress))
+        path.addLine(to: wings.right)
         return path
     }
 }
 
 private struct CurvedArrowAnnotationView: View {
     let geometry: CurvedArrowGeometry
+    let screenSize: CGSize
     let status: AnnotationStepStatus
     let accent: AnnotationColorToken
     let revealDelayMs: Int
@@ -498,99 +642,131 @@ private struct CurvedArrowAnnotationView: View {
     let reduceMotion: Bool
 
     @State private var drawProgress: CGFloat = 0
+    /// True once the draw-on has landed; gates the travelling comet.
+    @State private var isDrawn = false
+    /// Bumped on every draw-on so a stale finish cannot start the comet early.
+    @State private var drawToken = 0
 
     var body: some View {
         let palette = paletteFor(accent: accent, status: status)
-        let shaft = CurvedBezierShaftShape(geometry: geometry)
-        let head = CurvedArrowHeadShape(geometry: geometry)
+        let isActive = status == .active
+        let isDashed = status == .upcoming && !isPreviouslyRevealedBeat
+        let lineWidth: CGFloat = isActive ? 2.8 : (isPreviouslyRevealedBeat ? 2.1 : 1.8)
+        let dash: [CGFloat] = isDashed ? [6, 5] : []
+        let shaft = ArrowShaftShape(geometry: geometry, progress: drawProgress)
+        let head = ArrowHeadShape(geometry: geometry, progress: drawProgress)
+        let shaftStyle = StrokeStyle(lineWidth: lineWidth, lineCap: .round, lineJoin: .round, dash: dash)
+        let shaftCasing = StrokeStyle(lineWidth: lineWidth + TeachMotion.casingExtraWidth, lineCap: .round, lineJoin: .round, dash: dash)
+        let headStyle = StrokeStyle(lineWidth: lineWidth, lineCap: .round, lineJoin: .round)
+        let headCasing = StrokeStyle(lineWidth: lineWidth + TeachMotion.casingExtraWidth, lineCap: .round, lineJoin: .round)
+        // Brightens toward the target, so the arrow reads as flowing into the control.
+        let flow = LinearGradient(
+            colors: [palette.primary.opacity(0.75), palette.secondary, palette.highlight],
+            startPoint: unitPoint(geometry.start),
+            endPoint: unitPoint(geometry.end)
+        )
         let opacity: Double = switch status {
         case .active: 1.0
         case .completed: 0.48
         case .upcoming: isPreviouslyRevealedBeat ? 0.62 : 0.34
         }
-        let headVisible = drawProgress > 0.78
 
         ZStack {
-            if status == .active {
-                shaft
-                    .trim(from: 0, to: drawProgress)
-                    .stroke(
-                        palette.primary.opacity(0.56),
-                        style: StrokeStyle(lineWidth: 8.5, lineCap: .round, lineJoin: .round)
-                    )
-                    .blur(radius: 7.5)
+            if isActive {
+                SoftGlowStroke(shape: shaft, color: palette.secondary, width: 12)
             }
 
-            shaft
-                .trim(from: 0, to: drawProgress)
-                .stroke(
-                    LinearGradient(
-                        colors: [palette.primary, palette.secondary, palette.highlight],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    ),
-                    style: StrokeStyle(
-                        lineWidth: status == .active ? 2.9 : (isPreviouslyRevealedBeat ? 2.1 : 1.8),
-                        lineCap: .round,
-                        lineJoin: .round,
-                        dash: (status == .upcoming && !isPreviouslyRevealedBeat) ? [6, 5] : []
-                    )
-                )
+            shaft.stroke(TeachMotion.casing, style: shaftCasing)
+            head.stroke(TeachMotion.casing, style: headCasing)
+            shaft.stroke(flow, style: shaftStyle)
+            head.stroke(palette.highlight, style: headStyle)
 
-            // Animated travelling luminous pulse gliding down the active Bezier arrow toward the target.
-            if status == .active && !reduceMotion && drawProgress > 0.85 {
-                TimelineView(.animation(minimumInterval: 1.0 / 60.0)) { timeline in
-                    let speed = isVoiceSpeaking ? 1.15 : 0.80
-                    let phase = (timeline.date.timeIntervalSinceReferenceDate * speed)
-                        .truncatingRemainder(dividingBy: 1.0)
-                    let headT = min(1.0, CGFloat(phase))
-                    let tailT = max(0.0, headT - 0.24)
-                    shaft
-                        .trim(from: tailT, to: headT)
-                        .stroke(
-                            palette.highlight.opacity(0.95),
-                            style: StrokeStyle(lineWidth: 3.4, lineCap: .round)
-                        )
-                        .shadow(color: palette.secondary.opacity(0.9), radius: 5)
-                }
+            if isActive && isDrawn && !reduceMotion {
+                ArrowCometView(
+                    geometry: geometry,
+                    core: palette.highlight,
+                    glow: palette.secondary,
+                    cycleSeconds: isVoiceSpeaking ? 1.6 : 2.4
+                )
+                .transition(.opacity)
             }
-
-            head
-                .stroke(
-                    palette.highlight,
-                    style: StrokeStyle(
-                        lineWidth: status == .active ? 2.9 : 1.8,
-                        lineCap: .round,
-                        lineJoin: .round
-                    )
-                )
-                .shadow(color: palette.primary.opacity(0.82), radius: status == .active ? 6 : 2)
-                .opacity(headVisible ? 1 : 0)
         }
         .opacity(opacity)
         .onAppear {
-            if reduceMotion {
-                drawProgress = 1
-            } else {
-                drawProgress = 0
-                let delay = Double(revealDelayMs) / 1000.0
-                withAnimation(.timingCurve(0.23, 1.0, 0.32, 1.0, duration: 0.38).delay(delay)) {
-                    drawProgress = 1
-                }
-            }
+            drawOn(after: Double(revealDelayMs) / 1000.0)
         }
-        .onChange(of: status) { _, _ in
-            if reduceMotion {
-                drawProgress = 1
-            } else if status == .active {
-                drawProgress = 0
-                withAnimation(.timingCurve(0.23, 1.0, 0.32, 1.0, duration: 0.38)) {
-                    drawProgress = 1
-                }
+        .onChange(of: status) { _, newStatus in
+            if newStatus == .active {
+                drawOn(after: 0)
             } else {
+                isDrawn = false
                 drawProgress = 1
             }
         }
+    }
+
+    private func drawOn(after delay: Double) {
+        guard !reduceMotion else {
+            drawProgress = 1
+            isDrawn = true
+            return
+        }
+        // Reset first, animate on the next main-actor turn (see OrganicRingAnnotationView.drawOn).
+        drawToken &+= 1
+        let token = drawToken
+        withTransaction(TeachMotion.instant) {
+            isDrawn = false
+            drawProgress = 0
+        }
+        Task { @MainActor in
+            withAnimation(TeachMotion.arrowDrawOn.delay(delay)) {
+                drawProgress = 1
+            }
+            try? await Task.sleep(for: .seconds(delay + TeachMotion.arrowDrawOnSeconds))
+            // A newer draw-on owns the comet now.
+            guard token == drawToken else { return }
+            withAnimation(PlovMotion.reducedFade) {
+                isDrawn = true
+            }
+        }
+    }
+
+    private func unitPoint(_ point: CGPoint) -> UnitPoint {
+        UnitPoint(
+            x: min(max(0, point.x / max(1, screenSize.width)), 1),
+            y: min(max(0, point.y / max(1, screenSize.height)), 1)
+        )
+    }
+}
+
+/// A short bright dash that glides down the active arrow toward the target, then rests.
+/// Only this small stroke redraws per frame; there is no blur or shadow filter on it.
+private struct ArrowCometView: View {
+    let geometry: CurvedArrowGeometry
+    let core: Color
+    let glow: Color
+    let cycleSeconds: Double
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 60.0)) { timeline in
+            let phase = (timeline.date.timeIntervalSinceReferenceDate / cycleSeconds)
+                .truncatingRemainder(dividingBy: 1.0)
+            // Glide over the first 60% of the cycle with ease-in-out, then rest.
+            let travel = min(1.0, phase / 0.6)
+            let eased = travel * travel * (3.0 - 2.0 * travel)
+            let fade = phase < 0.6 ? sin(Double.pi * travel) : 0.0
+            let headT = CGFloat(eased)
+            let tailT = max(0, headT - 0.2)
+            let path = ArrowShaftShape(geometry: geometry, progress: 1)
+
+            ZStack {
+                path.trim(from: tailT, to: headT)
+                    .stroke(glow.opacity(0.32 * fade), style: StrokeStyle(lineWidth: 7, lineCap: .round))
+                path.trim(from: tailT, to: headT)
+                    .stroke(core.opacity(0.95 * fade), style: StrokeStyle(lineWidth: 2.6, lineCap: .round))
+            }
+        }
+        .allowsHitTesting(false)
     }
 }
 
@@ -610,31 +786,38 @@ private struct StepBadgeAnnotationView: View {
     var body: some View {
         let palette = paletteFor(accent: accent, status: status)
         let displayLabel = stripLeadingStepNumber(label, step: stepNumber)
+        let isActive = status == .active
         let opacity: Double = switch status {
         case .active: 1.0
-        case .completed: 0.68
-        case .upcoming: 0.56
+        case .completed: 0.72
+        case .upcoming: 0.6
+        }
+        let numberFill: Color = switch status {
+        case .completed: Color(red: 0.19, green: 0.82, blue: 0.35)
+        case .active: palette.primary
+        case .upcoming: Color.white.opacity(0.14)
         }
 
         HStack(spacing: 7) {
             ZStack {
                 Circle()
-                    .fill(
-                        status == .completed
-                            ? Color(red: 0.19, green: 0.82, blue: 0.35)
-                            : (status == .active ? palette.primary : Color.white.opacity(0.18))
+                    .fill(numberFill)
+                    .overlay(
+                        Circle().strokeBorder(Color.white.opacity(status == .upcoming ? 0.28 : 0.18), lineWidth: 1)
                     )
                     .frame(width: 20, height: 20)
 
                 if status == .completed {
                     Image(systemName: "checkmark")
-                        .font(.system(size: 10, weight: .bold))
+                        .font(.system(size: 10, weight: .heavy))
                         .foregroundStyle(.white)
+                        .transition(reduceMotion ? .opacity : .scale(scale: 0.5).combined(with: .opacity))
                 } else if let stepNumber {
                     Text("\(stepNumber)")
                         .font(.system(size: 11, weight: .bold, design: .rounded))
                         .monospacedDigit()
                         .foregroundStyle(.white)
+                        .transition(.opacity)
                 }
             }
 
@@ -652,23 +835,24 @@ private struct StepBadgeAnnotationView: View {
         .frame(maxWidth: frame.width, minHeight: frame.height)
         .background(
             Capsule(style: .continuous)
-                .fill(.black.opacity(status == .active ? 0.84 : 0.68))
+                .fill(PlovGlass.obsidianTint.opacity(isActive ? 0.94 : 0.82))
                 .overlay(
                     Capsule(style: .continuous)
                         .strokeBorder(
-                            status == .active ? palette.secondary.opacity(0.85) : Color.white.opacity(0.22),
-                            lineWidth: status == .active ? 1.3 : 0.9
+                            isActive
+                                ? AnyShapeStyle(palette.secondary.opacity(0.85))
+                                : AnyShapeStyle(PlovGlass.specularStroke(opacity: 0.8)),
+                            lineWidth: isActive ? 1.2 : 1
                         )
                 )
         )
-        .shadow(
-            color: status == .active ? palette.primary.opacity(0.42) : .black.opacity(0.3),
-            radius: status == .active ? 12 : 6,
-            y: 3
-        )
-        .scaleEffect(appeared || reduceMotion ? (status == .active ? 1.02 : 0.97) : 0.93)
+        .shadow(color: .black.opacity(0.35), radius: 8, y: 3)
+        .shadow(color: isActive ? palette.primary.opacity(0.38) : .clear, radius: 12, y: 2)
+        // Rest at exactly 1.0 so the label text stays pixel-crisp; scale only during entrance.
+        .scaleEffect(appeared || reduceMotion ? 1.0 : 0.92)
+        .offset(y: appeared || reduceMotion ? 0 : 4)
         .opacity(appeared || reduceMotion ? opacity : 0)
-        .blur(radius: appeared || reduceMotion ? 0 : 3)
+        .animation(reduceMotion ? PlovMotion.reducedFade : PlovMotion.targetSnap, value: status)
         .position(x: frame.midX, y: frame.midY)
         .onAppear {
             if reduceMotion {
