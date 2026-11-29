@@ -510,7 +510,13 @@ async def try_quick_op(utterance: str, context: Any, daemon: Any) -> dict[str, A
     # v1.0.4 pitch showcase: "check my latest email" (Gmail, personal profile, prompt-injection shield). It needs
     # the daemon (IPC, speech, trace), which desktop_control's matcher has no handle on; 0 model calls.
     from core import email_showcase as _email_showcase
+    from core import video_presentation as _video_presentation
 
+    video_res = await _video_presentation.try_video_presentation(
+        _email_showcase.raw_or(utterance, daemon), context, daemon
+    )
+    if video_res is not None:
+        return video_res
     email_res = await _email_showcase.try_email_showcase(
         _email_showcase.raw_or(utterance, daemon), context, daemon
     )
