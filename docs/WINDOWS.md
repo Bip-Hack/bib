@@ -11,6 +11,7 @@ The voice stays Gradium.
 Every Windows-only line sits behind `sys.platform == "win32"`, so the macOS path behaves exactly as before.
 
 - [Quick start](#quick-start)
+- [The smart path: main's Bip harness on Windows](#the-smart-path-mains-bip-harness-on-windows)
 - [What runs where (Mac vs Windows)](#what-runs-where-mac-vs-windows)
 - [The voice chain: Gradium first](#the-voice-chain-gradium-first)
 - [Tuned for a hot 8 GB laptop](#tuned-for-a-hot-8-gb-laptop)
@@ -122,6 +123,37 @@ After that, the launcher finds `buddy-ui\node_modules`, starts the buddy UI on `
 | `BIB_WHISPER_DEVICE` | `auto` | `auto`, `cuda` or `cpu` |
 | `BIB_WHISPER_THREADS` | `-Threads` | CPU threads for speech-to-text |
 | `BIB_WIN_VOICE`, `BIB_WIN_VOICE_RATE` | most natural, `1` | Pick the SAPI fallback voice and its speed |
+
+## The smart path: main's Bip harness on Windows
+
+PR #45 put Andrii's Bip executor behind the BIP notch UI.
+On the Mac, `engine/bip_executor.py` sends a command over `ui.sock` to the Bip daemon (`bip/core/daemon.py`).
+The daemon runs the 21-tool schema (`bip/core/tools_schema.py`), the deterministic firewall (`bip/core/security.py`), the Distil Iter 5 Qwen3.5-2B executor on MLX, and BipNative over `native.sock`.
+None of that runs on Windows: there are no Unix sockets, no MLX and no Swift.
+The Iter 5 weights live in Andrii's Distil account, so they are not available here as GGUF.
+
+`engine/bip_windows.py` plays the daemon and BipNative in-process, behind `sys.platform == "win32"`:
+
+| Step | Windows |
+|---|---|
+| Screen | UIA capture of the window in front, rendered in the executor's own `[screen]` vocabulary: `e1 button "Back"`, `e7 textfield "Search"`, `e11 row "Downloads"` (the AX role, lowercased, without `AX`). The Layer-1 firewall sanitizes it first. |
+| Prompt | `[context] now=… front_app=File Explorer window="Downloads" online=no` + `[screen]` + `[command]`, with the Bip system prompt (`macOS` replaced by `Windows`) and the 21 tools. This is the same contract the Distil Windows run trains on. |
+| Brain | The executor tier, `llama-server --jinja` on `127.0.0.1:8081`. It uses the Distil Windows-tuned 2B when that GGUF is in `.cache\plov-models`, else Qwen3-4B-Instruct-2507 Q4_K_M. |
+| Gate | Every tool call goes through `SecurityFirewall.check_tool_call` first. A call that needs a yes (Delete, Send, Pay, quit with unsaved work) becomes a confirm card and does not run. Made-up refs are denied. Destructive prompts never reach the harness: the engine's 2FA path takes them first. |
+| Hands | `open_app`: Start menu search (plus `ms-settings:`, `shell:Downloads` and other URIs). `arrange_window`: Win+arrow snapping. `set_volume` and `media_control`: media keys. `system_toggle`: dark mode in the registry, Wi-Fi and Bluetooth through the WinRT radio API, each read back after the change. `click` and `type_text`: UIA by ref. `press_keys`: `ctrl`/`alt`/`win` chords. Also `scroll`, `invoke_menu` (UIA), `find_files`, `open_file`, `create_note` (Notepad), `create_event` and `create_reminder` (`.ics` file), `start_timer`, `open_url` and `web_search`. |
+| Result | The same `BipTurnResult` the socket client builds, so `server.py` renders and speaks Windows turns exactly like Mac turns. Clicks return their `target_rect`, so the overlay can ring the element. |
+
+Routing is main's own.
+Commands its regex covers (open, settings, volume, Wi-Fi, timers, folders) and, on Windows only, typing, keys, scrolling, web searches and Windows places go to the harness.
+Pointing ("where is…") and Teach stay on the Contract v2 loop with the Distil LoRA (98% on that contract).
+Wi-Fi, Bluetooth, dark mode and volume go through main's `SystemControl`, which on Windows uses the same Windows hands and reads the state back before BIP says it is done.
+
+Check the executor tier on its own (it only answers; nothing runs):
+
+```powershell
+engine\.venv\Scripts\python.exe windows\eval_bip_contract.py --probe
+engine\.venv\Scripts\python.exe windows\eval_bip_contract.py --windows --data bip\distil\windows\test.jsonl --n 70
+```
 
 ## What runs where (Mac vs Windows)
 

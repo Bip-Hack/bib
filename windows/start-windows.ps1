@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
   Starts BIP on Windows 11: llama-server (CUDA, :8080), the engine (:8765), the optional
   buddy-ui dev server (:5173) and the Windows shell (panel, overlay, push-to-talk).
@@ -21,7 +21,12 @@ param(
     [switch]$SetupUI,             # one-time: npm ci in buddy-ui (downloads npm packages)
     [int]$Context = 4096,         # llama-server context; 4096 fits Contract v2 prompts with room to spare
     [int]$Threads = 4,            # CPU threads for llama-server; all layers run on the GPU anyway
-    [int]$IdleSeconds = 600       # unload the model after this much idle time (0 = never)
+    [int]$IdleSeconds = 600,      # unload the model after this much idle time (0 = never)
+    # Bip 21-tool executor tier (main's Bip harness, run in-process by engine\bip_windows.py).
+    [string]$ExecutorModelPath = $env:BIP_WIN_EXECUTOR_MODEL,
+    [string]$ExecutorLoraPath = $env:BIP_WIN_EXECUTOR_LORA,  # e.g. the Distil Windows-tuned LoRA
+    [switch]$NoExecutor,          # skip the executor tier: every command uses the Contract v2 loop
+    [int]$ExecutorContext = 8192  # the 21-tool schema plus a 45-element [screen] block fit in ~4k tokens
 )
 
 $ErrorActionPreference = "Stop"
@@ -36,7 +41,7 @@ $CudartZipUrl = "https://github.com/ggml-org/llama.cpp/releases/download/$LlamaB
 $ModelUrl = "https://huggingface.co/unsloth/Qwen3.5-2B-GGUF/resolve/main/Qwen3.5-2B-Q4_K_M.gguf"
 $Python = Join-Path $Engine ".venv\Scripts\python.exe"
 $LogDir = Join-Path $env:TEMP "bib-windows"
-$LlamaPort, $EnginePort, $UiPort = 8080, 8765, 5173
+$LlamaPort, $EnginePort, $UiPort, $ExecPort = 8080, 8765, 5173, 8081
 New-Item -ItemType Directory -Force $LogDir | Out-Null
 
 function Write-Bip([string]$Message) { Write-Host "[bip] $Message" }
@@ -128,6 +133,44 @@ try {
         if (-not (Wait-Http "http://127.0.0.1:$LlamaPort/health" "llama-server" 120)) { throw "llama-server failed" }
     }
 
+    # 4b. Executor tier on :8081: the model behind main's Bip 21-tool harness. On the Mac that is
+    #     Andrii's Distil Iter 5 MLX model; on Windows any GGUF with tool calling, by default
+    #     Qwen3-4B-Instruct-2507 (or the Distil Windows-tuned GGUF when it is passed here).
+    if (-not $NoExecutor) {
+        # Preference: Distil Windows-tuned LoRA on Qwen3.5-2B, then Qwen3-4B-Instruct-2507.
+        $winLora = Join-Path $ModelCache "bip-win-qwen35-2b\bip-win-lora-f16.gguf"
+        if (-not $ExecutorLoraPath -and -not $ExecutorModelPath -and (Test-Path $winLora)) {
+            $ExecutorLoraPath = $winLora
+            $ExecutorModelPath = Join-Path $ModelCache "Qwen3.5-2B-Q4_K_M.gguf"
+        }
+        if (-not $ExecutorModelPath) {
+            $ExecutorModelPath = @("Qwen3-4B-Instruct-2507-Q4_K_M.gguf") |
+                ForEach-Object { Join-Path $ModelCache $_ } | Where-Object { Test-Path $_ } | Select-Object -First 1
+        }
+        $execUp = $false
+        try { Invoke-WebRequest "http://127.0.0.1:$ExecPort/health" -UseBasicParsing -TimeoutSec 1 | Out-Null; $execUp = $true } catch {}
+        if ($execUp) {
+            Write-Bip "Reusing executor llama-server on 127.0.0.1:$ExecPort"
+        } elseif ($ExecutorModelPath -and (Test-Path $ExecutorModelPath)) {
+            Write-Bip "Starting executor llama-server on 127.0.0.1:$ExecPort with $(Split-Path -Leaf $ExecutorModelPath)$(if ($ExecutorLoraPath) { ' + ' + (Split-Path -Leaf $ExecutorLoraPath) })..."
+            $execArgs = @("-m", "`"$ExecutorModelPath`"", "--host", "127.0.0.1", "--port", "$ExecPort", "-ngl", "99",
+                "--flash-attn", "on", "--offline", "--jinja", "--reasoning", "off", "--reasoning-budget", "0",
+                "--parallel", "1", "-c", "$ExecutorContext", "-t", "$Threads", "-tb", "$Threads", "--poll", "0",
+                "--cache-ram", "512", "--alias", "bip-windows")
+            if ($ExecutorLoraPath) { $execArgs += @("--lora", "`"$ExecutorLoraPath`"") }
+            if ($IdleSeconds -gt 0) { $execArgs += @("--sleep-idle-seconds", "$IdleSeconds") }
+            $procs += Start-Process -FilePath $LlamaServer -WindowStyle Hidden -PassThru `
+                -RedirectStandardOutput "$LogDir\executor.out.log" -RedirectStandardError "$LogDir\executor.log" `
+                -ArgumentList $execArgs
+            if (-not (Wait-Http "http://127.0.0.1:$ExecPort/health" "executor llama-server" 120)) { Write-Bip "Executor tier off; the Contract v2 loop handles everything." }
+        } else {
+            Write-Bip "No executor GGUF in $ModelCache (Qwen3-4B-Instruct-2507-Q4_K_M.gguf); the Contract v2 loop handles everything."
+        }
+        $env:BIP_WIN_LLM_URL = "http://127.0.0.1:$ExecPort/v1"
+    } else {
+        $env:PLOV_EXECUTOR = "plov"
+    }
+
     # 5. Engine on 127.0.0.1:8765 (UIA backend is picked automatically on Windows).
     $env:PLOV_LLAMA_URL = "http://127.0.0.1:$LlamaPort"
     $env:PLOV_LLAMA_BIN = $LlamaServer
@@ -168,6 +211,7 @@ try {
     Write-Host ""
     Write-Host "  BIP ON WINDOWS - 100% LOCAL ON 127.0.0.1"
     Write-Host "  Model:   http://127.0.0.1:$LlamaPort  ($(Split-Path -Leaf $ModelPath)$(if ($LoraPath) { ' + Distil LoRA' }), CUDA)"
+    if ($env:BIP_WIN_LLM_URL -and $ExecutorModelPath) { Write-Host "  Executor: http://127.0.0.1:$ExecPort  ($(Split-Path -Leaf $ExecutorModelPath), Bip 21-tool harness)" }
     Write-Host "  Engine:  http://127.0.0.1:$EnginePort/api/health"
     Write-Host "  Talk:    hold Ctrl+Alt+Space, ask, release. Logs: $LogDir"
     Write-Host ""

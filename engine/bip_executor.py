@@ -20,6 +20,7 @@ import asyncio
 import json
 import os
 import re
+import sys
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -78,7 +79,15 @@ _BIP_COMMAND_RE = re.compile(
     re.IGNORECASE,
 )
 
-_CONFIRM_YES_RE = re.compile(r"^\s*(?:yes|yeah|yep|confirm|do it|go ahead|ok(?:ay)?|ja|mach)\b", re.IGNORECASE)
+# Windows only: the harness also takes typing, keys, scrolling, web searches and Windows places,
+# which on the Mac stay with the engine loop.
+_WINDOWS_EXTRA_RE = re.compile(
+    r"\b(?:type|write|press|scroll|search|google|youtube|wikipedia|github|snap|minimi[sz]e|new\s+tab|"
+    r"file\s+explorer|explorer|notepad|edge|start\s+menu|taskbar|folder|find\s+(?:my\s+)?files?)\b",
+    re.IGNORECASE,
+)
+
+_CONFIRM_YES_RE =re.compile(r"^\s*(?:yes|yeah|yep|confirm|do it|go ahead|ok(?:ay)?|ja|mach)\b", re.IGNORECASE)
 _CONFIRM_NO_RE = re.compile(r"^\s*(?:no|nope|cancel|stop|don'?t|nein|abbrechen)\b", re.IGNORECASE)
 
 
@@ -172,6 +181,14 @@ class BipExecutor:
         )
         self.turn_timeout_sec = float(turn_timeout_sec)
         self.mode = resolve_executor_mode(mode)
+        # Windows has no Bip daemon or BipNative: an in-process harness plays both (bip_windows.py).
+        self._windows: Any = None
+        if sys.platform == "win32" and self.enabled and ui_socket is None and not os.environ.get("BIP_UI_SOCK"):
+            try:
+                from .bip_windows import WindowsBipHarness
+            except ImportError:
+                from bip_windows import WindowsBipHarness
+            self._windows = WindowsBipHarness()
         self._lock = asyncio.Lock()
         self.pending_confirm: dict[str, Any] | None = None
         self.last_error: str | None = None
@@ -181,12 +198,15 @@ class BipExecutor:
         return self.mode != "plov"
 
     def sockets_present(self) -> bool:
+        if self._windows is not None:
+            return self._windows.available()
         return self.ui_socket.exists() and self.native_socket.exists()
 
     def status(self) -> dict[str, Any]:
         return {
             "mode": self.mode,
             "enabled": self.enabled,
+            "backend": "windows-harness" if self._windows is not None else "bip-daemon",
             "ui_socket": str(self.ui_socket),
             "native_socket": str(self.native_socket),
             "ui_socket_present": self.ui_socket.exists(),
@@ -200,6 +220,8 @@ class BipExecutor:
         if not self.enabled or not self.sockets_present():
             return False
         if self.pending_confirm is not None and parse_confirmation(prompt) is not None:
+            return True
+        if self._windows is not None and _WINDOWS_EXTRA_RE.search(prompt or ""):
             return True
         return self.mode == "bip" or wants_bip_executor(prompt)
 
@@ -228,6 +250,8 @@ class BipExecutor:
         return await self._exchange([{"type": "text_command", "text": text}], timeout_sec)
 
     async def _exchange(self, commands: list[dict[str, Any]], timeout_sec: float) -> BipTurnResult:
+        if self._windows is not None:
+            return await self._windows.exchange(commands, timeout_sec)
         started = time.perf_counter()
         result = BipTurnResult(ok=False)
         try:
@@ -235,7 +259,7 @@ class BipExecutor:
                 asyncio.open_unix_connection(str(self.ui_socket), limit=_STREAM_LIMIT_BYTES),
                 timeout=1.0,
             )
-        except (OSError, asyncio.TimeoutError) as exc:
+        except (OSError, asyncio.TimeoutError, AttributeError) as exc:  # AttributeError: no Unix sockets on Windows
             result.error = f"bip daemon unreachable on {self.ui_socket}: {exc}"
             return result
 

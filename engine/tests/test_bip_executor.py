@@ -49,6 +49,8 @@ class FakeBipDaemon:
         self._server: asyncio.AbstractServer | None = None
 
     async def __aenter__(self) -> "FakeBipDaemon":
+        if not hasattr(asyncio, "start_unix_server"):
+            pytest.skip("Unix sockets are not available on Windows (the Windows harness is tested in test_bip_windows)")
         self._server = await asyncio.start_unix_server(self._handle, path=str(self.socket_path))
         return self
 
