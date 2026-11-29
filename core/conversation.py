@@ -933,6 +933,7 @@ class ChainExecutor:
         self.default_browser = default_browser
         self.abort = asyncio.Event()
         self._tools: list[dict[str, Any]] = []
+        self.new_ids: list[str] = []
         self.seg_ctx: dict[str, Any] = {}  # per-segment ground truth for the trace (front app, window ids, mute)
 
     # ---- helpers
@@ -1016,9 +1017,11 @@ class ChainExecutor:
 
                 ok = await wait_for(_grew, cap)
         after = await self.fx.browser_state(app)
+        self.new_ids = [i for i in (after.ids if after is not None else ()) if i not in set(before.ids)]
         if after is not None:
             self.seg_ctx.update({"app": app, "windows_before": before.windows, "windows_after": after.windows,
-                                 "front_window_before": before.front_id, "front_window_after": after.front_id})
+                                 "front_window_before": before.front_id, "front_window_after": after.front_id,
+                                 "new_window_ids": list(self.new_ids)})
         if not ok:
             raise ActionFailed(fail_line)
         return after
@@ -1082,7 +1085,8 @@ class ChainExecutor:
                 app, "cmd+n", field_name="windows", delta=1, cap=CAP_WINDOW,
                 fail_line="Couldn't open another window." if more else "Couldn't open a new window.",
             )
-            self._burst_add(Entity(kind="window", app=app, ref=st.front_id if st else ""))
+            ref = self.new_ids[-1] if (st is not None and self.new_ids) else (st.front_id if st else "")
+            self._burst_add(Entity(kind="window", app=app, ref=ref))
             return True if st is not None else None
         if k == "window_close":
             app = await self._browser_target(must_exist=True, what="window")
@@ -1150,7 +1154,8 @@ class ChainExecutor:
                     if not await wait_for(_changed, CAP_WINDOW):
                         raise ActionFailed("Couldn't reopen them.")
                 st = await self.fx.browser_state(app)
-                new_burst.append(Entity(kind=ent.kind, app=app, ref=st.front_id if st else ""))
+                fresh = [i for i in (st.ids if st is not None else ()) if before is None or i not in set(before.ids)]
+                new_burst.append(Entity(kind=ent.kind, app=app, ref=fresh[-1] if fresh else (st.front_id if st else "")))
             for ent in new_burst:
                 mem.push(ent)
             mem.burst = new_burst
@@ -1781,6 +1786,9 @@ class ConversationLane:
 
     async def run_plan(self, utterance: str, planned: list[PlannedSegment], *, stt_ms: float = 0.0) -> dict[str, Any]:
         t0 = time.perf_counter()
+        unpin = getattr(self.fx, "unpin", None)
+        if unpin is not None:
+            unpin()  # each utterance re-pins the browser process that owns the front window
         results: list[SegmentResult] = []
         self.running = True
         if self._on_start is not None:
@@ -2004,6 +2012,7 @@ class CGWindow:
     y: int
     w: int
     h: int
+    pid: int = 0
 
 
 def list_cg_windows(driver: Any | None = None) -> list[CGWindow]:
@@ -2021,7 +2030,7 @@ def list_cg_windows(driver: Any | None = None) -> list[CGWindow]:
     cg, cf = drv._cg, drv._cf
     enc = CoreGraphicsScrollDriver._UTF8_ENCODING
     keys = {n: cf.CFStringCreateWithCString(None, n.encode(), enc) for n in
-            ("kCGWindowOwnerName", "kCGWindowLayer", "kCGWindowBounds", "kCGWindowNumber")}
+            ("kCGWindowOwnerName", "kCGWindowLayer", "kCGWindowBounds", "kCGWindowNumber", "kCGWindowOwnerPID")}
     arr = cg.CGWindowListCopyWindowInfo(CoreGraphicsScrollDriver._K_CG_WINDOW_LIST_ON_SCREEN_NO_DESKTOP, 0)
     out: list[CGWindow] = []
     try:
@@ -2046,14 +2055,18 @@ def list_cg_windows(driver: Any | None = None) -> list[CGWindow]:
             bv = cf.CFDictionaryGetValue(d, keys["kCGWindowBounds"])
             if not (bv and cg.CGRectMakeWithDictionaryRepresentation(bv, ctypes.byref(rect))):
                 continue
-            if rect.size.width < 100.0 or rect.size.height < 100.0:
+            if rect.size.width < 100.0 or rect.size.height < 80.0:  # BipNative FrontmostUserAppFilter: no strips
                 continue
             wid = ctypes.c_int64(0)
             nv = cf.CFDictionaryGetValue(d, keys["kCGWindowNumber"])
             if nv:
                 cf.CFNumberGetValue(nv, CoreGraphicsScrollDriver._K_CF_NUMBER_SINT64, ctypes.byref(wid))
+            pid = ctypes.c_int64(0)
+            pv = cf.CFDictionaryGetValue(d, keys["kCGWindowOwnerPID"])
+            if pv:
+                cf.CFNumberGetValue(pv, CoreGraphicsScrollDriver._K_CF_NUMBER_SINT64, ctypes.byref(pid))
             out.append(CGWindow(owner, int(wid.value), int(rect.origin.x), int(rect.origin.y),
-                                int(rect.size.width), int(rect.size.height)))
+                                int(rect.size.width), int(rect.size.height), int(pid.value)))
         return out
     finally:
         if arr:
@@ -2078,8 +2091,13 @@ def _cg_driver() -> Any | None:
     return _CG_DRIVER
 
 
-def browser_state_from_windows(app: str, windows: Sequence[CGWindow]) -> BrowserState:
-    mine = [w for w in windows if w.owner.lower() == app.lower()]
+def browser_state_from_windows(app: str, windows: Sequence[CGWindow], *, pid: int = 0) -> BrowserState:
+    """Windows of ONE process: `pid`, else the process owning the topmost window of `app` (17176: mbp runs three
+    Chrome processes, a windowless one and two T3 instances; counting by name mixed them into the QA counts)."""
+    named = [w for w in windows if w.owner.lower() == app.lower()]
+    if named and not pid:
+        pid = named[0].pid
+    mine = [w for w in named if not pid or not w.pid or w.pid == pid]
     return BrowserState(
         windows=len(mine),
         tabs=_WINDOW_APPS_NO_TABS,
@@ -2173,6 +2191,8 @@ class DaemonEffects:
         self.turn_id = ""
         self._step = 0
         self.live = _is_live_daemon(daemon)
+        self._pin_app = ""
+        self._pin_pid = 0
         self._wall_prev: list[str] = []
         self._wall_plist: bytes | None = None
         self._objc: _ObjC | None = None
@@ -2238,7 +2258,18 @@ class DaemonEffects:
             return None
         if _cg_driver() is None:
             return None
-        return browser_state_from_windows(app, await self._windows())
+        wins = await self._windows()
+        if self._pin_app != app:
+            self._pin_app, self._pin_pid = app, 0
+        if not self._pin_pid:
+            # Pin the process that owns the front window of `app` at its first probe in this chain (the one the
+            # chord goes to); later probes keep counting that same process.
+            named = [w for w in wins if w.owner.lower() == app.lower()]
+            self._pin_pid = named[0].pid if named else 0
+        return browser_state_from_windows(app, wins, pid=self._pin_pid)
+
+    def unpin(self) -> None:
+        self._pin_app, self._pin_pid = "", 0
 
     async def raise_window(self, app: str, window_id: str) -> bool:
         """Bring one of `app`'s windows to the front with the system's cmd+` window cycle (a native chord)."""

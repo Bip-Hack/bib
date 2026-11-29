@@ -1046,3 +1046,45 @@ def test_g50_close_all_after_opening_an_app_sends_no_chord() -> None:
     run(say(lane, "close all of them"))
     assert mac.windows[0][1] == tabs and len(mac.windows) == 1 and "Google Chrome" in mac.running
     assert spoken[-1] == "Nothing to close."
+
+
+def test_browser_state_counts_one_chrome_process_and_skips_strips() -> None:
+    """17176: mbp runs a windowless main Chrome (9189) and T3 instances; count only the pid that owns the front window."""
+    wins = [conv.CGWindow("Google Chrome", 70421, 0, 0, 1728, 1084, pid=37485),
+            conv.CGWindow("Google Chrome", 501, 0, 0, 900, 700, pid=9189),
+            conv.CGWindow("Google Chrome", 502, 0, 0, 900, 700, pid=9189)]
+    assert conv.browser_state_from_windows("Google Chrome", wins).ids == ("70421",)
+    assert conv.browser_state_from_windows("Google Chrome", wins, pid=9189).ids == ("501", "502")
+    assert conv.browser_state_from_windows("Google Chrome", wins, pid=9189).front_id == "501"
+
+
+def test_daemon_effects_pin_the_chorded_chrome_pid(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Two Chrome pids, one windowless: a cmd+n in the front pid is counted there only; new id = after minus before."""
+    monkeypatch.setattr(conv, "_cg_driver", lambda: object())
+    world = {"wins": [conv.CGWindow("Google Chrome", 10, 0, 0, 900, 700, pid=200),
+                      conv.CGWindow("Google Chrome", 77, 0, 0, 1728, 32, pid=300)]}  # strips are filtered upstream
+    fx = conv.DaemonEffects(_FakeDaemon())
+
+    async def _wins() -> list[conv.CGWindow]:
+        return list(world["wins"])
+
+    fx._windows = _wins  # type: ignore[method-assign]
+    st = run(fx.browser_state("Google Chrome"))
+    assert st is not None and st.ids == ("10",) and fx._pin_pid == 200
+    # Another process's window comes to the front mid-chain: the pinned count is unchanged.
+    world["wins"].insert(0, conv.CGWindow("Google Chrome", 90, 0, 0, 1728, 1084, pid=300))
+    assert run(fx.browser_state("Google Chrome")).ids == ("10",)
+    world["wins"].insert(0, conv.CGWindow("Google Chrome", 11, 0, 0, 900, 700, pid=200))
+    assert run(fx.browser_state("Google Chrome")).ids == ("11", "10")
+    fx.unpin()
+    assert run(fx.browser_state("Google Chrome")).ids == ("11", "10")
+
+
+def test_window_ref_is_the_new_id_not_the_front_id() -> None:
+    mac = FakeMac()
+    lane, *_ = make_lane(mac)
+    run(say(lane, "open a window"))
+    new_id = str(mac.windows[0][0])
+    run(mac.raise_window("Google Chrome", str(mac.original_id)))
+    assert lane.mem.burst[-1].ref == new_id
+    assert lane.mem.burst[-1].ref != str(mac.original_id)
