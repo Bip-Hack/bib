@@ -1,0 +1,724 @@
+"""Conversation lane (G38-G41): CHAINS.md A-F against a recording fake of the native layer.
+
+The fake models what ground truth checks live: Chrome windows (ids, z-order, tabs) with Chrome's
+reopen-closed stack, the front app, Preview's frame, the desktop picture, the output volume and the
+windows of Calculator/TextEdit. Every native call is recorded so the tests assert the actions per segment.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import copy
+import json
+import pathlib
+import time
+from typing import Any
+
+import pytest
+
+from core import conversation as conv
+from core.conversation import (
+    BrowserState,
+    ConversationLane,
+    classify_speech,
+    install,
+    is_question,
+    is_stop_command,
+    parse_voice_mode_toggle,
+    segment_utterance,
+    try_abort,
+)
+
+FIXTURES = json.loads((pathlib.Path(__file__).parent / "fixtures" / "chains.json").read_text())
+CHAINS = FIXTURES["chains"]
+SCREEN = {"x": 0, "y": 25, "w": 1512, "h": 920}
+
+
+class FakeMac:
+    """Recording fake of BipNative + the AppleScript probes the lane reads (ground truth for the tests)."""
+
+    def __init__(self, *, chrome: bool = True, front: str = "Google Chrome", volume: int = 20) -> None:
+        self.calls: list[tuple[str, dict[str, Any]]] = []
+        self.running: list[str] = ["Finder"] + (["Google Chrome"] if chrome else [])
+        self.front = front if (chrome or front != "Google Chrome") else "Finder"
+        self._next_id = 100
+        # Chrome windows, front first: [id, tabs]
+        self.windows: list[list[int]] = [[self._new_id(), 1]] if chrome else []
+        self.original_id = self.windows[0][0] if self.windows else 0
+        self.closed: list[tuple[str, int]] = []  # ("tab", 1) | ("window", tabs)
+        self.files: dict[str, bytes] = {}
+        self.wallpaper = "W0"
+        self._wall_backup: str | None = None
+        self.volume_level = volume
+        self.muted = False
+        self.frames: dict[str, dict[str, int]] = {}
+        self.preview_file = ""
+        self.scrolls: list[tuple[str, str, int]] = []
+        self.press_gate: asyncio.Event | None = None
+
+    def _new_id(self) -> int:
+        self._next_id += 1
+        return self._next_id
+
+    # ---- Effects protocol
+    async def front_app(self) -> str:
+        return self.front
+
+    async def tool(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
+        self.calls.append((name, dict(args)))
+        if name == "press_keys":
+            if self.press_gate is not None:
+                await self.press_gate.wait()
+            return self._keys(str(args["keys"]))
+        if name == "open_app":
+            app = str(args["app"])
+            if app not in self.running:
+                self.running.append(app)
+                if app == "Google Chrome" and not self.windows:
+                    self.windows = [[self._new_id(), 1]]
+                self.frames.setdefault(app, {"x": 200, "y": 120, "w": 640, "h": 480})
+            self.front = app
+            return {"ok": True}
+        if name == "quit_app":
+            app = str(args["app"])
+            if app in self.running:
+                self.running.remove(app)
+            if self.front == app:
+                self.front = "Finder"
+            return {"ok": True}
+        if name == "open_file":
+            self.preview_file = str(args["path"])
+            if "Preview" not in self.running:
+                self.running.append("Preview")
+            self.front = "Preview"
+            self.frames["Preview"] = {"x": 300, "y": 200, "w": 600, "h": 400}
+            return {"ok": True}
+        if name == "arrange_window":
+            app, layout = str(args["app"]), str(args["layout"])
+            if layout == "maximize":
+                self.frames[app] = dict(SCREEN)
+            elif layout == "left_half":
+                self.frames[app] = {"x": 0, "y": 25, "w": 756, "h": 920}
+            elif layout == "right_half":
+                self.frames[app] = {"x": 756, "y": 25, "w": 756, "h": 920}
+            else:
+                self.frames[app] = {"x": 400, "y": 200, "w": 700, "h": 500}
+            return {"ok": True}
+        if name == "set_volume":
+            if "level" in args:
+                self.volume_level = int(args["level"])
+            if "muted" in args:
+                self.muted = bool(args["muted"])
+            return {"ok": True}
+        if name == "scroll":
+            self.scrolls.append((self.front, str(args["direction"]), int(args.get("amount", 3))))
+            return {"ok": True}
+        return {"ok": True}
+
+    def _keys(self, keys: str) -> dict[str, Any]:
+        if self.front != "Google Chrome":
+            return {"ok": True}
+        if keys == "cmd+t":
+            self.windows[0][1] += 1
+        elif keys == "cmd+w":
+            if not self.windows:
+                return {"ok": True}
+            self.windows[0][1] -= 1
+            self.closed.append(("tab", 1))
+            if self.windows[0][1] == 0:
+                self.windows.pop(0)
+                self.closed[-1] = ("window", 1)
+        elif keys == "cmd+n":
+            self.windows.insert(0, [self._new_id(), 1])
+        elif keys == "cmd+shift+w":
+            if self.windows:
+                _wid, tabs = self.windows.pop(0)
+                self.closed.append(("window", tabs))
+        elif keys == "cmd+shift+t":
+            if self.closed:
+                kind, tabs = self.closed.pop()
+                if kind == "window" or not self.windows:
+                    self.windows.insert(0, [self._new_id(), tabs])
+                else:
+                    self.windows[0][1] += 1
+        return {"ok": True}
+
+    async def browser_state(self, app: str) -> BrowserState | None:
+        if app != "Google Chrome" or app not in self.running:
+            return None
+        if not self.windows:
+            return BrowserState(windows=0, tabs=0)
+        return BrowserState(
+            windows=len(self.windows),
+            tabs=self.windows[0][1],
+            front_id=str(self.windows[0][0]),
+            ids=tuple(str(w[0]) for w in self.windows),
+        )
+
+    async def raise_window(self, app: str, window_id: str) -> bool:
+        for i, w in enumerate(self.windows):
+            if str(w[0]) == window_id:
+                self.windows.insert(0, self.windows.pop(i))
+                return True
+        return False
+
+    async def running_apps(self) -> list[str]:
+        return list(self.running)
+
+    async def take_screenshot(self) -> str:
+        path = f"/Users/qa/Desktop/Screenshot {len(self.files) + 1}.png"
+        self.files[path] = b"png"
+        self.calls.append(("take_screenshot", {"path": path}))
+        return path
+
+    async def file_exists(self, path: str) -> bool:
+        return path in self.files
+
+    async def set_wallpaper(self, path: str) -> dict[str, Any]:
+        if self._wall_backup is None:
+            self._wall_backup = self.wallpaper
+        self.wallpaper = path
+        return {"ok": True}
+
+    async def restore_wallpaper(self) -> dict[str, Any]:
+        if self._wall_backup is None:
+            return {"ok": False}
+        self.wallpaper, self._wall_backup = self._wall_backup, None
+        return {"ok": True}
+
+    async def volume(self) -> tuple[int, bool] | None:
+        return (self.volume_level, self.muted)
+
+    async def window_frame(self, app: str) -> dict[str, Any] | None:
+        return dict(self.frames[app]) if app in self.frames else None
+
+    async def set_window_frame(self, app: str, frame: dict[str, Any]) -> bool:
+        self.frames[app] = {k: int(frame[k]) for k in ("x", "y", "w", "h")}
+        return True
+
+    async def desktop(self, phrase: str) -> dict[str, Any] | None:
+        words = phrase.split()
+        amount = 5 if "lot" in words else (1 if "bit" in words else 3)
+        self.scrolls.append((self.front, words[1], amount))
+        self.calls.append(("smart_scroll", {"phrase": phrase}))
+        return {"ok": True}
+
+
+class FakeTurnPath:
+    """Stands in for the 2B model turn path; speaks through the lane's gate like `_speak_line` does."""
+
+    def __init__(self, mac: FakeMac) -> None:
+        self.mac = mac
+        self.texts: list[str] = []
+        self.lane: ConversationLane | None = None
+        self.answers: dict[str, str] = {}
+        self.spoken: list[str] = []
+
+    async def __call__(self, text: str) -> dict[str, Any]:
+        self.texts.append(text)
+        line = self.answers.get(text, "Ooh, all set!")
+        if text == "july":
+            self.mac.front = "Preview"
+            self.mac.frames["Preview"] = {"x": 300, "y": 200, "w": 600, "h": 400}
+        assert self.lane is not None
+        if self.lane.gate_speech(line):
+            self.spoken.append(line)
+        return {"status": "ok", "tools": []}
+
+
+def make_lane(mac: FakeMac, *, mode: str = "quiet") -> tuple[ConversationLane, FakeTurnPath, list[dict[str, Any]], list[str]]:
+    model = FakeTurnPath(mac)
+    traces: list[dict[str, Any]] = []
+    spoken: list[str] = []
+
+    async def speak(line: str) -> float:
+        spoken.append(line)
+        return 0.0
+
+    apps = {"slack": "Slack", "telegram": "Telegram", "notes": "Notes", "calculator": "Calculator", "textedit": "TextEdit"}
+    lane = ConversationLane(
+        mac,
+        fallback=model,
+        speak=speak,
+        record_trace=lambda ev, payload: traces.append({"event_type": ev, **payload}),
+        resolve_app=lambda name: apps.get(name),
+        voice_mode=mode,
+    )
+    model.lane = lane
+    lane.latest_screenshot = lambda: next(reversed(mac.files), "")
+    return lane, model, traces, spoken
+
+
+async def say(lane: ConversationLane, text: str) -> dict[str, Any] | None:
+    """One utterance as the daemon hook runs it: the lane, or the existing turn path (simulated) when it defers.
+
+    A deferred single legacy-owned segment (open_app, screenshot, scroll, volume...) runs on the fake through a
+    scratch executor, standing in for the existing deterministic path; the lane then learns from its "turn" trace.
+    A deferred unparsed utterance goes to the fake model path.
+    """
+    lane.begin_turn(text)
+    out = await lane.handle(text)
+    if out is not None:
+        await lane.speak_result(out)
+        return out
+    pending = lane.pending_observe
+    if pending is not None:
+        legacy = conv.ChainExecutor(lane.fx, copy.deepcopy(lane.mem))  # the existing path knows the last photo
+        await legacy.run(pending.copy())
+        kind, route, model_calls = pending.kind, "legacy", 0
+    else:
+        assert lane._fallback is not None
+        await lane._fallback(text)
+        kind, route, model_calls = "model", "model", 1
+    trace = lane.annotate_turn_trace({"status": "ok", "spoken_ack": ""})
+    return {"segments": [{"kind": kind, "route": route, "ok": True}], "speech_reason": trace["speech_reason"], "model_calls": model_calls}
+
+
+def chrome_counts(mac: FakeMac) -> tuple[int, int]:
+    return (len(mac.windows), mac.windows[0][1] if mac.windows else 0)
+
+
+def check_expect(mac: FakeMac, expect: dict[str, Any]) -> None:  # noqa: C901
+    for key, val in expect.items():
+        if key == "chrome_windows":
+            assert len(mac.windows) == val, (key, chrome_counts(mac))
+        elif key == "chrome_tabs":
+            assert mac.windows[0][1] == val
+        elif key == "original_window_open":
+            assert any(w[0] == mac.original_id for w in mac.windows) is val
+        elif key == "screenshots":
+            assert len(mac.files) == val
+        elif key == "front_app":
+            assert mac.front == val
+        elif key == "preview_shows_screenshot":
+            assert mac.preview_file in mac.files
+        elif key == "preview_maximized":
+            assert mac.frames["Preview"] == SCREEN
+        elif key == "wallpaper_is_screenshot":
+            assert mac.wallpaper in mac.files
+        elif key == "wallpaper":
+            assert mac.wallpaper == val
+        elif key == "last_scroll":
+            assert mac.scrolls[-1] == tuple(val)
+        elif key == "volume":
+            assert mac.volume_level == val
+        elif key == "muted":
+            assert mac.muted is val
+        elif key == "left":
+            assert mac.frames[val]["x"] == 0
+        elif key == "right":
+            assert mac.frames[val]["x"] > 0
+        elif key == "left_wider":
+            left = min(("Calculator", "TextEdit"), key=lambda a: mac.frames[a]["x"])
+            right = "TextEdit" if left == "Calculator" else "Calculator"
+            assert mac.frames[left]["w"] > mac.frames[right]["w"]
+        elif key == "not_running":
+            assert not any(a in mac.running for a in val)
+        else:  # pragma: no cover - a fixture key without a check is a test bug
+            raise AssertionError(f"unchecked expect key {key}")
+
+
+def run(coro: Any) -> Any:
+    return asyncio.run(coro)
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# G39 segmenter
+# ---------------------------------------------------------------------------------------------------------------
+
+
+def test_chain_a_segments_without_and_with_punctuation() -> None:
+    expected = [s["segments"][0] for s in CHAINS["CHAIN-A"]["steps"]]
+    assert segment_utterance(CHAINS["CHAIN-A"]["one_utterance"]) == expected
+    assert segment_utterance(CHAINS["CHAIN-A"]["punctuated"]) == expected
+
+
+@pytest.mark.parametrize(("utterance", "segments"), FIXTURES["segmenter_cases"])
+def test_segmenter_cases(utterance: str, segments: list[str]) -> None:
+    assert segment_utterance(utterance) == segments
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# G38 speech policy
+# ---------------------------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("utterance", "line", "reason"),
+    [
+        ("open slack", "Ooh, app is up and ready to roll!", "none"),
+        ("open slack", "Boom, Slack is open!", "none"),
+        ("make a screenshot", "Screenshot saved to Desktop!", "none"),
+        ("what did i just type", "Buy milk.", "answer"),
+        ("how many notes do i have", "You have 12 notes.", "answer"),
+        ("can you tell me the time", "It's 9:41.", "answer"),
+        ("close the tab", "No browser tab open.", "failure"),
+        ("open figma", "I couldn't find Figma.", "failure"),
+        ("open my report", "June or July?", "clarify"),
+        ("send it to mom", "Send report-July to Mom on Telegram?", "confirm"),
+        ("delete the file", "Move report.pdf to Trash?", "confirm"),
+        ("can you open slack", "Slack is up!", "none"),
+    ],
+)
+def test_classify_speech(utterance: str, line: str, reason: str) -> None:
+    assert classify_speech(utterance, line) == reason
+
+
+def test_questions_and_toggles_and_stop_words() -> None:
+    assert is_question("what did i just type")
+    assert is_question("is it raining")
+    assert not is_question("can you open slack")
+    assert not is_question("open the tab")
+    assert parse_voice_mode_toggle("be quiet") == "quiet"
+    assert parse_voice_mode_toggle("okay talk to me") == "talkative"
+    assert parse_voice_mode_toggle("talk to me about the weather") is None
+    for word in ("stop", "cancel", "wait", "never mind", "stop it"):
+        assert is_stop_command(word)
+    assert not is_stop_command("no wait telegram")
+
+
+def test_default_voice_mode_env() -> None:
+    assert conv.default_voice_mode({}) == "quiet"
+    assert conv.default_voice_mode({"BIP_VOICE_MODE": "talkative"}) == "talkative"
+    assert conv.default_voice_mode({"BIP_VOICE_MODE": "nonsense"}) == "quiet"
+
+
+def test_quiet_gate_drops_narration_keeps_answers() -> None:
+    mac = FakeMac()
+    lane, _model, _traces, _spoken = make_lane(mac)
+    lane.begin_turn("open slack")
+    assert lane.gate_speech("Ooh, app is up and ready to roll!") is False
+    assert lane.turn_suppressed == ["Ooh, app is up and ready to roll!"]
+    trace = lane.annotate_turn_trace({"spoken_ack": "Ooh, app is up and ready to roll!"})
+    assert trace["spoken_ack"] == "" and trace["speech_reason"] == "none"
+    assert trace["suppressed_ack"].startswith("Ooh")
+    lane.begin_turn("what time is it")
+    assert lane.gate_speech("It's 9:41.") is True
+    assert lane.annotate_turn_trace({"spoken_ack": "It's 9:41."})["speech_reason"] == "answer"
+
+
+def test_talkative_mode_and_runtime_toggle() -> None:
+    mac = FakeMac()
+    lane, _model, traces, spoken = make_lane(mac)
+    out = run(say(lane, "talk to me"))
+    assert out is not None and lane.voice_mode == "talkative"
+    lane.begin_turn("open slack")
+    assert lane.gate_speech("Slack is up!") is True
+    run(say(lane, "open the tab"))
+    assert spoken == ["Done."]
+    run(say(lane, "be quiet"))
+    assert lane.voice_mode == "quiet"
+    run(say(lane, "open the tab"))
+    assert spoken == ["Done."]
+    assert traces[-1]["speech_reason"] == "none" and traces[-1]["spoken_ack"] == ""
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# CHAIN-A (G39 + G40): one utterance and 13 quick utterances, 0 model calls, 0 speech
+# ---------------------------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("variant", ["one_utterance", "punctuated"])
+def test_chain_a_one_utterance(variant: str) -> None:
+    mac = FakeMac()
+    lane, model, traces, spoken = make_lane(mac)
+    t0 = time.perf_counter()
+    out = run(say(lane, CHAINS["CHAIN-A"][variant]))
+    elapsed = time.perf_counter() - t0
+    assert out is not None
+    steps = CHAINS["CHAIN-A"]["steps"]
+    assert [s["kind"] for s in out["segments"]] == [s["kinds"][0] for s in steps]
+    assert all(s["ok"] for s in out["segments"]), out["segments"]
+    assert out["model_calls"] == 0 and model.texts == []
+    assert out["speech_reason"] == "none" and spoken == []
+    assert traces[-1]["spoken_ack"] == "" and traces[-1]["speech_reason"] == "none"
+    # Final ground truth: 5 windows (original + 4 reopened), screenshot shown maximized, wallpaper back to W0.
+    assert len(mac.windows) == 5 and any(w[0] == mac.original_id for w in mac.windows)
+    assert mac.front == "Preview" and mac.preview_file in mac.files and mac.frames["Preview"] == SCREEN
+    assert mac.wallpaper == "W0"
+    # Actions per segment (the chords the live Chrome gets).
+    keys = [args["keys"] for name, args in mac.calls if name == "press_keys"]
+    assert keys == ["cmd+t", "cmd+w", "cmd+n", "cmd+n", "cmd+n", "cmd+n"] + ["cmd+shift+w"] * 4 + ["cmd+shift+t"] * 4
+    # Effect-driven: no fixed sleeps, so the fake chain is near-instant.
+    assert elapsed < 1.0
+    assert all(isinstance(s["ms"], float) for s in out["segments"])
+
+
+def test_chain_a_thirteen_quick_utterances() -> None:
+    mac = FakeMac()
+    lane, model, traces, spoken = make_lane(mac)
+    for step in CHAINS["CHAIN-A"]["steps"]:
+        out = run(say(lane, step["utterance"]))
+        assert out is not None, step
+        assert [s["kind"] for s in out["segments"]] == step["kinds"], (step, out["segments"])
+        assert out["speech_reason"] == step["speech_reason"]
+        check_expect(mac, step["expect"])
+    assert model.texts == [] and spoken == []
+    assert all(t["spoken_ack"] == "" for t in traces)
+
+
+def test_close_all_of_them_never_closes_preexisting_windows() -> None:
+    mac = FakeMac()
+    lane, *_ = make_lane(mac)
+    run(say(lane, "open a window open a new one"))
+    # The user clicks the original window to the front between utterances.
+    run(mac.raise_window("Google Chrome", str(mac.original_id)))
+    run(say(lane, "close both of them"))
+    assert [w[0] for w in mac.windows] == [mac.original_id]
+
+
+def test_burst_group_resets_on_a_new_kind() -> None:
+    mac = FakeMac()
+    lane, *_ = make_lane(mac)
+    run(say(lane, "open a window one more"))
+    run(say(lane, "open a tab"))
+    run(say(lane, "two more"))
+    assert lane.mem.burst_kind == "tab" and len(lane.mem.burst) == 3
+    assert mac.windows[0][1] == 4
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# CHAIN-B..F
+# ---------------------------------------------------------------------------------------------------------------
+
+
+def _run_chain(name: str, mac: FakeMac, *, answers: dict[str, str] | None = None) -> tuple[ConversationLane, FakeTurnPath, list[str]]:
+    lane, model, _traces, spoken = make_lane(mac)
+    model.answers.update(answers or {})
+    for step in CHAINS[name]["steps"]:
+        out = run(say(lane, step["utterance"]))
+        assert out is not None, step
+        assert [s["kind"] for s in out["segments"]] == step["kinds"], (step, out["segments"])
+        assert out["speech_reason"] == step["speech_reason"], (step, out)
+        if "line" in step:
+            assert spoken[-1] == step["line"]
+        check_expect(mac, step.get("expect", {}))
+    return lane, model, spoken
+
+
+def test_chain_b_questions_answer_actions_silent() -> None:
+    mac = FakeMac()
+    answers = {s["utterance"]: s["answer"] for s in CHAINS["CHAIN-B"]["steps"] if "answer" in s}
+    lane, model, spoken = _run_chain("CHAIN-B", mac, answers=answers)
+    assert model.spoken == ["Buy milk.", "You have 12 notes."]
+    assert spoken == []
+    assert "Notes" not in mac.running
+    assert model.texts == ["make a new note", "type buy milk", "what did i just type", "how many notes do i have"]
+
+
+def test_chain_c_failures_and_choices_speak_briefly() -> None:
+    mac = FakeMac(chrome=False, front="Finder")
+    answers = {s["utterance"]: s["answer"] for s in CHAINS["CHAIN-C"]["steps"] if "answer" in s}
+    _lane, model, spoken = _run_chain("CHAIN-C", mac, answers=answers)
+    assert spoken == ["No browser tab open."]
+    assert model.spoken == ["June or July?", "Send report-July to Mom on Telegram?"]
+    assert mac.frames["Preview"] == SCREEN
+    assert not [c for c in mac.calls if c[0] == "press_keys"]
+
+
+def test_chain_d_corrections_and_repeats() -> None:
+    mac = FakeMac()
+    _lane, model, spoken = _run_chain("CHAIN-D", mac)
+    assert model.texts == [] and spoken == []
+    assert [s[0] for s in mac.scrolls] == ["Telegram", "Telegram", "Telegram", "Slack"]
+
+
+def test_chain_e_volume_relative_and_undo() -> None:
+    mac = FakeMac(volume=20)
+    _lane, model, spoken = _run_chain("CHAIN-E", mac)
+    assert model.texts == [] and spoken == []
+
+
+def test_chain_f_windows_side_by_side() -> None:
+    mac = FakeMac()
+    _lane, model, spoken = _run_chain("CHAIN-F", mac)
+    assert model.texts == [] and spoken == []
+    quits = [a["app"] for n, a in mac.calls if n == "quit_app"]
+    assert sorted(quits) == ["Calculator", "TextEdit"]
+
+
+def test_mixed_utterance_hands_only_unparsed_segments_to_the_model() -> None:
+    mac = FakeMac()
+    lane, model, _traces, _spoken = make_lane(mac)
+    out = run(say(lane, "open notes and type buy milk then close it"))
+    assert out is not None
+    assert [s["route"] for s in out["segments"]] == ["grammar", "model", "grammar"]
+    assert model.texts == ["type buy milk"]
+    assert out["model_calls"] == 1
+
+
+def test_unparsed_utterance_goes_to_existing_path_untouched() -> None:
+    mac = FakeMac()
+    lane, model, *_ = make_lane(mac)
+    lane.begin_turn("summarize this page")
+    assert run(lane.handle("summarize this page")) is None
+    assert model.texts == []
+
+
+def test_single_legacy_segment_defers_and_memory_learns_from_it() -> None:
+    mac = FakeMac()
+    lane, model, *_ = make_lane(mac)
+    lane.latest_screenshot = lambda: next(reversed(mac.files), "")
+    lane.begin_turn("open slack")
+    assert run(lane.handle("open slack")) is None and lane.pending_observe is not None
+    lane.annotate_turn_trace({"status": "ok"})
+    assert lane.mem.apps[0] == "Slack" and lane.mem.last_action is not None
+    run(say(lane, "make a screenshot"))
+    assert lane.mem.latest(("screenshot",)) is not None
+    out = run(say(lane, "open it"))
+    assert out is not None and out["segments"][0]["kind"] == "open_file" and mac.front == "Preview"
+    # A failed legacy turn teaches nothing.
+    lane.begin_turn("open telegram")
+    run(lane.handle("open telegram"))
+    lane.annotate_turn_trace({"status": "error"})
+    assert lane.mem.apps[0] == "Preview"
+    assert model.texts == []
+
+
+def test_failed_segment_stops_dependent_segments_and_speaks_once() -> None:
+    mac = FakeMac(chrome=False, front="Finder")
+    lane, _model, _traces, spoken = make_lane(mac)
+    out = run(say(lane, "close the tab open a window"))
+    assert out is not None
+    assert [s["kind"] for s in out["segments"]] == ["tab_close", "skipped"]
+    assert spoken == ["No browser tab open."]
+    assert out["speech_reason"] == "failure"
+
+
+def test_do_the_same_for_slack_and_open_it_typing() -> None:
+    mac = FakeMac()
+    lane, *_ = make_lane(mac)
+    run(say(lane, "open telegram scroll down"))
+    run(say(lane, "do the same for slack"))
+    assert mac.scrolls[-1] == ("Slack", "down", 3)
+    run(say(lane, "take a screenshot open it put it as wallpaper"))
+    assert mac.wallpaper in mac.files and mac.front == "Preview"
+    run(say(lane, "put it back"))
+    assert mac.wallpaper == "W0"
+
+
+def test_working_memory_expires_and_new_topic_resets() -> None:
+    now = [1000.0]
+    mac = FakeMac()
+    lane, *_ = make_lane(mac)
+    lane.mem.clock = lambda: now[0]
+    run(say(lane, "open a window"))
+    assert lane.mem.last_action is not None
+    run(say(lane, "new topic"))
+    assert lane.mem.last_action is None
+    run(say(lane, "open a window"))
+    now[0] += conv.MEMORY_TTL_SEC + 1
+    lane.begin_turn("one more")
+    assert run(lane.handle("one more")) is None
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# G41 stop word and queue
+# ---------------------------------------------------------------------------------------------------------------
+
+
+def test_stop_aborts_a_running_chain_at_once() -> None:
+    async def scenario() -> tuple[dict[str, Any], dict[str, Any] | None, int]:
+        mac = FakeMac()
+        lane, *_ = make_lane(mac)
+        mac.press_gate = asyncio.Event()
+        task = asyncio.create_task(say(lane, "open a window one more one more one more"))
+        for _ in range(50):
+            await asyncio.sleep(0)
+            if lane.running and mac.calls:
+                break
+        abort_res = try_abort(lane, "stop")
+        mac.press_gate.set()
+        out = await task
+        return out, abort_res, len([c for c in mac.calls if c[0] == "press_keys"])
+
+    out, abort_res, presses = run(scenario())
+    assert abort_res is not None and abort_res["status"] == "aborted"
+    assert out["status"] == "aborted"
+    assert presses == 1
+
+
+def test_idle_stop_keeps_its_old_meaning() -> None:
+    mac = FakeMac()
+    lane, *_ = make_lane(mac)
+    assert try_abort(lane, "stop") is None
+    lane.begin_turn("stop")
+    assert run(lane.handle("stop")) is None
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Daemon hook: install() gates _speak_line, answer cards and turn traces
+# ---------------------------------------------------------------------------------------------------------------
+
+
+class _Trace:
+    def __init__(self) -> None:
+        self.events: list[tuple[str, dict[str, Any]]] = []
+
+    def record(self, event_type: str, payload: Any) -> None:
+        self.events.append((event_type, dict(payload)))
+
+
+class _IPC:
+    def __init__(self) -> None:
+        self.events: list[dict[str, Any]] = []
+
+    async def broadcast(self, event: dict[str, Any]) -> None:
+        self.events.append(dict(event))
+
+
+class _Resolver:
+    def match_entity(self, name: str, *, categories: Any = ()) -> Any:
+        return None
+
+
+class _FakeDaemon:
+    def __init__(self) -> None:
+        self.trace = _Trace()
+        self.ipc = _IPC()
+        self.spoken: list[str] = []
+        self.entity_resolver = _Resolver()
+        self.native_client = None
+
+    async def _speak_line(self, text: str, *, emit_speaking: bool = True) -> float:
+        self.spoken.append(text)
+        return 0.0
+
+
+def test_install_gates_speech_cards_and_traces(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("BIP_VOICE_MODE", raising=False)
+    d = _FakeDaemon()
+    lane = install(d)
+
+    async def scenario() -> None:
+        lane.begin_turn("open slack")
+        await d._speak_line("Ooh, app is up and ready to roll!")
+        await d.ipc.broadcast({"type": "answer_card", "source": "local", "text": "Boom, done!"})
+        d.trace.record("turn", {"spoken_ack": "Ooh, app is up and ready to roll!"})
+        lane.begin_turn("what's on my screen")
+        await d._speak_line("Chrome with your inbox.")
+        await d.ipc.broadcast({"type": "answer_card", "source": "local", "text": "Chrome with your inbox."})
+        d.trace.record("turn", {"spoken_ack": "Chrome with your inbox."})
+
+    run(scenario())
+    assert d.spoken == ["Chrome with your inbox."]
+    assert [e["text"] for e in d.ipc.events] == ["Chrome with your inbox."]
+    (_, t1), (_, t2) = d.trace.events
+    assert t1["spoken_ack"] == "" and t1["speech_reason"] == "none" and t1["suppressed_ack"].startswith("Ooh")
+    assert t2["spoken_ack"] == "Chrome with your inbox." and t2["speech_reason"] == "answer"
+
+
+def test_install_talkative_mode_speaks_everything(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("BIP_VOICE_MODE", "talkative")
+    d = _FakeDaemon()
+    lane = install(d)
+    lane.begin_turn("open slack")
+    run(d._speak_line("Boom, Slack is open!"))
+    assert d.spoken == ["Boom, Slack is open!"]
+
+
+def test_parse_browser_state() -> None:
+    st = conv.parse_browser_state("3|2|1234|1234,99,7,")
+    assert st == BrowserState(windows=3, tabs=2, front_id="1234", ids=("1234", "99", "7"))
+    assert conv.parse_browser_state("none") is None
+    assert conv.parse_browser_state("0|0||") == BrowserState(windows=0, tabs=0, front_id="", ids=())

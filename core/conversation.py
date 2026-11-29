@@ -1,0 +1,1972 @@
+"""Conversation lane: how Bip handles fast, casual speech (CHAINS.md R1-R3, GAPS G38-G41).
+
+Four parts, all deterministic and cheap (no model call):
+
+1. Speech policy (G38). Quiet by default: a successful action says nothing. Bip speaks one short line only to
+   answer a question, to say what failed, to ask for a confirmation or for a choice. `BIP_VOICE_MODE=quiet`
+   (default) or `talkative` (old behaviour); "be quiet" / "talk to me" switch it at runtime. Every turn's trace
+   carries `speech_reason` = none | answer | failure | confirm | clarify.
+2. Segmenter (G39). STT text arrives lowercase without punctuation, so an utterance is split on connectors
+   (",", "then", "and" + verb), on action-verb boundaries and on repeat or correction phrases, without false
+   splits on "buy milk and eggs", "tom and jerry" or "rock and roll playlist".
+3. Grammar + working memory (G39, G40). Common segments (tabs, windows, repeats, groups, screenshot, open it,
+   bigger, wallpaper and back, volume, scroll, apps, side by side, corrections) parse into actions with resolved
+   references. Memory keeps the last action, a typed entity stack, burst groups ("one more" x N, "close all of
+   them", "open them again") and previous values for inverses ("put the wallpaper back", "put it back").
+4. Executor (G41). Sequential and effect-driven: after each action it polls the effect every 20 ms with a cap per
+   action, never a fixed sleep; "stop" / "cancel" / "wait" aborts a running chain; per-segment timings go to the
+   trace. Segments the grammar cannot parse go to the existing turn path (the 2B model) with resolved context.
+
+The daemon integration is one small hook (`ConversationLane.install(daemon)` plus a call at the turn entry); the
+native layer is reached through the `Effects` protocol so tests drive the lane with a recording fake.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import copy
+import os
+import pathlib
+import re
+import subprocess
+import time
+import uuid
+from collections.abc import Awaitable, Callable, Mapping, Sequence
+from dataclasses import dataclass, field
+from typing import Any, Protocol
+
+# --------------------------------------------------------------------------------------------------------------
+# R1 Speech policy (G38)
+# --------------------------------------------------------------------------------------------------------------
+
+VOICE_MODE_QUIET = "quiet"
+VOICE_MODE_TALKATIVE = "talkative"
+SPEECH_REASONS = ("none", "answer", "failure", "confirm", "clarify")
+_SPEECH_PRIORITY = {"none": 0, "answer": 1, "clarify": 2, "failure": 3, "confirm": 4}
+
+
+def default_voice_mode(env: Mapping[str, str] | None = None) -> str:
+    raw = str((env if env is not None else os.environ).get("BIP_VOICE_MODE", "")).strip().lower()
+    return VOICE_MODE_TALKATIVE if raw in {"talkative", "talk", "verbose", "chatty"} else VOICE_MODE_QUIET
+
+
+_QUESTION_START_RE = re.compile(
+    r"^(?:(?:hey\s+)?bip[\s,]+)?(?:please\s+)?(?:"
+    r"what|what's|whats|when|where|who|whom|whose|why|how|which|"
+    r"is|are|am|was|were|do|does|did|can|could|will|would|should|have|has|"
+    r"can\s+you\s+tell|tell\s+me|read\s+me|read\s+(?:it|that|this|my)|show\s+me\s+what|"
+    r"remind\s+me\s+what|any\s+idea|summari[sz]e|explain"
+    r")\b",
+    re.IGNORECASE,
+)
+# Requests phrased as polite questions are still commands ("can you open slack", "could you close it").
+_POLITE_COMMAND_RE = re.compile(
+    r"^(?:can|could|would|will)\s+you\s+(?:please\s+)?(?!tell\b|read\b|explain\b|summari[sz]e\b|check\b|see\b)\w+",
+    re.IGNORECASE,
+)
+_RISKY_RE = re.compile(
+    r"\b(?:send|delete|trash|buy|pay|purchase|order|quit|empty|erase|remove|transfer|post|publish|"
+    r"submit|overwrite|discard|sure|confirm|proceed|allow)\b",
+    re.IGNORECASE,
+)
+_FAILURE_RE = re.compile(
+    r"(?:\b(?:can't|cannot|can not|couldn't|could not|unable|failed|fail|didn't|did not|doesn't|does not|"
+    r"isn't|is not|wasn't|won't|blocked|offline|sorry|error|denied|not allowed|invalid|not found|"
+    r"don't have|do not have|nothing to|no saved|missing|unavailable|not running|not open|timed out)\b"
+    r"|^no\s+(?!problem|worries)\w+)",
+    re.IGNORECASE,
+)
+_CLARIFY_HINT_RE = re.compile(r"\b(?:or|which one|which|go ahead|listening|say that again)\b", re.IGNORECASE)
+
+
+def is_question(utterance: str) -> bool:
+    text = " ".join(str(utterance or "").strip().split())
+    if not text:
+        return False
+    if text.endswith("?"):
+        return not _POLITE_COMMAND_RE.match(text)
+    if _POLITE_COMMAND_RE.match(text):
+        return False
+    return bool(_QUESTION_START_RE.match(text))
+
+
+def classify_speech(utterance: str, line: str) -> str:
+    """Why Bip would say `line` after `utterance`: none (narration of a success) | answer | failure | confirm | clarify."""
+    text = " ".join(str(line or "").strip().split())
+    if not text:
+        return "none"
+    if text.endswith("?"):
+        if _RISKY_RE.search(text):
+            return "confirm"
+        return "clarify"
+    if is_question(utterance):
+        return "answer"
+    if _FAILURE_RE.search(text):
+        return "failure"
+    if re.search(r"\b(?:go ahead|i'm listening|say that again)\b", text, re.IGNORECASE):
+        return "clarify"
+    return "none"
+
+
+def merge_speech_reason(current: str, new: str) -> str:
+    return new if _SPEECH_PRIORITY.get(new, 0) > _SPEECH_PRIORITY.get(current, 0) else current
+
+
+_QUIET_TOGGLE_RE = re.compile(
+    r"^(?:(?:ok(?:ay)?|hey|bip|please)\s+)*(?:be\s+quiet|quiet\s+mode|shh+|hush|stop\s+talking|"
+    r"no\s+more\s+talking|silent\s+mode|be\s+silent|less\s+talking)(?:\s+(?:please|now|bip))*$",
+    re.IGNORECASE,
+)
+_TALK_TOGGLE_RE = re.compile(
+    r"^(?:(?:ok(?:ay)?|hey|bip|please)\s+)*(?:talk\s+to\s+me|talkative\s+mode|speak\s+up|"
+    r"you\s+can\s+talk(?:\s+again)?|talk\s+again|tell\s+me\s+what\s+you(?:'re|\s+are)\s+doing|"
+    r"narrate|voice\s+on)(?:\s+(?:please|now|bip|again))*$",
+    re.IGNORECASE,
+)
+
+
+def parse_voice_mode_toggle(utterance: str) -> str | None:
+    text = _normalize(utterance)
+    if _QUIET_TOGGLE_RE.match(text):
+        return VOICE_MODE_QUIET
+    if _TALK_TOGGLE_RE.match(text):
+        return VOICE_MODE_TALKATIVE
+    return None
+
+
+_STOP_RE = re.compile(
+    r"^(?:(?:ok(?:ay)?|bip|hey|no)\s+)*(?:stop|cancel|wait|hold\s+on|stop\s+(?:it|that|now)|cancel\s+(?:it|that)|"
+    r"abort|never\s*mind|forget\s+it)(?:\s+(?:please|now|bip|it|that))*$",
+    re.IGNORECASE,
+)
+
+
+def is_stop_command(utterance: str) -> bool:
+    return bool(_STOP_RE.match(_normalize(utterance)))
+
+
+# --------------------------------------------------------------------------------------------------------------
+# R2 Segmenter (G39)
+# --------------------------------------------------------------------------------------------------------------
+
+SPLIT_VERBS = frozenset(
+    {
+        "open", "close", "make", "put", "take", "set", "go", "show", "hide", "minimize", "maximize", "scroll",
+        "type", "switch", "move", "mute", "unmute", "play", "pause", "undo", "redo", "restore", "reopen",
+        "delete", "copy", "paste", "select", "zoom", "quit", "launch", "start", "turn", "volume", "swap",
+        "capture", "screenshot", "bring", "create", "new", "resize", "center", "focus",
+    }
+)
+# After these heads the rest of the segment is free text: never split it on verbs.
+_FREE_TEXT_HEADS = frozenset({"type", "write", "search", "say", "send", "text", "message", "remind", "note", "google"})
+# A verb right after these is a noun or an infinitive ("make a copy", "the show", "how to play").
+_NO_SPLIT_BEFORE_PREV = frozenset(
+    {"a", "an", "the", "my", "your", "his", "her", "our", "their", "this", "that", "to", "of", "for", "please", "you",
+     "i", "we", "and", "or", "it's", "go", "let's", "lets", "can", "could", "would", "will", "just", "dont", "don't",
+     "not", "then"}
+)
+_FILLER_TOKENS = frozenset(
+    {"please", "ok", "okay", "now", "so", "um", "uh", "uhm", "hmm", "bip", "hey", "and", "then", "also", "right",
+     "yeah", "can", "could", "would", "you"}
+)
+_REPEAT_SPLIT_PHRASES: tuple[tuple[str, ...], ...] = (
+    ("one", "more", "time"),
+    ("and", "another", "one"),
+    ("same", "again"),
+    ("do", "it", "again"),
+    ("do", "that", "again"),
+    ("one", "more"),
+    ("another", "one"),
+    ("and", "another"),
+)
+_CORRECTION_SPLIT_PHRASES: tuple[tuple[str, ...], ...] = (
+    ("no", "no", "wait"),
+    ("no", "wait"),
+    ("wait", "no"),
+    ("no", "no"),
+    ("not", "that", "one"),
+    ("no", "the", "other", "one"),
+    ("i", "mean"),
+    ("actually",),
+)
+_NUMBER_WORDS = {
+    "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10,
+    "a": 1, "an": 1, "couple": 2, "few": 3,
+}
+_QUESTION_HEADS = frozenset(
+    {"what", "what's", "whats", "when", "where", "who", "why", "how", "which", "is", "are", "do", "does", "did",
+     "tell", "read"}
+)
+_PUNCT_SPLIT_RE = re.compile(r"\s*[,;.!?]+\s*|\s+-\s+")
+
+
+def _normalize(text: str) -> str:
+    return " ".join(str(text or "").strip().lower().replace("’", "'").split())
+
+
+def _match_phrase(tokens: Sequence[str], i: int, phrases: Sequence[tuple[str, ...]]) -> int:
+    for phrase in phrases:
+        n = len(phrase)
+        if tuple(tokens[i : i + n]) == phrase:
+            return n
+    return 0
+
+
+def _is_number_token(tok: str) -> bool:
+    return tok.isdigit() or tok in _NUMBER_WORDS
+
+
+def _clean_segment(tokens: list[str]) -> list[str]:
+    toks = list(tokens)
+    while toks and toks[0] in _FILLER_TOKENS and not (toks[0] in {"and"} and toks[1:2] == ["another"]):
+        if toks[0] == "can" and toks[1:2] != ["you"]:
+            break
+        toks.pop(0)
+    while toks and toks[-1] in {"please", "now", "and", "then", "ok", "okay", "bip"}:
+        toks.pop()
+    return toks
+
+
+def segment_utterance(text: str) -> list[str]:
+    """Split one utterance into action segments (works with and without punctuation)."""
+    raw = str(text or "").strip()
+    if not raw:
+        return []
+    # Punctuation first: each chunk is then split on spoken boundaries.
+    chunks = [c for c in _PUNCT_SPLIT_RE.split(raw.lower().replace("’", "'")) if c.strip()]
+    out: list[str] = []
+    for chunk in chunks:
+        out.extend(_segment_tokens(chunk.split()))
+    return [s for s in out if s]
+
+
+def _segment_tokens(tokens: list[str]) -> list[str]:
+    segments: list[list[str]] = []
+    cur: list[str] = []
+
+    def flush() -> None:
+        nonlocal cur
+        cleaned = _clean_segment(cur)
+        if cleaned:
+            segments.append(cleaned)
+        cur = []
+
+    def mode_free_text() -> bool:
+        head = _clean_segment(cur)
+        return bool(head) and (head[0] in _FREE_TEXT_HEADS or head[0] in _QUESTION_HEADS)
+
+    def cur_is_bare_verb() -> bool:
+        head = _clean_segment(cur)
+        return len(head) == 1 and head[0] in SPLIT_VERBS
+
+    i = 0
+    n = len(tokens)
+    while i < n:
+        tok = tokens[i]
+        free = mode_free_text()
+        # "then" is always a boundary.
+        if tok == "then":
+            flush()
+            i += 1
+            continue
+        # Correction phrases start a new segment ("open slack no wait telegram").
+        clen = _match_phrase(tokens, i, _CORRECTION_SPLIT_PHRASES)
+        if clen and _clean_segment(cur) and not free:
+            flush()
+            cur.extend(tokens[i : i + clen])
+            i += clen
+            continue
+        # Repeat phrases start a new segment unless the segment is a bare verb ("open one more").
+        rlen = _match_phrase(tokens, i, _REPEAT_SPLIT_PHRASES)
+        if rlen and _clean_segment(cur) and not cur_is_bare_verb() and not free:
+            flush()
+            cur.extend(tokens[i : i + rlen])
+            i += rlen
+            flush()
+            continue
+        # "<n> more" / "<n> more times" as its own segment.
+        if (
+            _is_number_token(tok)
+            and tok not in {"a", "an"}
+            and i + 1 < n
+            and tokens[i + 1] == "more"
+            and _clean_segment(cur)
+            and not cur_is_bare_verb()
+            and not free
+        ):
+            flush()
+            take = 3 if i + 2 < n and tokens[i + 2] in {"times", "time"} else 2
+            cur.extend(tokens[i : i + take])
+            i += take
+            flush()
+            continue
+        # "and" + verb is a boundary; "and" otherwise stays inside ("buy milk and eggs").
+        if tok == "and" and i + 1 < n and (tokens[i + 1] in SPLIT_VERBS) and not free:
+            flush()
+            i += 1
+            continue
+        # Bare verb boundary.
+        if tok in SPLIT_VERBS and _clean_segment(cur) and not free:
+            prev = cur[-1] if cur else ""
+            head = _clean_segment(cur)
+            if prev not in _NO_SPLIT_BEFORE_PREV and not (len(head) == 1 and head[0] in SPLIT_VERBS):
+                flush()
+        cur.append(tok)
+        i += 1
+    flush()
+    return [" ".join(s) for s in segments]
+
+
+# --------------------------------------------------------------------------------------------------------------
+# R3 Working memory (G40)
+# --------------------------------------------------------------------------------------------------------------
+
+MEMORY_TTL_SEC = 600.0
+
+
+@dataclass(slots=True)
+class Entity:
+    kind: str  # tab | window | app | file | screenshot | wallpaper | volume
+    app: str = ""
+    ref: str = ""  # window id, file path
+    ts: float = 0.0
+    group: int = 0
+    closed: bool = False
+
+
+@dataclass(slots=True)
+class Action:
+    kind: str
+    args: dict[str, Any] = field(default_factory=dict)
+    count: int = 1
+
+    def copy(self, **overrides: Any) -> Action:
+        args = dict(self.args)
+        args.update(overrides.pop("args", {}) or {})
+        return Action(kind=overrides.get("kind", self.kind), args=args, count=int(overrides.get("count", self.count)))
+
+
+@dataclass(slots=True)
+class WorkingMemory:
+    ttl_sec: float = MEMORY_TTL_SEC
+    clock: Callable[[], float] = time.monotonic
+    last_action: Action | None = None
+    last_work_action: Action | None = None  # the last action that is not app navigation ("do the same there")
+    volume_before_set: int | None = None
+    last_ts: float = 0.0
+    entities: list[Entity] = field(default_factory=list)
+    burst: list[Entity] = field(default_factory=list)
+    burst_kind: str = ""
+    closed_group: list[Entity] = field(default_factory=list)
+    group_seq: int = 0
+    apps: list[str] = field(default_factory=list)  # most recent first
+    wallpaper_changed: bool = False
+    volume_anchor: int | None = None
+    volume_prev: int | None = None
+    volume_level: int | None = None
+    frame_prev: dict[str, Any] | None = None
+    frame_app: str = ""
+    last_reversible: str = ""  # wallpaper | volume | frame | close
+    pair: list[str] = field(default_factory=list)  # apps put side by side, [left, right]
+
+    def expire(self) -> None:
+        if self.last_ts and self.clock() - self.last_ts > self.ttl_sec:
+            self.reset()
+
+    def reset(self) -> None:
+        self.last_action = None
+        self.last_work_action = None
+        self.volume_before_set = None
+        self.last_ts = 0.0
+        self.entities.clear()
+        self.burst.clear()
+        self.burst_kind = ""
+        self.closed_group.clear()
+        self.apps.clear()
+        self.wallpaper_changed = False
+        self.volume_anchor = self.volume_prev = self.volume_level = None
+        self.frame_prev = None
+        self.frame_app = ""
+        self.last_reversible = ""
+        self.pair.clear()
+
+    def touch(self) -> None:
+        self.last_ts = self.clock()
+
+    def push(self, ent: Entity) -> Entity:
+        ent.ts = self.clock()
+        self.entities.append(ent)
+        del self.entities[:-64]
+        self.touch()
+        return ent
+
+    def note_app(self, app: str) -> None:
+        if not app:
+            return
+        self.apps = [app] + [a for a in self.apps if a.lower() != app.lower()]
+        del self.apps[8:]
+        self.push(Entity(kind="app", app=app))
+
+    def latest(self, kinds: Sequence[str], *, include_closed: bool = False) -> Entity | None:
+        for ent in reversed(self.entities):
+            if ent.kind in kinds and (include_closed or not ent.closed):
+                return ent
+        return None
+
+    def open_group(self) -> list[Entity]:
+        return [e for e in self.burst if not e.closed]
+
+
+# --------------------------------------------------------------------------------------------------------------
+# Grammar (G39, G40): segment -> Action
+# --------------------------------------------------------------------------------------------------------------
+
+_DET = r"(?:the|a|an|this|that|my|new|another|one\s+more|a\s+new|another\s+new|the\s+new)"
+_PRON = r"(?:it|that|this|this\s+one|that\s+one)"
+_GROUP = (
+    r"(?:all\s+of\s+them|all\s+of\s+those|all\s+them|them\s+all|all|them|those|these|both|both\s+of\s+them|"
+    r"the\s+(?:last\s+)?(?:two|three|four|five|\d+)(?:\s+(?:windows|tabs|ones))?|all\s+(?:the\s+)?(?:new\s+)?"
+    r"(?:windows|tabs|ones)|the\s+new\s+(?:windows|tabs|ones))"
+)
+_AMOUNT_RE = re.compile(r"\b(?:a\s+lot|lots|way|much|a\s+ton|really)\b")
+_SMALL_RE = re.compile(r"\b(?:a\s+(?:bit|little|tad)|slightly|little)\b")
+_BROWSERS = ("Google Chrome", "Safari", "Arc", "Firefox", "Brave Browser", "Microsoft Edge", "Chromium")
+_NON_TARGET_FRONT = frozenset({"", "unknown", "bip", "bipoverlay", "bipnative", "loginwindow", "dock"})
+_APP_ALIASES = {
+    "chrome": "Google Chrome", "google chrome": "Google Chrome", "the browser": "Google Chrome",
+    "browser": "Google Chrome", "vs code": "Visual Studio Code", "vscode": "Visual Studio Code",
+    "text edit": "TextEdit", "textedit": "TextEdit", "calculator": "Calculator", "notes": "Notes",
+    "finder": "Finder", "preview": "Preview", "slack": "Slack", "telegram": "Telegram", "safari": "Safari",
+    "spotify": "Spotify", "mail": "Mail", "music": "Music", "terminal": "Terminal", "calendar": "Calendar",
+    "reminders": "Reminders", "messages": "Messages", "keynote": "Keynote", "photo booth": "Photo Booth",
+}
+
+
+def _count_from(text: str, default: int = 1) -> int:
+    m = re.search(r"\b(\d+|one|two|three|four|five|six|seven|eight|nine|ten|couple|few)\s+(?:more|times|time)\b", text)
+    if m:
+        tok = m.group(1)
+        return int(tok) if tok.isdigit() else _NUMBER_WORDS.get(tok, default)
+    if re.search(r"\btwice\b", text):
+        return 2
+    if re.search(r"\bthrice\b", text):
+        return 3
+    return default
+
+
+def _group_size(text: str) -> int | None:
+    m = re.search(r"\bthe\s+(?:last\s+)?(two|three|four|five|\d+)\b", text)
+    if m:
+        tok = m.group(1)
+        return int(tok) if tok.isdigit() else _NUMBER_WORDS.get(tok)
+    if re.search(r"\bboth\b", text):
+        return 2
+    return None
+
+
+@dataclass(slots=True)
+class ParseContext:
+    resolve_app: Callable[[str], str | None]
+
+
+def _resolve_app_name(raw: str, ctx: ParseContext) -> str | None:
+    name = re.sub(r"^(?:the|my)\s+", "", raw.strip().lower())
+    name = re.sub(r"\s+(?:app|application|again|please|now)$", "", name).strip()
+    if not name or name in {"it", "that", "this", "them", "those", "a window", "a tab", "the tab", "the window"}:
+        return None
+    if name in _APP_ALIASES:
+        return _APP_ALIASES[name]
+    return ctx.resolve_app(name)
+
+
+def parse_segment(segment: str, mem: WorkingMemory, ctx: ParseContext) -> Action | None:
+    """Parse one segment into an Action using working memory, or None (hand to the model path)."""
+    s = _normalize(segment)
+    s = re.sub(r"^(?:please\s+|can\s+you\s+|could\s+you\s+|would\s+you\s+)+", "", s).strip()
+    s = re.sub(r"\s+please$", "", s).strip()
+    if not s:
+        return None
+
+    if is_stop_command(s):
+        return Action("stop")
+    if s in {"new topic", "forget that", "start over", "fresh start"}:
+        return Action("forget")
+
+    # --- corrections: "no wait telegram", "actually slack", "i mean the other one"
+    m = re.match(r"^(?:no\s+no\s+wait|no\s+wait|wait\s+no|no\s+no|actually|i\s+mean|no)\s+(?:it's\s+|i\s+meant\s+)?(.+)$", s)
+    if m and not s.startswith("no more"):
+        rest = m.group(1).strip()
+        rest = re.sub(r"^(?:open|launch|go\s+to|switch\s+to)\s+", "", rest)
+        if re.fullmatch(r"(?:the\s+)?other\s+one|the\s+second(?:\s+one)?|the\s+first(?:\s+one)?", rest):
+            return None  # candidate choice: the model path owns clarify flows today
+        app = _resolve_app_name(rest, ctx)
+        if app:
+            return Action("open_app", {"app": app, "correction": True})
+        return None
+
+    # --- repeats: "one more", "another one", "again", "3 more", "twice", "more", "a lot more"
+    if re.fullmatch(
+        r"(?:(?:open|make|do|add|give\s+me)\s+)?(?:one\s+more(?:\s+time)?|another(?:\s+one)?|and\s+another(?:\s+one)?|"
+        r"same\s+again|again|do\s+it\s+again|do\s+that\s+again|repeat(?:\s+that)?|once\s+more|"
+        r"(?:\d+|two|three|four|five|six|seven|eight|nine|ten|couple|few)\s+more(?:\s+times?)?|twice|thrice|"
+        r"(?:\d+|two|three|four|five)\s+times)",
+        s,
+    ):
+        if mem.last_action is None:
+            return None
+        count = _count_from(s, 1)
+        return mem.last_action.copy(count=count, args={"repeat": True})
+    if re.fullmatch(r"(?:a\s+(?:bit|little)\s+|a\s+lot\s+|much\s+|way\s+|some\s+|lots\s+)?more", s):
+        last = mem.last_action
+        if last is None:
+            return None
+        if last.kind == "scroll":
+            amt = 5 if _AMOUNT_RE.search(s) else (1 if _SMALL_RE.search(s) else int(last.args.get("amount", 3)))
+            return last.copy(args={"amount": amt, "repeat": True})
+        if last.kind == "volume_step":
+            step = 25 if _AMOUNT_RE.search(s) else 10
+            sign = 1 if int(last.args.get("delta", 10)) >= 0 else -1
+            return last.copy(args={"delta": sign * step, "repeat": True})
+        return last.copy(args={"repeat": True})
+
+    # --- "do the same for slack" / "do the same there" / "same for telegram"
+    m = re.fullmatch(r"(?:do\s+)?(?:the\s+)?same(?:\s+thing)?(?:\s+(?:for|in|on|with|to)\s+(.+?)|\s+(there|here))?", s)
+    if m and (mem.last_work_action or mem.last_action) is not None:
+        target = m.group(1)
+        app = _resolve_app_name(target, ctx) if target else (mem.apps[0] if mem.apps else None)
+        base = mem.last_work_action or mem.last_action
+        if base is None:
+            return None
+        act = base.copy(args={"repeat": True})
+        if app:
+            act.args["app"] = app
+            act.args["target_app"] = app
+        return act
+
+    # --- voice volume
+    m = re.fullmatch(r"(?:set\s+|turn\s+|put\s+)?(?:the\s+)?(?:volume|sound)\s+(?:to\s+|at\s+)?(\d{1,3})(?:\s*(?:percent|%))?", s) or re.fullmatch(
+        r"(?:set|turn|put)\s+(?:the\s+)?(?:volume|sound)\s+(?:to|at)\s+(\d{1,3})(?:\s*(?:percent|%))?", s
+    )
+    if m:
+        return Action("volume_set", {"level": max(0, min(100, int(m.group(1))))})
+    if re.fullmatch(r"(?:mute|mute\s+(?:it|the\s+sound|the\s+volume|audio|sound)|silence)", s):
+        return Action("volume_mute", {"muted": True})
+    if re.fullmatch(r"unmute(?:\s+(?:it|the\s+sound|the\s+volume|audio|sound))?", s):
+        return Action("volume_mute", {"muted": False})
+    up = re.fullmatch(
+        r"(?:(?:a\s+(?:bit|little|tad)|a\s+lot|much|way)\s+)?(?:louder|turn\s+(?:it|the\s+volume|the\s+sound)\s+up(?:\s+.*)?|"
+        r"volume\s+up(?:\s+.*)?|turn\s+up\s+the\s+(?:volume|sound)|make\s+it\s+louder|too\s+quiet|"
+        r"(?:a\s+(?:bit|little)\s+)?more\s+volume|i\s+can't\s+hear(?:\s+it)?)(?:\s+(?:a\s+(?:bit|little)|a\s+lot|please))?",
+        s,
+    )
+    down = re.fullmatch(
+        r"(?:(?:a\s+(?:bit|little|tad)|a\s+lot|much|way)\s+)?(?:quieter|softer|turn\s+(?:it|the\s+volume|the\s+sound)\s+down(?:\s+.*)?|"
+        r"volume\s+down(?:\s+.*)?|turn\s+down\s+the\s+(?:volume|sound)|make\s+it\s+quieter|too\s+loud|"
+        r"(?:a\s+(?:bit|little|lot)\s+)?less\s+(?:volume|loud))(?:\s+(?:a\s+(?:bit|little)|a\s+lot|please))?",
+        s,
+    )
+    if up or down:
+        step = 25 if _AMOUNT_RE.search(s) else 10
+        return Action("volume_step", {"delta": step if up else -step})
+
+    # --- inverses: wallpaper back, put it back, undo that
+    if re.fullmatch(
+        r"(?:put|set|change|bring|switch)\s+(?:the\s+|my\s+)?(?:wallpaper|background|desktop(?:\s+picture)?)\s+back(?:\s+.*)?|"
+        r"(?:restore|reset|undo)\s+(?:the\s+|my\s+)?(?:old\s+|original\s+|previous\s+)?(?:wallpaper|background|desktop\s+picture)|"
+        r"(?:put|set|bring)\s+(?:back\s+)?(?:the\s+|my\s+)?(?:old|original|previous)\s+(?:wallpaper|background)(?:\s+back)?",
+        s,
+    ):
+        return Action("wallpaper_restore")
+    if re.fullmatch(r"(?:put|set|change)\s+(?:it|that|this)\s+back|undo(?:\s+(?:that|it|this))?|revert(?:\s+(?:that|it))?|go\s+back\s+to\s+how\s+it\s+was|restore\s+(?:it|that)", s):
+        kind = mem.last_reversible
+        if kind == "wallpaper":
+            return Action("wallpaper_restore")
+        if kind == "volume":
+            return Action("volume_restore")
+        if kind == "frame":
+            return Action("frame_restore")
+        if kind == "close":
+            return Action("reopen_group" if len(mem.closed_group) > 1 else "reopen_closed", {"count": max(1, len(mem.closed_group))})
+        return None
+
+    # --- wallpaper set: "put it as wallpaper", "set it as my background", "make it the wallpaper"
+    m = re.fullmatch(
+        r"(?:put|set|make|use)\s+(it|that|this|the\s+screenshot|this\s+screenshot|the\s+photo|the\s+picture|the\s+image)\s+"
+        r"(?:as\s+|to\s+|for\s+)?(?:the\s+|my\s+|a\s+)?(?:wallpaper|background|desktop(?:\s+picture|\s+background)?)",
+        s,
+    ) or re.fullmatch(r"(?:set|make)\s+(?:the\s+|my\s+)?(?:wallpaper|background)\s+(?:to\s+)?(it|that|this|the\s+screenshot)", s)
+    if m:
+        return Action("wallpaper_set")
+
+    # --- screenshot
+    if re.fullmatch(
+        r"(?:make|take|grab|do|capture|snap)\s+(?:a\s+|another\s+|the\s+)?(?:screenshot|screen\s*shot|screen\s+capture|capture\s+of\s+(?:the\s+)?screen)|"
+        r"screenshot(?:\s+(?:it|this|that|the\s+screen))?|capture\s+(?:the\s+|my\s+)?screen",
+        s,
+    ):
+        return Action("screenshot")
+
+    # --- tabs
+    if re.fullmatch(rf"(?:open|make|add|create)\s+(?:{_DET}\s+)?(?:new\s+)?tab|new\s+tab|(?:open\s+)?another\s+tab", s):
+        return Action("tab_new")
+    if re.fullmatch(rf"close\s+(?:the\s+|this\s+|that\s+|my\s+)?(?:(?:last|current|new)\s+)?tab|close\s+{_PRON}\s+tab", s):
+        return Action("tab_close")
+    if re.fullmatch(r"(?:reopen|bring\s+back|restore)\s+(?:the\s+)?(?:last\s+)?(?:closed\s+)?tab|(?:open|bring)\s+(?:the|that)\s+tab\s+(?:again|back)", s):
+        return Action("reopen_closed", {"count": 1})
+
+    # --- windows
+    if re.fullmatch(rf"(?:open|make|create)\s+(?:{_DET}\s+)?(?:new\s+)?window|new\s+window|(?:open\s+)?another\s+window", s):
+        return Action("window_new")
+    # "open a new one" / "open another" / "new one": the kind of the last created entity.
+    if re.fullmatch(r"(?:open|make|create|add)\s+(?:a\s+new\s+one|another\s+one|another|a\s+new|one\s+more|new\s+one)|new\s+one|another\s+new\s+one", s):
+        last = mem.last_action
+        if last is not None and last.kind in {"tab_new", "window_new"}:
+            return Action(last.kind)
+        if mem.burst_kind in {"tab", "window"}:
+            return Action(f"{mem.burst_kind}_new")
+        return Action("window_new")
+    if re.fullmatch(rf"close\s+(?:the\s+|this\s+|that\s+)?(?:(?:last|current|new)\s+)?window|close\s+{_PRON}\s+window", s):
+        return Action("window_close", {"count": 1})
+
+    # --- groups: "close all of them", "close both", "close the last two"
+    m = re.fullmatch(rf"(?:close|shut)\s+({_GROUP})(?:\s+(?:windows|tabs|apps|ones))?", s)
+    if m:
+        size = _group_size(m.group(1))
+        if mem.pair and (re.search(r"\bboth\b", s) or not mem.open_group()):
+            return Action("quit_apps", {"apps": list(mem.pair)})
+        if mem.open_group():
+            return Action("close_group", {"size": size})
+        if len(mem.apps) >= 2 and size == 2:
+            return Action("quit_apps", {"apps": mem.apps[:2]})
+        return Action("close_group", {"size": size})
+    m = re.fullmatch(
+        rf"(?:open|bring)\s+({_GROUP})\s+(?:again|back)|reopen\s+({_GROUP})|(?:bring|get)\s+({_GROUP})\s+back|(?:open|reopen)\s+(?:all\s+)?(?:the\s+)?closed\s+(?:windows|tabs|ones)",
+        s,
+    )
+    if m:
+        return Action("reopen_group", {"count": max(1, len(mem.closed_group))})
+
+    # --- "open it" / "show it": the newest file-like entity (screenshot first)
+    if re.fullmatch(rf"(?:open|show|view|preview)\s+(?:{_PRON}|the\s+screenshot|my\s+screenshot|the\s+last\s+screenshot|the\s+file)(?:\s+(?:again|up))?", s):
+        ent = mem.latest(("screenshot", "file"))
+        if ent is not None:
+            return Action("open_file", {"path": ent.ref})
+        closed = mem.latest(("tab", "window"), include_closed=True)
+        if closed is not None and closed.closed:
+            return Action("reopen_closed", {"count": 1})
+        return None
+
+    # --- bigger / smaller
+    if re.fullmatch(
+        rf"(?:make|get)\s+(?:{_PRON}|the\s+window|this\s+window|the\s+preview|preview)\s+(?:bigger|larger|huge|full\s+size|full\s*screen|fill\s+the\s+screen|as\s+big\s+as\s+possible)|"
+        rf"(?:maximi[sz]e|zoom|enlarge|expand|blow\s+up)(?:\s+(?:{_PRON}|the\s+window|this\s+window|in))?|bigger|fill\s+the\s+screen",
+        s,
+    ):
+        return Action("window_bigger")
+    if re.fullmatch(rf"(?:make|get)\s+(?:{_PRON}|the\s+window|this\s+window)\s+(?:smaller|small|normal\s+size)|smaller|shrink(?:\s+{_PRON})?|zoom\s+out", s):
+        return Action("window_smaller")
+
+    # --- side by side / swap
+    if re.fullmatch(r"(?:put|place|arrange|show|tile)\s+(?:them|those|both|these|the\s+two)(?:\s+(?:apps|windows))?\s+side\s+by\s+side|side\s+by\s+side|split\s+(?:the\s+)?screen", s):
+        return Action("side_by_side")
+    m = re.fullmatch(r"(?:make|get)\s+the\s+(left|right)(?:\s+one|\s+window|\s+side)?\s+(bigger|wider|larger|smaller|narrower)", s)
+    if m:
+        grow = m.group(2) in {"bigger", "wider", "larger"}
+        return Action("resize_side", {"side": m.group(1), "grow": grow})
+    if re.fullmatch(r"swap\s+(?:them|those|the\s+two|sides|the\s+sides|places)|switch\s+sides|flip\s+them", s):
+        return Action("swap_sides")
+
+    # --- scroll
+    m = re.fullmatch(r"(?:(?:a\s+(?:bit|little)|a\s+lot)\s+)?scroll\s+(up|down|left|right)(?:\s+(.*))?|(?:go\s+)?(?:page\s+)?(up|down)\s+a\s+(?:bit|lot)", s)
+    if m:
+        direction = m.group(1) or m.group(3)
+        tail = s
+        amt = 5 if _AMOUNT_RE.search(tail) else (1 if _SMALL_RE.search(tail) else 3)
+        return Action("scroll", {"direction": direction, "amount": amt})
+
+    # --- "close it": newest closable entity
+    if re.fullmatch(rf"(?:close|quit|kill|exit|shut)\s+{_PRON}(?:\s+(?:down|now))?", s):
+        ent = mem.latest(("window", "tab", "app"))
+        if ent is None:
+            return None
+        if ent.kind == "window" and ent.app and ent.ref:
+            return Action("close_entity_window", {"app": ent.app, "id": ent.ref})
+        if ent.kind == "window" and ent.app:
+            return Action("close_front_window", {"app": ent.app})
+        if ent.kind == "tab":
+            return Action("tab_close")
+        return Action("quit_apps", {"apps": [ent.app]})
+
+    # --- apps: open / switch / go back to / quit
+    m = re.fullmatch(r"(?:open|launch|start|switch\s+to|go\s+to|go\s+back\s+to|back\s+to|bring\s+up|show|focus|jump\s+to)\s+(.+)", s)
+    if m:
+        app = _resolve_app_name(m.group(1), ctx)
+        if app:
+            return Action("open_app", {"app": app})
+        return None
+    m = re.fullmatch(r"(?:quit|close|kill|exit)\s+(.+)", s)
+    if m:
+        target = m.group(1)
+        parts = [p for p in re.split(r"\s+and\s+", target) if p]
+        apps = [a for a in (_resolve_app_name(p, ctx) for p in parts) if a]
+        if apps and len(apps) == len(parts):
+            return Action("quit_apps", {"apps": apps})
+        return None
+    return None
+
+
+# --------------------------------------------------------------------------------------------------------------
+# Effects: what the executor needs from the native layer (the daemon adapter, or a recording fake in tests)
+# --------------------------------------------------------------------------------------------------------------
+
+
+@dataclass(slots=True)
+class BrowserState:
+    windows: int
+    tabs: int  # tabs of the front window
+    front_id: str = ""
+    ids: tuple[str, ...] = ()
+
+
+class Effects(Protocol):
+    async def front_app(self) -> str: ...
+    async def tool(self, name: str, args: dict[str, Any]) -> dict[str, Any]: ...
+    async def browser_state(self, app: str) -> BrowserState | None: ...
+    async def raise_window(self, app: str, window_id: str) -> bool: ...
+    async def running_apps(self) -> list[str]: ...
+    async def take_screenshot(self) -> str: ...
+    async def file_exists(self, path: str) -> bool: ...
+    async def set_wallpaper(self, path: str) -> dict[str, Any]: ...
+    async def restore_wallpaper(self) -> dict[str, Any]: ...
+    async def volume(self) -> tuple[int, bool] | None: ...
+    async def window_frame(self, app: str) -> dict[str, Any] | None: ...
+    async def set_window_frame(self, app: str, frame: Mapping[str, Any]) -> bool: ...
+    async def desktop(self, phrase: str) -> dict[str, Any] | None: ...
+
+
+POLL_SEC = 0.02
+CAP_KEYS = 0.6  # browser tab/window counts after a chord
+CAP_WINDOW = 1.5
+CAP_APP = 1.5
+CAP_FRAME = 0.6
+
+
+async def wait_for(check: Callable[[], Awaitable[bool]], cap: float, *, poll: float = POLL_SEC) -> bool:
+    """Poll `check` every `poll` s until it holds or `cap` s pass (effect-driven, never a fixed sleep)."""
+    deadline = time.perf_counter() + cap
+    while True:
+        try:
+            if await check():
+                return True
+        except Exception:
+            pass
+        if time.perf_counter() >= deadline:
+            return False
+        await asyncio.sleep(poll)
+
+
+class ChainAborted(Exception):
+    pass
+
+
+class ActionFailed(Exception):
+    def __init__(self, line: str, *, reason: str = "failure") -> None:
+        super().__init__(line)
+        self.line = line
+        self.reason = reason
+
+
+class NeedsModel(Exception):
+    """The grammar parsed the segment but the action must go through the full turn path (confirmations)."""
+
+    def __init__(self, text: str) -> None:
+        super().__init__(text)
+        self.text = text
+
+
+@dataclass(slots=True)
+class SegmentResult:
+    text: str
+    kind: str
+    args: dict[str, Any]
+    route: str  # grammar | model | control
+    ok: bool = True
+    tools: list[dict[str, Any]] = field(default_factory=list)
+    ms: float = 0.0
+    line: str = ""
+    speech_reason: str = "none"
+    verified: bool | None = None
+    resolved_text: str = ""
+
+    def to_trace(self) -> dict[str, Any]:
+        return {
+            "text": self.text,
+            "kind": self.kind,
+            "args": {k: v for k, v in self.args.items() if k != "repeat"},
+            "route": self.route,
+            "ok": self.ok,
+            "verified": self.verified,
+            "tools": self.tools,
+            "ms": round(self.ms, 1),
+            "line": self.line,
+            "speech_reason": self.speech_reason,
+            **({"resolved_text": self.resolved_text} if self.resolved_text else {}),
+        }
+
+
+class ChainExecutor:
+    """Runs Actions against Effects and keeps WorkingMemory current."""
+
+    def __init__(self, effects: Effects, mem: WorkingMemory, *, default_browser: str = "Google Chrome") -> None:
+        self.fx = effects
+        self.mem = mem
+        self.default_browser = default_browser
+        self.abort = asyncio.Event()
+        self._tools: list[dict[str, Any]] = []
+
+    # ---- helpers
+    def _check_abort(self) -> None:
+        if self.abort.is_set():
+            raise ChainAborted()
+
+    async def _tool(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
+        self._check_abort()
+        t0 = time.perf_counter()
+        res = await self.fx.tool(name, dict(args))
+        rec = {"tool": name, "args": dict(args), "ok": bool(res.get("ok", True)), "ms": round((time.perf_counter() - t0) * 1000.0, 1)}
+        self._tools.append(rec)
+        if str(res.get("status", "")) == "needs_confirm":
+            raise NeedsModel(f"{name}")
+        return res
+
+    async def _browser_target(self, *, must_exist: bool, what: str) -> str:
+        """The app a tab/window verb applies to: the entity's app, the real front app, or the running browser."""
+        ent = self.mem.latest(("window", "tab"), include_closed=True)
+        front = (await self.fx.front_app()).strip()
+        running: list[str] | None = None
+        if front in _BROWSERS:
+            target = front
+        elif ent is not None and ent.app in _BROWSERS and ent.app in (running := await self.fx.running_apps()):
+            target = ent.app
+        else:
+            running = running if running is not None else await self.fx.running_apps()
+            target = next((b for b in _BROWSERS if b in running), "")
+            if not target:
+                if must_exist:
+                    raise ActionFailed(f"No browser {what} open.")
+                target = self.default_browser
+        if front != target:
+            await self._activate(target)
+        return target
+
+    async def _activate(self, app: str) -> None:
+        res = await self._tool("open_app", {"app": app})
+        if not res.get("ok", True):
+            raise ActionFailed(f"Couldn't open {app}.")
+
+        async def _front_is() -> bool:
+            return (await self.fx.front_app()).lower() == app.lower()
+
+        await wait_for(_front_is, CAP_APP)
+        self.mem.note_app(app)
+
+    async def _chord_with_count_effect(self, app: str, keys: str, *, field_name: str, delta: int, cap: float) -> BrowserState | None:
+        before = await self.fx.browser_state(app)
+        await self._tool("press_keys", {"keys": keys})
+        if before is None:
+            return None
+        target = getattr(before, field_name) + delta
+
+        async def _done() -> bool:
+            st = await self.fx.browser_state(app)
+            return st is not None and getattr(st, field_name) == target
+
+        ok = await wait_for(_done, cap)
+        after = await self.fx.browser_state(app)
+        if not ok:
+            raise ActionFailed("That didn't work.")
+        return after
+
+    # ---- actions
+    async def run(self, act: Action) -> bool | None:
+        """Execute one Action `act.count` times. Returns verified (True/False) or None when unverifiable."""
+        verified: bool | None = None
+        target = str(act.args.get("target_app") or "")
+        if target and act.kind not in {"open_app", "quit_apps"}:
+            if (await self.fx.front_app()).lower() != target.lower():
+                await self._activate(target)
+        for _ in range(max(1, int(act.count))):
+            self._check_abort()
+            verified = await self._run_once(act)
+        self._remember(act)
+        return verified
+
+    def _remember(self, act: Action) -> None:
+        if act.kind in {"stop", "forget"}:
+            return
+        base = act.copy(count=1)
+        base.args.pop("repeat", None)
+        base.args.pop("correction", None)
+        self.mem.last_action = base
+        if base.kind not in {"open_app", "quit_apps"}:
+            self.mem.last_work_action = base
+        self.mem.touch()
+
+    async def _run_once(self, act: Action) -> bool | None:
+        k = act.kind
+        a = act.args
+        mem = self.mem
+        if k == "tab_new":
+            app = await self._browser_target(must_exist=False, what="tab")
+            st = await self._chord_with_count_effect(app, "cmd+t", field_name="tabs", delta=1, cap=CAP_KEYS)
+            self._burst_add(Entity(kind="tab", app=app, ref=st.front_id if st else ""))
+            return st is not None
+        if k == "tab_close":
+            app = await self._browser_target(must_exist=True, what="tab")
+            before = await self.fx.browser_state(app)
+            if before is not None and before.windows == 0:
+                raise ActionFailed("No browser tab open.")
+            if before is not None and before.tabs <= 1:
+                # Closing the last tab closes its window: count windows instead.
+                st = await self._chord_with_count_effect(app, "cmd+w", field_name="windows", delta=-1, cap=CAP_WINDOW)
+            else:
+                st = await self._chord_with_count_effect(app, "cmd+w", field_name="tabs", delta=-1, cap=CAP_KEYS)
+            ent = mem.latest(("tab",))
+            if ent is not None:
+                ent.closed = True
+            mem.closed_group = [ent] if ent is not None else [Entity(kind="tab", app=app, closed=True)]
+            mem.last_reversible = "close"
+            return st is not None
+        if k == "window_new":
+            app = await self._browser_target(must_exist=False, what="window")
+            st = await self._chord_with_count_effect(app, "cmd+n", field_name="windows", delta=1, cap=CAP_WINDOW)
+            self._burst_add(Entity(kind="window", app=app, ref=st.front_id if st else ""))
+            return st is not None
+        if k == "window_close":
+            app = await self._browser_target(must_exist=True, what="window")
+            st = await self._close_front_window(app)
+            ent = mem.latest(("window",))
+            if ent is not None and ent.app == app:
+                ent.closed = True
+                mem.closed_group = [ent]
+            mem.last_reversible = "close"
+            return st
+        if k == "close_group":
+            group = mem.open_group()
+            size = a.get("size")
+            if size:
+                group = group[-int(size) :]
+            if not group:
+                raise ActionFailed("Nothing to close.")
+            verified_all = True
+            for ent in reversed(group):
+                self._check_abort()
+                if ent.kind == "window":
+                    if ent.ref:
+                        st = await self.fx.browser_state(ent.app)
+                        if st is not None and ent.ref not in st.ids:
+                            ent.closed = True
+                            continue
+                        if st is not None and st.front_id != ent.ref:
+                            await self.fx.raise_window(ent.app, ent.ref)
+                    ok = await self._close_front_window(ent.app)
+                else:
+                    ok = await self._close_tab_in(ent.app)
+                verified_all = verified_all and bool(ok)
+                ent.closed = True
+            mem.closed_group = list(group)
+            mem.last_reversible = "close"
+            return verified_all
+        if k in {"reopen_group", "reopen_closed"}:
+            group = list(mem.closed_group)
+            count = len(group) if (k == "reopen_group" and group) else int(a.get("count", 1) or 1)
+            app = group[0].app if group and group[0].app else await self._browser_target(must_exist=True, what="window")
+            front = await self.fx.front_app()
+            if front.lower() != app.lower():
+                await self._activate(app)
+            if not group:
+                raise ActionFailed("Nothing to reopen.")
+            new_burst: list[Entity] = []
+            for ent in group[:count]:
+                self._check_abort()
+                before = await self.fx.browser_state(app)
+                await self._tool("press_keys", {"keys": "cmd+shift+t"})
+                if before is not None:
+
+                    async def _changed(b: BrowserState = before) -> bool:
+                        st = await self.fx.browser_state(app)
+                        return st is not None and (st.windows, st.tabs) != (b.windows, b.tabs)
+
+                    if not await wait_for(_changed, CAP_WINDOW):
+                        raise ActionFailed("Couldn't reopen them.")
+                st = await self.fx.browser_state(app)
+                new_burst.append(Entity(kind=ent.kind, app=app, ref=st.front_id if st else ""))
+            for ent in new_burst:
+                mem.push(ent)
+            mem.burst = new_burst
+            mem.burst_kind = new_burst[0].kind if new_burst else ""
+            mem.closed_group = []
+            mem.last_reversible = ""
+            return True
+        if k == "screenshot":
+            path = await self.fx.take_screenshot()
+            if not path:
+                raise ActionFailed("Couldn't take the screenshot.")
+
+            async def _exists() -> bool:
+                return await self.fx.file_exists(path)
+
+            ok = await wait_for(_exists, CAP_APP)
+            mem.push(Entity(kind="screenshot", ref=path))
+            self._tools.append({"tool": "take_screenshot", "args": {"path": path}, "ok": ok, "ms": 0.0})
+            return ok
+        if k == "open_file":
+            path = str(a.get("path", ""))
+            if not path:
+                raise ActionFailed("Nothing to open.")
+            res = await self._tool("open_file", {"path": path})
+            if not res.get("ok", True):
+                raise ActionFailed("Couldn't open it.")
+            app = "Preview" if path.lower().endswith((".png", ".jpg", ".jpeg", ".heic", ".pdf", ".gif", ".tiff")) else ""
+
+            async def _front_shows() -> bool:
+                return not app or (await self.fx.front_app()) == app
+
+            ok = await wait_for(_front_shows, CAP_APP)
+            front = app or await self.fx.front_app()
+            mem.push(Entity(kind="window", app=front, ref=""))
+            if front:
+                mem.apps = [front] + [x for x in mem.apps if x != front]
+            return ok
+        if k in {"window_bigger", "window_smaller"}:
+            ent = mem.latest(("window", "app"))
+            app = ent.app if ent is not None and ent.app else await self.fx.front_app()
+            if not app or app.lower() in _NON_TARGET_FRONT:
+                raise ActionFailed("No window to resize.")
+            if k == "window_smaller" and mem.frame_prev is not None and mem.frame_app == app:
+                ok = await self.fx.set_window_frame(app, mem.frame_prev)
+                mem.frame_prev = None
+                return ok
+            before = await self.fx.window_frame(app)
+            res = await self._tool("arrange_window", {"app": app, "layout": "maximize" if k == "window_bigger" else "center"})
+            if not res.get("ok", True):
+                raise ActionFailed("Couldn't resize it.")
+
+            async def _frame_changed() -> bool:
+                return before is None or (await self.fx.window_frame(app)) != before
+
+            ok = await wait_for(_frame_changed, CAP_FRAME)
+            mem.frame_prev = before
+            mem.frame_app = app
+            mem.last_reversible = "frame"
+            return ok
+        if k == "frame_restore":
+            if mem.frame_prev is None:
+                raise ActionFailed("Nothing to put back.")
+            ok = await self.fx.set_window_frame(mem.frame_app, mem.frame_prev)
+            mem.frame_prev = None
+            return ok
+        if k == "wallpaper_set":
+            ent = mem.latest(("screenshot", "file"))
+            if ent is None or not ent.ref:
+                raise ActionFailed("No picture to use.")
+            res = await self.fx.set_wallpaper(ent.ref)
+            self._tools.append({"tool": "set_wallpaper", "args": {"path": ent.ref}, "ok": bool(res.get("ok")), "ms": 0.0})
+            if not res.get("ok"):
+                raise ActionFailed("Couldn't set the wallpaper.")
+            mem.wallpaper_changed = True
+            mem.last_reversible = "wallpaper"
+            mem.push(Entity(kind="wallpaper", ref=ent.ref))
+            return True
+        if k == "wallpaper_restore":
+            res = await self.fx.restore_wallpaper()
+            self._tools.append({"tool": "restore_wallpaper", "args": {}, "ok": bool(res.get("ok")), "ms": 0.0})
+            if not res.get("ok"):
+                raise ActionFailed("No saved wallpaper to restore.")
+            mem.wallpaper_changed = False
+            if mem.last_reversible == "wallpaper":
+                mem.last_reversible = ""
+            return True
+        if k == "volume_set":
+            cur = await self.fx.volume()
+            level = int(a["level"])
+            mem.volume_before_set = cur[0] if cur is not None else mem.volume_level
+            await self._set_volume(level, cur)
+            mem.volume_anchor = level
+            return True
+        if k == "volume_step":
+            cur = await self.fx.volume()
+            base = cur[0] if cur is not None else (mem.volume_level if mem.volume_level is not None else 50)
+            if cur is not None and cur[1] and int(a.get("delta", 0)) > 0:
+                await self._tool("set_volume", {"muted": False})
+            level = max(0, min(100, int(round((base + int(a.get("delta", 10))) / 5.0) * 5)))
+            if mem.volume_anchor is None:
+                mem.volume_anchor = base
+            await self._set_volume(level, cur)
+            return True
+        if k == "volume_restore":
+            target = mem.volume_anchor if mem.volume_anchor is not None else mem.volume_prev
+            if target is not None and target == mem.volume_level:
+                target = mem.volume_before_set if mem.volume_before_set is not None else mem.volume_prev
+            if target is None:
+                raise ActionFailed("Nothing to put back.")
+            await self._set_volume(int(target), await self.fx.volume())
+            return True
+        if k == "volume_mute":
+            await self._tool("set_volume", {"muted": bool(a.get("muted"))})
+
+            async def _muted_ok() -> bool:
+                v = await self.fx.volume()
+                return v is None or v[1] == bool(a.get("muted"))
+
+            return await wait_for(_muted_ok, CAP_FRAME)
+        if k == "scroll":
+            direction = str(a.get("direction", "down"))
+            amount = int(a.get("amount", 3))
+            phrase = f"scroll {direction}" + (" a lot" if amount >= 5 else (" a bit" if amount <= 1 else ""))
+            res = await self.fx.desktop(phrase)
+            if res is None:
+                await self._tool("scroll", {"direction": direction, "amount": amount})
+                return None
+            self._tools.append({"tool": "smart_scroll", "args": {"direction": direction, "amount": amount}, "ok": bool(res.get("ok", True)), "ms": 0.0})
+            if not res.get("ok", True):
+                raise ActionFailed("Couldn't scroll there.")
+            return None
+        if k == "open_app":
+            app = str(a.get("app", ""))
+            await self._activate(app)
+            mem.burst = [e for e in mem.burst if e.kind == "app"] if mem.burst_kind == "app" else []
+            self._burst_add(Entity(kind="app", app=app), push=False)
+            return (await self.fx.front_app()).lower() == app.lower()
+        if k == "quit_apps":
+            apps = [x for x in a.get("apps", []) if x]
+            if not apps:
+                raise ActionFailed("Nothing to close.")
+            for app in apps:
+                res = await self._tool("quit_app", {"app": app})
+                if not res.get("ok", True):
+                    raise ActionFailed(f"Couldn't close {app}.")
+            running_after: list[str] = []
+
+            async def _gone() -> bool:
+                nonlocal running_after
+                running_after = await self.fx.running_apps()
+                return not any(x in running_after for x in apps)
+
+            ok = await wait_for(_gone, CAP_APP)
+            mem.apps = [x for x in mem.apps if x not in apps]
+            mem.pair = [x for x in mem.pair if x not in apps]
+            for ent in mem.entities:
+                if ent.app in apps:
+                    ent.closed = True
+            return ok
+        if k == "close_entity_window" or k == "close_front_window":
+            app = str(a.get("app", ""))
+            front = await self.fx.front_app()
+            if front.lower() != app.lower():
+                await self._activate(app)
+            ok = await self._close_front_window(app, keys="cmd+w")
+            ent = mem.latest(("window",))
+            if ent is not None:
+                ent.closed = True
+            return ok
+        if k == "side_by_side":
+            apps = self._two_apps()
+            if len(apps) < 2:
+                raise ActionFailed("I need two apps for that.")
+            left, right = apps[1], apps[0]  # older app left, newer app right
+            await self._place(left, "left_half")
+            await self._place(right, "right_half")
+            mem.pair = [left, right]
+            return True
+        if k == "swap_sides":
+            if len(mem.pair) != 2:
+                apps = self._two_apps()
+                if len(apps) < 2:
+                    raise ActionFailed("Nothing to swap.")
+                mem.pair = [apps[1], apps[0]]
+            left, right = mem.pair[1], mem.pair[0]
+            await self._place(left, "left_half")
+            await self._place(right, "right_half")
+            mem.pair = [left, right]
+            return True
+        if k == "resize_side":
+            if len(mem.pair) != 2:
+                raise ActionFailed("Nothing side by side.")
+            left, right = mem.pair
+            lf = await self.fx.window_frame(left)
+            rf = await self.fx.window_frame(right)
+            if lf is None or rf is None:
+                raise ActionFailed("Couldn't read the windows.")
+            x0 = int(lf["x"])
+            total = int(rf["x"]) + int(rf["w"]) - x0
+            grow_left = (a.get("side") == "left") == bool(a.get("grow", True))
+            lw = int(total * (0.62 if grow_left else 0.38))
+            ok1 = await self.fx.set_window_frame(left, {"x": x0, "y": lf["y"], "w": lw, "h": lf["h"]})
+            ok2 = await self.fx.set_window_frame(right, {"x": x0 + lw, "y": rf["y"], "w": total - lw, "h": rf["h"]})
+            self._tools.append({"tool": "set_window_frame", "args": {"left": left, "w": lw, "right": right}, "ok": ok1 and ok2, "ms": 0.0})
+            return ok1 and ok2
+        raise ActionFailed("I can't do that yet.")
+
+    def _two_apps(self) -> list[str]:
+        if self.mem.burst_kind == "app" and len(self.mem.burst) >= 2:
+            return [e.app for e in reversed(self.mem.burst[-2:])]
+        return list(self.mem.apps[:2])
+
+    async def _place(self, app: str, layout: str) -> None:
+        res = await self._tool("arrange_window", {"app": app, "layout": layout})
+        if not res.get("ok", True):
+            raise ActionFailed(f"Couldn't move {app}.")
+
+    async def _set_volume(self, level: int, cur: tuple[int, bool] | None) -> None:
+        if cur is not None:
+            self.mem.volume_prev = cur[0]
+        await self._tool("set_volume", {"level": int(level)})
+
+        async def _at_level() -> bool:
+            v = await self.fx.volume()
+            return v is None or abs(v[0] - int(level)) <= 1
+
+        await wait_for(_at_level, CAP_FRAME)
+        self.mem.volume_level = int(level)
+        self.mem.last_reversible = "volume"
+
+    async def _close_front_window(self, app: str, *, keys: str = "cmd+shift+w") -> bool:
+        before = await self.fx.browser_state(app)
+        if before is not None and before.windows == 0:
+            raise ActionFailed("No window to close.")
+        if before is None:
+            res = await self._tool("press_keys", {"keys": "cmd+w" if keys == "cmd+shift+w" else keys})
+            return bool(res.get("ok", True))
+        await self._chord_with_count_effect(app, keys, field_name="windows", delta=-1, cap=CAP_WINDOW)
+        return True
+
+    async def _close_tab_in(self, app: str) -> bool:
+        await self._chord_with_count_effect(app, "cmd+w", field_name="tabs", delta=-1, cap=CAP_KEYS)
+        return True
+
+    def _burst_add(self, ent: Entity, *, push: bool = True) -> None:
+        mem = self.mem
+        last = mem.last_action
+        continuing = (
+            mem.burst
+            and mem.burst_kind == ent.kind
+            and last is not None
+            and last.kind in {"tab_new", "window_new", "open_app"}
+            and (mem.burst[-1].app == ent.app or ent.kind == "app")
+            and mem.burst[-1].kind == ent.kind
+        )
+        if not continuing:
+            mem.group_seq += 1
+            mem.burst = []
+            mem.burst_kind = ent.kind
+        ent.group = mem.group_seq
+        mem.burst.append(ent)
+        if push:
+            mem.push(ent)
+        else:
+            mem.touch()
+
+
+# --------------------------------------------------------------------------------------------------------------
+# Planner + lane
+# --------------------------------------------------------------------------------------------------------------
+
+
+@dataclass(slots=True)
+class PlannedSegment:
+    text: str
+    action: Action | None
+
+
+_PRONOUN_IN_TEXT_RE = re.compile(r"\b(it|that|them|there)\b")
+# A single segment of these kinds stays on the existing turn path, which owns richer behaviour for it (Spotify
+# routing, G1 snapshot refresh after open_app, quit confirmations, smart scroll, screenshot episodic records). The
+# lane only learns from it (`observe`), so "one more", "do the same there" and "open it" still resolve.
+LEGACY_SINGLE_KINDS = frozenset(
+    {"open_app", "quit_apps", "screenshot", "scroll", "volume_set", "volume_mute", "wallpaper_set", "wallpaper_restore"}
+)
+_OK_TURN_STATUSES = frozenset({"ok", "verified", "unverified"})
+
+
+def _predict(mem: WorkingMemory, act: Action) -> None:
+    """Cheap plan-time model of what `act` will add to memory (no effects)."""
+    k = act.kind
+    if k in {"tab_new", "window_new"}:
+        kind = "tab" if k == "tab_new" else "window"
+        ent = Entity(kind=kind, app="")
+        if mem.burst_kind != kind or mem.last_action is None or mem.last_action.kind != k:
+            mem.burst = []
+            mem.burst_kind = kind
+        mem.burst.append(ent)
+        mem.push(ent)
+    elif k == "close_group":
+        for ent in mem.burst:
+            ent.closed = True
+        mem.closed_group = list(mem.burst)
+        mem.last_reversible = "close"
+    elif k in {"tab_close", "window_close"}:
+        mem.closed_group = [Entity(kind="tab" if k == "tab_close" else "window", closed=True)]
+        mem.last_reversible = "close"
+    elif k == "screenshot":
+        mem.push(Entity(kind="screenshot", ref="(pending)"))
+    elif k == "open_file":
+        mem.push(Entity(kind="window", app="Preview"))
+    elif k == "open_app":
+        mem.note_app(str(act.args.get("app", "")))
+    elif k == "wallpaper_set":
+        mem.last_reversible = "wallpaper"
+    elif k in {"volume_set", "volume_step"}:
+        mem.last_reversible = "volume"
+    elif k == "window_bigger":
+        mem.last_reversible = "frame"
+    base = act.copy(count=1)
+    mem.last_action = base
+    if k not in {"open_app", "quit_apps"}:
+        mem.last_work_action = base
+
+
+class ConversationLane:
+    """Plans and runs one utterance: grammar segments here, the rest through `fallback` (the model turn path)."""
+
+    def __init__(
+        self,
+        effects: Effects,
+        *,
+        fallback: Callable[[str], Awaitable[dict[str, Any]]] | None = None,
+        speak: Callable[[str], Awaitable[float]] | None = None,
+        record_trace: Callable[[str, Mapping[str, Any]], None] | None = None,
+        resolve_app: Callable[[str], str | None] | None = None,
+        voice_mode: str | None = None,
+        clock: Callable[[], float] = time.monotonic,
+        log: Callable[[str], None] | None = None,
+    ) -> None:
+        self.mem = WorkingMemory(clock=clock)
+        self.executor = ChainExecutor(effects, self.mem)
+        self.fx = effects
+        self._fallback = fallback
+        self._speak = speak
+        self._record = record_trace
+        self._resolve_app = resolve_app or (lambda _name: None)
+        self.voice_mode = voice_mode or default_voice_mode()
+        self._log = log or (lambda _m: None)
+        self.running = False
+        self.model_calls = 0
+        # Per-turn speech bookkeeping for the quiet gate (filled by `gate_speech`).
+        self.turn_utterance = ""
+        self.turn_speech_reason = "none"
+        self.turn_suppressed: list[str] = []
+        self.turn_spoken: list[str] = []
+        self.pending_observe: Action | None = None
+        self.latest_screenshot: Callable[[], str] = lambda: ""
+
+    # ---- G38 gate
+    @property
+    def quiet(self) -> bool:
+        return self.voice_mode == VOICE_MODE_QUIET
+
+    def begin_turn(self, utterance: str) -> None:
+        self.pending_observe = None
+        self.turn_utterance = utterance
+        self.turn_speech_reason = "none"
+        self.turn_suppressed = []
+        self.turn_spoken = []
+
+    def gate_speech(self, line: str) -> bool:
+        """True when `line` may be spoken (and shown). Quiet mode drops narration of successes."""
+        reason = classify_speech(self.turn_utterance, line)
+        if reason == "none" and self.quiet:
+            self.turn_suppressed.append(line)
+            self._log(f"[quiet] suppressed: {line[:80]}")
+            return False
+        self.turn_speech_reason = merge_speech_reason(self.turn_speech_reason, reason if reason != "none" else "none")
+        self.turn_spoken.append(line)
+        return True
+
+    def observe(self, status: str) -> None:
+        """Learn from a turn the existing path ran (a single legacy-owned segment) once it reports success."""
+        act = self.pending_observe
+        self.pending_observe = None
+        if act is None or str(status) not in _OK_TURN_STATUSES:
+            return
+        mem = self.mem
+        if act.kind == "open_app":
+            mem.note_app(str(act.args.get("app", "")))
+        elif act.kind == "quit_apps":
+            apps = list(act.args.get("apps", []))
+            mem.apps = [a for a in mem.apps if a not in apps]
+            for ent in mem.entities:
+                if ent.app in apps:
+                    ent.closed = True
+        elif act.kind == "screenshot":
+            path = self.latest_screenshot()
+            if path:
+                mem.push(Entity(kind="screenshot", ref=path))
+        elif act.kind == "wallpaper_set":
+            mem.wallpaper_changed = True
+            mem.last_reversible = "wallpaper"
+        elif act.kind == "wallpaper_restore":
+            mem.wallpaper_changed = False
+            if mem.last_reversible == "wallpaper":
+                mem.last_reversible = ""
+        elif act.kind == "volume_set":
+            mem.volume_before_set = mem.volume_level
+            mem.volume_level = mem.volume_anchor = int(act.args.get("level", 0))
+            mem.last_reversible = "volume"
+        self.executor._remember(act)
+
+    def annotate_turn_trace(self, payload: dict[str, Any]) -> dict[str, Any]:
+        if self.pending_observe is not None:
+            self.observe(str(payload.get("status", "")))
+        out = dict(payload)
+        out.setdefault("speech_reason", self.turn_speech_reason)
+        out.setdefault("voice_mode", self.voice_mode)
+        ack = str(out.get("spoken_ack", "") or "")
+        if ack and ack in self.turn_suppressed:
+            out["suppressed_ack"] = ack
+            out["spoken_ack"] = ""
+        return out
+
+    # ---- planning
+    def plan(self, utterance: str) -> list[PlannedSegment]:
+        self.mem.expire()
+        ctx = ParseContext(resolve_app=self._resolve_app)
+        segments = segment_utterance(utterance)
+        planned: list[PlannedSegment] = []
+        # Plan against a shadow memory so repeats and pronouns in later segments see the earlier segments'
+        # predicted entities ("make a screenshot open it"); execution re-parses against the live memory.
+        shadow = copy.deepcopy(self.mem)
+        for seg in segments:
+            act = parse_segment(seg, shadow, ctx)
+            planned.append(PlannedSegment(text=seg, action=act))
+            if act is not None:
+                _predict(shadow, act)
+        return planned
+
+    def resolve_for_model(self, text: str) -> str:
+        """Give the model the resolved context of earlier segments ("close it" -> "close Notes")."""
+        app = self.mem.apps[0] if self.mem.apps else ""
+        if not app:
+            return text
+        return _PRONOUN_IN_TEXT_RE.sub(lambda m: app if m.group(1) in {"it", "there"} else m.group(1), text, count=1)
+
+    def abort(self) -> None:
+        self.executor.abort.set()
+
+    # ---- running
+    async def handle(self, utterance: str, *, stt_ms: float = 0.0, force: bool = False) -> dict[str, Any] | None:
+        """Run `utterance` if the lane owns it; None hands the whole utterance to the existing turn path."""
+        if self.turn_utterance != utterance:
+            self.begin_turn(utterance)
+        toggle = parse_voice_mode_toggle(utterance)
+        if toggle is not None:
+            self.voice_mode = toggle
+            return self._finish(
+                utterance,
+                [SegmentResult(text=utterance, kind="voice_mode", args={"mode": toggle}, route="control")],
+                t0=time.perf_counter(),
+                stt_ms=stt_ms,
+            )
+        planned = self.plan(utterance)
+        if not planned:
+            return None
+        if not force and not any(p.action is not None for p in planned):
+            return None  # nothing for the grammar: the existing path owns it untouched
+        if not self.running and all(p.action is not None and p.action.kind == "stop" for p in planned):
+            return None  # an idle "stop" keeps its old meaning (media, timers) on the existing path
+        n_parsed = sum(1 for p in planned if p.action is not None)
+        if not force and len(planned) > 1 and n_parsed == 1:
+            return None  # "open spotify and play daft punk", "open slack and type hello": the existing compounds
+        if not force and len(planned) == 1 and self._legacy_owns(planned[0].action):
+            self.pending_observe = planned[0].action
+            return None
+        return await self.run_plan(utterance, planned, stt_ms=stt_ms)
+
+    async def run_plan(self, utterance: str, planned: list[PlannedSegment], *, stt_ms: float = 0.0) -> dict[str, Any]:
+        t0 = time.perf_counter()
+        results: list[SegmentResult] = []
+        self.running = True
+        self.executor.abort.clear()
+        ctx = ParseContext(resolve_app=self._resolve_app)
+        try:
+            for idx, seg in enumerate(planned):
+                # Re-parse against live memory: earlier segments change what "it" / "one more" mean.
+                action = parse_segment(seg.text, self.mem, ctx) if idx > 0 or seg.action is None else seg.action
+                st = time.perf_counter()
+                if self.executor.abort.is_set():
+                    results.append(SegmentResult(text=seg.text, kind="aborted", args={}, route="control", ok=False))
+                    continue
+                if action is not None and action.kind == "stop":
+                    self.abort()
+                    results.append(SegmentResult(text=seg.text, kind="stop", args={}, route="control"))
+                    continue
+                if action is not None and action.kind == "forget":
+                    self.mem.reset()
+                    results.append(SegmentResult(text=seg.text, kind="forget", args={}, route="control"))
+                    continue
+                if action is None:
+                    results.append(await self._run_model_segment(seg.text, st))
+                    continue
+                self.executor._tools = []
+                res = SegmentResult(text=seg.text, kind=action.kind, args=dict(action.args) | ({"count": action.count} if action.count > 1 else {}), route="grammar")
+                try:
+                    res.verified = await self.executor.run(action)
+                except ChainAborted:
+                    res.ok = False
+                    res.kind = "aborted"
+                except ActionFailed as exc:
+                    res.ok = False
+                    res.line = exc.line
+                    res.speech_reason = exc.reason
+                except NeedsModel:
+                    results.append(await self._run_model_segment(self._as_command(action, seg.text), st, original=seg.text))
+                    continue
+                except Exception as exc:  # never let one segment kill the daemon turn
+                    res.ok = False
+                    res.line = "That didn't work."
+                    res.speech_reason = "failure"
+                    self._log(f"[conversation] segment '{seg.text}' error: {exc}")
+                res.tools = list(self.executor._tools)
+                res.ms = (time.perf_counter() - st) * 1000.0
+                results.append(res)
+                if not res.ok and res.kind != "aborted":
+                    # Later segments may depend on this one ("open it" after a failed screenshot): stop here.
+                    for rest in planned[idx + 1 :]:
+                        results.append(SegmentResult(text=rest.text, kind="skipped", args={}, route="control", ok=False))
+                    break
+        finally:
+            self.running = False
+        return self._finish(utterance, results, t0=t0, stt_ms=stt_ms)
+
+    @staticmethod
+    def _legacy_owns(action: Action | None) -> bool:
+        if action is None or action.kind not in LEGACY_SINGLE_KINDS:
+            return False
+        return not any(action.args.get(k) for k in ("repeat", "correction", "target_app"))
+
+    def _as_command(self, action: Action, text: str) -> str:
+        if action.kind == "quit_apps" and action.args.get("apps"):
+            return "quit " + " and ".join(action.args["apps"])
+        return text
+
+    async def _run_model_segment(self, text: str, st: float, *, original: str = "") -> SegmentResult:
+        resolved = self.resolve_for_model(text)
+        res = SegmentResult(text=original or text, kind="model", args={}, route="model", resolved_text=resolved if resolved != text else "")
+        if self._fallback is None:
+            res.ok = False
+            res.line = "I can't do that yet."
+            res.speech_reason = "failure"
+            return res
+        self.model_calls += 1
+        before_reason = self.turn_speech_reason
+        try:
+            out = await self._fallback(resolved)
+        except Exception as exc:
+            self._log(f"[conversation] model segment '{text}' error: {exc}")
+            out = {"status": "error"}
+        res.ok = str(out.get("status", "ok")) in {"ok", "awaiting_confirm", "confirm_required", "pending"}
+        res.tools = [{"tool": t} for t in out.get("tools", [])] if isinstance(out.get("tools"), list) else []
+        res.ms = (time.perf_counter() - st) * 1000.0
+        # The model path spoke through the gate already; take its reason for this segment.
+        res.speech_reason = self.turn_speech_reason if self.turn_speech_reason != before_reason else "none"
+        for tool in out.get("tools", []) or []:
+            if tool == "open_app":
+                pass
+        return res
+
+    def _finish(self, utterance: str, results: list[SegmentResult], *, t0: float, stt_ms: float) -> dict[str, Any]:
+        total_ms = (time.perf_counter() - t0) * 1000.0
+        lines = [r.line for r in results if r.line]
+        reason = self.turn_speech_reason
+        for r in results:
+            reason = merge_speech_reason(reason, r.speech_reason)
+        grammar = [r for r in results if r.route == "grammar"]
+        status = "ok" if all(r.ok for r in results) else "error"
+        if any(r.kind == "aborted" for r in results):
+            status = "aborted"
+        turn_id = f"t_{uuid.uuid4().hex[:8]}"
+        out = {
+            "turn_id": turn_id,
+            "status": status,
+            "tools": [t["tool"] for r in results for t in r.tools],
+            "segments": [r.to_trace() for r in results],
+            "speech_reason": reason,
+            "speak": lines[0] if lines else "",
+            "model_calls": sum(1 for r in results if r.route == "model"),
+            "grammar_segments": len(grammar),
+            "total_ms": round(total_ms, 1),
+            "stt_ms": round(stt_ms, 1),
+            "bytes_uploaded": 0,
+            "redacted_pii_boxes": 0,
+        }
+        return out
+
+    async def speak_result(self, out: dict[str, Any]) -> None:
+        line = str(out.get("speak", "") or "")
+        if line and self._speak is not None:
+            # Failures, confirmations and choices always pass the gate (classified non-"none").
+            self.turn_speech_reason = merge_speech_reason(self.turn_speech_reason, out.get("speech_reason", "failure"))
+            await self._speak(line)
+        if self.voice_mode == VOICE_MODE_TALKATIVE and not line and self._speak is not None and out.get("grammar_segments"):
+            await self._speak("Done.")
+        if self._record is not None:
+            self._record(
+                "turn",
+                {
+                    "turn_id": out["turn_id"],
+                    "utterance_raw": self.turn_utterance,
+                    "conversation_lane": True,
+                    "segments": out["segments"],
+                    "speech_reason": out["speech_reason"],
+                    "spoken_ack": line,
+                    "voice_mode": self.voice_mode,
+                    "model_calls": out["model_calls"],
+                    "grammar_segments": out["grammar_segments"],
+                    "total_post_release_ms": round(out["total_ms"] + out["stt_ms"], 1),
+                    "stt_ms": out["stt_ms"],
+                    "status": out["status"],
+                    "tools": out["tools"],
+                },
+            )
+
+
+# --------------------------------------------------------------------------------------------------------------
+# Daemon adapter: real Effects over BipNative, desktop_control and WallpaperManager
+# --------------------------------------------------------------------------------------------------------------
+
+_OSASCRIPT = "/usr/bin/osascript"
+_CHROME_STATE_AS = (
+    "on run argv\n"
+    "  set appName to item 1 of argv\n"
+    "  if application appName is not running then return \"none\"\n"
+    "  tell application appName\n"
+    "    set n to count of windows\n"
+    "    if n is 0 then return \"0|0||\"\n"
+    "    set t to count of tabs of front window\n"
+    "    set f to (id of front window) as text\n"
+    "    set ids to \"\"\n"
+    "    repeat with w in windows\n"
+    "      set ids to ids & ((id of w) as text) & \",\"\n"
+    "    end repeat\n"
+    "    return (n as text) & \"|\" & (t as text) & \"|\" & f & \"|\" & ids\n"
+    "  end tell\n"
+    "end run\n"
+)
+_CHROME_RAISE_AS = (
+    "on run argv\n"
+    "  set appName to item 1 of argv\n"
+    "  set wid to (item 2 of argv) as integer\n"
+    "  tell application appName to set index of (first window whose id is wid) to 1\n"
+    "  return \"ok\"\n"
+    "end run\n"
+)
+_VOLUME_AS = "set s to get volume settings\nreturn ((output volume of s) as text) & \"|\" & ((output muted of s) as text)"
+_WINDOW_FRAME_AS = (
+    "on run argv\n"
+    "  tell application \"System Events\" to tell process (item 1 of argv)\n"
+    "    if (count of windows) is 0 then return \"\"\n"
+    "    set p to position of front window\n"
+    "    set z to size of front window\n"
+    "    return ((item 1 of p) as text) & \"|\" & ((item 2 of p) as text) & \"|\" & ((item 1 of z) as text) & \"|\" & ((item 2 of z) as text)\n"
+    "  end tell\n"
+    "end run\n"
+)
+_SET_WINDOW_FRAME_AS = (
+    "on run argv\n"
+    "  tell application \"System Events\" to tell process (item 1 of argv)\n"
+    "    set position of front window to {(item 2 of argv) as integer, (item 3 of argv) as integer}\n"
+    "    set size of front window to {(item 4 of argv) as integer, (item 5 of argv) as integer}\n"
+    "  end tell\n"
+    "  return \"ok\"\n"
+    "end run\n"
+)
+_SCRIPTABLE_BROWSERS = frozenset({"Google Chrome", "Chromium", "Brave Browser", "Microsoft Edge", "Arc"})
+
+
+def _osascript(script: str, *args: str, timeout: float = 2.0) -> tuple[int, str]:
+    argv = [_OSASCRIPT, "-e", script]
+    if args:
+        argv += ["--", *args]
+    try:
+        proc = subprocess.run(argv, capture_output=True, text=True, timeout=timeout, check=False)
+        return proc.returncode, (proc.stdout or "").strip()
+    except (OSError, subprocess.SubprocessError):
+        return 1, ""
+
+
+def parse_browser_state(raw: str) -> BrowserState | None:
+    if not raw or raw == "none":
+        return None
+    parts = raw.split("|")
+    try:
+        ids = tuple(x for x in (parts[3].split(",") if len(parts) > 3 else []) if x)
+        return BrowserState(windows=int(parts[0]), tabs=int(parts[1] or 0), front_id=parts[2] if len(parts) > 2 else "", ids=ids)
+    except (ValueError, IndexError):
+        return None
+
+
+class DaemonEffects:
+    """Effects over the running daemon: guarded native tools, lsappinfo/CG front app, AppleScript probes."""
+
+    def __init__(self, daemon: Any) -> None:
+        self.d = daemon
+        self.turn_id = ""
+        self._step = 0
+
+    async def front_app(self) -> str:
+        fn = getattr(self.d, "_real_front_app_fn", None)
+        if fn is None:
+            return str(getattr(self.d._context, "front_app", "") or "")
+        try:
+            name, _rect = await asyncio.to_thread(fn)
+            return str(name or "")
+        except Exception:
+            return ""
+
+    async def tool(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
+        d = self.d
+        self._step += 1
+        try:
+            from core.security import SafetyTier
+
+            validation, decision = d.firewall.check_tool_call(
+                name,
+                dict(args),
+                active_app=d._context.front_app,
+                window_title=d._context.window_title,
+                screen_elements=d._context.screen_elements,
+                turn_id=self.turn_id,
+                enforce_snapshot_refs=False,
+            )
+            if not validation.ok or decision.tier == SafetyTier.BLOCKED:
+                return {"ok": False, "status": "denied", "detail": decision.reason}
+            if decision.tier == SafetyTier.CONFIRM_REQUIRED:
+                return {"ok": False, "status": "needs_confirm", "detail": decision.reason}
+        except Exception as exc:
+            return {"ok": False, "status": "denied", "detail": f"firewall: {exc}"}
+        t0 = time.perf_counter()
+        res = await d._execute_tool(self.turn_id, name, dict(args), step=self._step)
+        try:
+            await d.ipc.broadcast(
+                d._build_tool_event(
+                    turn_id=self.turn_id,
+                    step=self._step,
+                    tool=name,
+                    args=dict(args),
+                    target_rect=res.get("target_rect"),
+                    status="ok" if res.get("ok", True) else "error",
+                    ms=round((time.perf_counter() - t0) * 1000.0, 2),
+                    detail=str(res.get("detail", "")),
+                )
+            )
+        except Exception:
+            pass
+        return res
+
+    async def browser_state(self, app: str) -> BrowserState | None:
+        if app not in _SCRIPTABLE_BROWSERS:
+            return None
+        rc, out = await asyncio.to_thread(_osascript, _CHROME_STATE_AS, app)
+        return parse_browser_state(out) if rc == 0 else None
+
+    async def raise_window(self, app: str, window_id: str) -> bool:
+        if app not in _SCRIPTABLE_BROWSERS or not window_id.isdigit():
+            return False
+        rc, _ = await asyncio.to_thread(_osascript, _CHROME_RAISE_AS, app, window_id)
+        return rc == 0
+
+    async def running_apps(self) -> list[str]:
+        from core.desktop_control import list_running_user_apps
+
+        try:
+            return list(await asyncio.to_thread(list_running_user_apps))
+        except Exception:
+            return []
+
+    async def take_screenshot(self) -> str:
+        from core.desktop_control import detect_desktop_intent, execute_desktop_intent
+
+        d = self.d
+        intent = detect_desktop_intent("take a screenshot", episodic=d.episodic, front_app="", active_url="")
+        if intent is None:
+            return ""
+
+        async def _no_tool(tool: str, args: dict[str, Any]) -> dict[str, Any]:
+            return await self.tool(tool, args)
+
+        res = await execute_desktop_intent(
+            intent,
+            episodic=d.episodic,
+            execute_tool_fn=_no_tool,
+            front_app=d._context.front_app,
+            window_title=d._context.window_title,
+            active_url=d._context.active_url,
+            window_frame=d._context.window_rect,
+            **d._desktop_control_opts,
+        )
+        return str(res.get("path", "") or "") if res.get("ok") else ""
+
+    async def file_exists(self, path: str) -> bool:
+        return pathlib.Path(path).is_file()
+
+    async def desktop(self, phrase: str) -> dict[str, Any] | None:
+        """Run a deterministic desktop_control intent (smart scroll etc.) through the guarded tool path."""
+        from core.desktop_control import detect_desktop_intent, execute_desktop_intent
+
+        d = self.d
+        front = await self.front_app()
+        intent = detect_desktop_intent(phrase, episodic=d.episodic, front_app=front, active_url=d._context.active_url)
+        if intent is None:
+            return None
+        return dict(
+            await execute_desktop_intent(
+                intent,
+                episodic=d.episodic,
+                execute_tool_fn=self.tool,
+                front_app=front,
+                window_title=d._context.window_title,
+                active_url=d._context.active_url,
+                window_frame=d._context.window_rect,
+                **d._desktop_control_opts,
+            )
+        )
+
+    async def set_wallpaper(self, path: str) -> dict[str, Any]:
+        try:
+            return dict(await asyncio.to_thread(self.d.wallpaper_manager.set_wallpaper, path))
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    async def restore_wallpaper(self) -> dict[str, Any]:
+        try:
+            return dict(await asyncio.to_thread(self.d.wallpaper_manager.restore_wallpaper))
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    async def volume(self) -> tuple[int, bool] | None:
+        rc, out = await asyncio.to_thread(_osascript, _VOLUME_AS)
+        if rc != 0 or "|" not in out:
+            return None
+        level, muted = out.split("|", 1)
+        try:
+            return int(level), muted.strip().lower() == "true"
+        except ValueError:
+            return None
+
+    async def window_frame(self, app: str) -> dict[str, Any] | None:
+        rc, out = await asyncio.to_thread(_osascript, _WINDOW_FRAME_AS, app)
+        parts = out.split("|") if rc == 0 else []
+        if len(parts) != 4:
+            return None
+        try:
+            x, y, w, h = (int(float(p)) for p in parts)
+        except ValueError:
+            return None
+        return {"x": x, "y": y, "w": w, "h": h}
+
+    async def set_window_frame(self, app: str, frame: Mapping[str, Any]) -> bool:
+        vals = [str(int(frame.get(k, 0))) for k in ("x", "y", "w", "h")]
+        rc, _ = await asyncio.to_thread(_osascript, _SET_WINDOW_FRAME_AS, app, *vals)
+        return rc == 0
+
+
+def install(daemon: Any) -> ConversationLane:
+    """Attach the lane to a BipDaemon: quiet gate on `_speak_line`, answer cards and turn traces; returns the lane."""
+    effects = DaemonEffects(daemon)
+
+    def _resolve_app(name: str) -> str | None:
+        try:
+            m = daemon.entity_resolver.match_entity(name, categories=("app",))
+        except Exception:
+            return None
+        if m is None:
+            return None
+        return str(m.resolved) if float(getattr(m, "score", 0.0)) >= 90.0 else None
+
+    async def _fallback(text: str) -> dict[str, Any]:
+        if daemon.native_client is not None:
+            try:
+                await daemon.refresh_context(timeout=1.2)
+            except Exception:
+                pass
+        return await daemon._run_text_turn_unlocked(text)
+
+    orig_speak = daemon._speak_line
+    lane = ConversationLane(
+        effects,
+        fallback=_fallback,
+        speak=orig_speak,
+        record_trace=daemon.trace.record,
+        resolve_app=_resolve_app,
+        log=getattr(daemon, "_log", None),
+    )
+
+    def _latest_screenshot() -> str:
+        try:
+            for rec in reversed(daemon.episodic.created_files):
+                if rec.get("kind") == "screenshot":
+                    return str(rec.get("path", ""))
+        except (AttributeError, TypeError):
+            return ""
+        return ""
+
+    lane.latest_screenshot = _latest_screenshot
+
+    async def _gated_speak(text: str, *, emit_speaking: bool = True) -> float:
+        if not lane.gate_speech(text):
+            return 0.0
+        return await orig_speak(text, emit_speaking=emit_speaking)
+
+    orig_record = daemon.trace.record
+
+    def _annotated_record(event_type: str, payload: Mapping[str, Any]) -> None:
+        if event_type == "turn" and not payload.get("conversation_lane"):
+            payload = lane.annotate_turn_trace(dict(payload))
+        orig_record(event_type, payload)
+
+    orig_broadcast = daemon.ipc.broadcast
+
+    async def _gated_broadcast(event: Mapping[str, Any]) -> Any:
+        if (
+            lane.quiet
+            and isinstance(event, Mapping)
+            and event.get("type") == "answer_card"
+            and str(event.get("source", "")) == "local"
+            and classify_speech(lane.turn_utterance, str(event.get("text", ""))) == "none"
+        ):
+            return None
+        return await orig_broadcast(event)
+
+    lane._speak = orig_speak
+    daemon._speak_line = _gated_speak
+    daemon.trace.record = _annotated_record
+    daemon.ipc.broadcast = _gated_broadcast
+    lane.effects = effects  # type: ignore[attr-defined]
+    return lane
+
+
+def try_abort(lane: ConversationLane, command_text: str) -> dict[str, Any] | None:
+    """Called BEFORE the turn lock: a stop word aborts a running chain at once instead of queueing behind it."""
+    if not lane.running or not is_stop_command(command_text):
+        return None
+    lane.abort()
+    return {"turn_id": f"t_{uuid.uuid4().hex[:8]}", "status": "aborted", "tools": [], "speech_reason": "none",
+            "bytes_uploaded": 0, "redacted_pii_boxes": 0}
+
+
+async def handle_turn(daemon: Any, lane: ConversationLane, command_text: str, *, stt_ms: float = 0.0) -> dict[str, Any] | None:
+    """The daemon's turn-entry hook: run the lane, or return None so the existing path runs (with the gate armed)."""
+    lane.begin_turn(command_text)
+    effects = getattr(lane, "effects", None)
+    if effects is not None:
+        effects.turn_id = f"t_{uuid.uuid4().hex[:8]}"
+        effects._step = 0
+    out = await lane.handle(command_text, stt_ms=stt_ms)
+    if out is None:
+        return None
+    await lane.speak_result(out)
+    try:
+        await daemon._emit_status("wake_armed" if daemon.wake_engine.enabled else "idle")
+    except Exception:
+        pass
+    return out
