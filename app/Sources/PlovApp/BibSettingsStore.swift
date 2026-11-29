@@ -185,7 +185,7 @@ final class BibSettingsStore {
             } else {
                 self.cloudTestSucceeded = false
                 self.cloudTestMessage = self.networkMonitor.isOnline
-                    ? "Local Bib engine offline — start engine to test Cloud Brain."
+                    ? "Local BIP engine offline — start engine to test Cloud Brain."
                     : "Mac is offline. Local models remain active."
             }
             self.isTestingCloud = false

@@ -1,4 +1,4 @@
-# `distil/` — Bib Distil Labs Datasets, Trained Local Models & Held-Out Evals
+# `distil/` — BIP Distil Labs Datasets, Trained Local Models & Held-Out Evals
 
 End-to-end Contract v2 + Drawing DSL training pipeline, real macOS/Web AX tree captures, two-pass Gemini teacher synthesis, Distil Labs 4-tier student training sweep (`0.8B`, `2B`, `4B`, `8B` + `4B` Drawing DSL), direct PEFT-to-LoRA-GGUF export, and deterministic live Apple Silicon Metal evaluations.
 
@@ -18,11 +18,11 @@ All local models run 100% offline on `127.0.0.1` via `llama-server -ngl 99 --fla
 | Base `Qwen3-8B-Q4_K_M` (Grammar) | 98.0% | 73.0% | 72.0% | 32.0% | 0.0% | 90.0% | 1544 | 3375 |
 | Distil Teacher `moonshotai.kimi-k3-low-thinking` | 100.0% | 97.0% | 96.0% | 92.0% | 0.0% | 100.0% | n/a | n/a |
 | Cloud Teacher `gemini-4-neon` | 100.0% | 100.0% | 100.0% | 100.0% | 0.0% | 100.0% | 3439 | 4644 |
-| **Bib Distil `Qwen3.5-0.8B` R2 (`Q4_K_M`+LoRA, Raw)** | **100.0%** | **97.0%** | **97.0%** | **96.0%** | **0.0%** | **90.0%** | **397** | **595** |
-| **Bib Distil `Qwen3.5-2B` R2 (`Q4_K_M`+LoRA, Grammar)** | **100.0%** | **99.0%** | **99.0%** | **100.0%** | **0.0%** | **100.0%** | **574** | **736** |
-| **Bib Distil `Qwen3.5-2B` R2 (`Q4_K_M`+LoRA, Raw)** | **100.0%** | **99.0%** | **99.0%** | **100.0%** | **0.0%** | **100.0%** | **567** | **661** |
-| **Bib Distil `Qwen3.5-4B` R2 (`Q4_K_M`+LoRA, Grammar)** | **100.0%** | **99.0%** | **99.0%** | **96.0%** | **0.0%** | **100.0%** | **1204** | **1709** |
-| **Bib Distil `Qwen3-8B` R2 (`Q4_K_M`+LoRA, Grammar)** | **100.0%** | **100.0%** | **100.0%** | **100.0%** | **0.0%** | **100.0%** | **1559** | **1903** |
+| **BIP Distil `Qwen3.5-0.8B` R2 (`Q4_K_M`+LoRA, Raw)** | **100.0%** | **97.0%** | **97.0%** | **96.0%** | **0.0%** | **90.0%** | **397** | **595** |
+| **BIP Distil `Qwen3.5-2B` R2 (`Q4_K_M`+LoRA, Grammar)** | **100.0%** | **99.0%** | **99.0%** | **100.0%** | **0.0%** | **100.0%** | **574** | **736** |
+| **BIP Distil `Qwen3.5-2B` R2 (`Q4_K_M`+LoRA, Raw)** | **100.0%** | **99.0%** | **99.0%** | **100.0%** | **0.0%** | **100.0%** | **567** | **661** |
+| **BIP Distil `Qwen3.5-4B` R2 (`Q4_K_M`+LoRA, Grammar)** | **100.0%** | **99.0%** | **99.0%** | **96.0%** | **0.0%** | **100.0%** | **1204** | **1709** |
+| **BIP Distil `Qwen3-8B` R2 (`Q4_K_M`+LoRA, Grammar)** | **100.0%** | **100.0%** | **100.0%** | **100.0%** | **0.0%** | **100.0%** | **1559** | **1903** |
 
 Full tables covering the **6-Scenario Demo Check (`n=55`)**, **YouTube/Spotify held-out splits (`n=34` and `n=22`)**, **Live-Drawing Vector DSL `Qwen3.5-4B` (`n=24`)**, and the **real Distil billing ledger (`$45.67` settled from `$350.00` start)** are in [`distil/results/BENCHMARK_TABLE.md`](results/BENCHMARK_TABLE.md).
 
@@ -30,7 +30,7 @@ Full tables covering the **6-Scenario Demo Check (`n=55`)**, **YouTube/Spotify h
 
 ## Running the Trained Local Artifacts (Zero Cloud Bytes)
 
-All trained PEFT adapters export directly to lightweight LoRA GGUFs (`98 MB`–`324 MB`) via `llama.cpp/convert_lora_to_gguf.py --base-model-id <hf-id>`, preserving full `bf16` accuracy on `Q4_K_M` base models and enabling instant Base-vs-Bib hot-swap via `POST /lora-adapters`.
+All trained PEFT adapters export directly to lightweight LoRA GGUFs (`98 MB`–`324 MB`) via `llama.cpp/convert_lora_to_gguf.py --base-model-id <hf-id>`, preserving full `bf16` accuracy on `Q4_K_M` base models and enabling instant Base-vs-BIP hot-swap via `POST /lora-adapters`.
 
 ### Local Artifact Layout (`~/.cache/plov-models/`)
 
@@ -42,7 +42,7 @@ All trained PEFT adapters export directly to lightweight LoRA GGUFs (`98 MB`–`
 | **Deep Tier (`8B`)** | `~/.cache/plov/models/Qwen3-8B-Q4_K_M.gguf` | `~/.cache/plov-models/adapters/bib-qwen3-8b-distil-lora.gguf` | 117 MB |
 | **Live-Drawing Vector DSL (`4B`)** | `~/.cache/plov-models/Qwen3.5-4B-Q4_K_M.gguf` | `~/.cache/plov-models/adapters/bib-qwen3.5-4b-drawing-distil-lora.gguf` | 324 MB |
 
-### Serving & Hot-Swapping Base (`scale: 0.0`) vs Bib (`scale: 1.0`)
+### Serving & Hot-Swapping Base (`scale: 0.0`) vs BIP (`scale: 1.0`)
 
 ```bash
 # Start default 2B tier with Distil LoRA loaded on :8080:
@@ -51,13 +51,13 @@ llama-server \
   --lora "$HOME/.cache/plov-models/bib-distil-2b-lora.gguf" \
   --host 127.0.0.1 --port 8080 -ngl 99 --flash-attn on -c 4096 --parallel 1
 
-# Toggle live between untuned Base (0.0) and Bib Distil student (1.0):
+# Toggle live between untuned Base (0.0) and BIP Distil student (1.0):
 curl -s -X POST http://127.0.0.1:8080/lora-adapters \
   -H "Content-Type: application/json" -d '[{"id":0,"scale":0.0}]'
 curl -s -X POST http://127.0.0.1:8080/lora-adapters \
   -H "Content-Type: application/json" -d '[{"id":0,"scale":1.0}]'
 
-# Or run Bib's side-by-side live comparison mode (auto-discovers bib-distil-2b-lora.gguf):
+# Or run BIP's side-by-side live comparison mode (auto-discovers bib-distil-2b-lora.gguf):
 ./start-sample.sh --compare
 ```
 
@@ -82,13 +82,13 @@ python3 distil/eval_models.py \
   --test-file distil/data/test.jsonl \
   --trained-endpoint http://127.0.0.1:8080/v1 \
   --trained-model Qwen3.5-2B-Q4_K_M \
-  --trained-label "Bib Distil Qwen3.5-2B R2"
+  --trained-label "BIP Distil Qwen3.5-2B R2"
 
 # 6-Scenario Demo Check (n=55):
 python3 distil/demo_scenario_eval.py eval \
   --endpoint http://127.0.0.1:8080/v1 \
   --model Qwen3.5-2B-Q4_K_M \
-  --label "Bib Distil Qwen3.5-2B R2"
+  --label "BIP Distil Qwen3.5-2B R2"
 
 # Live-Drawing Vector DSL Streaming TTFS & Quality (n=24):
 python3 distil/eval_drawing_dsl.py \
@@ -96,7 +96,7 @@ python3 distil/eval_drawing_dsl.py \
   --job-description distil/data/drawing/job_description.json \
   --endpoint http://127.0.0.1:8082/v1 \
   --model Qwen3.5-4B-Q4_K_M \
-  --label "Bib Distil Qwen3.5-4B Drawing DSL" \
+  --label "BIP Distil Qwen3.5-4B Drawing DSL" \
   --json-out /tmp/eval_drawing.json
 ```
 
@@ -131,7 +131,7 @@ python3 /tmp/llama.cpp/convert_lora_to_gguf.py \
 
 ## Decision Contract (`output_is_json: true`)
 
-Contract v2 (see [`docs/BUILD_PLAN.md`](../docs/BUILD_PLAN.md)). The frozen pruner (`prune_elements_contract_v2`, <=60 elements, <=120-char titles, `AXSecureTextField` redacted) and Screen-before-Question serializer feed both `distil/data/` and `engine/server.py`.
+Contract v2 (see [`docs/ARCHITECTURE.md`](../docs/ARCHITECTURE.md#46-decision-contract)). The frozen pruner (`prune_elements_contract_v2`, <=60 elements, <=120-char titles, `AXSecureTextField` redacted) and Screen-before-Question serializer feed both `distil/data/` and `engine/server.py`.
 
 - **Input (`user` message):** compact single-line JSON (`elements` before `user_goal`, no coordinates):
   ```json

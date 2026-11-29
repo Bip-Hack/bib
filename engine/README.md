@@ -1,6 +1,6 @@
-# `engine/` — Bib Offline Computer-Use & Partner Stack Engine
+# `engine/` — BIP Offline Computer-Use & Partner Stack Engine
 
-100% offline-first local macOS Computer-Use backend running strictly on `127.0.0.1:8765`, combining [`vercel-labs/agent-desktop`](https://github.com/vercel-labs/agent-desktop) (Apache-2.0) with Bib's native Swift `plov-ax` fallback, local Metal `llama-server` (4B-tier default with 0.8B cache fallback), ClickHouse `chDB`, Gradium Hybrid Voice (offline Phonon + online Realtime WS), and Vonage Verify v2 2FA safety gating.
+100% offline-first local macOS Computer-Use backend running strictly on `127.0.0.1:8765`, combining compiled native Swift `plov-ax` (with optional [`vercel-labs/agent-desktop`](https://github.com/vercel-labs/agent-desktop) Apache-2.0 support), local Metal `llama-server` (**Distil-trained `Qwen3.5-2B` + LoRA default on `:8080`**, lazy `Qwen3-8B` deep tier on `:8081`), persistent warm `whisper-server` STT, ClickHouse `chDB`, Gradium Hybrid Voice (offline Phonon + online Realtime WS), Vonage Verify v2 2FA safety gating, Accessibility Browser Mode, F13 / local Drawing DSL, and opt-in Cloud Brain + Online Research.
 
 ## Architecture
 
@@ -29,15 +29,15 @@
    - Offline/sandbox fallback (`demo_code` logged on server and returned in `sandbox_hint` **only** when `VONAGE_API_KEY` is unset).
    - Endpoints: `POST /api/2fa/start`, `POST /api/2fa/verify` — logs every challenge and verification attempt into `security_events` in `chDB` and broadcasts live `beam: "alert"` / `"done"` events over `WS /ws`.
 6. **`engine/server.py` (`127.0.0.1:8765`)**
-   - Python 3.12 FastAPI + WebSocket daemon connecting `agent_desktop` / `plov-ax` to local `/opt/homebrew/bin/llama-server` (`127.0.0.1:8080`, Metal GPU `-ngl 99 --flash-attn on --offline`, strict JSON schema, `enable_thinking: false`).
-   - Auto-discovers cached **4B** GGUF models first (`~/.cache/plov-models/*4B*.gguf` or explicit `PLOV_MODEL_PATH`), falling back cleanly to cached `Qwen3.5-0.8B-Q4_K_M.gguf`.
-   - Exposes `llama_model`, `model_file`, `model_tier`, `model_quant`, `ax_backend`, `agent_desktop_available`, and `agent_desktop_version` on `/health`, `/api/health`, and the `WS /ws` hello event.
+   - Python 3.12 FastAPI + WebSocket daemon connecting `plov-ax` / `agent-desktop` to local `/opt/homebrew/bin/llama-server` (`127.0.0.1:8080`, Metal GPU `-ngl 99 --flash-attn on --offline`, strict JSON schema, `enable_thinking: false`).
+   - Auto-discovers cached **2B** GGUF + `bib-distil-2b-lora.gguf` first (with lazy `Qwen3-8B` on `:8081` auto-unloading after `120 s` on `<=18 GB` Macs / `300 s` on `>=24 GB` Macs, and in-place `POST /lora-adapters` hot-swap for Compare Mode).
+   - Also integrates `engine/settings_store.py` + `engine/cloud_brain.py` (opt-in Cloud Brain with automatic Wi-Fi offline fallback), `engine/f13_draw.py` + `engine/drawing_dsl.py` (feature-flagged F13 SVG streaming + offline Drawing DSL), `engine/tavily_search.py` + `engine/gemini_answer.py` (opt-in PII-scrubbed Online Research), and persistent warm `whisper-server` STT.
 7. **Experience layer (`intent.py`, `grounding.py`, `quick_answers.py`, `multistep.py`, `persona.py`)**
    - `intent.py` classifies every push-to-talk turn (chat, action, teach, approve, reject, undo, clarify) in well under a millisecond, so `POST /api/voice/stream-turn` hands UI requests to the same grounded, 2FA-gated `/api/command` pipeline the Command HUD uses, and a spoken "yes" / "no" answers a pending Approval Card (never a 2FA hold).
-   - `grounding.py` cross-checks the model's `target_id` against what the user literally named (EN/DE alias table, so "wallpaper" finds "Hintergrundbild"), repairs neighbour picks, asks a clarifying question on vague or tied requests, keeps keystrokes in real text inputs, and turns "search for X" in a browser into typing into the address field plus Return. After a click, `plov-ax` reports `pressed_label` and Bib says so if it hit something else.
-   - `quick_answers.py` answers arithmetic, time/date, jokes (curated bank) and live-data questions while offline without the LLM, so Bib never invents a weather report.
+   - `grounding.py` cross-checks the model's `target_id` against what the user literally named (EN/DE alias table, so "wallpaper" finds "Hintergrundbild"), repairs neighbour picks, asks a clarifying question on vague or tied requests, keeps keystrokes in real text inputs, and turns "search for X" in a browser into typing into the address field plus Return. After a click, `plov-ax` reports `pressed_label` and BIP says so if it hit something else.
+   - `quick_answers.py` answers arithmetic, time/date, jokes (curated bank) and live-data questions while offline without the LLM, so BIP never invents a weather report.
    - `multistep.py` plans chained requests ("new tab, then go to apple.com") on the 8B tier with a bounded thinking budget and executes them step by step, re-grounding each target on the live screen; any destructive step freezes the whole plan behind 2FA.
-   - Chat replies use Bib's persona prompt plus few-shot timing examples on the warm 8B (`PLOV_CHAT_TIER=auto`), with the 2B as instant fallback while the 8B warms up.
+   - Chat replies use BIP's persona prompt plus few-shot timing examples on the warm 8B (`PLOV_CHAT_TIER=auto`), with the 2B as instant fallback while the 8B warms up.
 8. **`engine/browser.py` + `engine/browser_mode.py` - Browser Mode (Safari + Chrome)**
    - Deterministic intent parser for open, search, summarize, read, scroll, back/forward/reload, new/switch/list tabs, find, click, fill and submit; the frozen Contract v2 model is untouched.
    - Drives one browser process by pid through `plov-ax`: `web-dump`/`web-act` read and act on the AXWebArea, `web-nav` writes the address bar, `web-tabs` lists and selects tabs, `web-history` presses the toolbar buttons, `browser-pick` skips headless automation instances. AppleScript is only a fallback when exactly one instance runs.
@@ -89,9 +89,9 @@ agent-desktop snapshot --surface dock --compact -i --include-bounds
 ./engine/bin/plov-ax web-tabs --pid "$(./engine/bin/plov-ax status | python3 -c 'import json,sys; print(json.load(sys.stdin)["app"]["pid"])')"
 curl -s http://127.0.0.1:8765/api/browser/status
 
-# Start the full local preview stack (auto-selects 4B GGUF if cached, falls back to 0.8B)
-./start-sample.sh
+# Start the full local stack (downloads Qwen3.5-2B on first run; auto-loads Distil LoRA if cached)
+./start-sample.sh --download-2b
 # Optional overrides:
 # PLOV_AX_BACKEND=plov-ax ./start-sample.sh
-# PLOV_MODEL_PATH="$HOME/.cache/plov-models/Qwen3.5-4B-Q4_K_M.gguf" ./start-sample.sh
+# ./start-sample.sh --compare
 ```

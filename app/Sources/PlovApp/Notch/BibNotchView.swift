@@ -796,9 +796,9 @@ struct BibNotchView: View {
         let lower = raw.lowercased()
         let model: String = {
             if raw.isEmpty { return "Qwen3.5-\(state.activeModelTier)" }
-            if lower.contains("distil") && lower.contains("2b") { return "Bib 2B · Distil" }
-            if lower.contains("distil") && lower.contains("8b") { return "Bib 8B · Distil" }
-            if lower.contains("distil") && lower.contains("4b") { return "Bib 4B · Distil" }
+            if lower.contains("distil") && lower.contains("2b") { return "BIP 2B · Distil" }
+            if lower.contains("distil") && lower.contains("8b") { return "BIP 8B · Distil" }
+            if lower.contains("distil") && lower.contains("4b") { return "BIP 4B · Distil" }
             return String((raw.split(separator: "/").last.map(String.init) ?? raw)
                 .replacingOccurrences(of: ".gguf", with: "")
                 .replacingOccurrences(of: "-Q4_K_M", with: "")

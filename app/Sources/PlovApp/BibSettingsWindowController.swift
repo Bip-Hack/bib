@@ -99,7 +99,7 @@ final class BibSettingsWindowController: NSObject, NSWindowDelegate {
             backing: .buffered,
             defer: false
         )
-        win.title = "Bib Settings"
+        win.title = "BIP Settings"
         win.titleVisibility = .hidden
         win.titlebarAppearsTransparent = true
         win.isOpaque = false

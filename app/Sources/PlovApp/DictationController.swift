@@ -312,7 +312,7 @@ final class DictationController: DictationSettingsHook {
         Task { @MainActor [weak self] in
             guard let self else { return }
             let micStatus = await self.audioCapture.ensureMicrophonePermission { [weak self] in
-                self?.state.speech = "Allow Bib to use the microphone"
+                self?.state.speech = "Allow BIP to use the microphone"
             }
             guard case .recording = self.coordinator.stage else {
                 // User released or cancelled while the permission dialog was showing.
@@ -498,7 +498,7 @@ final class DictationController: DictationSettingsHook {
                     pasteMethod: currentSettings.pasteMethod
                 ))
                 self.state.lastDictationLatencyMs = endToEndMs
-                self.setPhase(.completed(summary: "Sent to Bib", latencyMs: endToEndMs), autoFadeAfter: 1.8)
+                self.setPhase(.completed(summary: "Sent to BIP", latencyMs: endToEndMs), autoFadeAfter: 1.8)
                 self.onSubmitBibCommand(command, targetPID, targetAppName)
 
             case .dictate(let text):

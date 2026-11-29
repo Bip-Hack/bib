@@ -111,7 +111,7 @@ export const OFFLINE_SAMPLE_DRAWINGS: InteractiveDrawing[] = [
     drawing_id: 'sample-er-tables',
     prompt: 'Explain how these tables relate',
     provider: 'sample-svg',
-    model: 'Bib Vector DSL · Local',
+    model: 'BIP Vector DSL · Local',
     source_mode: 'offline',
     source_label: 'OFFLINE · INTERACTIVE SVG',
     kind: 'schema',
@@ -163,7 +163,7 @@ export const OFFLINE_SAMPLE_DRAWINGS: InteractiveDrawing[] = [
     drawing_id: 'sample-spending-chart',
     prompt: 'Chart my spending',
     provider: 'local-instant-dsl',
-    model: 'Bib Vector DSL · Local',
+    model: 'BIP Vector DSL · Local',
     source_mode: 'offline',
     source_label: 'OFFLINE · LOCAL DSL',
     kind: 'chart',
@@ -193,7 +193,7 @@ export const OFFLINE_SAMPLE_DRAWINGS: InteractiveDrawing[] = [
     <text class="bib-draw-label" x="384" y="236" text-anchor="middle" fill="#F5C443" font-size="12" font-weight="700" style="--draw-delay:290ms">€290</text>
     <text class="bib-draw-sublabel" x="384" y="338" text-anchor="middle" fill="#FFF8E1" font-size="11.5" style="--draw-delay:300ms">Travel</text>
   </g>
-  <g id="p4" class="bib-draw-part" data-part-id="p4" data-part-name="Tools (€140)" data-part-narration="Software tools total €140—local AI with Bib costs €0." data-cx="512" data-cy="297">
+  <g id="p4" class="bib-draw-part" data-part-id="p4" data-part-name="Tools (€140)" data-part-narration="Software tools total €140—local AI with BIP costs €0." data-cx="512" data-cy="297">
     <rect class="bib-draw-stroke" x="468" y="278" width="88" height="38" rx="8" fill="rgba(167,139,250,0.18)" stroke="#A78BFA" stroke-width="2" style="--draw-delay:330ms;--path-len:252"/>
     <text class="bib-draw-label" x="512" y="268" text-anchor="middle" fill="#A78BFA" font-size="12" font-weight="700" style="--draw-delay:380ms">€140</text>
     <text class="bib-draw-sublabel" x="512" y="338" text-anchor="middle" fill="#F3EEFF" font-size="11.5" style="--draw-delay:390ms">Tools</text>
@@ -203,14 +203,14 @@ export const OFFLINE_SAMPLE_DRAWINGS: InteractiveDrawing[] = [
       { id: 'p1', name: 'Housing (€1,250)', narration: 'Housing takes the largest share at €1,250 (58% of monthly spend).', stroke_index: 0, cx: 128, cy: 204, cx_norm: 0.2, cy_norm: 0.537, color: 'ocean' },
       { id: 'p2', name: 'Food (€460)', narration: 'Groceries and dining come to €460 this month.', stroke_index: 1, cx: 256, cy: 265, cx_norm: 0.4, cy_norm: 0.697, color: 'emerald' },
       { id: 'p3', name: 'Travel (€290)', narration: 'Transit and train tickets total €290.', stroke_index: 2, cx: 384, cy: 281, cx_norm: 0.6, cy_norm: 0.739, color: 'amber' },
-      { id: 'p4', name: 'Tools (€140)', narration: 'Software tools total €140—local AI with Bib costs €0.', stroke_index: 3, cx: 512, cy: 297, cx_norm: 0.8, cy_norm: 0.782, color: 'violet' },
+      { id: 'p4', name: 'Tools (€140)', narration: 'Software tools total €140—local AI with BIP costs €0.', stroke_index: 3, cx: 512, cy: 297, cx_norm: 0.8, cy_norm: 0.782, color: 'violet' },
     ],
   },
   {
     drawing_id: 'sample-code-flow',
     prompt: 'Diagram this code flow',
     provider: 'local-instant-dsl',
-    model: 'Bib Vector DSL · Local',
+    model: 'BIP Vector DSL · Local',
     source_mode: 'offline',
     source_label: 'OFFLINE · LOCAL DSL',
     kind: 'flow',
@@ -235,7 +235,7 @@ export const OFFLINE_SAMPLE_DRAWINGS: InteractiveDrawing[] = [
     <text class="bib-draw-label" x="292" y="174" text-anchor="middle" fill="#FFF8E1" font-size="13" font-weight="700" style="--draw-delay:190ms">2. Router</text>
     <text class="bib-draw-sublabel" x="292" y="196" text-anchor="middle" fill="#FDE68A" font-size="11" style="--draw-delay:210ms">F13 or Local DSL</text>
   </g>
-  <g id="p3" class="bib-draw-part" data-part-id="p3" data-part-name="3. Live Overlay" data-part-narration="Sanitizes SVG, animates strokes, and points Bib at each part." data-cx="504" data-cy="180">
+  <g id="p3" class="bib-draw-part" data-part-id="p3" data-part-name="3. Live Overlay" data-part-narration="Sanitizes SVG, animates strokes, and points BIP at each part." data-cx="504" data-cy="180">
     <path class="bib-draw-stroke" d="M 364 180 Q 392 162 420 180" fill="none" stroke="#34D399" stroke-width="2.2" style="--draw-delay:240ms;--path-len:72"/>
     <rect class="bib-draw-stroke" x="422" y="136" width="176" height="88" rx="12" fill="rgba(52,211,153,0.15)" stroke="#34D399" stroke-width="2" style="--draw-delay:280ms;--path-len:528"/>
     <text class="bib-draw-label" x="510" y="174" text-anchor="middle" fill="#E6FFF6" font-size="13" font-weight="700" style="--draw-delay:330ms">3. Live Overlay</text>
@@ -245,7 +245,7 @@ export const OFFLINE_SAMPLE_DRAWINGS: InteractiveDrawing[] = [
     parts: [
       { id: 'p1', name: '1. Capture', narration: 'Captures your prompt, lasso rect, and live AX tree.', stroke_index: 0, cx: 102, cy: 180, cx_norm: 0.159, cy_norm: 0.474, color: 'ocean' },
       { id: 'p2', name: '2. Model Router', narration: 'Routes to F13 SSE when online or local Qwen 4B/2B DSL offline.', stroke_index: 1, cx: 292, cy: 180, cx_norm: 0.456, cy_norm: 0.474, color: 'amber' },
-      { id: 'p3', name: '3. Live Overlay', narration: 'Sanitizes SVG, animates strokes, and points Bib at each part.', stroke_index: 2, cx: 510, cy: 180, cx_norm: 0.797, cy_norm: 0.474, color: 'emerald' },
+      { id: 'p3', name: '3. Live Overlay', narration: 'Sanitizes SVG, animates strokes, and points BIP at each part.', stroke_index: 2, cx: 510, cy: 180, cx_norm: 0.797, cy_norm: 0.474, color: 'emerald' },
     ],
   },
 ];

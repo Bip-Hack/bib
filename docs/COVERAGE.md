@@ -1,4 +1,4 @@
-# Bib Use-Case Seed Coverage Report (`docs/COVERAGE.md`)
+# BIP Use-Case Seed Coverage Report (`docs/COVERAGE.md`)
 
 Ground-truth Contract v2 training seed expansion feeding `bib-distil-data` (`distil/data/`).
 Every row in `distil/data/batch_*.jsonl` and `distil/data/usecase_seeds.jsonl` is:
@@ -164,4 +164,4 @@ cat distil/data/train.jsonl distil/data/usecase_seeds.jsonl > distil/data/train.
 python3 distil/validate_dataset.py
 ```
 
-Companion downstream stage references (multi-step `TEACH_PLAN_JSON_SCHEMA` drawing plans with `ring`/`spotlight`/`arrow`, Bib Spicy & Clean `<28`-word spoken replies, 1-sentence ambiguity clarifications, and calm safety holds) live in [`distil/data/companion_teach_and_persona.jsonl`](../distil/data/companion_teach_and_persona.jsonl) (ignored by `distil dataset create --data`).
+Companion downstream stage references (multi-step `TEACH_PLAN_JSON_SCHEMA` drawing plans with `ring`/`spotlight`/`arrow`, BIP Spicy & Clean `<28`-word spoken replies, 1-sentence ambiguity clarifications, and calm safety holds) live in [`distil/data/companion_teach_and_persona.jsonl`](../distil/data/companion_teach_and_persona.jsonl) (ignored by `distil dataset create --data`).

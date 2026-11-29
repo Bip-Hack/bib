@@ -192,8 +192,8 @@ export function InteractiveDrawingCanvas({
               type="button"
               className={`bib-draw-icon-btn ${walking ? 'is-active' : ''}`}
               onClick={() => setWalking((prev) => !prev)}
-              title={walking ? 'Stop Bib walkthrough' : 'Walk through parts with Bib pointing'}
-              aria-label={walking ? 'Stop walkthrough' : 'Play Bib walkthrough'}
+              title={walking ? 'Stop BIP walkthrough' : 'Walk through parts with BIP pointing'}
+              aria-label={walking ? 'Stop walkthrough' : 'Play BIP walkthrough'}
             >
               {walking ? <Square size={11} /> : <Play size={11} />}
             </button>
