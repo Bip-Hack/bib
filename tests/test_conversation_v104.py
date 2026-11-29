@@ -547,3 +547,64 @@ def test_handle_turn_marks_quick_ops_stale_after_a_lane_action() -> None:
     lane.quick_state = lambda: st
     lane._mark_quick_ops_stale()
     assert st.stale is True
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# item 6 (10:07): jokes and small talk, always spoken, 0 model calls
+# ---------------------------------------------------------------------------------------------------------------
+
+JOKE_ASKS = ["tell me a joke", "make a joke", "say something funny", "can you tell me a joke", "tell me another joke", "make me laugh"]
+TALK = ["how are you", "what's up", "are you ok", "do you like me", "who are you", "what's your name", "good job",
+        "you're funny", "I love you", "you're stupid", "you suck"]
+
+
+def test_jokes_table_is_clean_short_and_big_enough() -> None:
+    assert len(conv.JOKES) >= 30 and len(set(conv.JOKES)) == len(conv.JOKES)
+    assert all(len(j.split()) <= 25 and j.count(".") + j.count("?") + j.count("!") <= 3 for j in conv.JOKES)
+    for _key, _rx, variants in conv.SMALL_TALK:
+        assert len(variants) == 3 and all(len(v.split()) <= 15 for v in variants)
+
+
+@pytest.mark.parametrize("mode", ["quiet", "talkative"])
+@pytest.mark.parametrize("utt", JOKE_ASKS + TALK)
+def test_small_talk_routes_to_the_lane_with_zero_model_calls_and_speaks(utt: str, mode: str) -> None:
+    mac = Mac104()
+    lane, model, _traces, spoken = make_lane(mac, mode=mode)
+    n = len(mac.calls)
+    out = run(say(lane, utt))
+    assert out is not None and out["model_calls"] == 0 and model.texts == [] and len(mac.calls) == n, utt
+    assert len(spoken) == 1 and spoken[0], utt
+    assert not any(c[0] == "invoke_menu" for c in mac.calls)
+
+
+def test_jokes_never_repeat_until_the_deck_is_used_up_and_another_one_follows_a_joke() -> None:
+    mac = Mac104()
+    lane, _model, _traces, spoken = make_lane(mac)
+    run(say(lane, "tell me a joke"))
+    for _ in range(len(conv.JOKES) - 1):
+        run(say(lane, "another one"))
+    assert len(spoken) == len(conv.JOKES) and set(spoken) == set(conv.JOKES)
+
+
+def test_another_one_without_a_joke_is_still_a_window_repeat() -> None:
+    mac = Mac104()
+    lane, *_ = make_lane(mac)
+    run(say(lane, "open a window"))
+    run(say(lane, "another one"))
+    assert len(mac.windows) == 3
+
+
+def test_variants_rotate_and_stupid_is_self_deprecating() -> None:
+    st = conv.SmallTalk(seed=1)
+    a, b, c = (st.reply("you're stupid") for _ in range(3))
+    assert len({a, b, c}) == 3 and all("Wink" in x for x in (a, b, c))
+
+
+def test_thank_you_after_a_joke_says_anytime_even_in_quiet_mode() -> None:
+    mac = Mac104()
+    lane, _model, _traces, spoken = make_lane(mac, mode="quiet")
+    run(say(lane, "thank you"))
+    assert spoken == []
+    run(say(lane, "tell me a joke"))
+    run(say(lane, "thank you"))
+    assert spoken[-1] == "Anytime!" and len(spoken) == 2

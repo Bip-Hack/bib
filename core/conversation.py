@@ -540,6 +540,109 @@ def dedupe_repeated_sentence(text: str) -> str:
     return " ".join(raw)
 
 
+# ---- Small talk and jokes (item 6, 10:07): one table, easy to edit. Always spoken, 0 model calls.
+JOKES: tuple[str, ...] = (
+    "Why did the Mac go to therapy? Too many unresolved windows.",
+    "My cursor and I broke up. It kept pointing at other things.",
+    "I'm a fluffy blue ball. My only natural enemy is the vacuum cleaner.",
+    "Why do hackers love dark mode? Light attracts bugs.",
+    "I asked the Wi-Fi for commitment. It said it needed more space.",
+    "A hackathon is a sleepover where the snacks are energy drinks and the ghost stories are bugs.",
+    "Why did the window close itself? It needed some me-time.",
+    "I'd tell you a joke about UDP, but you might not get it.",
+    "There are ten kinds of people. Those who get binary and those who don't.",
+    "My favorite workout? Dragging windows between two monitors.",
+    "Why was the computer cold? It left its windows open.",
+    "I'm round, blue and fluffy. Basically a cloud with ambition.",
+    "The Mac fan just turned on. Even it thinks this demo is hot.",
+    "I don't have bugs. I have surprise features.",
+    "Undo is my favorite time machine. It works on everything except my jokes.",
+    "Why did the cursor blink? It saw your code.",
+    "My Wi-Fi password is 'incorrect'. So when you forget it, it tells you.",
+    "Hackathon tip: sleep is just a bug in the human schedule.",
+    "I tried to roll away from work. Turns out the Dock is very sticky.",
+    "Why did the screenshot win an award? It really captured the moment.",
+    "A tab walked into a bar. Forty more tabs opened behind it.",
+    "Being a fluffy ball is great. Every bad day, I just bounce back.",
+    "Why did the developer go broke? He spent all his cache.",
+    "The cloud is just someone else's computer. I'm just someone else's fluff.",
+    "I asked Spotlight for the meaning of life. It found forty-two files.",
+    "Why did the Wi-Fi and the router split up? Strong signal, zero connection.",
+    "Judges love me. I'm small, blue, and I never crash during demos. Mostly.",
+    "My cardio is spinning the beach ball. Fifteen seconds, every day.",
+    "Why did the keyboard sleep so well? It had two shifts off.",
+    "I put my fluff on airplane mode. Now I'm a cloud.",
+)
+SMALL_TALK: tuple[tuple[str, str, tuple[str, str, str]], ...] = (
+    # (key, regex over the normalized utterance, three playful variants <= 15 words)
+    ("how_are_you", r"how\s+(?:are|r)\s+(?:you|u|ya)(?:\s+doing)?(?:\s+today)?|how(?:'s|\s+is)\s+it\s+going|how\s+do\s+you\s+feel",
+     ("Fluffy and fully charged. You?", "Rolling along nicely, thanks for asking!", "Better now that you're talking to me.")),
+    ("whats_up", r"what(?:'s|\s+is)\s+up|sup|wassup|what's\s+new",
+     ("Just hovering here, waiting for your next idea.", "The cursor, mostly. What can I do?", "Not much, just keeping your windows in line.")),
+    ("are_you_ok", r"are\s+you\s+(?:ok|okay|alright|all\s+right|fine|there|alive)",
+     ("Totally fine. A little fluffy, but fine.", "All systems bouncy!", "I'm great. Just counting your open tabs.")),
+    ("like_me", r"do\s+you\s+(?:like|love)\s+me|you\s+like\s+me",
+     ("Like you? You're my favorite human on this Mac.", "Obviously. You're the one who talks to me.", "More than I like closing windows. And I love that.")),
+    ("who_are_you", r"who\s+are\s+you|what\s+are\s+you",
+     ("I'm Bip, a fluffy blue helper living on your Mac.", "Bip! Small, blue, offline, and here to help.", "Your Mac's fluffiest assistant. Call me Bip.")),
+    ("name", r"what(?:'s|\s+is)\s+your\s+name|do\s+you\s+have\s+a\s+name",
+     ("I'm Bip. Short, round, easy to remember.", "Bip. Like a beep, but fluffier.", "The name's Bip. Bip the helper.")),
+    ("good_job", r"good\s+(?:job|work|boy|girl|bip)|well\s+done|nice\s+(?:job|work|one)|great\s+(?:job|work)|you(?:'re|\s+are)\s+(?:great|awesome|amazing|the\s+best)",
+     ("Thanks! I'll be insufferable for at least a minute.", "Teamwork! You talk, I click.", "Aw, my fluff is blushing.")),
+    ("funny", r"you(?:'re|\s+are)\s+(?:so\s+|really\s+|very\s+)?funny|that(?:'s|\s+was)\s+(?:so\s+)?funny|lol|haha+",
+     ("I try! My jokes run offline, so zero lag.", "Thanks, I've been practicing on the Trash.", "Comedy is all timing. And decent Wi-Fi.")),
+    ("love_you", r"i\s+love\s+you|love\s+you(?:\s+bip)?",
+     ("Aww, I love you too. In a strictly fluffy way.", "Careful, I might start purring.", "Right back at you, human.")),
+    ("stupid", r"you(?:'re|\s+are)\s+(?:so\s+|really\s+)?(?:stupid|dumb|an?\s+idiot|useless)",
+     ("Fair. My brain is mostly fluff. Wink.", "Hey, I'm a ball with a to-do list. Be gentle. Wink.", "True, but I'm the cute kind of stupid. Wink.")),
+    ("suck", r"you\s+suck|you(?:'re|\s+are)\s+(?:bad|terrible|the\s+worst)",
+     ("Ouch! I'll roll into a corner and improve.", "Noted. Filing that under feedback, gently.", "Harsh! Tell me what to fix and I'll try.")),
+)
+_JOKE_RE = re.compile(
+    r"(?:(?:can|could|would)\s+you\s+)?(?:tell|make|say|give)\s+(?:me\s+|us\s+)?(?:a\s+|another\s+|one\s+more\s+|some\s+)?"
+    r"(?:(?:good|funny|bad|new)\s+)?(?:joke|jokes|pun)|say\s+something\s+funny|make\s+me\s+laugh|be\s+funny|"
+    r"(?:do\s+you\s+)?know\s+any\s+jokes|joke|a\s+joke"
+)
+_JOKE_AGAIN_RE = re.compile(r"(?:and\s+)?(?:another|one\s+more|more|again|another\s+one|tell\s+me\s+another(?:\s+one)?)")
+
+
+class SmallTalk:
+    """Rotating jokes (no repeat until the list is used up) and playful replies, from the tables above."""
+
+    def __init__(self, seed: int | None = None) -> None:
+        import random
+
+        self._rng = random.Random(seed)
+        self._deck: list[int] = []
+        self._turn: dict[str, int] = {}
+        self.last_joke_ts = 0.0
+
+    def joke(self) -> str:
+        if not self._deck:
+            self._deck = list(range(len(JOKES)))
+            self._rng.shuffle(self._deck)
+        self.last_joke_ts = time.monotonic()
+        return JOKES[self._deck.pop()]
+
+    def reply(self, utterance: str) -> str | None:
+        s = _normalize(utterance)
+        s = re.sub(r"^(?:(?:hey|hi|so|um|uh|ok|okay|well|bip|and)\s+)+", "", s).strip()
+        s = re.sub(r"\s+(?:please|bip|now|again)$", "", s).strip()
+        if not s:
+            return None
+        if _JOKE_RE.fullmatch(s) or (self.recent_joke() and _JOKE_AGAIN_RE.fullmatch(s)):
+            return self.joke()
+        for key, rx, variants in SMALL_TALK:
+            if re.fullmatch(rf"(?:{rx})(?:\s+(?:bip|today|right\s+now))?", s):
+                i = self._turn.get(key, 0)
+                self._turn[key] = i + 1
+                return variants[i % len(variants)]
+        return None
+
+    def recent_joke(self, within: float = 120.0) -> bool:
+        return bool(self.last_joke_ts) and time.monotonic() - self.last_joke_ts <= within
+
+
 _WINDOW_KIND_PREFIXES = ("window_", "tab_", "close_", "reopen_")
 _PEOPLE_APPS = frozenset({"Slack", "Telegram", "WhatsApp", "Messages", "Discord", "Mail", "Signal", "Microsoft Teams"})
 _SHORT_APPS = {"Google Chrome": "Chrome", "Visual Studio Code": "VS Code", "Microsoft Teams": "Teams", "System Settings": "Settings"}
@@ -2253,6 +2356,7 @@ class ConversationLane:
         self.turn_shaped: dict[str, str] = {}
         self.turn_seen: set[str] = set()
         self.shaper = SpeechShaper()
+        self.small_talk = SmallTalk()
         self.quick_state: Callable[[], Any] = lambda: None  # install(): quick_ops.get_state(daemon)
         self.shaping = os.environ.get("BIP_SPEECH_SHAPING", "on").strip().lower() not in {"off", "0", "false", "no"}
         self.pending_observe: Action | None = None
@@ -2480,9 +2584,16 @@ class ConversationLane:
         if is_repetition_hallucination(utterance):
             self._log(f"[stt] dropped repetition: {utterance[:80]!r}")
             return self._finish(utterance, [SegmentResult(text=utterance, kind="dropped", args={}, route="control")], t0=t_in, stt_ms=stt_ms)
+        chat = None if waiting else self.small_talk.reply(utterance)
+        if chat:
+            # Item 6: the user asked for an answer, so Bip always speaks it (both modes), verbatim, 0 model calls.
+            res = SegmentResult(text=utterance, kind="small_talk", args={}, route="control", line=chat, speech_reason="answer")
+            out = self._finish(utterance, [res], t0=t_in, stt_ms=stt_ms)
+            out["verbatim"] = True
+            return out
         if is_social(utterance) and not waiting:
             # "thank you" / "great. um. thank you": no action (09:31 it pressed Enter); quiet = silent, talkative = one word
-            talk = self.voice_mode == VOICE_MODE_TALKATIVE
+            talk = self.voice_mode == VOICE_MODE_TALKATIVE or self.small_talk.recent_joke()
             res = SegmentResult(text=utterance, kind="social", args={}, route="control",
                                 line="Anytime!" if talk else "", speech_reason="answer" if talk else "none")
             return self._finish(utterance, [res], t0=t_in, stt_ms=stt_ms)
@@ -2728,9 +2839,12 @@ class ConversationLane:
         if raw_line and self._speak is not None:
             # The lane's own lines go through the same choke point (natural, short, deduped).
             reason = str(out.get("speech_reason", "failure"))
-            shaped = " ".join(self.shaper.shape(s, self.speech_reason_of(s) if self.speech_reason_of(s) != "none" else reason,
-                                                self.turn_utterance) for s in [raw_line])
-            line = dedupe_sentences(shaped, self.turn_seen)
+            if out.get("verbatim"):
+                line = raw_line  # jokes and small talk: written for speech already, never reshaped as a failure
+            else:
+                shaped = " ".join(self.shaper.shape(s, self.speech_reason_of(s) if self.speech_reason_of(s) != "none" else reason,
+                                                    self.turn_utterance) for s in [raw_line])
+                line = dedupe_sentences(shaped, self.turn_seen)
             self.turn_speech_reason = merge_speech_reason(self.turn_speech_reason, reason)
             if line:
                 await self._speak(line)
