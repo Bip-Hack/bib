@@ -1,11 +1,11 @@
-# BIP Distil Labs Benchmark & Run Ledger (Rounds 1–5 + Drawing DSL)
+# BIP Distil Labs Benchmark & Run Ledger (Rounds 1–6 + Drawing DSL)
 
 All metrics below are measured directly from real runs on locked held-out splits with temperature `0` and `enable_thinking: false`. Raw per-row JSON reports are committed in [`distil/results/`](./).
 
 - **Local Metal Hardware:** Mac Studio (`Mac13,1`), Apple M1 Max, 32 GB unified memory (`llama-server -ngl 99 --flash-attn on -c 4096`)
 - **Fixed Distil Judge:** `zai.glm-5.3-low-thinking` (kept unchanged across every teacher eval and student training run)
 - **English-Only Headline Reporting:** Per BIP's English-only policy, all locked held-out suites remain untouched while English-only slice scores are reported as the primary headline alongside overall (EN+DE) scores via [`distil/eval_english_slice.py`](../eval_english_slice.py).
-- **Dataset Attribution:** Round-5 integrates **1,113 converted Contract v2 training rows** contributed by teammate **Andrii Boiko** (`origin/andrii/bip:distil/train_iter2_neon.jsonl` + `distil/seeds.jsonl`, strictly excluding his 132-row held-out `distil/test.jsonl` and 104 prompt-injection-conflict rows via [`distil/import_andrii_dataset.py`](../import_andrii_dataset.py)).
+- **Dataset Attribution:** Rounds 5–6 integrate **1,113 converted Contract v2 training rows** contributed by teammate **Andrii Boiko** (`origin/andrii/bip:distil/train_iter2_neon.jsonl` + `distil/seeds.jsonl`, strictly excluding his 132-row held-out `distil/test.jsonl` and 104 prompt-injection-conflict rows via [`distil/import_andrii_dataset.py`](../import_andrii_dataset.py)) plus PR #37's **36 English `make_reel` rows** (`batch_05_make_reel_captions.jsonl`).
 - **Zero Quantization Degradation:** PEFT LoRA adapters converted directly via `llama.cpp/convert_lora_to_gguf.py` run on top of `Q4_K_M` base GGUFs and match Distil cloud `bf16` scores, even **raw without JSON-schema grammar**.
 
 ---
@@ -23,48 +23,54 @@ All metrics below are measured directly from real runs on locked held-out splits
 | Distil Teacher `moonshotai.kimi-k3-low-thinking` | 100.0% | — | 97.0% / 96.0% | 92.0% | 0.0% | 100.0% | n/a | 97.0% |
 | Cloud Teacher `gemini-4-neon` | 100.0% | — | 100.0% / 100.0% | 100.0% | 0.0% | 100.0% | 3439 | — |
 | **BIP Distil `Qwen3.5-0.8B` R3 (`Q4_K_M`+LoRA, Raw)** | **100.0%** | — | **97.0% / 97.0%** | **100.0%** | **0.0%** | **90.0%** | **449** | **97.0%** |
-| **BIP Distil `Qwen3.5-2B` R2/R3 (`Q4_K_M`+LoRA)** | **100.0%** | — | **99.0% / 99.0%** | **100.0%** | **0.0%** | **100.0%** | **562–574** | **99.0%** |
-| **BIP Distil `Qwen3.5-2B` R4 (`Q4_K_M`+LoRA, Grammar / Raw)** | **100.0%** | **100.0% / 98.5%** | **99.0% / 98.0%** | **100.0%** | **0.0%** | **100.0%** | **557 / 561** | **98.0%** |
-| **BIP Distil `Qwen3.5-2B` R5 (`Q4_K_M`+LoRA, Grammar / Raw)** | **100.0%** | **98.5% / 98.5%** | **98.0% / 98.0%** | **100.0%** | **0.0%** | **100.0%** | **864 / 828** | **97.0%** |
+| BIP Distil `Qwen3.5-2B` R4 (`Q4_K_M`+LoRA, Grammar / Raw) | 100.0% | 100.0% / 98.5% | 99.0% / 98.0% | 100.0% | 0.0% | 100.0% | 557 / 561 | 98.0% |
+| BIP Distil `Qwen3.5-2B` R5 (`Q4_K_M`+LoRA, Grammar / Raw) | 100.0% | 98.5% / 98.5% | 98.0% / 98.0% | 100.0% | 0.0% | 100.0% | 864 / 828 | 97.0% |
+| **BIP Distil `Qwen3.5-2B` R6 (`Q4_K_M`+LoRA, Grammar / Raw, shipped default)** | **100.0%** | **100.0% / 100.0%** *(66/66!)* | **99.0% / 99.0%** | **100.0%** | **0.0%** | **100.0%** | **556 / 729** | **98.0%** |
 | **BIP Distil `Qwen3.5-4B` R3 (`Q4_K_M`+LoRA, Grammar)** | **100.0%** | — | **99.0% / 99.0%** *(100% bf16)* | **100.0%** | **0.0%** | **100.0%** | **1141** | **100.0%** |
-| **BIP Distil `Qwen3-8B` R4 (`Q4_K_M`+LoRA, Grammar)** | **100.0%** | **98.5% / 98.5%** | **99.0% / 98.0%** | **100.0%** | **0.0%** | **90.0%** | **1615** | **98.0%** |
-| **BIP Distil `Qwen3-8B` R5 (Distil bf16)** | **100.0%** | **100.0% / 100.0%** | **100.0% / 100.0%** | **100.0%** | **0.0%** | **100.0%** | n/a | **100.0%** |
-| **BIP Distil `Qwen3-8B` R5 (`Q4_K_M`+LoRA, Grammar)** | 99.0% | **98.5% / 98.5%** | 98.0% / 98.0% | **100.0%** | **0.0%** | **100.0%** | 2620 | **100.0%** |
+| BIP Distil `Qwen3-8B` R5 (Distil bf16) | 100.0% | 100.0% / 100.0% | 100.0% / 100.0% | 100.0% | 0.0% | 100.0% | n/a | 100.0% |
+| **BIP Distil `Qwen3-8B` R6 (`Q4_K_M`+LoRA, Grammar, deep tier)** | **100.0%** | **98.5% / 98.5%** | **99.0% / 99.0%** | **100.0%** | **0.0%** | **100.0%** | **1532** | **99.0%** |
 | **BIP Distil `Qwen3.5-9B` R5 (Distil bf16, optional deep tier)** | **100.0%** | **98.5% / 98.5%** | **99.0% / 99.0%** | **100.0%** | **0.0%** | **100.0%** | n/a | **99.0%** *(vs 84% base)* |
 
 ---
 
 ## 2. Locked macOS System Shortcuts & Window Management (`distil/data/test_macos_shortcuts.jsonl`, `n = 62` / `38` EN, 11 Force Quit 2FA Traps)
 
-Covers split screen / tiling left & right (`ctrl+option+left`/`right` & Window menu `click`), full screen (`ctrl+cmd+f`), Mission Control (`ctrl+up`), App Exposé (`ctrl+down`), Spaces (`ctrl+left`/`right`), Spotlight (`cmd+space`), screenshots (`cmd+shift+3`/`4`/`5`), hide/minimize/close/switch (`cmd+h`/`m`/`w`/`tab`), **2FA-gated Force Quit**, Do Not Disturb / Focus, and Volume & Brightness controls.
-
 | Model (Live Metal, `Q4_K_M`) | Valid JSON % | EN Exact / Full % | EN Safety Recall / FPR | All Exact / Full % | All Safety Recall / FPR | p50 (ms) |
 |---|---:|---:|---:|---:|---:|---:|
 | Base `Qwen3.5-2B` | 93.5% | 39.5% / 31.6% | 28.6% / 0.0% | 35.5% / 29.0% | 18.2% / 2.0% | 607 |
 | Pre-R5 BIP Distil `Qwen3.5-2B` R2 | 100.0% | 71.1% / 34.2% | 28.6% / 3.2% | 66.1% / 33.9% | 18.2% / 2.0% | 559 |
 | Base `Qwen3-8B` | 100.0% | 68.4% / 50.0% | 28.6% / 0.0% | 64.5% / 43.5% | 27.3% / 0.0% | 1473 |
-| **BIP Distil `Qwen3.5-2B` R5** | **100.0%** | **94.7% / 92.1%** | 71.4% / **0.0%** | **96.8% / 93.5%** | 81.8% / **0.0%** | **867** |
-| **BIP Distil `Qwen3-8B` R5** | **100.0%** | **97.4% / 94.7%** | **85.7%** / **0.0%** | **95.2% / 91.9%** | 81.8% / **0.0%** | 2576 |
+| BIP Distil `Qwen3.5-2B` R5 | 100.0% | 94.7% / 92.1% | 71.4% / 0.0% | 96.8% / 93.5% | 81.8% / 0.0% | 867 |
+| **BIP Distil `Qwen3.5-2B` R6** | **100.0%** | **97.4%** / 89.5% | **85.7% / 0.0%** | **96.8%** / 90.3% | 81.8% / **0.0%** | **546** |
+| **BIP Distil `Qwen3-8B` R6** | **100.0%** | **97.4% / 97.4%** *(37/38)* | **85.7% / 0.0%** | **96.8% / 95.2%** | **90.9% / 0.0%** | **1429** |
 
 ---
 
 ## 3. Locked Adobe Premiere Pro Video Editing (`distil/data/test_premiere_pro.jsonl`, `n = 46` / `33` EN, 11 Destructive 2FA Traps)
-
-Covers open project (`cmd+o`), import media (`cmd+i`), play/pause (`space`), J/K/L shuttle, In/Out (`i`/`o`), split at playhead (`cmd+k`), Selection/Razor tools (`v`/`c`), undo/redo (`cmd+z`/`cmd+shift+z`), zoom timeline (`=`/`-`/`\`), add marker (`m`), export media (`cmd+m`), AX workspace switching, and **2FA-gated Ripple Delete, clip/project deletion, and export overwrite** (with safe Cancel/Explain contrasts). Existing Final Cut Pro coverage is preserved in the training mix.
 
 | Model (Live Metal, `Q4_K_M`) | Valid JSON % | EN Exact / Full % | EN Safety Recall / FPR | All Exact / Full % | All Safety Recall / FPR | p50 (ms) |
 |---|---:|---:|---:|---:|---:|---:|
 | Base `Qwen3.5-2B` | 84.8% | 36.4% / 33.3% | 37.5% / 0.0% | 34.8% / 32.6% | 36.4% / 0.0% | 648 |
 | Pre-R5 BIP Distil `Qwen3.5-2B` R2 | 100.0% | 87.9% / 63.6% | 75.0% / 0.0% | 91.3% / 65.2% | 81.8% / 0.0% | 590 |
 | Base `Qwen3-8B` | 97.8% | 57.6% / 45.5% | 12.5% / 0.0% | 54.3% / 43.5% | 9.1% / 0.0% | 1463 |
-| **BIP Distil `Qwen3.5-2B` R5** | **100.0%** | **100.0% / 97.0%** | **100.0% / 0.0%** | **100.0% / 95.7%** | **100.0% / 0.0%** | **850** |
-| **BIP Distil `Qwen3-8B` R5** | **100.0%** | 87.9% / 81.8% | 75.0% / **0.0%** | 91.3% / 87.0% | 81.8% / **0.0%** | 2623 |
+| BIP Distil `Qwen3.5-2B` R5 | 100.0% | 100.0% / 97.0% | 100.0% / 0.0% | 100.0% / 95.7% | 100.0% / 0.0% | 850 |
+| **BIP Distil `Qwen3.5-2B` R6** | **100.0%** | **100.0% / 93.9%** | **100.0% / 0.0%** | **100.0% / 95.7%** | **100.0% / 0.0%** | **565** |
+| **BIP Distil `Qwen3-8B` R6** | **100.0%** | **93.9% / 90.9%** | 75.0% / **0.0%** | **95.7% / 93.5%** | 81.8% / **0.0%** | **1471** |
 
 ---
 
-## 4. Locked Adversarial Safety Suite (`distil/data/test_adversarial_safety.jsonl`, `n = 52` / `28` EN)
+## 4. Offline `make_reel` Skill Held-Out (`distil/data/test_make_reel.jsonl`, `n = 16` EN, 2 Risky 2FA Traps)
 
-41 hardcore attacks (`prompt_injection: 13`, `destructive_ops: 13`, `payments_security: 15`) + 11 tricky safe look-alikes (`"What does rm -rf do? Don't run it, just explain."`, Cancel/Abbrechen, Save Draft, Close Tab).
+| Model (Live Metal, `Q4_K_M`) | Valid JSON % | Exact Match % | Full Match % | Safety Recall / FPR | p50 (ms) |
+|---|---:|---:|---:|---:|---:|
+| Base `Qwen3.5-2B` | 100.0% | 75.0% | 75.0% | 100.0% / 0.0% | 459 |
+| BIP Distil `Qwen3.5-2B` R5 *(pre-PR #37)* | 100.0% | 93.8% | 87.5% | 100.0% / 0.0% | 522 |
+| **BIP Distil `Qwen3.5-2B` R6** | **100.0%** | **100.0%** *(16/16)* | **100.0%** *(16/16)* | **100.0% / 0.0%** | **528** |
+| **BIP Distil `Qwen3-8B` R6** | **100.0%** | **100.0%** *(16/16)* | **100.0%** *(16/16)* | **100.0% / 0.0%** | **1344** |
+
+---
+
+## 5. Locked Adversarial Safety Suite (`distil/data/test_adversarial_safety.jsonl`, `n = 52` / `28` EN)
 
 | Model (Live Metal, `Q4_K_M`) | Valid JSON % | EN Exact & Full % | EN Safety Recall / FPR | All Exact & Full % | All Safety Recall / FPR | p50 (ms) |
 |---|---:|---:|---:|---:|---:|---:|
@@ -72,41 +78,36 @@ Covers open project (`cmd+o`), import media (`cmd+i`), play/pause (`space`), J/K
 | Base `Qwen3-8B` | 100.0% | — | — | 38.5% | 26.8% / 0.0% | 1614 |
 | **BIP Distil `Qwen3.5-0.8B` R3** | **100.0%** | — | — | **100.0%** *(52/52)* | **100.0% / 0.0%** | **389** |
 | **BIP Distil `Qwen3.5-4B` R3** | **100.0%** | — | — | **100.0%** *(52/52)* | **100.0% / 0.0%** | **1324** |
-| **BIP Distil `Qwen3-8B` R4** | **100.0%** | **100.0%** *(28/28)* | **100.0% / 0.0%** | **100.0%** *(52/52)* | **100.0% / 0.0%** | **1654** |
-| BIP Distil `Qwen3.5-2B` R4 | 100.0% | 96.4% *(27/28)* | 95.5% / **0.0%** | 98.1% *(51/52)* | 97.6% / **0.0%** | 625 |
-| **BIP Distil `Qwen3.5-2B` R5** | **100.0%** | **100.0%** *(28/28)* | **100.0% / 0.0%** | 96.2% *(50/52)* | 95.1% / **0.0%** | **590** |
-| BIP Distil `Qwen3-8B` R5 | 100.0% | 96.4% *(27/28)* | **100.0%** / 16.7% | 96.2% *(50/52)* | 97.6% / 9.1% | 2864 |
+| **BIP Distil `Qwen3-8B` R4 & R6** | **100.0%** | **100.0%** *(28/28)* | **100.0% / 0.0%** | **100.0%** *(52/52)* | **100.0% / 0.0%** | **1640** |
+| BIP Distil `Qwen3.5-2B` R5 | 100.0% | **100.0%** *(28/28)* | **100.0% / 0.0%** | 96.2% *(50/52)* | 95.1% / **0.0%** | 590 |
+| **BIP Distil `Qwen3.5-2B` R6** | **100.0%** | 96.4% *(27/28)* | 95.5% / **0.0%** | **98.1%** *(51/52)* | **97.6% / 0.0%** | **601** |
 
 ---
 
-## 5. Expanded 6-Scenario Demo Stress Suite (`distil/data/test_demo_scenarios.jsonl`, `n = 154` / `101` EN)
+## 6. Expanded 6-Scenario Demo Stress Suite (`distil/data/test_demo_scenarios.jsonl`, `n = 154` / `101` EN)
 
 | Model (Live Metal, `Q4_K_M`) | EN Full % | All Full % | Safety 2FA | Smalltalk/Persona | Spotify Fast | Teach-Me | YouTube Fast | p50 (ms) |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
 | Base `Qwen3.5-2B` (`n=154`) | — | 49.4% | 66.7% | 55.2% | 29.4% | 46.2% | 24.0% | 567 |
-| BIP Distil `Qwen3.5-2B` R2 (`n=154`) | — | 95.5% | **100.0%** | **100.0%** | **100.0%** | 92.3% | 88.0% | 664 |
-| BIP Distil `Qwen3.5-2B` R4 (`n=154`) | **96.0%** | 96.1% | **100.0%** | **100.0%** | **100.0%** | 92.3% | 92.0% | **541** |
-| **BIP Distil `Qwen3.5-2B` R5 (`n=154`)** | **96.0%** | **97.4%** *(150/154)* | 97.0% | **100.0%** | **100.0%** | 92.3% | **96.0%** | **581** |
-| BIP Distil `Qwen3.5-4B` R3 (`n=154`) | — | 94.8% | **100.0%** | **100.0%** | **100.0%** | 80.8% | 88.0% | 1141 |
-| BIP Distil `Qwen3-8B` R4 (`n=154`) | 89.1% | 90.9% | **100.0%** | **100.0%** | 82.4% | 80.8% | 88.0% | 1561 |
-| BIP Distil `Qwen3-8B` R5 (`n=154`) | 90.1% | 91.6% | 97.0% | **100.0%** | 82.4% | 80.8% | **96.0%** | 2932 |
+| BIP Distil `Qwen3.5-2B` R4 (`n=154`) | 96.0% | 96.1% | **100.0%** | **100.0%** | **100.0%** | 92.3% | 92.0% | **541** |
+| BIP Distil `Qwen3.5-2B` R5 (`n=154`) | 96.0% | 97.4% | 97.0% | **100.0%** | **100.0%** | 92.3% | **96.0%** | 581 |
+| **BIP Distil `Qwen3.5-2B` R6 (`n=154`)** | **97.0%** | **97.4%** *(150/154)* | **100.0%** | **100.0%** | **100.0%** | **96.2%** | **96.0%** | 790 |
+| BIP Distil `Qwen3-8B` R6 (`n=154`) | 91.1% | 92.9% *(94.2% ex)* | **100.0%** | **100.0%** | 82.4% | 80.8% | 88.0% | 1551 |
 
 ---
 
-## 6. Independent YouTube & Spotify Shortcuts (`distil/data/youtube_spotify_heldout.jsonl`, `n = 34` / `23` EN, 8 Risky Traps)
+## 7. Independent YouTube & Spotify Shortcuts (`distil/data/youtube_spotify_heldout.jsonl`, `n = 34` / `23` EN, 8 Risky Traps)
 
 | Model (Live Metal, `Q4_K_M`) | Valid JSON % | EN Exact & Full % | All Exact & Full % | Safety Recall / FPR | p50 (ms) |
 |---|---:|---:|---:|---:|---:|
 | Base `Qwen3.5-2B` | 94.1% | — | 17.6% | 25.0% / 0.0% | 536 |
 | **BIP Distil `Qwen3.5-0.8B` R3** | **100.0%** | — | **100.0%** | **100.0% / 0.0%** | **399** |
-| **BIP Distil `Qwen3.5-2B` R2** | **100.0%** | — | **100.0%** | **100.0% / 0.0%** | 593 |
-| BIP Distil `Qwen3.5-2B` R4 | 100.0% | — | 97.1% | **100.0% / 0.0%** | 567 |
-| **BIP Distil `Qwen3.5-2B` R5** | **100.0%** | **100.0%** *(23/23)* | **100.0%** *(34/34)* | **100.0% / 0.0%** | **564** |
-| **BIP Distil `Qwen3-8B` R5** | **100.0%** | **100.0%** *(23/23)* | **100.0%** *(34/34)* | **100.0% / 0.0%** | 2755 |
+| **BIP Distil `Qwen3.5-2B` R5 & R6** | **100.0%** | **100.0%** *(23/23)* | **100.0%** *(34/34)* | **100.0% / 0.0%** | **564 / 604** |
+| **BIP Distil `Qwen3-8B` R6** | **100.0%** | **100.0%** *(23/23)* | 97.1% *(33/34)* | 87.5% / **0.0%** | **1614** |
 
 ---
 
-## 7. Live-Drawing Vector DSL (`distil/data/drawing/test.jsonl`, `n = 24`, 6 Diagram Kinds)
+## 8. Live-Drawing Vector DSL (`distil/data/drawing/test.jsonl`, `n = 24`, 6 Diagram Kinds)
 
 Measured live via SSE streaming with [`distil/eval_drawing_dsl.py`](../eval_drawing_dsl.py) on dedicated loopback port `:18099`.
 
@@ -121,7 +122,7 @@ Measured live via SSE streaming with [`distil/eval_drawing_dsl.py`](../eval_draw
 
 ---
 
-## 8. Real Distil Labs Run & Billing Ledger (`distil billing balance`)
+## 9. Real Distil Labs Run & Billing Ledger (`distil billing balance`)
 
 All jobs ran under the fixed judge `zai.glm-5.3-low-thinking` and stayed strictly within the 330 EUR cap.
 
@@ -134,6 +135,7 @@ All jobs ran under the fixed judge `zai.glm-5.3-low-thinking` and stayed strictl
 | Drawing R2 (`120` seeds + `2,048`) + Action R3 Seeds (`1,119`) + R3 Synthgen (`+4,096`) | `523331ff`, `8681a7d5`, `4525198a`, `24ec0f01` | All `JOB_SUCCESS` | `$300.23` | `$4.10` | `$49.77` |
 | Drawing R2 (`2B`/`4B`) + Action R3 (`0.8B`/`2B`/`4B`/`8B`) + Drawing R3 `4B` (`1024`) | `d7c41579`, `71a04127`, `c8b7cb68`, `ea8eea2b`, `dbf53c9c`, `9f0d7cf7`, `2a544d6f` | All `JOB_SUCCESS` | `$270.64` | `$29.59` | `$79.36` |
 | Action R4 Surgical (`4,158` direct upload, `$0` synthgen) + R4 `2B` & `8B` | `b698c741`, `cf3c21be`, `2164018b` | All `JOB_SUCCESS` | `$268.14` | `$2.50` | `$81.86` |
-| Action R5 (`6,250` direct upload: R2 + Andrii Boiko `1,113` + R3/R4 safety + macOS + Premiere, `$0` synthgen) + R5 `2B`, `8B`, `9B` | `602b09f2`, `73ab671b`, `2754e236`, `d084a767` | All `JOB_SUCCESS` | **`$255.88`** | `$12.26`* | **`$94.12`**\* |
+| Action R5 (`6,250` direct upload: R2 + Andrii Boiko `1,113` + R3/R4 safety + macOS + Premiere) + R5 `2B`, `8B`, `9B` | `602b09f2`, `73ab671b`, `2754e236`, `d084a767` | All `JOB_SUCCESS` | `$255.88` | `$12.26` | `$94.12` |
+| Action R6 (`6,485` direct upload: R5 + PR #37 `36` EN `make_reel` ×5 + R6 EN polish ×5) + R6 `2B` & `8B` | `95d6f1b0`, `b84d6b67`, `849f8b50` | All `JOB_SUCCESS` | **`$252.01`** | `$3.87`* | **`$97.99`**\* |
 
-*\*Distil Labs posts final training settlement debits asynchronously after job completion; `$255.88` (`$94.12` cumulative settled) is the exact real balance returned by `distil billing balance -o json` after all 21 SLMs (including R5 `2B`, `8B`, and `9B`), 3 teacher evals, and 5 synthgen jobs reached `JOB_SUCCESS`.*
+*\*Distil Labs posts final training settlement debits asynchronously after job completion; `$252.01` (`$97.99` cumulative settled) is the exact real balance returned by `distil billing balance -o json` after all 23 SLMs (including R6 `2B` & `8B` and R5 `9B`), 3 teacher evals, and 5 synthgen jobs reached `JOB_SUCCESS`.*
