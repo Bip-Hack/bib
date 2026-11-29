@@ -268,6 +268,41 @@ def _fuzzy_ratio(a: str, b: str) -> float:
     return difflib.SequenceMatcher(None, a_low, b_low).ratio() * 100.0
 
 
+def _plain_ratio(a: str, b: str) -> float:
+    """Whole-string similarity (no partial/substring credit)."""
+    a_low, b_low = a.lower(), b.lower()
+    if a_low == b_low:
+        return 100.0
+    if HAS_RAPIDFUZZ and _rf_fuzz is not None:
+        return float(_rf_fuzz.ratio(a_low, b_low))
+    return difflib.SequenceMatcher(None, a_low, b_low).ratio() * 100.0
+
+
+# Web services a user may name like an app. Typos of these are corrected to the canonical name
+# ("open linekdin" -> "open LinkedIn") so the open_app web fallback can find the URL, but only when
+# no installed app matched first. Whole-string similarity only: "line" must never become LinkedIn.
+_WEB_SERVICE_NAMES: tuple[str, ...] = (
+    "LinkedIn",
+    "YouTube",
+    "Gmail",
+    "GitHub",
+    "WhatsApp",
+    "Notion",
+    "Figma",
+    "ChatGPT",
+    "Reddit",
+    "Netflix",
+    "Instagram",
+    "Twitter",
+    "Wikipedia",
+    "Google Maps",
+    "Google Docs",
+    "Google Drive",
+    "Google Calendar",
+)
+_WEB_SERVICE_MIN_RATIO = 80.0
+
+
 @dataclass(slots=True)
 class EntityMatch:
     original: str
@@ -488,7 +523,13 @@ class EntityResolver:
                 # Guard against matching very short words to very long phrases
                 if abs(len(raw) - len(canonical)) > max(8, len(raw) * 2):
                     continue
-                score = _fuzzy_ratio(raw, canonical)
+                # A spoken name clearly LONGER than the candidate must match as a whole word, never by
+                # substring credit: WRatio("whatsapp", "App") = 90 rewrote "open whatsapp" to "open App".
+                # (A shorter spoken name may still expand: "chrome" -> "Google Chrome".)
+                if len(canonical) * 4 < len(raw) * 3:
+                    score = _plain_ratio(raw, canonical)
+                else:
+                    score = _fuzzy_ratio(raw, canonical)
                 if cand_p and (cand_p == ref_p or (cand_a and cand_a == ref_a)):
                     score = min(100.0, score + 18.0)
                 elif cand_p and ref_p and (cand_p.startswith(ref_p[:3]) or ref_p.startswith(cand_p[:3])):
@@ -496,6 +537,19 @@ class EntityResolver:
 
                 if score >= self._threshold and (best is None or score > best.score):
                     best = EntityMatch(original=raw, resolved=canonical, category=cat, score=score)
+        return best
+
+    @staticmethod
+    def match_web_service(candidate: str) -> EntityMatch | None:
+        """Correct a typo'd web service name ("linekdin" -> "LinkedIn"); exact names are left alone."""
+        raw = " ".join(candidate.strip().split())
+        if len(raw) < 4 or raw.lower() in _STOP_SLOTS:
+            return None
+        best: EntityMatch | None = None
+        for canonical in _WEB_SERVICE_NAMES:
+            score = _plain_ratio(raw, canonical)
+            if score >= _WEB_SERVICE_MIN_RATIO and (best is None or score > best.score):
+                best = EntityMatch(original=raw, resolved=canonical, category="web", score=score)
         return best
 
     def _find_exact_installed_app(self, candidate: str) -> str | None:
@@ -561,6 +615,8 @@ class EntityResolver:
                     hit = self._resolve_app_alias(ent)
                 if hit is None:
                     hit = self.match_entity(ent, categories=_cats)
+                if hit is None and _slot_cat == "app":
+                    hit = self.match_web_service(ent)
 
                 drop_article = bool(
                     has_article and is_explicit_app_cmd and hit is not None and hit.category == "app"
