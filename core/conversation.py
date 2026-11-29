@@ -643,6 +643,12 @@ class SmallTalk:
         return bool(self.last_joke_ts) and time.monotonic() - self.last_joke_ts <= within
 
 
+_KIND_FAIL_LINES = {
+    "window_new": "Couldn't open another window.", "window_close": "Couldn't close the window.",
+    "tab_new": "Couldn't open a new tab.", "tab_close": "Couldn't close the tab.", "close_group": "Couldn't close them.",
+    "reopen_group": "Couldn't reopen them.", "reopen_closed": "Couldn't reopen it.", "open_app": "Couldn't open that app.",
+    "quit_apps": "Couldn't close that app.", "screenshot": "Couldn't take the screenshot.",
+}
 _WINDOW_KIND_PREFIXES = ("window_", "tab_", "close_", "reopen_")
 _PEOPLE_APPS = frozenset({"Slack", "Telegram", "WhatsApp", "Messages", "Discord", "Mail", "Signal", "Microsoft Teams"})
 _SHORT_APPS = {"Google Chrome": "Chrome", "Visual Studio Code": "VS Code", "Microsoft Teams": "Teams", "System Settings": "Settings"}
@@ -1001,8 +1007,8 @@ def parse_segment(segment: str, mem: WorkingMemory, ctx: ParseContext) -> Action
         re.fullmatch(r"(?:close|shut)\s+(?:all\s+(?:of\s+)?|every\s+)(?:the\s+|my\s+)?(.+?)\s+windows?", s)
     if m:
         app = _resolve_app_name(m.group(1), ctx) if m.group(1) else ""
-        if m.group(1) and not app:
-            return None
+        if m.group(1) and (not app or app not in _BROWSERS):
+            return None  # "close all finder windows": the existing route (N32)
         return Action("close_app_windows", {"app": app or ""})
     m = re.fullmatch(rf"(?:close|shut)\s+({_GROUP})(?:\s+(?:windows|tabs|apps|ones))?", s)
     if m:
@@ -1832,12 +1838,17 @@ class ChainExecutor:
         closer = getattr(self.fx, "close_window", None)
         if st is not None and st.windows == 0:
             raise ActionFailed(f"No {_short_app(app)} windows open.")
+        left = st.windows if st is not None else None
         if st is not None and st.ids and closer is not None:
             for wid in list(st.ids):
                 ok = await closer(app, wid)
-                self._tools.append({"tool": "close_window", "args": {"app": app, "id": wid}, "ok": bool(ok), "ms": 0.0})
-        else:
-            n = (st.windows if st is not None else await self.fx.window_count(app)) or 1
+                if ok:
+                    self._tools.append({"tool": "close_window", "args": {"app": app, "id": wid}, "ok": True, "ms": 0.0})
+            s1 = await self.fx.browser_state(app)
+            left = s1.windows if s1 is not None else left
+        if left is None or left > 0:
+            # No AX (or some ids would not close): one chord per remaining window, as before v1.0.3.
+            n = (left if left is not None else await self.fx.window_count(app)) or 1
             if (await self.fx.front_app()) != app:
                 await self._activate(app)
             for _ in range(min(int(n), 12)):
@@ -2727,7 +2738,7 @@ class ConversationLane:
                     continue
                 except Exception as exc:  # never let one segment kill the daemon turn
                     res.ok = False
-                    res.line = f"Couldn't {seg.text}."
+                    res.line = _KIND_FAIL_LINES.get(action.kind, "Oops, that didn't work. Want me to try again?")
                     res.speech_reason = "failure"
                     self._log(f"[conversation] segment '{seg.text}' error: {exc}")
                 res.tools = list(self.executor._tools)
@@ -3303,7 +3314,7 @@ def _ax_bridge() -> Any | None:
     if _AX is None:
         try:
             _AX = _AXBridge()
-        except (OSError, AttributeError, ValueError):
+        except Exception:  # noqa: BLE001 - AX is an enhancement, never a gate: the chord path runs without it
             _AX = False
     return _AX or None
 
@@ -3426,7 +3437,10 @@ class DaemonEffects:
                 self._pin_pid = named[0].pid if named else 0
         ax = _ax_bridge() if self.live else None
         if ax is not None and self._pin_pid:
-            ax_wins = await asyncio.to_thread(ax.windows, self._pin_pid)
+            try:
+                ax_wins = await asyncio.to_thread(ax.windows, self._pin_pid)
+            except Exception:  # noqa: BLE001 - AX timeout / broken bridge: the CGWindowList count below
+                ax_wins = None
             if ax_wins is not None:  # v1.0.3: every Space, full screen and minimized included
                 return browser_state_from_ax(ax_wins)
         return browser_state_from_windows(app, wins, pid=self._pin_pid)
@@ -3457,6 +3471,12 @@ class DaemonEffects:
         return {"x": int(x0 + sw * 0.12) + off, "y": int(y0 + sh * 0.12) + off, "w": w, "h": h}
 
     async def normalize_window(self, app: str, window_id: str, index: int = 0) -> bool:
+        try:
+            return await self._normalize_window(app, window_id, index)
+        except Exception:  # noqa: BLE001 - the window stays as macOS made it; the chord already worked
+            return False
+
+    async def _normalize_window(self, app: str, window_id: str, index: int = 0) -> bool:
         """v1.0.3: a window Bip created in native full screen leaves it and gets a normal ~60% cascaded frame.
 
         Only ever called for ids Bip itself just created; the user's own windows are never touched.
@@ -3489,7 +3509,10 @@ class DaemonEffects:
         ax = _ax_bridge() if self.live else None
         if ax is None or not self._pin_pid:
             return False
-        return bool(await asyncio.to_thread(ax.close, self._pin_pid, window_id))
+        try:
+            return bool(await asyncio.to_thread(ax.close, self._pin_pid, window_id))
+        except Exception:  # noqa: BLE001 - the caller falls back to the chord
+            return False
 
     def unpin(self) -> None:
         self._pin_app, self._pin_pid = "", 0
@@ -3546,7 +3569,10 @@ class DaemonEffects:
         pid = await self._front_pid(app) if ax is not None else 0
         if ax is None or not pid:
             return None
-        return await asyncio.to_thread(ax.focused_field, pid)
+        try:
+            return await asyncio.to_thread(ax.focused_field, pid)
+        except Exception:  # noqa: BLE001 - unknown field: send presses Return unverified
+            return None
 
     async def latest_screenshot(self) -> str:
         """The newest screenshot file (Desktop, Pictures/Screenshots, Bip's own folder); '' when none."""

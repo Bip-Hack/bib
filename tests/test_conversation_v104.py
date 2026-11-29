@@ -608,3 +608,46 @@ def test_thank_you_after_a_joke_says_anytime_even_in_quiet_mode() -> None:
     run(say(lane, "tell me a joke"))
     run(say(lane, "thank you"))
     assert spoken[-1] == "Anytime!" and len(spoken) == 2
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# 10:05 regression: AX is an enhancement, never a gate (the oracle's ctypes raised TypeError -> every window died)
+# ---------------------------------------------------------------------------------------------------------------
+
+
+def test_ax_bridge_any_construction_error_means_no_ax(monkeypatch: pytest.MonkeyPatch) -> None:
+    class _Boom:
+        def __init__(self) -> None:
+            raise TypeError("the _handle attribute of the second argument must be an integer")
+
+    monkeypatch.setattr(conv, "_AX", None)
+    monkeypatch.setattr(conv, "_AXBridge", _Boom)
+    assert conv._ax_bridge() is None
+
+
+def test_daemon_effects_ax_calls_that_raise_fall_back(monkeypatch: pytest.MonkeyPatch) -> None:
+    class _BadAX:
+        def __getattr__(self, name: str) -> Any:
+            def _raise(*a: Any, **k: Any) -> Any:
+                raise TypeError("broken bridge")
+
+            return _raise
+
+    monkeypatch.setattr(conv, "_ax_bridge", lambda: _BadAX())
+    fx = conv.DaemonEffects.__new__(conv.DaemonEffects)
+    fx.live, fx._pin_pid, fx._pin_app, fx._objc = True, 42, "Google Chrome", None
+    assert run(fx.close_window("Google Chrome", "7")) is False
+    assert run(fx.normalize_window("Google Chrome", "7")) is False
+
+
+def test_failure_line_of_a_crashed_segment_is_grammatical(monkeypatch: pytest.MonkeyPatch) -> None:
+    mac = Mac104()
+    lane, _model, _traces, spoken = make_lane(mac)
+    run(say(lane, "open a window"))
+
+    async def _boom(act: conv.Action) -> bool:
+        raise TypeError("x")
+
+    monkeypatch.setattr(lane.executor, "run", _boom)
+    run(say(lane, "one more"))
+    assert spoken[-1] == "Couldn't open another window."
