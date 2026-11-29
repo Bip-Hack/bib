@@ -71,6 +71,9 @@ enum BibNotchScene {
 
     static func presentation(state: PlovAppState, model: BibNotchModel) -> NotchPresentation {
         if model.isDragging { return .folded }
+        if state.isGlassPanelOpen && model.edge == .top {
+            return activity(for: state).isLive ? .stage : .folded
+        }
         if notchAnswer(state: state, model: model) != nil { return .open }
         return NotchPresentation.resolve(dockState: state.notchState, activity: activity(for: state))
     }
@@ -193,8 +196,21 @@ enum BibNotchScene {
         let panel = model.panelSize
         let presentation = presentation(state: state, model: model)
         var bodySize = NotchLayout.bodySize(edge: edge, presentation: presentation, cutout: model.joinedCutout)
-        if let answer = notchAnswer(state: state, model: model) {
-            // The notch itself drops down around the answer: one continuous black shape.
+        if state.isGlassPanelOpen, edge == .top, !model.isDragging {
+            // Match the attached glass panel's exact width so the notch cap flares once from the
+            // top bezel and flows down into the panel with zero stair-step.
+            let metrics = BibGlassPanelMetrics()
+            let isBar = !state.panelSession.hasTurns
+                && !state.panelSession.isAwaitingAnswer
+                && !state.isVoiceListening
+            let attachedWidth = isBar ? metrics.compactWidth : metrics.width(isExpanded: state.panelSession.isExpanded)
+            let flare = model.joinedCutout != nil ? NotchLayout.cutoutFilletRadius : NotchLayout.curlRadius
+            bodySize = NotchLayout.BodySize(
+                length: attachedWidth + 2 * flare,
+                depth: model.joinedCutout?.height ?? 28
+            )
+        } else if let answer = notchAnswer(state: state, model: model) {
+            // The notch itself drops down around the answer, melting from black into glass.
             bodySize = NotchLayout.BodySize(
                 length: NotchAnswerLayout.width,
                 depth: NotchAnswerLayout.depth(for: answer.text, headerBand: model.joinedCutout?.height ?? 0)
@@ -244,8 +260,12 @@ struct BibNotchView: View {
     let actions: BibNotchActions
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     private var activity: BibNotchActivity { BibNotchScene.activity(for: state) }
+    private var isTopPanelBridge: Bool {
+        state.isGlassPanelOpen && model.edge == .top && !model.isDragging
+    }
 
     var body: some View {
         let regions = BibNotchScene.regions(state: state, model: model)
@@ -337,21 +357,94 @@ struct BibNotchView: View {
     // MARK: - Body
 
     private func notchBody(regions: BibNotchScene.Regions, presentation: NotchPresentation) -> some View {
+        let flare = model.joinedCutout != nil ? NotchLayout.cutoutFilletRadius : NotchLayout.curlRadius
+        let corner = isTopPanelBridge ? 0 : cornerRadius(for: presentation)
         let shape = NotchShape(
             edge: model.edge,
-            flareRadius: model.joinedCutout != nil ? NotchLayout.cutoutFilletRadius : NotchLayout.curlRadius,
-            cornerRadius: cornerRadius(for: presentation),
+            flareRadius: flare,
+            cornerRadius: corner,
             bezelHidden: 1
         )
+        let isDanger = state.pendingApproval?.requiresConfirmation == true || state.beamMode == .alert
+        let hasNotchAnswer = BibNotchScene.notchAnswer(state: state, model: model) != nil
+
         return ZStack {
-            // The shadow lives on the plain black shape only: on a group that
-            // also holds the animated contents it was re-rasterised every frame.
-            shape
-                .fill(Color.black)
-                .shadow(color: .black.opacity(shadowOpacity(for: presentation)), radius: presentation == .open ? 18 : 6, y: 2)
-            shape
-                .stroke(rimGradient, lineWidth: 1)
-                .opacity(model.joinedCutout != nil ? 0 : rimOpacity(for: presentation))
+            if isTopPanelBridge {
+                // Pure black hardware-notch bridge feeding seamlessly into the glass panel's
+                // black top edge (zero horizontal seam line at the window boundary).
+                shape.fill(Color.black)
+            } else if presentation == .open {
+                // Short answer or open notch deck: solid black at the hardware notch melting
+                // smoothly into translucent frosted glass refracting the live desktop behind it.
+                let cutoutDepth = model.joinedCutout?.height ?? (model.edge.isVertical ? 14 : 26)
+                let solidFrac = min(0.36, cutoutDepth / max(1, regions.bodySize.depth))
+                BipNotchToGlassBackground(
+                    edge: model.edge,
+                    isWeldedToBezel: true,
+                    solidNotchFraction: solidFrac,
+                    backdropLuminance: state.backdropLuminance,
+                    backdropTint: state.backdropTint,
+                    reduceTransparency: reduceTransparency,
+                    flareInset: flare,
+                    cornerRadius: corner
+                )
+                .clipShape(shape)
+                .shadow(color: .black.opacity(0.34), radius: 22, y: 8)
+
+                if let cutout = model.joinedCutout, model.edge == .top {
+                    // Keep the physical camera cutout center 100% pure black.
+                    UnevenRoundedRectangle(bottomLeadingRadius: 8, bottomTrailingRadius: 8, style: .continuous)
+                        .fill(Color.black)
+                        .frame(width: cutout.width + 8, height: cutout.height)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                }
+
+                BipIridescentRim(
+                    shape: shape,
+                    weldedEdge: model.edge,
+                    isFlowing: activity.isLive || state.panelSession.isStreamingBibTurn || hasNotchAnswer,
+                    isDanger: isDanger,
+                    lineWidth: 1.25,
+                    innerGlowWidth: 6.5
+                )
+            } else {
+                // Folded, peek, or stage: adaptive smoked glass wings anchored pure black at the cutout/bezel.
+                BipNotchToGlassBackground(
+                    edge: model.edge,
+                    isWeldedToBezel: true,
+                    solidNotchFraction: model.joinedCutout != nil ? 0.56 : 0.30,
+                    backdropLuminance: state.backdropLuminance,
+                    backdropTint: state.backdropTint,
+                    reduceTransparency: reduceTransparency,
+                    flareInset: flare,
+                    cornerRadius: corner
+                )
+                .clipShape(shape)
+                .shadow(color: .black.opacity(shadowOpacity(for: presentation)), radius: 8, y: 2)
+
+                if let cutout = model.joinedCutout, model.edge == .top {
+                    UnevenRoundedRectangle(bottomLeadingRadius: 8, bottomTrailingRadius: 8, style: .continuous)
+                        .fill(Color.black)
+                        .frame(width: cutout.width + 10, height: cutout.height)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                }
+
+                if activity.isLive || presentation == .peek || isDanger {
+                    BipIridescentRim(
+                        shape: shape,
+                        weldedEdge: model.edge,
+                        isFlowing: activity.isLive,
+                        isDanger: isDanger,
+                        lineWidth: activity.isLive ? 1.15 : 0.85,
+                        innerGlowWidth: activity.isLive ? 5.0 : 3.0
+                    )
+                } else {
+                    shape
+                        .stroke(rimGradient, lineWidth: 0.85)
+                        .opacity(model.joinedCutout != nil ? 0.45 : rimOpacity(for: presentation))
+                }
+            }
+
             bodyContent(presentation: presentation, size: regions.bodySize)
                 .clipShape(shape)
         }
@@ -515,6 +608,21 @@ struct BibNotchView: View {
                 statusDot
             }
             .padding(contentInsets)
+        } else if isTopPanelBridge {
+            if let cutout = model.joinedCutout {
+                CutoutWings(bodyLength: currentBodyLength, cutout: cutout, insetsFromBody: 22, alignsToOuterEdges: true) {
+                    wordmark.opacity(0.75)
+                } right: {
+                    statusDot
+                }
+            } else {
+                HStack(spacing: 0) {
+                    wordmark.opacity(0.75)
+                    Spacer(minLength: cameraGap)
+                    statusDot.frame(width: 18)
+                }
+                .padding(.horizontal, 22)
+            }
         } else if let cutout = model.joinedCutout {
             CutoutWings(bodyLength: currentBodyLength, cutout: cutout) {
                 ghost(size: 14, animates: false)
@@ -604,6 +712,25 @@ struct BibNotchView: View {
                     .frame(width: 30, height: 20)
             }
             .padding(contentInsets)
+        } else if isTopPanelBridge {
+            // The attached glass panel directly underneath carries BIP's Loaf avatar;
+            // keep only the quiet wordmark and live waveform in the top bridge band.
+            if let cutout = model.joinedCutout {
+                CutoutWings(bodyLength: currentBodyLength, cutout: cutout, insetsFromBody: 22, alignsToOuterEdges: true) {
+                    wordmark.opacity(0.82)
+                } right: {
+                    NotchStageIndicator(activity: activity, state: state)
+                        .frame(width: 34, height: 20)
+                }
+            } else {
+                HStack(spacing: 7) {
+                    wordmark.opacity(0.82)
+                    Spacer(minLength: cameraGap)
+                    NotchStageIndicator(activity: activity, state: state)
+                        .frame(width: 34, height: 20)
+                }
+                .padding(.horizontal, 22)
+            }
         } else if let cutout = model.joinedCutout {
             // Beside the camera the eyes and the live indicator say it all: no words that
             // could run under the cutout.
@@ -713,12 +840,20 @@ struct BibNotchView: View {
 
     private func answerContent(_ turn: BibPanelTurn) -> some View {
         let joined = model.joinedCutout
+        let glassParams = BipAdaptiveGlassParameters.resolve(
+            backdropLuminance: state.backdropLuminance,
+            isWeldedToBezel: true,
+            reduceTransparency: reduceTransparency
+        )
         return VStack(alignment: .leading, spacing: 0) {
-            // Header band: eyes on the left wing, the live voice and close on the right.
+            // Header band: BIP's glowing eyes on the left wing, live voice and close on the right.
             Group {
                 if let joined {
                     CutoutWings(bodyLength: NotchAnswerLayout.width, cutout: joined, insetsFromBody: NotchLayout.curlRadius + 18, alignsToOuterEdges: true) {
-                        ghost(size: 22, animates: true)
+                        HStack(spacing: 6) {
+                            ghost(size: 22, animates: true)
+                            wordmark
+                        }
                     } right: {
                         answerHeaderControls
                     }
@@ -737,7 +872,8 @@ struct BibNotchView: View {
                 text: turn.text,
                 reveal: turn.reveal,
                 isError: turn.isError,
-                fontSize: 15.5
+                fontSize: 15.5,
+                textShadowOpacity: glassParams.textShadowOpacity
             )
             .lineLimit(NotchAnswerLayout.maxLines)
             .padding(.top, 8)
@@ -780,9 +916,13 @@ struct BibNotchView: View {
             Button(action: actions.onFoldAnswer) {
                 Image(systemName: "xmark")
                     .font(.system(size: 9.5, weight: .bold))
-                    .foregroundStyle(BipInk.mute)
+                    .foregroundStyle(Color.white.opacity(0.84))
                     .frame(width: 22, height: 22)
-                    .background(Circle().fill(BipInk.ink2))
+                    .background(
+                        Circle()
+                            .fill(Color.white.opacity(0.12))
+                            .overlay(Circle().strokeBorder(Color.white.opacity(0.16), lineWidth: 0.6))
+                    )
                     .contentShape(Circle())
             }
             .buttonStyle(NotchPressStyle())
@@ -815,17 +955,17 @@ struct BibNotchView: View {
             if let latency = state.latencyMs {
                 Text(BibAnswerText.latencyLabel(milliseconds: latency))
                     .font(.system(size: 11, weight: .medium, design: .monospaced))
-                    .foregroundStyle(BipInk.faint)
+                    .foregroundStyle(Color.white.opacity(0.56))
             }
         }
-        .foregroundStyle(BipInk.mute)
+        .foregroundStyle(Color.white.opacity(0.84))
         .lineLimit(1)
         .padding(.horizontal, 10)
         .frame(height: 24)
         .background(
             Capsule(style: .continuous)
-                .fill(BipInk.ink2)
-                .overlay(Capsule(style: .continuous).strokeBorder(BipInk.line, lineWidth: 0.5))
+                .fill(Color.black.opacity(0.32))
+                .overlay(Capsule(style: .continuous).strokeBorder(Color.white.opacity(0.16), lineWidth: 0.6))
         )
     }
 
@@ -945,19 +1085,36 @@ private struct NotchCardEmerge: ViewModifier {
 
 // MARK: - Settings card
 
-/// BIP's settings, docked under the open deck in the notch's own black card.
+/// BIP's settings, docked under the open deck in frosted adaptive glass.
 private struct NotchSettingsCardSurface: View {
     let state: PlovAppState
     let direction: NotchCardDirection
     let actions: BibNotchActions
 
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
     var body: some View {
         let shape = NotchCardShape(direction: direction, cornerRadius: 20)
         ZStack {
-            shape.fill(Color.black)
-            shape.stroke(
-                LinearGradient(colors: [.white.opacity(0.15), .white.opacity(0.05)], startPoint: .top, endPoint: .bottom),
-                lineWidth: 0.75
+            BipNotchToGlassBackground(
+                edge: .top,
+                isWeldedToBezel: false,
+                solidNotchFraction: 0,
+                backdropLuminance: state.backdropLuminance,
+                backdropTint: state.backdropTint,
+                reduceTransparency: reduceTransparency,
+                blurInsets: shape.contentInsets,
+                cornerRadius: 20
+            )
+            .clipShape(shape)
+
+            BipIridescentRim(
+                shape: shape,
+                weldedEdge: nil,
+                isFlowing: false,
+                isDanger: false,
+                lineWidth: 0.9,
+                innerGlowWidth: 4.0
             )
             BipNotchSettingsCard(
                 state: state,

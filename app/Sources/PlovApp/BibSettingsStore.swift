@@ -26,6 +26,9 @@ final class BibSettingsStore {
             if settings.spicyMode != oldValue.spicyMode {
                 onSpicyModeChanged?(settings.spicyMode)
             }
+            if settings.screenEdgeGlowEnabled != oldValue.screenEdgeGlowEnabled {
+                onScreenEdgeGlowChanged?(settings.screenEdgeGlowEnabled)
+            }
             scheduleEngineSync()
         }
     }
@@ -57,6 +60,7 @@ final class BibSettingsStore {
     var onPlacementChanged: (@MainActor (BibPlacement) -> Void)?
     var onSpeakRepliesChanged: (@MainActor (Bool) -> Void)?
     var onSpicyModeChanged: (@MainActor (Bool) -> Void)?
+    var onScreenEdgeGlowChanged: (@MainActor (Bool) -> Void)?
     var onHandoffStatusChanged: (@MainActor (BibCloudHandoffStatus, Bool) -> Void)?
 
     private var engineBaseURL: URL
@@ -235,6 +239,12 @@ final class BibSettingsStore {
     func absorbExternalSpicyState(enabled: Bool) {
         if settings.spicyMode != enabled {
             settings.spicyMode = enabled
+        }
+    }
+
+    func absorbExternalScreenEdgeGlowState(enabled: Bool) {
+        if settings.screenEdgeGlowEnabled != enabled {
+            settings.screenEdgeGlowEnabled = enabled
         }
     }
 

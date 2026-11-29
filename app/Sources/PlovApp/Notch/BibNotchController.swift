@@ -78,6 +78,8 @@ final class BibNotchController {
     private var foldWork: DispatchWorkItem?
     /// Folds a short notch answer ~8 s after BIP stops speaking, unless the pointer rests on it.
     private var answerFoldTask: Task<Void, Never>?
+    /// Low-duty below-window desktop luminance sampler active only while glass surfaces are visible.
+    private var backdropSampleTask: Task<Void, Never>?
     private var hintWork: DispatchWorkItem?
 
     // Press and drag tracking.
@@ -140,16 +142,21 @@ final class BibNotchController {
         installMonitorsIfNeeded()
         observeState()
         panel?.orderFrontRegardless()
+        refreshBackdropSample()
+        syncBackdropSamplingLoop()
         syncMouseInteractivity(at: NSEvent.mouseLocation)
     }
 
     func hide() {
         isStarted = false
         cancelHoverWork()
+        backdropSampleTask?.cancel()
+        backdropSampleTask = nil
         stopFollowing()
         removeMonitors()
         model.isDragging = false
         model.showsHint = false
+        state.notchScreenRect = nil
         state.handleNotchEvent(.dockModeDeactivated)
         chatPanel?.dismissChatPanel()
         panel?.allowsKeyFocus = false
@@ -303,7 +310,80 @@ final class BibNotchController {
         if panel.frame != frame {
             panel.setFrame(frame, display: true)
         }
+        publishNotchGeometry()
         updateInteractiveRects()
+    }
+
+    private func publishNotchGeometry() {
+        state.notchEdge = model.edge
+        guard isStarted, let appKitBody = bodyFrame, let primaryHeight = NSScreen.screens.first?.frame.height else {
+            state.notchScreenRect = nil
+            return
+        }
+        let cgRect = CGRect(
+            x: appKitBody.minX,
+            y: primaryHeight - appKitBody.maxY,
+            width: appKitBody.width,
+            height: appKitBody.height
+        )
+        if state.notchScreenRect != cgRect {
+            state.notchScreenRect = cgRect
+        }
+    }
+
+    func refreshBackdropSample() {
+        guard isStarted, let panel, let screen = currentScreen() else { return }
+        let sampleW: CGFloat = min(320, screen.frame.width * 0.35)
+        let sampleH: CGFloat = min(220, screen.frame.height * 0.25)
+        let appKitBody = bodyFrame ?? CGRect(x: screen.frame.midX - 140, y: screen.frame.maxY - 32, width: 280, height: 32)
+        let sampleRect: CGRect = switch model.edge {
+        case .top:
+            CGRect(x: appKitBody.midX - sampleW / 2, y: max(screen.frame.minY, appKitBody.minY - sampleH), width: sampleW, height: sampleH)
+        case .bottom:
+            CGRect(x: appKitBody.midX - sampleW / 2, y: min(screen.frame.maxY - sampleH, appKitBody.maxY), width: sampleW, height: sampleH)
+        case .left:
+            CGRect(x: appKitBody.maxX, y: appKitBody.midY - sampleH / 2, width: sampleW, height: sampleH)
+        case .right:
+            CGRect(x: max(screen.frame.minX, appKitBody.minX - sampleW), y: appKitBody.midY - sampleH / 2, width: sampleW, height: sampleH)
+        }
+        guard let sample = BipBackdropSampler.sampleBelow(
+            windowNumber: panel.windowNumber,
+            globalAppKitRect: sampleRect
+        ) else { return }
+
+        if abs(state.backdropLuminance - sample.luminance) > 0.015 {
+            state.backdropLuminance = sample.luminance
+        }
+        let dr = abs(state.backdropTint.red - sample.tint.red)
+            + abs(state.backdropTint.green - sample.tint.green)
+            + abs(state.backdropTint.blue - sample.tint.blue)
+        if dr > 0.025 {
+            state.backdropTint = sample.tint
+        }
+    }
+
+    private func syncBackdropSamplingLoop() {
+        let presentation = BibNotchScene.presentation(state: state, model: model)
+        let needsSampling = isStarted && (presentation != .folded || state.isGlassPanelOpen)
+        if !needsSampling {
+            backdropSampleTask?.cancel()
+            backdropSampleTask = nil
+            return
+        }
+        guard backdropSampleTask == nil else { return }
+        refreshBackdropSample()
+        backdropSampleTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(850))
+                guard let self, !Task.isCancelled, self.isStarted else { return }
+                let currentPres = BibNotchScene.presentation(state: self.state, model: self.model)
+                if currentPres == .folded && !self.state.isGlassPanelOpen {
+                    self.backdropSampleTask = nil
+                    return
+                }
+                self.refreshBackdropSample()
+            }
+        }
     }
 
     private func persistPlacement() {
@@ -636,6 +716,10 @@ final class BibNotchController {
             _ = state.isGlassPanelOpen
             _ = state.isNotchAnswerVisible
             _ = state.simulateNotch
+            _ = state.panelSession.isExpanded
+            _ = state.panelSession.hasTurns
+            _ = state.panelSession.isAwaitingAnswer
+            _ = state.isVoiceListening
         } onChange: { [weak self] in
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
@@ -650,6 +734,7 @@ final class BibNotchController {
     private func stateDidChange() {
         guard let panel else { return }
         syncAnswerAutoFold()
+        syncBackdropSamplingLoop()
         if !model.isDragging {
             relayout(animated: true)
             // Cards appearing or leaving under a still pointer send no mouse
@@ -719,6 +804,7 @@ final class BibNotchController {
             MainActor.assumeIsolated {
                 guard let self, self.isStarted else { return }
                 self.panel?.orderFrontRegardless()
+                self.refreshBackdropSample()
             }
         }))
     }

@@ -14,12 +14,26 @@ struct OverlayCanvasView: View {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    private var isSafetyFreeze: Bool {
+        state.beamMode == .alert
+            || state.activeSafetyHold != nil
+            || state.pendingApproval?.requiresConfirmation == true
+    }
+
     private var shouldRenderOverlay: Bool {
-        state.beamMode.isVisible || state.isVoiceListening || state.lassoSession.isVisible || state.activeComparison != nil || state.drawingOverlay.isVisible
+        isSafetyFreeze
+            || state.beamMode.isVisible
+            || state.isVoiceListening
+            || state.lassoSession.isVisible
+            || state.activeComparison != nil
+            || state.drawingOverlay.isVisible
     }
 
     private var effectiveBeamMode: BeamMode {
-        state.beamMode.isVisible ? state.beamMode : ((state.isVoiceListening || state.lassoSession.isVisible || state.activeComparison != nil) ? .active : .idle)
+        if isSafetyFreeze { return .alert }
+        return state.beamMode.isVisible
+            ? state.beamMode
+            : ((state.isVoiceListening || state.lassoSession.isVisible || state.activeComparison != nil) ? .active : .idle)
     }
 
     private var flyingTargetLocalRect: CGRect? {
@@ -54,7 +68,8 @@ struct OverlayCanvasView: View {
 
     /// The glass panel rect in this screen's local coordinates, when the panel is on it.
     private var localPanelRect: CGRect? {
-        guard let rect = state.panelSession.panelScreenRect,
+        guard state.isGlassPanelOpen,
+              let rect = state.panelSession.panelScreenRect,
               let local = ScreenCoordinateMapper.cgRectToOverlayLocal(
             rect,
             screenFrame: screenFrame,
@@ -64,14 +79,73 @@ struct OverlayCanvasView: View {
         return bounds.contains(CGPoint(x: local.midX, y: local.midY)) ? local : nil
     }
 
+    /// BIP's notch/dock body rect in this screen's local coordinates, when docked on this display.
+    private var localNotchRect: CGRect? {
+        guard state.dockMode == .notch && state.isBuddyVisible,
+              let rect = state.notchScreenRect,
+              let local = ScreenCoordinateMapper.cgRectToOverlayLocal(
+            rect,
+            screenFrame: screenFrame,
+            primaryScreenHeight: primaryScreenHeight
+        ) else { return nil }
+        let bounds = CGRect(origin: .zero, size: screenFrame.size)
+        return bounds.intersects(local) ? local : nil
+    }
+
+    private var isGlowHostScreen: Bool {
+        localNotchRect != nil
+            || localPanelRect != nil
+            || (state.notchScreenRect == nil && isPrimaryScreen)
+    }
+
+    private var isThinkingForEdgeGlow: Bool {
+        state.isCommandSubmitting
+            || state.panelSession.isAwaitingAnswer
+            || (state.buddyState == .working
+                && !state.isVoiceSpeaking
+                && !state.isNotchAnswerVisible
+                && state.commandAnswer == nil
+                && state.pendingApproval == nil
+                && state.targetRect == nil
+                && !state.hasActiveAnnotations)
+    }
+
+    private var hasAnswerOrPanelForEdgeGlow: Bool {
+        state.isNotchAnswerVisible
+            || state.commandAnswer != nil
+            || state.panelSession.isStreamingBibTurn
+            || state.isVoiceSpeaking
+            || (state.isGlassPanelOpen && state.panelSession.hasTurns)
+            || state.beamMode == .done
+            || (state.pendingApproval != nil && !isSafetyFreeze)
+            || (state.targetRect != nil && state.beamMode == .active)
+    }
+
     var body: some View {
         ZStack(alignment: .topLeading) {
             Color.clear
 
+            if isGlowHostScreen {
+                BipScreenEdgeGlowView(
+                    screenSize: screenFrame.size,
+                    isEnabled: state.isScreenEdgeGlowEnabled,
+                    isVoiceListening: state.isVoiceListening,
+                    isLassoVisible: state.lassoSession.isVisible,
+                    isThinking: isThinkingForEdgeGlow,
+                    hasAnswerOrPanel: hasAnswerOrPanelForEdgeGlow,
+                    isSafetyFreeze: isSafetyFreeze,
+                    notchLocalRect: localNotchRect,
+                    panelLocalRect: localPanelRect,
+                    edge: state.dockMode == .notch ? state.notchEdge : .top,
+                    theme: state.eyeTheme,
+                    voiceLevel: state.voiceInputLevel
+                )
+            }
+
             if shouldRenderOverlay {
-                // The notch is BIP's signal for listening, thinking and done. The window/screen
-                // edge beam stays only for the safety freeze, where a still red edge means stop.
-                if !panelOwnsGlow && state.beamMode == .alert {
+                // Red safety freeze keeps its own crimson perimeter lock, and explicit controlled-window
+                // or Base-vs-BIP beams render on their window/screen frame.
+                if isSafetyFreeze || (!panelOwnsGlow && (mappedWindowRect != nil || state.beamMode == .base)) {
                     perimeterOrWindowBeam
                         .transition(.opacity)
                 }
@@ -193,9 +267,6 @@ struct OverlayCanvasView: View {
                     .padding(.trailing, 24)
                     .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .topTrailing)))
             }
-
-            // No screen-edge activation glow: the notch itself is BIP's signal, and a light
-            // sweeping in from the screen border read as a glitch in live use.
         }
         .frame(width: screenFrame.width, height: screenFrame.height)
         .environment(\.bipEyeTheme, state.eyeTheme)
@@ -227,27 +298,28 @@ struct OverlayCanvasView: View {
 
     @ViewBuilder
     private var perimeterOrWindowBeam: some View {
-        let listeningOnly = state.isVoiceListening && !state.beamMode.isVisible
+        let resolvedMode: BeamMode = isSafetyFreeze ? .alert : state.beamMode
+        let listeningOnly = state.isVoiceListening && !resolvedMode.isVisible
         if let windowRect = mappedWindowRect {
             BorderBeamView(
-                mode: state.beamMode,
+                mode: resolvedMode,
                 cornerRadius: 16,
                 strokeWidth: 2.6,
                 glowWidth: 10,
                 glowBlur: 14,
-                inwardWashOpacity: 0.22,
+                inwardWashOpacity: resolvedMode == .alert ? 0.30 : 0.22,
                 isAmbientListening: listeningOnly
             )
             .frame(width: windowRect.width, height: windowRect.height)
             .position(x: windowRect.midX, y: windowRect.midY)
-        } else if state.windowRect == nil && (isPrimaryScreen || mappedTargetRect != nil) {
+        } else if state.windowRect == nil && (isPrimaryScreen || mappedTargetRect != nil || isGlowHostScreen) {
             BorderBeamView(
-                mode: state.beamMode,
+                mode: resolvedMode,
                 cornerRadius: 20,
                 strokeWidth: listeningOnly ? 2.2 : 2.8,
                 glowWidth: listeningOnly ? 9 : 12,
                 glowBlur: listeningOnly ? 14 : 16,
-                inwardWashOpacity: state.beamMode == .alert ? 0.30 : (listeningOnly ? 0.16 : 0.20),
+                inwardWashOpacity: resolvedMode == .alert ? 0.32 : (listeningOnly ? 0.16 : 0.20),
                 isAmbientListening: listeningOnly
             )
             .padding(3)

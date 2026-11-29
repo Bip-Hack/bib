@@ -324,6 +324,16 @@ struct BibSettingsView: View {
                 BibSettingsDivider()
 
                 BibSettingsToggleRow(
+                    title: "Screen-Edge Glow",
+                    subtitle: "Soft multicolor light blooms from BIP while listening and flows while thinking",
+                    symbolName: "sparkles.rectangle.stack.fill",
+                    symbolTint: Color(red: 0.56, green: 0.78, blue: 1.0),
+                    isOn: $store.settings.screenEdgeGlowEnabled
+                )
+
+                BibSettingsDivider()
+
+                BibSettingsToggleRow(
                     title: "Launch at Login",
                     subtitle: store.launchAtLoginNotice ?? "Start BIP automatically in the menu bar when you sign in",
                     symbolName: "power",

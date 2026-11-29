@@ -330,7 +330,7 @@ private struct BipSnapshotRenderer {
         let presentation = BibPanelPresentation()
         presentation.isVisible = true
         presentation.isAttachedToNotch = attached
-        presentation.notchCarriesEyes = true
+        presentation.notchCarriesEyes = !attached
         return BibGlassPanelView(
             state: state,
             session: state.panelSession,

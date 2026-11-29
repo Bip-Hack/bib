@@ -10,6 +10,12 @@ import SwiftUI
 final class KeyableCommandPanel: NSPanel {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
+
+    /// Keep exact top-seam alignment with the notch even when the window's transparent
+    /// shadow margin extends above `visibleFrame.maxY`.
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
+        frameRect
+    }
 }
 
 /// Hosts `BibGlassPanelView` in a transparent, oversized panel hanging under the menu bar /
@@ -308,7 +314,9 @@ final class BibGlassPanelController {
         } completion: { [weak self] in
             guard let self, self.orderOutGeneration == generation, !self.presentation.isVisible else { return }
             self.panel.orderOut(nil)
-            self.session.reset()
+            if !self.state.isNotchAnswerVisible {
+                self.session.reset()
+            }
             self.session.isExpanded = false
         }
         panel.ignoresMouseEvents = true
@@ -331,7 +339,9 @@ final class BibGlassPanelController {
             anchorEdge = liveAnchor.edge
         }
         presentation.isAttachedToNotch = anchorFrame != nil && anchorEdge == .top
-        presentation.notchCarriesEyes = liveAnchor != nil
+        // When attached on the top edge, the notch cap yields its eyes so the glass panel
+        // carries BIP's single Loaf avatar & iridescent orb without duplicating eyes.
+        presentation.notchCarriesEyes = liveAnchor != nil && anchorEdge != .top
         voiceRoutesToNotch = false
         state.isNotchAnswerVisible = false
         let visible = Self.activeVisibleFrame()
@@ -352,6 +362,7 @@ final class BibGlassPanelController {
         } else {
             panel.orderFrontRegardless()
         }
+        refreshPanelBackdropSample()
 
         if !wasVisible {
             session.panelScreenRect = expectedPanelScreenRect()
@@ -484,7 +495,7 @@ final class BibGlassPanelController {
         let gap = anchorEdge == .top ? 0 : metrics.topGap
         let margin = metrics.windowMargin
         let halfPanel = metrics.expandedWidth / 2
-        let topLimit = visibleFrame.maxY - gap
+        let topLimit = anchorEdge == .top ? Self.activeScreenFrame().maxY : (visibleFrame.maxY - gap)
         // The panel grows down from its top edge inside the window; keep room below
         // it for a full compact conversation (the expanded view may run past it).
         let compactHeight = metrics.maxHeight(isExpanded: false, visibleScreenHeight: visibleFrame.height)
@@ -513,6 +524,29 @@ final class BibGlassPanelController {
             centerX(on: anchor.minX - gap - halfPanel)
         }
         return frame
+    }
+
+    private func refreshPanelBackdropSample() {
+        let sampleRect = CGRect(
+            x: panel.frame.midX - 180,
+            y: max(0, panel.frame.maxY - metrics.windowMargin - 240),
+            width: 360,
+            height: 220
+        )
+        guard let sample = BipBackdropSampler.sampleBelow(
+            windowNumber: panel.windowNumber,
+            globalAppKitRect: sampleRect
+        ) else { return }
+        state.backdropLuminance = sample.luminance
+        state.backdropTint = sample.tint
+    }
+
+    private static func activeScreenFrame() -> CGRect {
+        let mouse = NSEvent.mouseLocation
+        let screen = NSScreen.screens.first(where: { $0.frame.contains(mouse) })
+            ?? NSScreen.main
+            ?? NSScreen.screens.first
+        return screen?.frame ?? CGRect(x: 0, y: 0, width: 1440, height: 900)
     }
 
     private static func activeVisibleFrame() -> CGRect {

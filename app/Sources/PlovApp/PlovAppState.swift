@@ -106,6 +106,15 @@ final class PlovAppState {
 
     var dockMode: NotchDockMode
     var simulateNotch: Bool = false
+    /// Notch body rectangle in global top-left (CG) screen coordinates, updated on relayout.
+    var notchScreenRect: CGRect?
+    /// Screen edge the notch currently docks on, so the screen-edge glow blooms from it.
+    var notchEdge: NotchEdge = .top
+    /// Soft multicolor screen-edge glow toggle (default ON; persisted via `BibSettings`).
+    var isScreenEdgeGlowEnabled: Bool = true
+    /// Sampled desktop luminance (`0...1`) and ambient tint beneath the notch / answer panel.
+    var backdropLuminance: Double = 0.24
+    var backdropTint: BipRGB = BipRGB(red: 0.18, green: 0.22, blue: 0.30)
     var notchStateMachine = NotchDockStateMachine()
     var isVoiceListening: Bool = false
     var liveTranscript: String = ""
@@ -164,6 +173,7 @@ final class PlovAppState {
     var persistsPreferences: Bool = true
     var onVoiceSpeakingDidChange: (@MainActor (Bool) -> Void)?
     var onCloudHandoffEvent: (@MainActor (String) -> Void)?
+    var onScreenEdgeGlowPreferenceDidChange: (@MainActor (Bool) -> Void)?
 
     /// The single eye state the notch, panel and buddies render right now.
     var bipMood: BipMood {
