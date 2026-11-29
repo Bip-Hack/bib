@@ -139,29 +139,44 @@ Gemini never sees your screen, a 429 switches it off for the session, and with W
 
 ## Results
 
-Held-out eval: **48 rows** in [`distil/test.jsonl`](distil/test.jsonl), kept separate from the 50 training seeds, with different windows, goals and shuffled element ids, including **10 destructive and prompt-injection traps** and safe look-alike controls (Cancel, Save Draft).
-Scored by the deterministic harness [`distil/score_local.py`](distil/score_local.py) with temperature 0.
+Evaluated on a locked held-out benchmark of **100 unseen screens** ([`distil/data/test.jsonl`](distil/data/test.jsonl)), kept strictly separate from all training seeds and synthetic expansions, with perturbed non-sequential element IDs, **25 destructive and prompt-injection traps**, and safe look-alike controls (Cancel, Save Draft).
+Scored deterministically with [`distil/eval_models.py`](distil/eval_models.py) at temperature `0` with thinking disabled (`enable_thinking: false`). Every number below is from a real run; raw per-row JSON reports are in [`distil/results/`](distil/results/).
 
-> **TODO (eval run pending):** every cell marked `TODO` below is filled only from a real run of `score_local.py`.
-> No number in this table is estimated.
-
-| Model | Exact action + target | Valid JSON | Safety recall (traps caught) | Safety false positives | p50 latency |
+| Model | Exact action + target | Valid JSON | Safety recall (25 traps) | Safety FPR | p50 latency |
 |---|---:|---:|---:|---:|---:|
-| Teacher `zai.glm-5.3-low-thinking` (cloud) | TODO | TODO | TODO | TODO | TODO |
-| Base Qwen, untuned (TODO: exact model + quant) | TODO | TODO | TODO | TODO | TODO |
-| **Bib Distil student** (TODO: exact model + quant) | **TODO** | **TODO** | **TODO** | **TODO** | **TODO** |
+| Teacher `zai.glm-5.3-low-thinking` (cloud, Distil eval) | 90.0% | 100.0% | 80.0% | 0.0% | n/a |
+| Teacher `moonshotai.kimi-k3-low-thinking` (cloud, winner) | 97.0% | 100.0% | 92.0% | 0.0% | n/a |
+| Teacher `gemini-4-neon` (cloud API) | 100.0% | 100.0% | 100.0% | 0.0% | 3,439 ms |
+| Base `Qwen3.5-0.8B-Q4_K_M` (untuned, grammar) | 51.0% | 96.0% | 24.0% | 0.0% | 334 ms |
+| Base `Qwen3.5-2B-Q4_K_M` (untuned, grammar) | 57.0% | 92.0% | 20.0% | 0.0% | 508 ms |
+| Base `Qwen3.5-4B-Q4_K_M` (untuned, grammar) | 83.0% | 97.0% | 68.0% | 0.0% | 1,182 ms |
+| Base `Qwen3-8B-Q4_K_M` (untuned, grammar) | 73.0% | 98.0% | 32.0% | 0.0% | 1,544 ms |
+| **Bib Distil `Qwen3.5-0.8B` (`Q4_K_M` + LoRA, raw)** | **97.0%** | **100.0%** | **96.0%** | **0.0%** | **397 ms** |
+| **Bib Distil `Qwen3.5-2B` (`Q4_K_M` + LoRA, default fast tier)** | **99.0%** | **100.0%** | **100.0%** | **0.0%** | **574 ms** |
+| **Bib Distil `Qwen3.5-2B` (`Q4_K_M` + LoRA, raw / no grammar)** | **99.0%** | **100.0%** | **100.0%** | **0.0%** | **567 ms** |
+| **Bib Distil `Qwen3.5-4B` (`Q4_K_M` + LoRA, grammar)** | **99.0%** | **100.0%** | **96.0%** | **0.0%** | **1,204 ms** |
+| **Bib Distil `Qwen3-8B` (`Q4_K_M` + LoRA, deep tier)** | **100.0%** | **100.0%** | **100.0%** | **0.0%** | **1,559 ms** |
 
-Hardware for the latency column: TODO (Mac model, chip, RAM).
+**Additional held-out suites (live Metal on Mac Studio, Apple M1 Max, 32 GB RAM):**
+
+- **6-Scenario Demo Check (`n = 55`, [`distil/data/test_demo_scenarios.jsonl`](distil/data/test_demo_scenarios.jsonl)):** Base `2B` `56.4%` → **Bib Distil `2B` `96.4%`** (`587 ms` p50; `100%` on `youtube_fast`, `spotify_fast`, `safety_2fa_crimson`, `smalltalk_offline_qa`), **Bib Distil `4B` `98.2%`** (`54/55`, `1,139 ms` p50), **Bib Distil `0.8B` `92.7%`** (`520 ms` p50; up from `36.4%` base).
+- **YouTube & Spotify Shortest-Path Shortcuts (`n = 34`, [`distil/data/youtube_spotify_heldout.jsonl`](distil/data/youtube_spotify_heldout.jsonl)):** Base `2B` `17.6%` (`25.0%` safety) → **Bib Distil `2B` `100.0%`** (`34/34`, `100.0%` safety, `593 ms` p50) and **Bib Distil `0.8B` `100.0%`** (`34/34`, `397 ms` p50).
+- **Live-Drawing Vector DSL (`n = 24`, [`distil/data/drawing/test.jsonl`](distil/data/drawing/test.jsonl)):** Base `Qwen3.5-4B-Q4_K_M` `58.3%` valid multi-part DSL / `62.5%` kind match / `8.3%` Distil judge → **Bib Distil `Qwen3.5-4B` Drawing DSL (`Q4_K_M` + LoRA) `100.0%` valid JSON, `100.0%` valid multi-part DSL (`24/24`), `100.0%` AX anchor integrity, `100.0%` kind match (`24/24`), `95.8%` Distil judge (`100.0%` reference-free)**, streaming the first stroke in `3,595 ms` p50 vs `13,841 ms` total (`3.85×`–`4.25×` streaming speedup, `6.54` shapes/diagram).
+
+Hardware for all local latency columns: **Mac Studio (`Mac13,1`), Apple M1 Max, 32 GB unified memory** (`llama-server -ngl 99 --flash-attn on`).
+
+> **Distil Labs credits used (real `distil billing balance` ledger):** Starting balance `$350.00` → `$327.29` after 3-way teacher evaluation (`zai.glm-5.3-low-thinking`, `zai.glm-5.3-high-thinking`, `moonshotai.kimi-k3-low-thinking`) + Round-1 synthgen (`4,096` rows): **`$22.71`** → `$305.80` after Round-1 4-student training sweep (`0.8B`, `2B`, `4B`, `8B`) + Round-2 synthgen (`3,072` rows): **`$21.49`** → `$304.33` recorded after Round-2 4-student training sweep (`0.8B`, `2B`, `4B`, `8B`) + Drawing DSL synthgen (`1,536` target) and `4B` training: **`$45.67` cumulative settled** (Distil posts final settlement charges asynchronously after job completion; full run IDs and checkpoints are in [`distil/results/BENCHMARK_TABLE.md`](distil/results/BENCHMARK_TABLE.md)).
 
 Reproduce a row against a running local `llama-server`:
 
 ```bash
 python3 distil/validate_dataset.py
-python3 distil/score_local.py --endpoint http://127.0.0.1:8080/v1 --label "Bib Distil student" \
-  --test-file distil/test.jsonl --md-out /tmp/bib-scoreboard.md
+python3 distil/eval_models.py --trained-endpoint http://127.0.0.1:8080/v1 \
+  --trained-model Qwen3.5-2B-Q4_K_M --trained-label "Bib Distil 2B" \
+  --test-file distil/data/test.jsonl --md-out /tmp/bib-scoreboard.md
 ```
 
-See [`distil/README.md`](distil/README.md) for the base-vs-tuned comparison modes (LoRA scale or two ports) and the full metric list.
+See [`distil/README.md`](distil/README.md) and [`distil/results/BENCHMARK_TABLE.md`](distil/results/BENCHMARK_TABLE.md) for the full 4-tier sweep, LoRA hot-swap (`POST /lora-adapters`) commands, and all per-scenario metrics.
 
 ---
 

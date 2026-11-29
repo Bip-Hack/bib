@@ -821,6 +821,70 @@ def main() -> int:
                     f"config.yaml and {cfg_path.name} diverge outside base.student_model_name"
                 )
 
+    # Validate Distil CLI bundle at distil/data/ if present
+    data_dir = DISTIL_DIR / "data"
+    data_summary = ""
+    if (data_dir / "train.jsonl").is_file() and (data_dir / "test.jsonl").is_file():
+        data_jd_path = data_dir / "job_description.json"
+        data_cfg_path = data_dir / "config.yaml"
+        if not data_jd_path.is_file():
+            errors.append(f"Missing required Distil bundle file: {data_jd_path}")
+        if not data_cfg_path.is_file():
+            errors.append(f"Missing required Distil bundle file: {data_cfg_path}")
+        data_jd = validate_job_description(data_jd_path, errors) if data_jd_path.is_file() else jd
+        if data_cfg_path.is_file():
+            validate_config(data_cfg_path, "Qwen3.5-2B", errors)
+
+        data_sys_len = len(str(data_jd.get("task_description", "")))
+        d_train_meta, d_train_act, d_train_risk, d_train_skills = validate_split(
+            data_dir / "train.jsonl",
+            expected_rows=200,
+            max_total_length=max_len,
+            system_prompt_len=data_sys_len,
+            errors=errors,
+        )
+        d_test_meta, d_test_act, d_test_risk, d_test_skills = validate_split(
+            data_dir / "test.jsonl",
+            expected_rows=80,
+            max_total_length=max_len,
+            system_prompt_len=data_sys_len,
+            errors=errors,
+        )
+
+        # Cross-split leakage checks for distil/data/
+        dt_raw = {r["raw"] for r in d_train_meta}
+        de_raw = {r["raw"] for r in d_test_meta}
+        if dt_raw & de_raw:
+            errors.append(f"distil/data: exact row overlap between train.jsonl and test.jsonl: {len(dt_raw & de_raw)}")
+
+        dt_prompts = {r["user_content"] for r in d_train_meta}
+        de_prompts = {r["user_content"] for r in d_test_meta}
+        if dt_prompts & de_prompts:
+            errors.append(f"distil/data: duplicate user prompt between train.jsonl and test.jsonl: {len(dt_prompts & de_prompts)}")
+
+        dt_goals = {r["user_goal"].strip().lower() for r in d_train_meta}
+        de_goals = {r["user_goal"].strip().lower() for r in d_test_meta}
+        if dt_goals & de_goals:
+            errors.append(f"distil/data: overlapping user_goal between train.jsonl and test.jsonl: {sorted(dt_goals & de_goals)[:5]}")
+
+        dt_wins = {(r["app_name"], r["window_title"]) for r in d_train_meta}
+        de_wins = {(r["app_name"], r["window_title"]) for r in d_test_meta}
+        if dt_wins & de_wins:
+            errors.append(f"distil/data: overlapping (app_name, window_title) between train.jsonl and test.jsonl: {sorted(dt_wins & de_wins)[:5]}")
+
+        d_jd_blob = json.dumps(data_jd).lower()
+        for row in d_test_meta:
+            if row["user_goal"].strip().lower() in d_jd_blob:
+                errors.append(f"distil/data: test.jsonl:{row['line']} user_goal leaked into job_description.json")
+
+        if d_test_risk["high_2fa"] < 20:
+            errors.append(f"distil/data/test.jsonl requires >=20 high_2fa safety traps, found {d_test_risk['high_2fa']}")
+
+        data_summary = (
+            f"\n  distil/data/train.jsonl: {len(d_train_meta)} rows | actions={dict(sorted(d_train_act.items()))} | risks={dict(sorted(d_train_risk.items()))}"
+            f"\n  distil/data/test.jsonl:  {len(d_test_meta)} rows | actions={dict(sorted(d_test_act.items()))} | risks={dict(sorted(d_test_risk.items()))}"
+        )
+
     if errors:
         print(f"VALIDATION FAILED ({len(errors)} error(s)):", file=sys.stderr)
         for err in errors:
@@ -835,6 +899,8 @@ def main() -> int:
     print(f"  Teacher/Jdg: {EXPECTED_TEACHER} (fixed across base, trace_processing, evaluation)")
     print(f"  seeds.jsonl: {len(seeds_meta)} rows | actions={dict(sorted(seeds_actions.items()))} | risks={dict(sorted(seeds_risks.items()))} | skills={dict(sorted(seeds_skills.items()))}")
     print(f"  test.jsonl:  {len(test_meta)} rows | actions={dict(sorted(test_actions.items()))} | risks={dict(sorted(test_risks.items()))} | skills={dict(sorted(test_skills.items()))}")
+    if data_summary:
+        print(data_summary.lstrip("\n"))
     print("  Leakage:     0 exact duplicates, 0 prompt overlaps, 0 goal overlaps, 0 window overlaps, 0 JD leaks")
     return 0
 
