@@ -1724,7 +1724,8 @@ def _model_roles() -> dict[str, dict[str, Any]]:
             "runtime": "llama-server (lazy deep tier)",
         },
         "persona": {
-            "label": DEFAULT_MODEL_NAME,
+            # start-sample.sh names the trained LoRA ("bib-distil-2b-lora") when one is attached.
+            "label": os.environ.get("PLOV_MODEL_NAME", "").strip() or DEFAULT_MODEL_NAME,
             "by": "BIP (Distil)",
             "runtime": "llama-server (warm fast tier) + BIP spicy templates",
         },
