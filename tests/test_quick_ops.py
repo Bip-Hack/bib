@@ -311,12 +311,64 @@ async def test_create_folder_here_unknown_finder_folder_says_so(monkeypatch: pyt
 
 
 async def test_create_folder_here_via_finder_resolver(monkeypatch: pytest.MonkeyPatch, _fast: pathlib.Path) -> None:
-    target = _fast / "Elsewhere"
-    target.mkdir()
+    target = _fast / "Projects" / "Elsewhere"
+    target.mkdir(parents=True)
     monkeypatch.setattr(qo, "FINDER_RESOLVER", lambda: target)
     d = FakeDaemon()
     out = await run(d, "create a folder here", front="Finder", title="Elsewhere?")
     assert out is not None and (target / "untitled folder").is_dir()
+
+
+async def test_folder_ops_reject_outside_allowed_roots_and_dot_dirs(
+    monkeypatch: pytest.MonkeyPatch, _fast: pathlib.Path, tmp_path: pathlib.Path
+) -> None:
+    from core.security import SecurityFirewall
+
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    dot_ssh = _fast / ".ssh"
+    dot_ssh.mkdir()
+    library = _fast / "Library"
+    library.mkdir()
+
+    d = FakeDaemon()
+    d.firewall = SecurityFirewall(allowed_roots=(_fast / "Desktop", _fast / "Projects"))  # type: ignore[attr-defined]
+    for bad in (outside, dot_ssh, library, _fast / "Projects" / ".secret"):
+        bad.mkdir(parents=True, exist_ok=True)
+        monkeypatch.setattr(qo, "FINDER_RESOLVER", lambda b=bad: b)
+        out = await run(d, "create a folder here", front="Finder", title="Unknown?")
+        assert out is not None and out["status"] == "error", bad
+        assert not (bad / "untitled folder").exists(), bad
+
+    # Rename also refuses if last_folder was tampered to point outside allowed_roots
+    state = qo.get_state(d)
+    state.last_folder = outside
+    state.last_folder_ts = qo._clock()
+    state.stale = False
+    out = await run(d, "rename that folder to Pwned")
+    assert out is not None and out["status"] == "error"
+    assert outside.exists() and not (tmp_path / "Pwned").exists()
+
+
+async def test_turn_tool_enforces_security_firewall() -> None:
+    from core.security import PolicyDecision, SafetyTier, ValidationResult
+
+    native = FakeNotesNative(body="Old note", list_focus=True)
+    d = FakeDaemon(native)
+
+    class BlockingFirewall:
+        allowed_roots = ()
+
+        def check_tool_call(self, tool: str, args: dict[str, Any], **kwargs: Any) -> tuple[ValidationResult, PolicyDecision]:
+            return (
+                ValidationResult(ok=True),
+                PolicyDecision(tier=SafetyTier.CONFIRM_REQUIRED, reason="requires human confirmation"),
+            )
+
+    d.firewall = BlockingFirewall()  # type: ignore[attr-defined]
+    out = await run(d, "type hello from the hackathon")
+    assert out is not None and out["status"] == "error"
+    assert native.calls == []  # aborted before native.execute_tool!
 
 
 async def test_open_it_and_rename_it(monkeypatch: pytest.MonkeyPatch, _fast: pathlib.Path) -> None:

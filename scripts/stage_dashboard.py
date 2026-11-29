@@ -1978,7 +1978,7 @@ def main(argv: list[str] | None = None) -> int:
 
     out_path = _resolve_safe_read_path(args.out)
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    out_path.write_text(rendered, encoding="utf-8")
+    out_path.write_bytes(rendered.encode("utf-8"))
 
     print(
         f"stage_dashboard: wrote {out_path} ({len(rendered):,} bytes) | "

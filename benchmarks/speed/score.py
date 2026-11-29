@@ -1,7 +1,8 @@
 """Rescore stored output only; leave all timings, output, order and counters unchanged."""
 from common import D,score
 import json
-raw=D/'raw.jsonl';rows=list(map(json.loads,raw.read_text().splitlines()));assert len(rows)==160
+raw=D/'raw.jsonl';rows=list(map(json.loads,raw.read_text().splitlines()))
+if len(rows)!=160:raise RuntimeError(f'Expected 160 rows, got {len(rows)}')
 for x in rows:
     x['well_formed'],x['call_only'],x['calls']=score(x['output'],x['finish'])
 contents=''.join(json.dumps(x)+'\n' for x in rows)

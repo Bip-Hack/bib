@@ -4,7 +4,8 @@ from pathlib import Path
 import sherpa_onnx as so
 from corpus import D,H,read,np
 from models import DATA
-assert os.environ['HF_HUB_OFFLINE']=='1'
+if os.environ.get('HF_HUB_OFFLINE')!='1':
+ raise RuntimeError('HF_HUB_OFFLINE must be 1')
 for k in ('nemotron','nemo35'):
  p=DATA/'models'/k;m=so.OnlineRecognizer.from_transducer(tokens=str(p/'tokens.txt'),**{i:str(p/(i+'.int8.onnx')) for i in ('encoder','decoder','joiner')},enable_endpoint_detection=True,num_threads=4);s=m.create_stream();s.set_option('language','en')
  def feed(x):

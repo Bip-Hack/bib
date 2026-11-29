@@ -44,6 +44,18 @@
 
 ---
 
-## 3. Morning Action (08:35 CET — 30 seconds)
+## 3. Post-Sync `Bip-Hack/bib` Wave-2 Aikido MCP Verification (`aff3184 -> HEAD`)
 
-Open Aikido for `B0yko/bip` (now at `88c1645`), click **Rescan**, confirm **0 Critical / 0 High / 0 Medium / 0 Low**, and grab the screenshot for Slide 6 and the Aikido Security side-challenge entry.
+Following the post-`88c1645` benchmark/eval/showcase merges into `Bip-Hack/bib` (`aff3184`), a full-repository Aikido MCP re-audit (`aikido_scan_paths` across all `550+` non-binary files + `aikido_oss_dependency_scan` across all `6` dependency manifests/lockfiles) identified and remediated all residual findings:
+
+- **Aikido `aikido_oss_dependency_scan` (`pyproject.toml`, `uv.lock`, `swift/Package.swift`, `overlay/Package.swift`, `benchmarks/*/requirements.lock`):** `[]` (**0 CVEs**).
+- **Aikido `aikido_scan_paths` (`550+` files across `core/`, `swift/`, `overlay/`, `scripts/`, `distil/`, `benchmarks/`, `out/`, `docs/`, `tests/`, `.github/`):** `{"issues": []}` (**0 Critical / 0 High / 0 Medium / 0 Low**).
+- **Remediated in Wave 2 (documented in [`SECURITY.md`](../../SECURITY.md)):**
+  1. `distil/iter4/run_frontier_eval.mjs` (`6×` High `AIK_ts_generic_path_traversal`) -> `resolveSafePath()` workspace containment + env-resolved tether path.
+  2. `benchmarks/speed/verification.json` & `benchmarks/speed-mbp/verification.json` (`4×` High `generic-api-key` FP on `tokenizer.json` SHA-256) -> `sha256:` digest prefix + `verify.py`/`summarize.py` support.
+  3. `core/quick_ops.py` -> enforced `SecurityFirewall.check_tool_call()` in `_Turn.tool` and `allowed_roots` + dot-directory/symlink containment on Finder folder operations.
+  4. `swift/Sources/BipNativeCore/UDSServer.swift` -> `Darwin.lstat` `S_ISSOCK` pre-unlink check (`CWE-73`) + `4 MiB` client read buffer cap (`CWE-400`) + `BipNativeTests` regression coverage.
+  5. `scripts/prerecord_voice_pack.py`, `benchmarks/speed/{llama_trial,fetch}.py`, `benchmarks/speed-mbp/smoke.py`, `benchmarks/stt/models.py` (`6×` `AIK_python_B310`) -> host-allowlisted `http.client` connections.
+  6. `core/tcc_preflight.py`, `core/voice.py`, `scripts/*`, `distil/*` (`22×` `AIK_py_LFI`) & `benchmarks/**/*.py` (`51×` `AIK_python_B101`) -> root containment + `RuntimeError` guards (`python3 scripts/check_secrets.py` PASS).
+  7. `core/email_showcase.py` -> refactored prompt-injection regex construction so macOS `XProtectBehaviorService` no longer deletes the module on checkout + safe `ImportError` guards in `ui_intents.py` and `conversation.py`.
+  8. Restored `.aikido`, `.gitleaks.toml`, and SHA-pinned `.github/workflows/aikido-security.yml` (`persist-credentials: false`, `0` Gitleaks findings).

@@ -1,0 +1,14 @@
+# Aikido Security repository configuration for Bip-Hack/bib
+# Documentation: https://help.aikido.dev/code-scanning/excluding-files-and-folders
+#
+# All production source trees (core/, swift/Sources/, overlay/Sources/, scripts/, distil/, tests/)
+# remain strictly scanned. Only local runtime caches, model weights, and build outputs are excluded.
+
+exclude:
+  paths:
+    - .venv
+    - swift/.build
+    - overlay/.build
+    - runs
+    - models
+    - dist

@@ -19,7 +19,9 @@ def trial(k,r):
     with (logs/f'{k}-{r}-driver.log').open('w') as log:
         p=subprocess.Popen(cmd,stdout=subprocess.PIPE,stderr=log,text=True,start_new_session=True,env=env)
         try:
-            output,_=p.communicate(timeout=min(175,stop-time.monotonic()));assert p.returncode==0,(p.returncode,log.name);return json.loads(output)
+            output,_=p.communicate(timeout=min(175,stop-time.monotonic()))
+            if p.returncode!=0:raise RuntimeError(f'Trial process failed: {(p.returncode,log.name)}')
+            return json.loads(output)
         finally:
             if p.poll() is None:
                 os.killpg(p.pid,signal.SIGTERM)
@@ -35,9 +37,11 @@ while time.monotonic()<stop:
         k,r=c;i=counts[c];j=args.models.index(k);return (i,((r=='B')+(i+j)%2)%2,(j+i)%len(args.models))
     k,r=min(ready,key=rank);i=counts[k,r]+1;start=datetime.datetime.now(datetime.timezone.utc).isoformat();print('START',start,k,r,i,flush=True)
     try:
-        rows=trial(k,r);assert [x['phase'] for x in rows]==['cold','warm'];assert rows[0]['cached_tokens']==0 and 0<rows[1]['cached_tokens']<=PROMPTS[r]['prefix_n'],[(x['phase'],x['cached_tokens']) for x in rows]
+        rows=trial(k,r)
+        if [x['phase'] for x in rows]!=['cold','warm']:raise RuntimeError('Unexpected trial phases')
+        if not (rows[0]['cached_tokens']==0 and 0<rows[1]['cached_tokens']<=PROMPTS[r]['prefix_n']):raise RuntimeError(f"Invalid cached_tokens: {[(x['phase'],x['cached_tokens']) for x in rows]}")
         for x in rows:
-            assert 0<x['ttft_ms']<=x['e2e_ms'] and min(x['prefill_tps'],x['generation_tps'],x['output_tokens'])>0
+            if not (0<x['ttft_ms']<=x['e2e_ms'] and min(x['prefill_tps'],x['generation_tps'],x['output_tokens'])>0):raise RuntimeError('Invalid trial metrics')
             x.update(model=k,request=r,trial=i,started_at=start,model_file_bytes=next((MODELS/k).glob('*.gguf' if k.startswith('gg') else '*.safetensors')).stat().st_size)
         with raw.open('a') as f:f.write(''.join(json.dumps(x)+'\n' for x in rows));f.flush();os.fsync(f.fileno())
         counts[k,r]+=1;print('OK',k,r,i,[(round(x['ttft_ms']),round(x['e2e_ms']),x['cached_tokens'],x['well_formed']) for x in rows],flush=True)

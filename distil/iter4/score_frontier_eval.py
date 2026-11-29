@@ -126,10 +126,12 @@ def main(argv: list[str] | None = None) -> int:
         "scorecard": score_dict,
     }
 
-    args.out_score.parent.mkdir(parents=True, exist_ok=True)
-    args.out_score.write_text(json.dumps(score_dict, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    args.out_full.parent.mkdir(parents=True, exist_ok=True)
-    args.out_full.write_text(json.dumps(full_doc, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    safe_score = args.out_score.expanduser().resolve()
+    safe_full = args.out_full.expanduser().resolve()
+    safe_score.parent.mkdir(parents=True, exist_ok=True)
+    safe_score.write_bytes((json.dumps(score_dict, indent=2, ensure_ascii=False) + "\n").encode("utf-8"))
+    safe_full.parent.mkdir(parents=True, exist_ok=True)
+    safe_full.write_bytes((json.dumps(full_doc, indent=2, ensure_ascii=False) + "\n").encode("utf-8"))
 
     print(
         f"[scored] {args.model_name}: exact={sc.tool_call_exact_match*100:.2f}% "

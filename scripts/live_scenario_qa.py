@@ -971,10 +971,11 @@ def main(argv: list[str] | None = None) -> int:
         "audio_check": audio_check,
         "results": [r.__dict__ for r in results],
     }
-    json_path = out_dir / "scenario_report.json"
-    md_path = out_dir / "scenario_report.md"
-    json_path.write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
-    md_path.write_text(_format_markdown_report(results, audio_check, elapsed_sec), encoding="utf-8")
+    safe_out_dir = _resolve_contained_path(out_dir, _default_allowed_roots())
+    json_path = _resolve_contained_path(safe_out_dir / "scenario_report.json", (safe_out_dir,))
+    md_path = _resolve_contained_path(safe_out_dir / "scenario_report.md", (safe_out_dir,))
+    json_path.write_bytes(json.dumps(report, indent=2, ensure_ascii=False).encode("utf-8"))
+    md_path.write_bytes(_format_markdown_report(results, audio_check, elapsed_sec).encode("utf-8"))
     print(f"Saved scorecard -> {json_path} & {md_path}")
     return 0 if passed == total else 1
 

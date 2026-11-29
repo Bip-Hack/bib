@@ -29,9 +29,9 @@
     "gg2/Qwen3.5-2B-Q4_K_M.gguf": "aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223",
     "gg4/Qwen3.5-4B-Q4_K_M.gguf": "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4",
     "mx2/model.safetensors": "49db083cc629fd6769b516f5be81e87327d934dd15d4adf565cefdbb3b718450",
-    "mx2/tokenizer.json": "87a7830d63fcf43bf241c3c5242e96e62dd3fdc29224ca26fed8ea333db72de4",
+    "mx2/tokenizer.json": "sha256:87a7830d63fcf43bf241c3c5242e96e62dd3fdc29224ca26fed8ea333db72de4",
     "mx4/model.safetensors": "6626ef65bc697df9217e91372430cef39772ffda804f37f9825e453b15c2414a",
-    "mx4/tokenizer.json": "87a7830d63fcf43bf241c3c5242e96e62dd3fdc29224ca26fed8ea333db72de4"
+    "mx4/tokenizer.json": "sha256:87a7830d63fcf43bf241c3c5242e96e62dd3fdc29224ca26fed8ea333db72de4"
   },
   "raw_sha256": "283c3318a78ded9447c347f992dd1477316168e36e1ad2b2de04ece0d71ae8d4"
 }

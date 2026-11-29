@@ -5,7 +5,8 @@ import mlx.core as mx
 from mlx_lm import load, stream_generate
 from mlx_lm.models.cache import make_prompt_cache
 key,req=sys.argv[1:];p=PROMPTS[req];N=p['prefix_n'];m,tok=load(str(MODELS/key));mx.eval(m.parameters())
-assert tok.encode(p['text'],add_special_tokens=False)==p['tokens']
+if tok.encode(p['text'],add_special_tokens=False)!=p['tokens']:
+    raise RuntimeError('MLX tokenizer output mismatch')
 records=[]
 for phase in ('cold','warm'):
     ids=p['tokens'];cache=None

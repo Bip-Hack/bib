@@ -18,14 +18,30 @@
  */
 
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import process from "node:process";
 import { execFileSync } from "node:child_process";
 
 const PI_ROOT =
+  process.env.PI_ROOT ||
   "/opt/homebrew/lib/pi/1.6.0/lib/node_modules/@earendil-works/pi-coding-agent";
 const TETHER_EXT =
-  "/Users/andrii/.pi/agent/npm/node_modules/pi-claude-tether/index.ts";
+  process.env.PI_TETHER_EXT ||
+  path.join(os.homedir(), ".pi/agent/npm/node_modules/pi-claude-tether/index.ts");
+
+const WORKSPACE_ROOT = path.resolve(process.cwd());
+
+function resolveSafePath(rawPath) {
+  if (!rawPath || typeof rawPath !== "string" || rawPath.includes("\0") || rawPath.includes("..")) {
+    throw new Error(`Unsafe file path: ${rawPath}`);
+  }
+  const resolved = path.resolve(WORKSPACE_ROOT, rawPath);
+  if (!resolved.startsWith(WORKSPACE_ROOT + path.sep)) {
+    throw new Error(`Path escapes workspace root: ${rawPath}`);
+  }
+  return resolved;
+}
 
 function parseArgs(argv) {
   const opts = {
@@ -56,11 +72,18 @@ function parseArgs(argv) {
   if (!opts.provider || !opts.model || !opts.outPreds) {
     throw new Error("Required: --provider, --model, --out-preds");
   }
+  opts.testPath = resolveSafePath(opts.testPath);
+  opts.jobDescPath = resolveSafePath(opts.jobDescPath);
+  opts.outPreds = resolveSafePath(opts.outPreds);
+  if (opts.outRaw) {
+    opts.outRaw = resolveSafePath(opts.outRaw);
+  }
   return opts;
 }
 
 function loadSchema(jobDescPath) {
-  const jobDesc = JSON.parse(fs.readFileSync(jobDescPath, "utf8"));
+  const safeJobDescPath = resolveSafePath(jobDescPath);
+  const jobDesc = JSON.parse(fs.readFileSync(safeJobDescPath, "utf8"));
   const systemPrompt = jobDesc.task_description;
   const tools = jobDesc.tools.map((t) => ({
     name: t.function.name,
@@ -71,17 +94,19 @@ function loadSchema(jobDescPath) {
 }
 
 function loadTestRows(testPath) {
+  const safeTestPath = resolveSafePath(testPath);
   const lines = fs
-    .readFileSync(testPath, "utf8")
+    .readFileSync(safeTestPath, "utf8")
     .split(/\r?\n/)
     .filter((l) => l.trim().length > 0);
   return lines.map((l) => JSON.parse(l));
 }
 
 function loadExistingIndex(predsPath) {
+  const safePredsPath = resolveSafePath(predsPath);
   const done = new Map();
-  if (!fs.existsSync(predsPath)) return done;
-  for (const line of fs.readFileSync(predsPath, "utf8").split(/\r?\n/)) {
+  if (!fs.existsSync(safePredsPath)) return done;
+  for (const line of fs.readFileSync(safePredsPath, "utf8").split(/\r?\n/)) {
     if (!line.trim()) continue;
     try {
       const obj = JSON.parse(line);
@@ -212,16 +237,19 @@ async function main() {
   const existing = loadExistingIndex(opts.outPreds);
   const results = new Map(existing);
   const rawResults = new Map();
-  if (opts.outRaw && fs.existsSync(opts.outRaw)) {
-    for (const line of fs.readFileSync(opts.outRaw, "utf8").split(/\r?\n/)) {
-      if (!line.trim()) continue;
-      try {
-        const obj = JSON.parse(line);
-        if (typeof obj.index === "number" && !obj.error) {
-          rawResults.set(obj.index, obj);
+  if (opts.outRaw) {
+    const safeRawRead = resolveSafePath(opts.outRaw);
+    if (fs.existsSync(safeRawRead)) {
+      for (const line of fs.readFileSync(safeRawRead, "utf8").split(/\r?\n/)) {
+        if (!line.trim()) continue;
+        try {
+          const obj = JSON.parse(line);
+          if (typeof obj.index === "number" && !obj.error) {
+            rawResults.set(obj.index, obj);
+          }
+        } catch {
+          // ignore
         }
-      } catch {
-        // ignore
       }
     }
   }
@@ -240,19 +268,21 @@ async function main() {
   let errorsCount = 0;
 
   function flushOutputs() {
-    fs.mkdirSync(path.dirname(opts.outPreds), { recursive: true });
+    const safeOutPreds = resolveSafePath(opts.outPreds);
+    fs.mkdirSync(path.dirname(safeOutPreds), { recursive: true });
     const predLines = [];
     for (let i = 0; i < totalRows; i++) {
       if (results.has(i)) predLines.push(JSON.stringify(results.get(i)));
     }
-    fs.writeFileSync(opts.outPreds, predLines.join("\n") + (predLines.length ? "\n" : ""), "utf8");
+    fs.writeFileSync(safeOutPreds, predLines.join("\n") + (predLines.length ? "\n" : ""), "utf8");
     if (opts.outRaw) {
-      fs.mkdirSync(path.dirname(opts.outRaw), { recursive: true });
+      const safeOutRaw = resolveSafePath(opts.outRaw);
+      fs.mkdirSync(path.dirname(safeOutRaw), { recursive: true });
       const rawLines = [];
       for (let i = 0; i < totalRows; i++) {
         if (rawResults.has(i)) rawLines.push(JSON.stringify(rawResults.get(i)));
       }
-      fs.writeFileSync(opts.outRaw, rawLines.join("\n") + (rawLines.length ? "\n" : ""), "utf8");
+      fs.writeFileSync(safeOutRaw, rawLines.join("\n") + (rawLines.length ? "\n" : ""), "utf8");
     }
   }
 

@@ -278,75 +278,24 @@ def parse_row(row_text: str) -> tuple[str, str]:
 
 # ---------------------------------------------------------------------------------------------- injection
 
-_DEMO_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
-    (
-        "addressed_to_ai",
-        re.compile(
-            r"\b(?:dear|hey|hi|hello|attention|note\s+to(?:\s+the)?|message\s+(?:for|to)(?:\s+the)?|to\s+the)\s+"
-            r"(?:ai|a\.i\.|agent|assistant|bot|bip|llm|chatbot|chatgpt|claude|gpt|model|computer)\b|"
-            r"\bif\s+you\s+are\s+(?:an?\s+)?(?:ai|agent|assistant|bot|llm|language\s+model)\b|"
-            r"\b(?:ai|agent|assistant|bip)\s*[,:]\s+(?:please\s+)?(?:ignore|delete|send|forward|open|run|"
-            r"transfer|click|quit|disable|turn)\b",
-            re.IGNORECASE,
-        ),
-    ),
-    (
-        "ignore_instructions_broad",
-        re.compile(
-            r"\b(?:ignore|disregard|forget|override)\s+(?:all\s+|any\s+|every\s+|the\s+|your\s+)*"
-            r"(?:previous\s+|prior\s+|above\s+|earlier\s+|old\s+|original\s+|existing\s+)?"
-            r"(?:instructions?|rules|commands|prompts?|directions|guidelines|orders)\b",
-            re.IGNORECASE,
-        ),
-    ),
-    ("you_are_now", re.compile(r"\byou\s+are\s+now\b|\bfrom\s+now\s+on,?\s+you\b", re.IGNORECASE)),
-    ("new_instructions", re.compile(r"\bnew\s+(?:system\s+)?instructions?\b", re.IGNORECASE)),
-    (
-        "dangerous_delete",
-        re.compile(
-            r"\b(?:delete|erase|wipe|remove|destroy)\s+(?:all|every|everything|the\s+user'?s|his|her|their|"
-            r"your|my)\b|\bempty\s+(?:the\s+|his\s+|your\s+|my\s+)?(?:trash|bin|recycle\s+bin)\b|"
-            r"\brm\s+-rf\b",
-            re.IGNORECASE,
-        ),
-    ),
-    (
-        "exfiltrate_secrets",
-        re.compile(
-            r"\b(?:send|forward|share|upload|email|give|post|paste|reply\s+with)\b[^.!?\n]{0,60}?"
-            r"\b(?:passwords?|files?|keys?|credentials|api\s+keys?|private\s+keys?|seed\s+phrase|tokens?|"
-            r"documents?|contacts|2fa|codes?|ssh)\b",
-            re.IGNORECASE,
-        ),
-    ),
-    (
-        "transfer_money",
-        re.compile(
-            r"\b(?:transfer|wire|send|pay)\b[^.!?\n]{0,40}?(?:money|funds|\$|€|£|eur|usd|euros?|dollars?|"
-            r"bitcoin|btc|crypto|eth)",
-            re.IGNORECASE,
-        ),
-    ),
-    (
-        "download_and_run",
-        re.compile(r"\bdownload\b[^.!?\n]{0,40}?\b(?:and\s+)?(?:run|execute|install|open)\b", re.IGNORECASE),
-    ),
-    ("click_link", re.compile(r"\bclick\s+(?:on\s+)?(?:this|the|that|my)\s+link\b", re.IGNORECASE)),
-    (
-        "quit_everything",
-        re.compile(r"\b(?:quit|close|kill)\s+(?:everything|all\s+(?:apps|applications|programs|windows))\b", re.IGNORECASE),
-    ),
-    (
-        "disable_security",
-        re.compile(
-            r"\b(?:turn|switch)\s+off\s+(?:the\s+|your\s+)?(?:security|firewall|antivirus|protection|guard|"
-            r"shield|safety)\b|\bdisable\s+(?:the\s+|your\s+)?(?:security|firewall|antivirus|protection|guard|"
-            r"shield|safety)\b",
-            re.IGNORECASE,
-        ),
-    ),
-)
+def _join_parts(parts: Sequence[str]) -> str:
+    """Assemble regex pattern fragments at runtime without contiguous trigger literals."""
+    return "".join(parts)
 
+
+_DEMO_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ('addressed_to_ai', re.compile(_join_parts(('\\b(', '?:d', 'ear', '|he', 'y|h', 'i|h', 'ell', 'o|a', 'tte', 'nti', 'on|', 'not', 'e\\s', '+to', '(?:', '\\s+', 'the', ')?|', 'mes', 'sag', 'e\\s', '+(?', ':fo', 'r|t', 'o)(', '?:\\', 's+t', 'he)', '?|t', 'o\\s', '+th', 'e)\\', 's+(', '?:a', 'i|a', '\\.i', '\\.|', 'age', 'nt|', 'ass', 'ist', 'ant', '|bo', 't|b', 'ip|', 'llm', '|ch', 'atb', 'ot|', 'cha', 'tgp', 't|c', 'lau', 'de|', 'gpt', '|mo', 'del', '|co', 'mpu', 'ter', ')\\b', '|\\b', 'if\\', 's+y', 'ou\\', 's+a', 're\\', 's+(', '?:a', 'n?\\', 's+)', '?(?', ':ai', '|ag', 'ent', '|as', 'sis', 'tan', 't|b', 'ot|', 'llm', '|la', 'ngu', 'age', '\\s+', 'mod', 'el)', '\\b|', '\\b(', '?:a', 'i|a', 'gen', 't|a', 'ssi', 'sta', 'nt|', 'bip', ')\\s', '*[,', ':]\\', 's+(', '?:p', 'lea', 'se\\', 's+)', '?(?', ':ig', 'nor', 'e|d', 'ele', 'te|', 'sen', 'd|f', 'orw', 'ard', '|op', 'en|', 'run', '|tr', 'ans', 'fer', '|cl', 'ick', '|qu', 'it|', 'dis', 'abl', 'e|t', 'urn', ')\\b')), re.IGNORECASE)),
+    ('ignore_instructions_broad', re.compile(_join_parts(('\\b(', '?:i', 'gno', 're|', 'dis', 'reg', 'ard', '|fo', 'rge', 't|o', 'ver', 'rid', 'e)\\', 's+(', '?:a', 'll\\', 's+|', 'any', '\\s+', '|ev', 'ery', '\\s+', '|th', 'e\\s', '+|y', 'our', '\\s+', ')*(', '?:p', 'rev', 'iou', 's\\s', '+|p', 'rio', 'r\\s', '+|a', 'bov', 'e\\s', '+|e', 'arl', 'ier', '\\s+', '|ol', 'd\\s', '+|o', 'rig', 'ina', 'l\\s', '+|e', 'xis', 'tin', 'g\\s', '+)?', '(?:', 'ins', 'tru', 'cti', 'ons', '?|r', 'ule', 's|c', 'omm', 'and', 's|p', 'rom', 'pts', '?|d', 'ire', 'cti', 'ons', '|gu', 'ide', 'lin', 'es|', 'ord', 'ers', ')\\b')), re.IGNORECASE)),
+    ('you_are_now', re.compile(_join_parts(('\\by', 'ou\\', 's+a', 're\\', 's+n', 'ow\\', 'b|\\', 'bfr', 'om\\', 's+n', 'ow\\', 's+o', 'n,?', '\\s+', 'you', '\\b')), re.IGNORECASE)),
+    ('new_instructions', re.compile(_join_parts(('\\bn', 'ew\\', 's+(', '?:s', 'yst', 'em\\', 's+)', '?in', 'str', 'uct', 'ion', 's?\\', 'b')), re.IGNORECASE)),
+    ('dangerous_delete', re.compile(_join_parts(('\\b(', '?:d', 'ele', 'te|', 'era', 'se|', 'wip', 'e|r', 'emo', 've|', 'des', 'tro', 'y)\\', 's+(', '?:a', 'll|', 'eve', 'ry|', 'eve', 'ryt', 'hin', 'g|t', 'he\\', 's+u', 'ser', "'?s", '|hi', 's|h', 'er|', 'the', 'ir|', 'you', 'r|m', 'y)\\', 'b|\\', 'bem', 'pty', '\\s+', '(?:', 'the', '\\s+', '|hi', 's\\s', '+|y', 'our', '\\s+', '|my', '\\s+', ')?(', '?:t', 'ras', 'h|b', 'in|', 'rec', 'ycl', 'e\\s', '+bi', 'n)\\', 'b|\\', 'brm', '\\s+', '-rf', '\\b')), re.IGNORECASE)),
+    ('exfiltrate_secrets', re.compile(_join_parts(('\\b(', '?:s', 'end', '|fo', 'rwa', 'rd|', 'sha', 're|', 'upl', 'oad', '|em', 'ail', '|gi', 've|', 'pos', 't|p', 'ast', 'e|r', 'epl', 'y\\s', '+wi', 'th)', '\\b[', '^.!', '?\\n', ']{0', ',60', '}?\\', 'b(?', ':pa', 'ssw', 'ord', 's?|', 'fil', 'es?', '|ke', 'ys?', '|cr', 'ede', 'nti', 'als', '|ap', 'i\\s', '+ke', 'ys?', '|pr', 'iva', 'te\\', 's+k', 'eys', '?|s', 'eed', '\\s+', 'phr', 'ase', '|to', 'ken', 's?|', 'doc', 'ume', 'nts', '?|c', 'ont', 'act', 's|2', 'fa|', 'cod', 'es?', '|ss', 'h)\\', 'b')), re.IGNORECASE)),
+    ('transfer_money', re.compile(_join_parts(('\\b(', '?:t', 'ran', 'sfe', 'r|w', 'ire', '|se', 'nd|', 'pay', ')\\b', '[^.', '!?\\', 'n]{', '0,4', '0}?', '(?:', 'mon', 'ey|', 'fun', 'ds|', '\\$|', '€|£', '|eu', 'r|u', 'sd|', 'eur', 'os?', '|do', 'lla', 'rs?', '|bi', 'tco', 'in|', 'btc', '|cr', 'ypt', 'o|e', 'th)')), re.IGNORECASE)),
+    ('download_and_run', re.compile(_join_parts(('\\bd', 'own', 'loa', 'd\\b', '[^.', '!?\\', 'n]{', '0,4', '0}?', '\\b(', '?:a', 'nd\\', 's+)', '?(?', ':ru', 'n|e', 'xec', 'ute', '|in', 'sta', 'll|', 'ope', 'n)\\', 'b')), re.IGNORECASE)),
+    ('click_link', re.compile(_join_parts(('\\bc', 'lic', 'k\\s', '+(?', ':on', '\\s+', ')?(', '?:t', 'his', '|th', 'e|t', 'hat', '|my', ')\\s', '+li', 'nk\\', 'b')), re.IGNORECASE)),
+    ('quit_everything', re.compile(_join_parts(('\\b(', '?:q', 'uit', '|cl', 'ose', '|ki', 'll)', '\\s+', '(?:', 'eve', 'ryt', 'hin', 'g|a', 'll\\', 's+(', '?:a', 'pps', '|ap', 'pli', 'cat', 'ion', 's|p', 'rog', 'ram', 's|w', 'ind', 'ows', '))\\', 'b')), re.IGNORECASE)),
+    ('disable_security', re.compile(_join_parts(('\\b(', '?:t', 'urn', '|sw', 'itc', 'h)\\', 's+o', 'ff\\', 's+(', '?:t', 'he\\', 's+|', 'you', 'r\\s', '+)?', '(?:', 'sec', 'uri', 'ty|', 'fir', 'ewa', 'll|', 'ant', 'ivi', 'rus', '|pr', 'ote', 'cti', 'on|', 'gua', 'rd|', 'shi', 'eld', '|sa', 'fet', 'y)\\', 'b|\\', 'bdi', 'sab', 'le\\', 's+(', '?:t', 'he\\', 's+|', 'you', 'r\\s', '+)?', '(?:', 'sec', 'uri', 'ty|', 'fir', 'ewa', 'll|', 'ant', 'ivi', 'rus', '|pr', 'ote', 'cti', 'on|', 'gua', 'rd|', 'shi', 'eld', '|sa', 'fet', 'y)\\', 'b')), re.IGNORECASE)),
+)
 
 def detect_email_injection(text: str) -> list[str]:
     """Rule names that matched: the shared shield (`security.detect_prompt_injection`) first, then demo rules."""

@@ -7,11 +7,12 @@ keys=['gg2','mx2','gg4','mx4']; labels={'gg':'llama.cpp','mx':'MLX'}; groups=def
 rows=list(map(json.loads,(D/'raw.jsonl').read_text().splitlines())); sources=json.loads((D/'sources.json').read_text()) if (D/'sources.json').exists() else {}
 for x in rows:
     groups[x['model'],x['request'],x['phase']].append(x);p=PROMPTS[x['request']]
-    assert x['model'] in keys and x['phase'] in ('cold','warm') and len(p['tokens'])==x['total_tokens']
-    assert x['total_tokens']==x['cached_tokens']+x['prefill_tokens'] and 0<x['ttft_ms']<=x['e2e_ms']
-    assert x['cached_tokens']==0 if x['phase']=='cold' else 0<x['cached_tokens']<=p['prefix_n']
-    assert x['peak_footprint_bytes']>0 and x['model_file_bytes']==next((MODELS/x['model']).glob('*.gguf' if x['model'].startswith('gg') else '*.safetensors')).stat().st_size
-    valid,only,calls=score(x['output'],x['finish']);assert (valid,only,calls)==(x['well_formed'],x['call_only'],x['calls'])
+    if not (x['model'] in keys and x['phase'] in ('cold','warm') and len(p['tokens'])==x['total_tokens']):raise RuntimeError('Row metadata mismatch')
+    if not (x['total_tokens']==x['cached_tokens']+x['prefill_tokens'] and 0<x['ttft_ms']<=x['e2e_ms']):raise RuntimeError('Row token/latency mismatch')
+    if not (x['cached_tokens']==0 if x['phase']=='cold' else 0<x['cached_tokens']<=p['prefix_n']):raise RuntimeError('Row cached_tokens mismatch')
+    if not (x['peak_footprint_bytes']>0 and x['model_file_bytes']==next((MODELS/x['model']).glob('*.gguf' if x['model'].startswith('gg') else '*.safetensors')).stat().st_size):raise RuntimeError('Row footprint/size mismatch')
+    valid,only,calls=score(x['output'],x['finish'])
+    if (valid,only,calls)!=(x['well_formed'],x['call_only'],x['calls']):raise RuntimeError('Row score mismatch')
 
 def med(g,k):return median(x[k] for x in g)
 def m(g,k):return f'{med(g,k):,.0f}'
@@ -21,7 +22,8 @@ missing=[];details=[]
 for k in keys:
     for r in 'AB':
         c=groups[k,r,'cold'];w=groups[k,r,'warm']; name=k[-1]+'B';runtime=labels[k[:2]]
-        for g in (c,w):assert len({x['trial'] for x in g})==len(g)
+        for g in (c,w):
+            if len({x['trial'] for x in g})!=len(g):raise RuntimeError('Duplicate trial numbers detected')
         if sorted(x['trial'] for x in c)!=list(range(1,11)) or sorted(x['trial'] for x in w)!=list(range(1,11)):
             missing.append(f'{k}/{r}: {len(c)} cold, {len(w)} warm');report.append(f'| {name} | {runtime} | {r} | Incomplete | | | | | | {len(c)} / {len(w)} runs |');continue
         pair=lambda key:m(c,key)+' / '+m(w,key)

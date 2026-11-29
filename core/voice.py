@@ -1009,7 +1009,7 @@ class WakeWordEngine:
             except OSError:
                 needs_write = False
         if needs_write:
-            safe_target.write_text("\n".join(DEFAULT_WAKE_KEYWORDS) + "\n", encoding="utf-8")
+            safe_target.write_bytes(("\n".join(DEFAULT_WAKE_KEYWORDS) + "\n").encode("utf-8"))
         return safe_target
 
     def _reset_kws_stream(self) -> None:

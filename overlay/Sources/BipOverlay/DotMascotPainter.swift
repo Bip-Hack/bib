@@ -101,7 +101,11 @@ private final class DotFurAtlas: @unchecked Sendable {
         crimson = Self.bake(red).map { Image(decorative: $0, scale: 1.0) }
         brow = red.deep
 
-        let levels = (0..<Self.buckets).map { -0.3 + 1.3 * (Double($0) + 0.5) / Double(Self.buckets) }
+        let bucketDenominator = Double(Self.buckets)
+        let levels: [Double] = (0..<Self.buckets).map { (idx: Int) -> Double in
+            let ratio = (Double(idx) + 0.5) / bucketDenominator
+            return -0.3 + 1.3 * ratio
+        }
         blueBuckets = levels.map(sky.strand)
         crimsonBuckets = levels.map(red.strand)
 
