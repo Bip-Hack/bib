@@ -1906,13 +1906,26 @@ public final class AXReader: @unchecked Sendable {
         workspaceFront: NSRunningApplication?,
         precomputedAXFocusedPid: pid_t?
     ) -> pid_t? {
-        FrontmostUserAppFilter.chooseFrontPid(
+        var psCache: String?
+        return FrontmostUserAppFilter.chooseFrontPid(
             axFocusedPid: precomputedAXFocusedPid,
             windowEntries: entries,
             workspaceFrontPid: workspaceFront?.processIdentifier,
             isOwn: { pid in
                 if pid == ProcessInfo.processInfo.processIdentifier { return true }
                 guard let app = NSRunningApplication(processIdentifier: pid) else { return false }
+                // 29.11 live: a --user-data-dir Chrome (the T3 remote window used to drive the demo Mac) is never
+                // the user's app; treating it as front made "make it bigger" maximize Chrome and slowed photos.
+                if app.bundleIdentifier == ChromeProfile.bundleId {
+                    let ps = psCache ?? ((try? SafeProcessRunner.run(
+                        executablePath: "/bin/ps", arguments: ["-axo", "pid=,command="], timeoutSec: 2.0
+                    ))?.stdout ?? "")
+                    psCache = ps
+                    if !ps.isEmpty, ChromeProfile.mainPid(psOutput: ps) != nil,
+                       !ChromeProfile.isMainChrome(pid: pid, psOutput: ps) {
+                        return true
+                    }
+                }
                 return FrontmostUserAppFilter.isOwnOrOverlayApp(
                     localizedName: app.localizedName,
                     bundleIdentifier: app.bundleIdentifier
