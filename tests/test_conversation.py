@@ -1314,3 +1314,15 @@ def test_v104_answer_cards_and_status_bubbles_are_shaped() -> None:
     run(d._speak_line(raw))
     texts = [e.get("text") or e.get("say") for e in d.ipc.events]
     assert texts[0] == texts[1] == d.spoken[0] and "Available" not in texts[0]
+
+
+def test_spotify_signature_line_is_spoken_in_quiet_mode() -> None:
+    # 29.11: Andrii wants "Too damn easy!" when Bip starts the song, quiet mode or not.
+    from core.pipelines import SPOTIFY_PLAY_SIGNATURE_LINE
+
+    mac = FakeMac()
+    lane, _model, _traces, _spoken = make_lane(mac)
+    assert lane.voice_mode == "quiet"
+    lane.begin_turn("open spotify and play ac dc back in black")
+    assert lane.gate_speech(SPOTIFY_PLAY_SIGNATURE_LINE) is True
+    assert lane.turn_spoken == ["Too damn easy!"]

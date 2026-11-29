@@ -99,6 +99,9 @@ _CONFIRM_HINT_RE = re.compile(
 )
 
 
+SIGNATURE_LINES: frozenset[str] = frozenset({"Too damn easy!"})
+
+
 def classify_speech(utterance: str, line: str) -> str:
     """Why Bip would say `line` after `utterance`: none (narration of a success) | answer | failure | confirm | clarify."""
     text = " ".join(str(line or "").strip().split())
@@ -2502,6 +2505,10 @@ class ConversationLane:
             out = raw if (not self.quiet or self.speech_reason_of(raw) != "none") else ""
             self.turn_shaped[raw] = out
             return out
+        if raw in SIGNATURE_LINES:
+            # Bip's catchphrases are said as written, in quiet mode too (the owner's 29.11 call).
+            self.turn_shaped[raw] = raw
+            return raw
         reason = self.speech_reason_of(raw)
         if reason == "none":
             out = "" if self.quiet else self.deterministic_ack()
