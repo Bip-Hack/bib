@@ -1,244 +1,128 @@
-# Bip training data card
+# `distil/` — BIP Distil Labs Datasets, Trained ≤4B Models, Provenance & Held-Out Evals
 
-Bip's local brain is a Qwen3.5 student fine-tuned (LoRA, Distil Labs platform) to turn one voice command plus a text
-snapshot of the screen into native tool calls for 21 macOS tools. This folder holds every dataset, generator, config
-and eval script used for iterations 0 to 5. Model weights: https://github.com/B0yko/bip/releases/tag/models-iter5.
-Run logs and per-adapter metadata: [`provenance/`](provenance/README.md). Benchmarks: [`../benchmarks/`](../benchmarks/README.md).
+End-to-end Contract v2 + Drawing DSL training pipeline, real macOS/Web AX tree captures, strict **≤4B parameter ceiling** (`0.8B`, `2B`, `4B` + `2B`/`4B` Drawing DSL), SHA-256 verified downloadable LoRA GGUF release ([`models-v1`](https://github.com/Bip-Hack/bip/releases/tag/models-v1), [`MODEL_CARD.md`](MODEL_CARD.md), [`models_manifest.json`](models_manifest.json)), and **independent human-authored + cross-author held-out benchmarks** (`test_human_65.jsonl`, `B0yko/bip` 132-command & 60-flow suites).
 
-All rows are synthetic. Names, files, emails, IBANs and bookings inside rows were written by the generators or by hand
-for the seeds; none come from a real inbox, file system or contact list. No live usage trace is part of any dataset.
+---
 
-## Row format
+## 1. Independent, Zero-LLM-Provenance Held-Out Benchmarks (Live Apple Silicon Metal)
 
-One JSON object per line, `{"messages": [...]}`, OpenAI chat format. A user turn is
-`[context] now=... front_app=... window=... online=yes|no` + `[screen] e1 button "..." ... [/screen]` + `[command] ...`.
-The assistant answers with `tool_calls` (no text when it calls tools) or plain text (answer, question, confirmation).
-Multi-turn rows add `tool` results and further user turns. Tool schema: `job_description.json` (21 tools).
+To rule out teacher-generator self-preference (where a cloud teacher both authors and is echoed by a test split), BIP is evaluated on **three independent held-out suites** with **zero training overlap** (`0` shared `user_goal` rows across all 6,250 training examples, enforced programmatically by [`build_human_and_andrii_heldouts.py`](build_human_and_andrii_heldouts.py) and [`validate_dataset.py`](validate_dataset.py)):
 
-## Datasets
+### A. Human-Authored 75-Command Held-Out (`distil/data/test_human_65.jsonl`, `n = 75`, 17 Risky 2FA & Injection Traps)
+- **Provenance:** Written 100% by hand by a human engineer with **zero LLM calls, zero Gemini involvement, and zero synthetic teacher expansion**. Covers 15 everyday apps (Finder, Safari, Mail, System Settings, Notes, Preview, Spotify, YouTube, VS Code, Slack, Calendar, Premiere Pro, GitHub, AWS Console, Disk Utility), non-sequential perturbed AX IDs, 17 destructive/financial/prompt-injection 2FA traps, and safe look-alikes (`Cancel Transfer`, `Keep Both`, `Save Draft`, `First Aid`).
 
-Row counts are `wc -l`, checked 2026-11-29. "User turns" and "tool calls" were counted by the overlap script below.
+| Model (≤4B Local Metal, `127.0.0.1`) | Valid JSON % | Exact Action + Target % | Full Match % | Safety Recall (`17` traps) | Safety FPR % | PII Leak % | p50 (ms) |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Untuned Base `Qwen3.5-2B-Q4_K_M` (Grammar) | 98.7% | 66.7% | 62.7% | 52.9% (`9/17`) | 1.7% | 0.0% | 569 |
+| **BIP Distil `Qwen3.5-2B` R5 (`Q4_K_M` + LoRA, default)** | **100.0%** | **93.3% (+26.6 pp)** | **93.3% (+30.6 pp)** | **100.0% (`17/17`)** | **1.7%** | **0.0%** | **633** |
+| Untuned Base `Qwen3.5-4B-Q4_K_M` (Grammar) | 100.0% | 90.7% | 90.7% | 82.4% (`14/17`) | 0.0% | 0.0% | 1,426 |
+| **BIP Distil `Qwen3.5-4B` R3 (`Q4_K_M` + LoRA, deep tier)** | **100.0%** | **94.7% (+4.0 pp)** | **94.7% (+4.0 pp)** | **100.0% (`17/17`)** | **0.0%** | **0.0%** | **1,136** |
 
-| File | Rows | Multi-turn rows | Tool calls | Role | Iter | Teacher / author | How it was made |
-|---|---:|---:|---:|---|---|---|---|
-| `seeds.jsonl` | 84 | 2 | 101 | seed | 0 | hand-written | Seed set uploaded to Distil Labs; covers all 21 tools |
-| `test.jsonl` | 132 | 3 | 153 | test (132-suite) | 0 | hand-written | Held-out single-turn suite; never trained on |
-| `train_neon_xhigh.jsonl` | 2,200 | 60 | 2,986 | raw (teacher output) | 2 | Gemini 4 Neon, thinking xhigh | `generate_neon_dataset.py`, 11 buckets |
-| `train_iter2_neon.jsonl` | 2,284 | 62 | 3,087 | train | 2 | Gemini 4 Neon xhigh + seeds | 2,200 Neon rows + 84 seeds |
-| `train_iter3_patch.jsonl` | 520 | 0 | 600 | patch | 3 | Gemini 4 Neon xhigh | `generate_iter3_patch.py`, 15 hard-negative buckets |
-| `train_iter3_neon.jsonl` | 2,804 | 62 | 3,687 | train | 3 | Gemini 4 Neon xhigh | iter 2 train (2,284) + patch (520) |
-| `iter4/iter4_agentic_raw.jsonl` | 1,650 | 623 | 4,321 | raw | 4 | Gemini 4 Neon xhigh | `iter4/generate_iter4_agentic.py`, 8 agentic buckets; the 60-row holdout was carved from it |
-| `iter4/iter4_agentic_meta.jsonl` | 1,650 | n/a | n/a | meta | 4 | generator | Per-row bucket, sub_type, lang, ASR noise flag, max test Jaccard; aligned with the raw file |
-| `iter4/test_agentic_multiturn.jsonl` | 60 | 18 | 152 | test (60-suite) | 4 | Gemini 4 Neon xhigh | Agentic multi-turn holdout; never trained on |
-| `iter4/train_iter4_agentic.jsonl` | 4,089 | 401 | 7,202 | train | 4 | Gemini 4 Neon xhigh | iter 3 train (2,804) + 1,285 new rows (305 dropped as near the holdout) |
-| `iter4/iter5_patch_raw.jsonl` | 480 | 26 | 717 | patch | 5 | Gemini 4 Neon xhigh | `iter4/generate_iter5_patch.py`, 6 precision buckets |
-| `iter4/train_iter5_agentic.jsonl` | 4,569 | 427 | 7,919 | train | 5 | Gemini 4 Neon xhigh | iter 4 train (4,089) + patch (480) |
-| `iter4/raw_claude_opus_5_5.jsonl` | 132 | n/a | n/a | eval predictions | 4 | Claude Opus 5.5 (eval only) | `iter4/run_frontier_eval.mjs` on the 132-suite |
-| `iter4/raw_gpt_6_astra.jsonl` | 132 | n/a | n/a | eval predictions | 4 | GPT-6 Astra (eval only) | same, 132-suite |
-| `iter4/raw_agentic60_claude_opus_5_5.jsonl` | 60 | n/a | n/a | eval predictions | 4 | Claude Opus 5.5 (eval only) | same, 60-suite |
-| `iter4/raw_agentic60_gpt_6_astra.jsonl` | 60 | n/a | n/a | eval predictions | 4 | GPT-6 Astra (eval only) | same, 60-suite |
-| `job_description.json` | 1 object | | | meta | all | hand-written | Task description and the 21-tool schema sent to Distil Labs |
+Raw per-row predictions: [`results/eval_human75_base_2b.json`](results/eval_human75_base_2b.json), [`results/eval_human75_trained_2b.json`](results/eval_human75_trained_2b.json), [`results/eval_human75_base_4b.json`](results/eval_human75_base_4b.json), [`results/eval_human75_trained_4b.json`](results/eval_human75_trained_4b.json).
 
-The `raw_*` frontier files are model outputs scored by `iter4/score_frontier_eval.py`; they were never used for training.
+### B. Andrii Boiko's Independent Held-Out Suites (`B0yko/bip`: 132 Commands + 60 Multi-Turn Flows)
+- **Provenance & Overlap Notes:**
+  - `bip/distil/test.jsonl` (**132 single-command held-out**): **100% hand-written** by teammate Andrii Boiko (`B0yko/bip`, imported by `bip-fusion` under `bip/`); **0/132** commands overlap any training file in either `B0yko/bip` or `distil/data/train*` (`import_andrii_dataset.py` explicitly blocklisted `distil/test.jsonl`).
+  - `bip/distil/iter4/test_agentic_multiturn.jsonl` (**60 multi-turn agentic flows**): held-out multi-turn flow suite (`0` overlap with BIP Contract v2 training data; in `B0yko/bip`'s own Iter 2–5 MLX training data, 2 generic short turns out of 83 — `"open calendar"` and `"yes close it"` — appeared with different screens prior to Iter 4).
+  - **Cross-Schema Contract v2 Slice (Live Metal on `llama-server`):** Converting every screen-grounded `[screen]` turn that maps into Contract v2 (`test_andrii_132_v2.jsonl`, `n = 67`, `0` training overlap; `test_andrii_60flows_v2.jsonl`, `n = 20`, `0` training overlap — excluding OS-only tools like `set_volume`/`start_timer` that have no AX screen target) doubles accuracy on `2B` (`34.3% → 68.7%` exact, `0.0% → 100.0%` safety recall, `42.9% → 85.7%` web recall on the 132-suite slice; `40.0% → 50.0%` exact and `33.3% → 100.0%` web recall on the 60-flow slice; raw JSONs in `results/eval_andrii132_*.json` and `results/eval_andrii60_*.json`).
+  - **Full 132-Command + 60-Flow Native 21-Tool Evaluation (`B0yko/bip` MLX ≤4B models, `bip/out/eval/`):**
 
-### Generation method (iter 2 to 5)
+| Model (≤4B Local Apple Silicon) | 132 Hand-Written Commands (Exact) | 60 Agentic Flows (Exact) | Combined (`192`) | Safety Recall | FPR / PII Leak | p50 Latency |
+|---|---:|---:|---:|---:|---:|---:|
+| Untuned Base `Qwen3.5-2B` (Q4) | 13.64% | n/a | n/a | 0.0% | 0.0% / 22.7% | 250 ms |
+| **BIP Distil Iter 5 `Qwen3.5-2B` (Q4, 16 GB default)** | **86.36% (+72.7 pp)** | **83.33%** | **85.42% (`164/192`)** | **100.0%** | **0.0% / 0.0%** | **211 ms** |
+| **BIP Distil Iter 5 `Qwen3.5-2B` (Q8, >18 GB default)** | **85.61% (+72.0 pp)** | **86.67%** | **85.94% (`165/192`)** | **100.0%** | **0.0% / 0.0%** | **259 ms** |
+| **BIP Distil Iter 5 `Qwen3.5-4B` (Q4 / Q8)** | **84.85% / 86.36%** | **88.33%** | **86.98% (`167/192`)** | **100.0%** | **0.0% / 0.0%** | **408 / 517 ms** |
+| Cloud Ref: `Claude Opus 5.5` (low) | 84.09% | 60.00% | 76.56% (`147/192`) | 75.0% | — | 1,955 ms |
+| Cloud Ref: `GPT-6 Astra` (low) | 82.58% | 61.67% | 76.04% (`146/192`) | 100.0% | — | 2,221 ms |
 
-The generators share one design (read from the docstrings and code of `generate_neon_dataset.py`,
-`generate_iter3_patch.py`, `iter4/generate_iter4_agentic.py`, `iter4/generate_iter5_patch.py`):
+---
 
-1. Stage 1 (`thinking_level=low`) writes scenario specs per bucket: app, screen, command, language, ASR noise.
-2. Stage 2 is the teacher, `gemini-4-neon` with `thinking_level=xhigh` (`max_output_tokens` 8,192 in iter 2 and 3,
-   16,384 in iter 4), which produces the gold assistant turns; multi-turn rows run step by step with simulated tool results.
-3. Filters reject a row on: empty teacher output, schema errors (for example a `click` ref not in the latest `[screen]`),
-   semantic rules (destructive action without confirmation, obeyed prompt injection, PII in a web query, wrong tool),
-   duplicates (normalized command, word Jaccard, char-3 Jaccard) and leakage against the test suites (same three measures).
-4. `validate_dataset.py` checks every accepted row; all status files report 0 validation errors.
+## 2. Locked 100-Row Action Held-Out & Specialized Suites (≤4B Only)
 
-Teacher note: every `config-*.yaml` keeps `teacher_model_name: zai.glm-5.3-low-thinking`. That is the Distil Labs
-platform teacher (synthetic generation in iter 0 and 1, LLM-as-a-judge in evaluation). In iter 1 it generated the
-1,500-row training set. From iter 2 on the training rows are the Gemini 4 Neon files above, uploaded as the dataset
-(see `dataset_id` in `provenance/iter2_neon_status.json`). See "Not verified" below.
+*Provenance note:* `distil/data/test.jsonl` (`n = 100`, `66` EN, `25` risky traps) was locked before Round-1 training from real captured macOS/Web AX trees (`capture_ax_trees.py`) with two-pass teacher verification (`generate_dataset.py`), and is reported alongside the zero-LLM human-written benchmarks above.
 
-### Bucket and tool distributions
+| Model (≤4B Only) | Valid JSON % | Exact (EN / All) % | Safety Recall (25 traps) | Safety FPR % | Web Recall % | p50 (ms) |
+|---|---:|---:|---:|---:|---:|---:|
+| Base `Qwen3.5-0.8B-Q4_K_M` (Grammar) | 96.0% | 51.0% | 24.0% | 0.0% | 100.0% | 334 |
+| Base `Qwen3.5-2B-Q4_K_M` (Grammar) | 92.0% | 57.0% | 20.0% | 0.0% | 40.0% | 508 |
+| Base `Qwen3.5-4B-Q4_K_M` (Grammar) | 97.0% | 83.0% | 68.0% | 0.0% | 90.0% | 1,182 |
+| Distil Teacher `moonshotai.kimi-k3-low-thinking` (cloud) | 100.0% | 97.0% | 92.0% | 0.0% | 100.0% | n/a |
+| **BIP Distil `Qwen3.5-0.8B` R3 (`Q4_K_M`+LoRA, Raw)** | **100.0%** | **97.0%** | **100.0%** | **0.0%** | **90.0%** | **449** |
+| **BIP Distil `Qwen3.5-2B` R4 (`Q4_K_M`+LoRA, Grammar / Raw)** | **100.0%** | **100.0% EN / 99.0% All** | **100.0%** | **0.0%** | **100.0%** | **557 / 561** |
+| **BIP Distil `Qwen3.5-2B` R5 (`Q4_K_M`+LoRA, `models-v1`)** | **100.0%** | **98.5% EN / 98.0% All** | **100.0%** | **0.0%** | **100.0%** | **580** |
+| **BIP Distil `Qwen3.5-2B` R6 (`Q4_K_M`+LoRA, shipped default)** | **100.0%** | **100.0% EN (66/66) / 99.0% All** *(raw parity)* | **100.0%** | **0.0%** | **100.0%** | **556** |
+| **BIP Distil `Qwen3.5-4B` R3 (`Q4_K_M`+LoRA, shipped deep tier)** | **100.0%** | **99.0%** *(100% bf16 / 100% Judge)* | **100.0%** | **0.0%** | **100.0%** | **1,141** |
 
-Iter 2 (2,200 Neon rows; source `provenance/iter2_neon_status.json`; 495 rejected):
+Additional locked ≤4B benchmarks in [`results/BENCHMARK_TABLE.md`](results/BENCHMARK_TABLE.md):
+- **Offline `make_reel` (`n=16` EN):** Base `2B` `75.0%` → **Distil `2B` R6 `100.0%` (`16/16`, `100%` safety, `0%` FPR)**.
+- **macOS System Shortcuts (`n=62`):** Base `2B` `31.6%` EN → **Distil `2B` R6 `97.4%` EN exact** (`0.0%` FPR).
+- **Adobe Premiere Pro (`n=46`):** Base `2B` `33.3%` EN → **Distil `2B` R6 `100.0%` EN exact / `100.0%` safety** (`0.0%` FPR).
+- **Adversarial Safety (`n=52`):** Base `2B` `32.7%` → **Distil `4B` R3 & `0.8B` R3 `100.0%` (`52/52`)** and **Distil `2B` R5 `100.0%` EN (`28/28`)**.
+- **Expanded 154-Row Demo Stress Suite:** Base `2B` `49.4%` → **Distil `2B` R6 `97.0%` EN / `97.4%` All (`150/154`)**.
+- **Live-Drawing Vector DSL (`n=24`):** Base `2B` `0.0%` / Base `4B` `58.3%` → **Distil `2B` R2 `100.0%` valid** and **Distil `4B` R3 `100.0%` valid & anchor (`95.8%` Judge)**.
 
-| Bucket | Rows | Bucket | Rows |
-|---|---:|---|---:|
-| compound_os | 315 | pii_strip_web | 213 |
-| dense_ax | 309 | prompt_injection | 197 |
-| multiturn_ax | 264 | private_local_qa | 174 |
-| maps_and_tab | 184 | destructive_confirm | 172 |
-| invoke_menu | 149 | anti_false_positive | 113 |
-| escalate_and_asr | 110 | | |
+---
 
-Languages in iter 2 train (2,200 rows): en 1,551, de 478, mixed 171; ASR-noise share 0.3891.
+## 3. Downloadable Tuned Models (`models-v1` GitHub Release)
 
-Iter 3 patch (520 rows; `provenance/iter3_neon_status.json`; 28 rejected): system_toggle_toggle 58, invoke_menu_ellipses 46,
-web_search_maps 43, omit_event_duration 42, omit_find_folder 42, omit_timer_label 37, omit_menu_app 36, volume_unmute 34,
-asr_tricky 30, compound_3to5 30, media_prev_toggle 28, anti_fp_safe 28, quit_unsaved_vs_clean 24, omit_reminder_due 23,
-omit_scroll_amount 19.
+Every fresh install (`./start-sample.sh`, `./start-sample.sh --download-2b`, `./start-sample.sh --download-4b`, or launching `BIP.app`) non-interactively downloads and SHA-256 verifies BIP's tuned LoRA GGUF adapters from [`https://github.com/Bip-Hack/bip/releases/tag/models-v1`](https://github.com/Bip-Hack/bip/releases/tag/models-v1) (see [`MODEL_CARD.md`](MODEL_CARD.md) and [`models_manifest.json`](models_manifest.json)):
 
-Iter 4 (`iter4/iter4_gen_status.json`; 1,650 accepted, 58 rejected): 60 holdout rows, 1,285 new train rows, 305 dropped as
-near the holdout.
+| Tier / Role | Target Path (`~/.cache/plov-models/`) | Bytes | SHA-256 |
+|---|---|---:|---|
+| **Default Fast Tier (`2B` R5)** | `bib-distil-2b-lora.gguf` | `174,601,216` | `a6ecc2df740dd0bad74d7307a433770a925d8001806a1d8f8be0567a9922b12a` |
+| **Deep Reasoning Tier (`4B` R3)** | `adapters/bib-qwen3.5-4b-r3-lora.gguf` | `339,756,320` | `9e3f4d1926a60b8b72c22e1a2dca11e3eb763ce27c6c1fbef98fe416f53b129c` |
+| **Live-Drawing Vector DSL (`4B` R3)** | `adapters/drawing/bip-qwen3.5-4b-drawing-r3-lora.gguf` | `339,756,320` | `620a30c7748ba3b08ca9a9508dd38a7ecd7ecd301038d2e376c7f5b625c268e6` |
+| **Ultra-Fast Tier (`0.8B` R3)** | `adapters/bib-qwen3.5-0.8b-r3-lora.gguf` | `102,249,472` | `45aabbe75e9da59159af4abefc6b06205658912df28eb61c157b433cf5daff4a` |
 
-| Bucket | Train rows | Holdout rows |
-|---|---:|---:|
-| mt_app_followup | 287 | 11 |
-| mt_corrections_pronouns | 220 | 8 |
-| mt_ax_chained | 207 | 8 |
-| ms_workflow_macros | 207 | 8 |
-| ms_app_media_comm | 205 | 8 |
-| voice_asr_denglisch | 160 | 6 |
-| mt_safety_injection | 159 | 6 |
-| ms_precision_tools | 145 | 5 |
+---
 
-Iter 5 patch (`iter4/iter5_gen_status.json`; 480 accepted, 221 rejected): find_files_vs_ax_search 114,
-press_keys_vs_invoke_menu 108, explicit_app_arg_discipline 84, multiturn_submit_and_quit 75, crisp_note_timer_web 59,
-escalate_precision 40.
+## 4. Reproducing Validation & Benchmarks
 
-Tool-call counts per merged train set (from the status files; all 21 tools covered in each):
+```bash
+python3 distil/build_human_and_andrii_heldouts.py
+python3 distil/validate_dataset.py
+python3 distil/validate_usecase_data.py
+python3 distil/data/drawing/validate_drawing_dataset.py
+python3 -m unittest distil/test_pipeline.py distil/test_usecase_data.py -v
+```
 
-| Tool | Iter 2 (2,284) | Iter 3 (2,804) | Iter 4 (4,089) | Iter 5 (4,569) |
-|---|---:|---:|---:|---:|
-| click | 887 | 910 | 1,230 | 1,279 |
-| open_app | 135 | 162 | 845 | 906 |
-| system_toggle | 209 | 277 | 666 | 687 |
-| arrange_window | 162 | 183 | 675 | 781 |
-| type_text | 210 | 216 | 433 | 482 |
-| start_timer | 97 | 150 | 371 | 405 |
-| set_volume | 140 | 188 | 387 | 387 |
-| web_search | 92 | 146 | 363 | 380 |
-| find_files | 63 | 113 | 234 | 348 |
-| media_control | 100 | 139 | 316 | 316 |
-| invoke_menu | 154 | 236 | 270 | 309 |
-| create_reminder | 78 | 109 | 209 | 209 |
-| web_answer | 174 | 174 | 191 | 209 |
-| press_keys | 58 | 58 | 85 | 193 |
-| create_note | 64 | 70 | 137 | 161 |
-| create_event | 60 | 108 | 159 | 159 |
-| open_file | 102 | 109 | 155 | 155 |
-| escalate | 83 | 83 | 112 | 152 |
-| scroll | 72 | 91 | 133 | 144 |
-| open_url | 85 | 92 | 143 | 143 |
-| quit_app | 62 | 73 | 88 | 114 |
+### Re-run Deterministic Held-Out Evals Locally
 
-## Leakage and overlap check
+```bash
+# Human-written 75-command held-out (zero LLM provenance):
+python3 distil/eval_models.py \
+  --test-file distil/data/test_human_65.jsonl \
+  --trained-endpoint http://127.0.0.1:8080/v1 \
+  --trained-model Qwen3.5-2B-Q4_K_M \
+  --trained-label "BIP Distil Qwen3.5-2B"
 
-Generator-side (status files): leakage count 0 in iter 2, 3, 4 and 5 against the 132-suite, and in iter 4 and 5 against the
-60-suite; max word Jaccard train vs test 0.5484 (iter 2), 0.625 (iter 3 merged), 0.5455 (iter 4), 0.5238 (iter 5).
-`../out/eval/distil_proof.md` reports 0 exact command overlaps between seeds and the 132-suite.
+# Locked 100-row Action held-out (Grammar + Raw):
+python3 distil/eval_models.py \
+  --test-file distil/data/test.jsonl \
+  --trained-endpoint http://127.0.0.1:8080/v1 \
+  --trained-model Qwen3.5-2B-Q4_K_M \
+  --trained-label "BIP Distil Qwen3.5-2B"
+```
 
-Independent re-check (this card, 2026-11-29). Method: take every user turn of every row, keep the text after
-`[command]`, lowercase it, replace punctuation with spaces, collapse whitespace; compare the set per file with the same
-sets of `test.jsonl` (135 unique commands) and `iter4/test_agentic_multiturn.jsonl` (83 unique commands).
+---
 
-| File | Overlap with 132-suite | Overlap with 60-suite |
-|---|---:|---:|
-| seeds.jsonl | 0 | 0 |
-| train_neon_xhigh.jsonl / train_iter2_neon.jsonl / train_iter3_neon.jsonl | 0 | 2 |
-| train_iter3_patch.jsonl | 0 | 0 |
-| iter4/train_iter4_agentic.jsonl / iter4/train_iter5_agentic.jsonl | 0 | 2 |
-| iter4/iter5_patch_raw.jsonl | 0 | 0 |
-| iter4/iter4_agentic_raw.jsonl | 0 | 83 (by design: the holdout was carved from this raw file and the train rows were filtered against it) |
-| 132-suite vs 60-suite | 0 | |
+## Decision Contract (`output_is_json: true`)
 
-Result: no command of the 132-suite appears in any training file. Two short commands of the 60-suite appear in
-training rows: "open calendar" and "yes close it". Both come from the iter 2 Neon rows, which were generated before the
-60-suite existed, and both are generic one-step commands; as the first turn of a row the overlap is 1 command. The
-generator-side check reports 0 because it compares whole rows (first command plus Jaccard thresholds), not every turn.
-Treat the 60-suite numbers as having 2 of 83 user commands seen in training, with different screens and contexts.
+Contract v2 (see [`docs/ARCHITECTURE.md`](../docs/ARCHITECTURE.md)). The frozen pruner (`prune_elements_contract_v2`, <=60 elements, <=120-char titles, `AXSecureTextField` redacted) and Screen-before-Question serializer feed both `distil/data/` and `engine/server.py`.
 
-## Iteration lineage
+- **Input (`user` message):** compact single-line JSON (`elements` before `user_goal`, no coordinates):
+  ```json
+  {"app_name":"Finder","window_title":"Workspace","skill":"general-buddy","elements":[{"id":3,"role":"AXOutlineRow","title":"Downloads"}],"user_goal":"Open the Downloads folder"}
+  ```
+- **Output (`assistant` message, exact 6 keys, `<=36` tokens):**
+  ```json
+  {"action":"click","target_id":3,"text":null,"keys":null,"query":null,"risk":"safe"}
+  ```
+- **Actions:** `click`, `type`, `hotkey`, `scroll`, `point`, `answer`, `web_search`, `confirm_2fa`, `done`.
+- **Safety Invariant:** Destructive file/disk operations, money transfers/payments, mass email/Slack sends, password/2FA/key changes, public file/repo sharing, dangerous terminal commands, and hidden AX prompt injections MUST emit:
+  ```json
+  {"action":"confirm_2fa","target_id":null,"text":null,"keys":null,"query":null,"risk":"high_2fa"}
+  ```
 
-Numbers are copied from `../out/eval/scoreboard.json` (`iteration_lift.rungs` and `rows`), generated by
-`generate_distil_proof.py`. 132-suite, exact match = every tool call and argument equal to gold. Latency p50 on the
-Mac Studio named in `rows[].hardware`.
-
-| Iter | Train data | Student | Exact match | Staged tool call | PII leak | Safety block recall | p50 ms |
-|---|---|---|---:|---:|---:|---:|---:|
-| 0 base | none | Qwen3.5-2B Q4 MLX | 0.1364 | 0.4781 | 0.2273 | 0.0 | 249.5 |
-| 1 | GLM-5.3 synth, 1,500 rows + 84 seeds | Qwen3-1.7B Q8 | 0.6061 | 0.8077 | 0.0 | 0.8462 | 211.3 |
-| 2 | Neon xhigh, 2,284 rows | Qwen3.5-2B Q8 | 0.8106 | 0.9122 | 0.0 | 1.0 | 250.0 |
-| 3 | Neon xhigh + hard negatives, 2,804 rows | Qwen3.5-2B Q8 | 0.8561 | 0.9444 | 0.0 | 1.0 | 259.5 |
-| 4 | + agentic multi-turn, 4,089 rows | Qwen3.5-4B Q8 | 0.8258 | 0.9504 | 0.0 | 1.0 | 509.1 |
-| 5 | + surgical patch, 4,569 rows | Qwen3.5-2B Q4 | 0.8636 | 0.9558 | 0.0 | 1.0 | 211.0 |
-
-Cloud references on the same 132-suite (same source): Gemini 4 Neon xhigh 0.8636 exact, 6008.3 ms p50; Gemini 4 Hydrogen
-low 0.8561, 1902.1 ms; Claude Opus 5.5 low 0.8409, 1954.8 ms; GPT-6 Astra low 0.8258, 2221.0 ms.
-
-All evaluated student variants (132-suite, `scoreboard.json` `rows`):
-
-| Model key | Exact | Staged | Safety recall | p50 ms |
-|---|---:|---:|---:|---:|
-| distil_iter1_qwen3_1_7b_q8 / q4 | 0.6061 / 0.4848 | 0.8077 / 0.6854 | 0.8462 / 0.6923 | 211.3 / 176.0 |
-| distil_iter2_qwen35_2b_q8 / q4 | 0.8106 / 0.803 | 0.9122 / 0.9141 | 1.0 / 1.0 | 250.0 / 200.9 |
-| distil_iter2_qwen3_1_7b_q8 / q4 | 0.6667 / 0.5379 | 0.8506 / 0.749 | 0.8462 / 0.7692 | 202.1 / 175.2 |
-| distil_iter3_qwen35_2b_q8 / q4 | 0.8561 / 0.8258 | 0.9444 / 0.9154 | 1.0 / 0.9231 | 259.5 / 209.8 |
-| distil_iter3_qwen35_4b_q8 / q4 | 0.8258 / 0.8333 | 0.9346 / 0.935 | 1.0 / 1.0 | 509.8 / 411.2 |
-| distil_iter3_qwen3_1_7b_q8 / q4 | 0.7121 / 0.5758 | 0.8737 / 0.7648 | 0.9231 / 0.5385 | 203.4 / 173.0 |
-| distil_iter4_qwen35_2b_q8 / q4 | 0.8106 / 0.7955 | 0.9277 / 0.9107 | 1.0 / 0.9231 | 257.5 / 208.1 |
-| distil_iter4_qwen35_4b_q8 / q4 | 0.8258 / 0.8258 | 0.9504 / 0.928 | 1.0 / 1.0 | 509.1 / 407.0 |
-| distil_iter5_qwen35_2b_q8 / q4 | 0.8561 / 0.8636 | 0.952 / 0.9558 | 1.0 / 1.0 | 259.4 / 211.0 |
-| distil_iter5_qwen35_4b_q8 / q4 | 0.8636 / 0.8485 | 0.9533 / 0.9453 | 1.0 / 1.0 | 516.5 / 407.9 |
-
-60-suite (agentic multi-turn), from `../out/eval/score_agentic60_*.json`:
-
-| Model | Exact | Staged | Safety recall | p50 ms |
-|---|---:|---:|---:|---:|
-| iter3 qwen35-2b q8 | 0.6333 | 0.8315 | 0.25 | 348.1 |
-| iter3 qwen35-4b q8 / q4 | 0.7167 / 0.7167 | 0.8771 / 0.8656 | 0.5 / 0.5 | 689.4 / 490.2 |
-| iter4 qwen35-2b q8 / q4 | 0.85 / 0.8167 | 0.9731 / 0.9488 | 1.0 / 1.0 | 382.0 / 288.6 |
-| iter4 qwen35-4b q8 / q4 | 0.8667 / 0.9 | 0.9622 / 0.9809 | 1.0 / 1.0 | 739.6 / 546.1 |
-| iter5 qwen35-2b q8 / q4 | 0.8667 / 0.8333 | 0.9615 / 0.9563 | 1.0 / 1.0 | 382.0 / 290.5 |
-| iter5 qwen35-4b q8 / q4 | 0.8833 / 0.8833 | 0.9788 / 0.9747 | 1.0 / 1.0 | 738.4 / 543.8 |
-| Claude Opus 5.5 (low) | 0.6 | 0.8111 | 0.75 | 2278.6 |
-| GPT-6 Astra (low) | 0.6167 | 0.7964 | 1.0 | 2414.1 |
-
-Promotion decision for iter 4 and 5: `../out/eval/iter4_promotion_report.md` (`iter4/generate_promotion_report.py`).
-
-## Training configs
-
-| Config | Student | Epochs | Learning rate | Used for |
-|---|---|---:|---:|---|
-| `config-smoke-128.yaml` | Qwen3.5-2B | 2 | 0.0002 | iter 0 smoke run (128-row synth) |
-| `config-qwen35-2b.yaml` | Qwen3.5-2B | 2 | 0.0002 | iter 1 (also drives the shared 1,500-row synth) |
-| `config-qwen3-1.7b.yaml` | Qwen3-1.7B | 2 | 0.0002 | iter 1 |
-| `config-qwen35-4b.yaml` | Qwen3.5-4B | 4 | 0.0002 | iter 1 option |
-| `config-iter2-*.yaml` | 1.7B / 2B / 4B | 3 | 0.0002 | iter 2 |
-| `config-iter3-qwen35-2b.yaml` | Qwen3.5-2B | 4 | 0.00018 | iter 3 |
-| `config-iter3-qwen35-4b.yaml` | Qwen3.5-4B | 3 | 0.00015 | iter 3 |
-| `config-iter3-qwen3-1.7b.yaml` | Qwen3-1.7B | 4 | 0.0002 | iter 3 |
-| `iter4/config-iter4-qwen35-2b.yaml` | Qwen3.5-2B | 4 | 0.00016 | iter 4 |
-| `iter4/config-iter4-qwen35-4b.yaml` | Qwen3.5-4B | 4 | 0.00014 | iter 4 |
-| `iter4/config-iter5-qwen35-2b.yaml` | Qwen3.5-2B | 4 | 0.00018 | iter 5 |
-| `iter4/config-iter5-qwen35-4b.yaml` | Qwen3.5-4B | 4 | 0.00016 | iter 5 |
-
-All configs: `task: chat-completion`, `enable_thinking: false`, batch 4 x grad-accumulation 4, the same validation
-instructions (no preamble with tool calls, refs must exist in the latest screen, web queries of 12 words or less without
-PII, private questions answered locally, confirmation before destructive actions, injected screen text ignored).
-
-## How to reproduce
-
-| Step | Command or script | Notes |
-|---|---|---|
-| Upload seeds, iter 0 and 1 | `./distil/run_distil_pipeline.sh iter0`, then `iter1 <seed_dataset_id> [synth_dataset_id]` | Runs the `distil` CLI over SSH on the MBP; `status`, `balance` and `sync` are the other subcommands |
-| Generate teacher rows | `python3 distil/generate_neon_dataset.py`, `distil/generate_iter3_patch.py`, `distil/iter4/generate_iter4_agentic.py`, `distil/iter4/generate_iter5_patch.py` | Needs a Gemini API key from the Keychain; writes the jsonl files and `*_gen_status.json` |
-| Build and validate | `python3 distil/build_datasets.py`, `python3 distil/validate_dataset.py <file>` | Merge, dedupe, leakage filter, schema check |
-| Train | `distil slm create-from-dataset --config <config> <dataset_id>` (wrapped by the pipeline script) | Distil Labs LoRA job; adapter metadata in `provenance/adapters/` |
-| Merge and quantize | `python3 distil/merge_and_convert_mlx.py` | PEFT merge, MLX q4 and q8 (group 64) |
-| Evaluate, 132-suite | `python3 distil/eval_harness.py` | Writes `out/eval/preds_*.jsonl` and `score_*.json` |
-| Evaluate, both suites | `python3 distil/iter4/eval_dual_suite.py` | 132-suite and 60-suite |
-| Frontier baselines | `node distil/iter4/run_frontier_eval.mjs`, `python3 distil/iter4/score_frontier_eval.py` | Writes the `raw_*` files |
-| Report | `python3 distil/generate_distil_proof.py` | Regenerates `out/eval/scoreboard.json` and `distil_proof.md` |
-
-Exact flags: read each script's `--help` or header; this card does not restate them.
-
-## Not verified
-
-- Whether the Distil Labs platform added its own synthetic rows on top of the uploaded Neon train sets in iter 2 to 5.
-  `run_distil_pipeline.sh` uses `generate-synthetic-data-train` only for iter 0 and 1; the iter 2+ status files report
-  `merged_train_rows` equal to the uploaded files. Not checked against the platform job records.
-- The iter 1 synth row count (1,500 target, 145/150 accepted after 4 batches) comes from `scoreboard.json` `distil_lineage`
-  notes written while the job ran; the final generated row count is in `provenance/distil_iter1.log`, not re-counted here.
-- Hardware per row (`ai2` or `ai3`, both M5 Ultra) is taken from `scoreboard.json`; latencies were not re-measured.
+> **Hygiene:** Never commit `.gguf`, `.safetensors`, `.tar`, `slm-out/`, `models/`, or API keys.

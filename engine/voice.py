@@ -1,0 +1,1384 @@
+"""Gradium Hybrid Voice Daemon (Offline Phonon `ptts` + Online Gradium Realtime WS API).
+
+- Offline mode (default in Airplane Mode): preloads local Gradium Phonon (`ptts`,
+  `gradium/phonon-31m-en`, Apache 2.0) in-process so warm synthesis runs locally
+  with zero internet and plays via macOS `afplay` or returns WAV bytes.
+- Streaming sentence pipeline: as local LLM tokens stream in, `SentenceChunker`
+  extracts the first sentence/clause and `StreamingSpeechSession` synthesizes
+  and starts Phonon playback immediately while queuing subsequent sentences
+  behind it (with instant barge-in cancellation via `stop_playback()`).
+- Online mode (Gradium Side Challenge): connects over WebSocket to Gradium Realtime
+  Voice API (`wss://api.gradium.ai/api/speech/tts` and `.../asr`) using
+  `GRADIUM_API_KEY`, falling back automatically to offline Phonon whenever offline,
+  unconfigured, or unreachable.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import io
+import json
+import os
+import re
+import shutil
+import sys
+import tempfile
+import threading
+import time
+import wave
+from pathlib import Path
+from typing import Any, Callable, Literal
+
+import numpy as np
+
+try:
+    import ptts  # type: ignore[import-not-found]
+except Exception:
+    ptts = None
+
+try:
+    import websockets
+except Exception:
+    websockets = None  # type: ignore[assignment]
+
+VoiceMode = Literal["auto", "offline_phonon", "online_gradium"]
+PlaybackOutcome = Literal["played", "cancelled", "failed"]
+
+GRADIUM_TTS_WS_URL = os.environ.get("GRADIUM_TTS_WS_URL", "wss://api.gradium.ai/api/speech/tts")
+GRADIUM_ASR_WS_URL = os.environ.get("GRADIUM_ASR_WS_URL", "wss://api.gradium.ai/api/speech/asr")
+DEFAULT_GRADIUM_VOICE_ID = os.environ.get("GRADIUM_VOICE_ID", "YTpq7expH9539ERJ")
+DEFAULT_GRADIUM_MODEL = os.environ.get("GRADIUM_TTS_MODEL", "default")
+DEFAULT_PHONON_MODEL = "gradium/phonon-31m-en"
+DEFAULT_SAMPLE_RATE = 24000
+MIN_AFPLAY_TIMEOUT_SEC = 120.0
+AFPLAY_TIMEOUT_MARGIN_SEC = 30.0
+
+_COMMON_ABBREVIATIONS = {
+    "mr.",
+    "mrs.",
+    "ms.",
+    "dr.",
+    "prof.",
+    "sr.",
+    "jr.",
+    "st.",
+    "vs.",
+    "etc.",
+    "e.g.",
+    "i.e.",
+    "u.s.",
+    "u.k.",
+    "fig.",
+    "no.",
+    "approx.",
+}
+
+
+def _float32_pcm_to_wav_bytes(waveform: Any, sample_rate: int = DEFAULT_SAMPLE_RATE) -> bytes:
+    """Convert a 1-D float32 waveform in [-1.0, 1.0] to mono 16-bit PCM WAV bytes."""
+    arr = np.asarray(waveform, dtype=np.float32).reshape(-1)
+    if arr.size == 0:
+        pcm16 = np.zeros(0, dtype=np.int16)
+    else:
+        clipped = np.clip(arr, -1.0, 1.0)
+        pcm16 = (clipped * 32767.0).astype("<i2")
+
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(int(sample_rate))
+        wf.writeframes(pcm16.tobytes())
+    return buf.getvalue()
+
+
+def _pcm16_to_wav_bytes(pcm_bytes: bytes, sample_rate: int = DEFAULT_SAMPLE_RATE) -> bytes:
+    """Wrap raw 16-bit mono PCM bytes in a WAV container."""
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(int(sample_rate))
+        wf.writeframes(pcm_bytes)
+    return buf.getvalue()
+
+
+def _is_wav_bytes(data: bytes) -> bool:
+    return len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WAVE"
+
+
+def _wav_duration_seconds(wav_bytes: bytes) -> float:
+    """Return audio duration in seconds from WAV headers, falling back to PCM size estimate."""
+    if not wav_bytes:
+        return 0.0
+    try:
+        with wave.open(io.BytesIO(wav_bytes), "rb") as wf:
+            rate = wf.getframerate()
+            frames = wf.getnframes()
+            if rate > 0 and frames >= 0:
+                return frames / float(rate)
+    except Exception:
+        pass
+    # Fallback estimate for mono 16-bit PCM at DEFAULT_SAMPLE_RATE.
+    pcm_len = max(0, len(wav_bytes) - 44)
+    return pcm_len / float(DEFAULT_SAMPLE_RATE * 2)
+
+
+def _compute_playback_timeout(wav_bytes: bytes) -> float:
+    """Compute a generous afplay timeout so long utterances are never cut off at 20s."""
+    duration = _wav_duration_seconds(wav_bytes)
+    return max(MIN_AFPLAY_TIMEOUT_SEC, duration + AFPLAY_TIMEOUT_MARGIN_SEC)
+
+
+def _parse_bool_env(name: str, default: bool) -> bool:
+    """Parse boolean environment variable with explicit truthy/falsy values."""
+    raw = os.environ.get(name)
+    if raw is None or not raw.strip():
+        return default
+    val = raw.strip().lower()
+    if val in ("0", "false", "no", "off", "disabled"):
+        return False
+    if val in ("1", "true", "yes", "on", "enabled"):
+        return True
+    return default
+
+
+def _phonon_cache_present() -> bool:
+    """Check whether gradium/phonon-31m-en weights are already cached locally."""
+    hf_hub = Path(os.environ.get("HF_HUB_CACHE", str(Path.home() / ".cache" / "huggingface" / "hub")))
+    if not hf_hub.is_dir():
+        return False
+    return any("phonon" in entry.name.lower() for entry in hf_hub.iterdir())
+
+
+def _clean_text_for_tts(text: str) -> str:
+    """Strip light markdown formatting so Phonon speaks naturally."""
+    cleaned = re.sub(r"`([^`]+)`", r"\1", text or "")
+    cleaned = re.sub(r"\*\*([^*]+)\*\*", r"\1", cleaned)
+    cleaned = re.sub(r"\*([^*]+)\*", r"\1", cleaned)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    return cleaned
+
+
+class SentenceChunker:
+    """Incremental sentence/clause chunker for ultra-low-latency streaming TTS.
+
+    Emits the first sentence as soon as a terminal boundary (`.`, `!`, `?`, `\\n`)
+    arrives, or on a natural clause boundary (`,`, `;`, `:`, `—`) once the first
+    buffer grows long enough, so Phonon audio can start while the LLM is still
+    generating subsequent tokens.
+    """
+
+    def __init__(
+        self,
+        *,
+        first_clause_min_chars: int = 48,
+        first_clause_min_words: int = 6,
+    ) -> None:
+        self._buf: str = ""
+        self._emitted_count: int = 0
+        self._first_clause_min_chars = first_clause_min_chars
+        self._first_clause_min_words = first_clause_min_words
+
+    @property
+    def emitted_count(self) -> int:
+        return self._emitted_count
+
+    def feed(self, delta: str) -> list[str]:
+        if not delta:
+            return []
+        self._buf += delta
+        emitted: list[str] = []
+
+        while True:
+            split_idx = self._find_split_index()
+            if split_idx is None:
+                break
+            chunk = _clean_text_for_tts(self._buf[:split_idx])
+            self._buf = self._buf[split_idx:].lstrip()
+            if chunk:
+                self._emitted_count += 1
+                emitted.append(chunk)
+
+        return emitted
+
+    def flush(self) -> list[str]:
+        remaining = _clean_text_for_tts(self._buf)
+        self._buf = ""
+        if not remaining:
+            return []
+        self._emitted_count += 1
+        return [remaining]
+
+    def _find_split_index(self) -> int | None:
+        text = self._buf
+        n = len(text)
+        if n == 0:
+            return None
+
+        for idx, ch in enumerate(text):
+            if ch == "\n":
+                if text[:idx].strip():
+                    return idx + 1
+                continue
+
+            if ch in ("!", "?"):
+                # Include any trailing closing quote/paren right after ! or ?
+                end = idx + 1
+                while end < n and text[end] in ('"', "'", ")", "]"):
+                    end += 1
+                if text[:end].strip():
+                    return end
+                continue
+
+            if ch == ".":
+                # Avoid splitting on decimals (e.g. 3.5) or ellipsis mid-stream.
+                if idx + 1 < n and text[idx + 1].isdigit():
+                    continue
+                if idx + 1 < n and text[idx + 1] == ".":
+                    continue
+                # Wait for following whitespace/quote/newline so decimals or abbreviations
+                # split cleanly only once confirmed.
+                end = idx + 1
+                while end < n and text[end] in ('"', "'", ")", "]"):
+                    end += 1
+                if end < n and text[end].isspace():
+                    prefix = text[: idx + 1].strip()
+                    last_word = prefix.split()[-1].lower() if prefix.split() else ""
+                    if last_word in _COMMON_ABBREVIATIONS:
+                        continue
+                    if prefix:
+                        return end
+
+        # For the very first chunk only: allow an early clause split if a long first
+        # sentence hasn't ended yet, keeping time-to-first-audio well under 1 second.
+        if self._emitted_count == 0 and n >= self._first_clause_min_chars:
+            for idx, ch in enumerate(text):
+                if ch in (",", ";", ":", "—") and idx + 1 < n and text[idx + 1].isspace():
+                    candidate = text[: idx + 1].strip()
+                    if (
+                        len(candidate) >= self._first_clause_min_chars
+                        and len(candidate.split()) >= self._first_clause_min_words
+                    ):
+                        return idx + 1
+
+        return None
+
+
+def discover_whisper_server() -> str | None:
+    """Locate local `whisper-server` binary for warm persistent offline STT."""
+    env_bin = os.environ.get("PLOV_WHISPER_SERVER_BIN", "").strip()
+    if env_bin and Path(env_bin).is_file():
+        return env_bin
+    for candidate in ("whisper-server", "/opt/homebrew/bin/whisper-server", "/usr/local/bin/whisper-server"):
+        found = (
+            shutil.which(candidate)
+            if "/" not in candidate
+            else (candidate if os.access(candidate, os.X_OK) else None)
+        )
+        if found:
+            return found
+    return None
+
+
+def discover_whisper_cli() -> tuple[str | None, Path | None]:
+    """Locate local `whisper-cli` binary and cached GGML model for 100% offline STT."""
+    env_bin = os.environ.get("PLOV_WHISPER_BIN", "").strip()
+    whisper_bin: str | None = None
+    if env_bin and Path(env_bin).is_file():
+        whisper_bin = env_bin
+    else:
+        for candidate in ("whisper-cli", "/opt/homebrew/bin/whisper-cli", "/usr/local/bin/whisper-cli"):
+            found = shutil.which(candidate) if "/" not in candidate else (candidate if os.access(candidate, os.X_OK) else None)
+            if found:
+                whisper_bin = found
+                break
+
+    env_model = os.environ.get("PLOV_WHISPER_MODEL", "").strip()
+    if env_model:
+        model_path = Path(env_model).expanduser()
+        if model_path.is_file():
+            return whisper_bin, model_path
+
+    search_dirs = [
+        Path.home() / ".cache" / "whisper.cpp",
+        Path.home() / ".cache" / "whisper",
+        Path.home() / ".cache" / "plov-models",
+    ]
+    found_models: list[Path] = []
+    for directory in search_dirs:
+        if directory.is_dir():
+            found_models.extend(
+                p for p in sorted(directory.glob("ggml-*.bin")) if p.is_file()
+            )
+    if not found_models:
+        return whisper_bin, None
+
+    def _whisper_priority(path: Path) -> tuple[int, str]:
+        lower = path.name.lower()
+        # Prefer fast English / small / turbo models for low latency.
+        if "tiny.en" in lower or "base.en" in lower:
+            return (0, lower)
+        if "small.en" in lower or "tiny" in lower or "base" in lower:
+            return (1, lower)
+        if "turbo" in lower:
+            return (2, lower)
+        return (3, lower)
+
+    found_models.sort(key=_whisper_priority)
+    return whisper_bin, found_models[0]
+
+
+class StreamingSpeechSession:
+    """Pipelined sentence-by-sentence Phonon synthesis and ordered `afplay` playback.
+
+    Each enqueued sentence starts synthesizing immediately in a worker thread while
+    the previous sentence is playing. Calling `daemon.stop_playback()` bumps the
+    playback generation and immediately cancels both active audio and queued chunks
+    without ever falling back to `/usr/bin/say`.
+    """
+
+    def __init__(
+        self,
+        daemon: HybridVoiceDaemon,
+        *,
+        generation: int,
+        play: bool = True,
+        on_audio_start: Callable[[int, str, str, float], Any] | None = None,
+    ) -> None:
+        self._daemon = daemon
+        self._generation = generation
+        self._play = play
+        self._on_audio_start = on_audio_start
+        self._queue: asyncio.Queue[tuple[int, str, asyncio.Task[tuple[bytes, str, bool, float]]] | None] = (
+            asyncio.Queue()
+        )
+        self._sentence_count: int = 0
+        self._played_count: int = 0
+        self._cancelled: bool = False
+        self._first_audio_event = asyncio.Event()
+        self.first_audio_provider: str | None = None
+        self.first_audio_synth_ms: float | None = None
+        self.first_audio_perf_ts: float | None = None
+        self._consumer_task: asyncio.Task[None] = asyncio.create_task(self._consume())
+
+    @property
+    def is_cancelled(self) -> bool:
+        return self._cancelled or self._generation != self._daemon._playback_gen
+
+    def enqueue(self, sentence: str) -> bool:
+        cleaned = _clean_text_for_tts(sentence)
+        if not cleaned or self.is_cancelled:
+            return False
+        idx = self._sentence_count
+        self._sentence_count += 1
+        synth_task = asyncio.create_task(self._daemon._synthesize_with_routing(cleaned))
+        self._queue.put_nowait((idx, cleaned, synth_task))
+        return True
+
+    def finish(self) -> None:
+        self._queue.put_nowait(None)
+
+    def cancel(self) -> None:
+        self._cancelled = True
+        self._first_audio_event.set()
+        if not self._consumer_task.done():
+            self._consumer_task.cancel()
+
+    async def wait_first_audio(self, timeout: float = 5.0) -> bool:
+        try:
+            await asyncio.wait_for(self._first_audio_event.wait(), timeout=timeout)
+            return self.first_audio_perf_ts is not None
+        except asyncio.TimeoutError:
+            return False
+
+    async def wait_done(self) -> dict[str, Any]:
+        try:
+            await self._consumer_task
+        except asyncio.CancelledError:
+            self._cancelled = True
+        return {
+            "sentences_enqueued": self._sentence_count,
+            "sentences_played": self._played_count,
+            "cancelled": self.is_cancelled,
+            "provider": self.first_audio_provider or self._daemon._last_provider,
+            "first_audio_synth_ms": self.first_audio_synth_ms,
+        }
+
+    async def _consume(self) -> None:
+        try:
+            while True:
+                item = await self._queue.get()
+                if item is None:
+                    break
+                idx, sentence, synth_task = item
+                if self.is_cancelled:
+                    synth_task.cancel()
+                    continue
+
+                wav_bytes, provider, _offline, synth_ms = await synth_task
+                if self.is_cancelled:
+                    break
+
+                if not self._play:
+                    if idx == 0:
+                        self.first_audio_provider = provider
+                        self.first_audio_synth_ms = synth_ms
+                        self.first_audio_perf_ts = time.perf_counter()
+                        self._first_audio_event.set()
+                        if self._on_audio_start is not None:
+                            self._on_audio_start(idx, sentence, provider, synth_ms)
+                    continue
+
+                if provider != "offline_fallback":
+                    def _mark_started(
+                        _idx: int = idx,
+                        _sentence: str = sentence,
+                        _provider: str = provider,
+                        _synth_ms: float = synth_ms,
+                    ) -> None:
+                        if _idx == 0 and self.first_audio_perf_ts is None:
+                            self.first_audio_provider = _provider
+                            self.first_audio_synth_ms = _synth_ms
+                            self.first_audio_perf_ts = time.perf_counter()
+                            self._first_audio_event.set()
+                        if self._on_audio_start is not None:
+                            self._on_audio_start(_idx, _sentence, _provider, _synth_ms)
+
+                    outcome = await self._daemon._play_wav_bytes(
+                        wav_bytes,
+                        expected_gen=self._generation,
+                        stop_existing=False,
+                        on_started=_mark_started,
+                    )
+                    if outcome == "cancelled":
+                        self._cancelled = True
+                        break
+                    if outcome == "played":
+                        self._played_count += 1
+                    # Never fall back to `/usr/bin/say` after Phonon synthesized audio.
+                else:
+                    # Only fall back to `/usr/bin/say` when Phonon synthesis itself is unavailable.
+                    if self._daemon.macos_say_available and not self.is_cancelled:
+                        if idx == 0 and self.first_audio_perf_ts is None:
+                            self.first_audio_provider = "macos_say"
+                            self.first_audio_synth_ms = synth_ms
+                            self.first_audio_perf_ts = time.perf_counter()
+                            self._first_audio_event.set()
+                            if self._on_audio_start is not None:
+                                self._on_audio_start(idx, sentence, "macos_say", synth_ms)
+                        outcome = await self._daemon._play_macos_say_outcome(
+                            sentence,
+                            expected_gen=self._generation,
+                            stop_existing=False,
+                        )
+                        if outcome == "cancelled":
+                            self._cancelled = True
+                            break
+                        if outcome == "played":
+                            self._played_count += 1
+        except asyncio.CancelledError:
+            self._cancelled = True
+            raise
+        finally:
+            self._first_audio_event.set()
+            # Cancel any unconsumed synthesis tasks if interrupted early.
+            while not self._queue.empty():
+                leftover = self._queue.get_nowait()
+                if leftover is not None:
+                    leftover[2].cancel()
+
+
+class HybridVoiceDaemon:
+    """Preloaded offline Gradium Phonon + online Gradium Realtime WebSocket client."""
+
+    def __init__(
+        self,
+        *,
+        mode: VoiceMode | None = None,
+        enabled: bool | None = None,
+        phonon_factory: Any | None = None,
+        on_speaking_change: Callable[[bool], Any] | None = None,
+    ) -> None:
+        env_mode = os.environ.get("PLOV_VOICE_MODE", "").strip().lower()
+        if mode in ("auto", "offline_phonon", "online_gradium"):
+            resolved_mode: VoiceMode = mode
+        elif env_mode in ("auto", "offline_phonon", "online_gradium"):
+            resolved_mode = env_mode  # type: ignore[assignment]
+        else:
+            resolved_mode = "offline_phonon"
+
+        self.mode: VoiceMode = resolved_mode
+        if self.mode == "online_gradium" and not self.online_configured:
+            # Never start locked into online_gradium without GRADIUM_API_KEY.
+            self.mode = "offline_phonon"
+        if enabled is None:
+            self.enabled = _parse_bool_env("PLOV_VOICE_ENABLED", True)
+        else:
+            self.enabled = bool(enabled)
+
+        self._phonon_factory = phonon_factory
+        self._phonon_model: Any = None
+        self._phonon_lock = threading.Lock()
+        self._synth_lock = threading.Lock()
+        self._phonon_error: str | None = None
+        self._last_provider: str = "offline_phonon"
+        self._last_latency_ms: float | None = None
+        self._bg_tasks: set[asyncio.Task[Any]] = set()
+        self._active_proc: asyncio.subprocess.Process | None = None
+        self._active_stream_session: StreamingSpeechSession | None = None
+        self._playback_gen: int = 0
+        self._speaking: bool = False
+        self._on_speaking_change = on_speaking_change
+        self.volume: float = 0.85
+        self.language: str = "en"
+        self.offline_only: bool = False
+        self._whisper_proc: asyncio.subprocess.Process | None = None
+        self._whisper_lock: asyncio.Lock | None = None
+        self._whisper_port: int = int(os.environ.get("PLOV_WHISPER_PORT", "8085") or 8085)
+        self._whisper_url: str = f"http://127.0.0.1:{self._whisper_port}"
+
+    @property
+    def api_key(self) -> str:
+        return os.environ.get("GRADIUM_API_KEY", "").strip()
+
+    @property
+    def online_configured(self) -> bool:
+        return bool(self.api_key) and websockets is not None
+
+    @property
+    def phonon_available(self) -> bool:
+        return self._phonon_factory is not None or ptts is not None
+
+    @property
+    def macos_say_available(self) -> bool:
+        return sys.platform == "darwin" and shutil.which("say") is not None
+
+    @property
+    def phonon_loaded(self) -> bool:
+        return self._phonon_model is not None
+
+    @property
+    def speaking(self) -> bool:
+        return self._speaking
+
+    def _set_speaking(self, is_speaking: bool) -> None:
+        if self._speaking == is_speaking:
+            return
+        self._speaking = is_speaking
+        if self._on_speaking_change is not None:
+            try:
+                self._on_speaking_change(is_speaking)
+            except Exception:
+                pass
+
+    def stop_playback(self) -> int:
+        """Stop any currently playing TTS subprocess or streaming queue immediately.
+
+        Increments `_playback_gen` so in-flight `afplay` termination is recognized
+        as an intentional cancellation/barge-in and NEVER falls back to `/usr/bin/say`.
+        """
+        self._playback_gen += 1
+        current_gen = self._playback_gen
+
+        session = self._active_stream_session
+        self._active_stream_session = None
+        if session is not None:
+            session.cancel()
+
+        proc = self._active_proc
+        self._active_proc = None
+        if proc is not None and proc.returncode is None:
+            try:
+                proc.terminate()
+            except ProcessLookupError:
+                pass
+            except Exception:
+                pass
+        self._set_speaking(False)
+        return current_gen
+
+    def begin_streaming_session(
+        self,
+        *,
+        play: bool = True,
+        on_audio_start: Callable[[int, str, str, float], Any] | None = None,
+    ) -> StreamingSpeechSession:
+        """Cancel any active playback (barge-in) and start a new streaming TTS queue."""
+        gen = self.stop_playback() if play else self._playback_gen
+        session = StreamingSpeechSession(
+            self,
+            generation=gen,
+            play=play,
+            on_audio_start=on_audio_start,
+        )
+        if play:
+            self._active_stream_session = session
+        return session
+
+    def get_status(self) -> dict[str, Any]:
+        if self.offline_only or self.mode == "offline_phonon":
+            active = "offline_phonon"
+        elif self.mode == "online_gradium":
+            active = "online_gradium" if self.online_configured else "offline_phonon"
+        else:
+            active = "online_gradium" if self.online_configured else "offline_phonon"
+
+        whisper_bin, whisper_model = discover_whisper_cli()
+        return {
+            "mode": "offline_phonon" if self.offline_only else self.mode,
+            "enabled": self.enabled,
+            "voice_enabled": self.enabled,
+            "volume": round(max(0.0, min(1.0, self.volume)), 2),
+            "language": self.language,
+            "speaking": self._speaking,
+            "active_provider": active,
+            "last_provider": self._last_provider,
+            "online_configured": self.online_configured,
+            "phonon_available": self.phonon_available,
+            "macos_say_available": self.macos_say_available,
+            "offline_ready": self.phonon_available or self.macos_say_available,
+            "phonon_loaded": self.phonon_loaded,
+            "phonon_model": DEFAULT_PHONON_MODEL,
+            "phonon_error": self._phonon_error,
+            "whisper_local_ready": bool(whisper_bin and whisper_model),
+            "ws_tts_url": GRADIUM_TTS_WS_URL,
+            "ws_asr_url": GRADIUM_ASR_WS_URL,
+            "last_latency_ms": self._last_latency_ms,
+        }
+
+    def set_mode(self, mode: VoiceMode, *, enabled: bool | None = None) -> dict[str, Any]:
+        self.mode = mode
+        if enabled is not None:
+            self.enabled = bool(enabled)
+            if not self.enabled:
+                self.stop_playback()
+        return self.get_status()
+
+    def set_enabled(self, enabled: bool) -> dict[str, Any]:
+        self.enabled = bool(enabled)
+        if not self.enabled:
+            self.stop_playback()
+        return self.get_status()
+
+    def toggle_enabled(self, enabled: bool | None = None) -> dict[str, Any]:
+        next_enabled = (not self.enabled) if enabled is None else bool(enabled)
+        return self.set_enabled(next_enabled)
+
+    # ------------------------------------------------------------------
+    # Offline Gradium Phonon (`ptts`)
+    # ------------------------------------------------------------------
+
+    def preload_phonon(self) -> bool:
+        """Load the Phonon TTS model into memory once for fast warm local synthesis."""
+        if self._phonon_model is not None:
+            return True
+        if not self.phonon_available:
+            self._phonon_error = "ptts_not_installed"
+            return False
+
+        with self._phonon_lock:
+            if self._phonon_model is not None:
+                return True
+            try:
+                if self._phonon_factory is not None:
+                    self._phonon_model = self._phonon_factory()
+                else:
+                    assert ptts is not None
+                    self._phonon_model = ptts.TTS(lang="en")
+                self._phonon_error = None
+                return True
+            except Exception as exc:
+                self._phonon_error = str(exc)
+                return False
+
+    def maybe_preload_in_background(self) -> None:
+        """Start non-blocking Phonon preload on server startup when enabled or cached."""
+        pref = os.environ.get("PLOV_PHONON_PRELOAD", "auto").strip().lower()
+        if pref in ("0", "false", "no", "off"):
+            return
+        if os.environ.get("PYTEST_CURRENT_TEST"):
+            return
+        if pref == "auto" and not _phonon_cache_present() and not self.enabled:
+            # Avoid unexpected 55 MB download on cold startup unless cached or explicitly requested.
+            return
+
+        def _worker() -> None:
+            self.preload_phonon()
+
+        thread = threading.Thread(target=_worker, name="plov-phonon-preload", daemon=True)
+        thread.start()
+
+    def _synth_phonon_sync(self, text: str) -> bytes:
+        if not self.preload_phonon():
+            raise RuntimeError(self._phonon_error or "phonon_unavailable")
+        model = self._phonon_model
+        assert model is not None
+        sample_rate = int(getattr(model, "sample_rate", DEFAULT_SAMPLE_RATE))
+        with self._synth_lock:
+            waveform = model.synth(text)
+        return _float32_pcm_to_wav_bytes(waveform, sample_rate=sample_rate)
+
+    async def _synthesize_with_routing(self, cleaned: str) -> tuple[bytes, str, bool, float]:
+        """Synthesize `cleaned` text via configured provider, returning (wav, provider, offline, ms)."""
+        t0 = time.perf_counter()
+        provider = "offline_phonon"
+        offline = True
+        wav_bytes = b""
+
+        try_online = (not self.offline_only) and self.online_configured and (
+            self.mode == "online_gradium" or self.mode == "auto"
+        )
+        if try_online:
+            try:
+                wav_bytes = await self._synth_gradium_realtime(cleaned)
+                provider = "online_gradium"
+                offline = False
+            except Exception:
+                wav_bytes = b""
+
+        if not wav_bytes:
+            try:
+                wav_bytes = await asyncio.to_thread(self._synth_phonon_sync, cleaned)
+                provider = "offline_phonon"
+                offline = True
+            except Exception:
+                wav_bytes = _float32_pcm_to_wav_bytes(np.zeros(240, dtype=np.float32))
+                provider = "offline_fallback"
+                offline = True
+
+        synth_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+        self._last_provider = provider
+        self._last_latency_ms = synth_ms
+        return wav_bytes, provider, offline, synth_ms
+
+    # ------------------------------------------------------------------
+    # Online Gradium Realtime Voice API (TTS & ASR) + Local Whisper STT
+    # ------------------------------------------------------------------
+
+    async def _synth_gradium_realtime(
+        self,
+        text: str,
+        *,
+        timeout_sec: float = 8.0,
+    ) -> bytes:
+        api_key = self.api_key
+        if not api_key:
+            raise RuntimeError("gradium_api_key_unconfigured")
+        if websockets is None:
+            raise RuntimeError("websockets_package_unavailable")
+
+        voice_id = os.environ.get("GRADIUM_VOICE_ID", DEFAULT_GRADIUM_VOICE_ID)
+        model_name = os.environ.get("GRADIUM_TTS_MODEL", DEFAULT_GRADIUM_MODEL)
+
+        async with websockets.connect(
+            GRADIUM_TTS_WS_URL,
+            additional_headers={"x-api-key": api_key},
+            open_timeout=min(timeout_sec, 4.0),
+            close_timeout=2.0,
+        ) as ws:
+            await ws.send(
+                json.dumps(
+                    {
+                        "type": "setup",
+                        "model_name": model_name,
+                        "voice_id": voice_id,
+                        "output_format": "wav",
+                    }
+                )
+            )
+            ready_raw = await asyncio.wait_for(ws.recv(), timeout=timeout_sec)
+            ready_msg = json.loads(ready_raw) if isinstance(ready_raw, str) else {}
+            if ready_msg.get("type") == "error":
+                raise RuntimeError(f"gradium_error: {ready_msg.get('message', ready_msg)}")
+
+            await ws.send(json.dumps({"type": "text", "text": text}))
+            await ws.send(json.dumps({"type": "end_of_stream"}))
+
+            chunks: list[bytes] = []
+            while True:
+                raw_frame = await asyncio.wait_for(ws.recv(), timeout=timeout_sec)
+                if isinstance(raw_frame, bytes):
+                    chunks.append(raw_frame)
+                    continue
+                msg = json.loads(raw_frame)
+                msg_type = msg.get("type")
+                if msg_type == "audio" and msg.get("audio"):
+                    chunks.append(base64.b64decode(msg["audio"]))
+                elif msg_type == "end_of_stream":
+                    break
+                elif msg_type == "error":
+                    raise RuntimeError(f"gradium_stream_error: {msg.get('message', msg)}")
+
+        audio_bytes = b"".join(chunks)
+        if not audio_bytes:
+            raise RuntimeError("gradium_empty_audio")
+        if _is_wav_bytes(audio_bytes):
+            return audio_bytes
+        return _pcm16_to_wav_bytes(audio_bytes, sample_rate=DEFAULT_SAMPLE_RATE)
+
+    async def _ensure_whisper_server(self, model_path: Path) -> str | None:
+        """Lazy-start a persistent local whisper-server on 127.0.0.1 so STT takes ~150 ms instead of 6 s."""
+        if os.environ.get("PYTEST_CURRENT_TEST") or os.environ.get("PLOV_DISABLE_WHISPER_SERVER") == "1":
+            return None
+        server_bin = discover_whisper_server()
+        if not server_bin:
+            return None
+
+        import httpx  # local import keeps voice.py lightweight
+
+        if self._whisper_lock is None:
+            self._whisper_lock = asyncio.Lock()
+
+        async with self._whisper_lock:
+            if self._whisper_proc is not None and self._whisper_proc.returncode is None:
+                return self._whisper_url
+            # Reuse an already-healthy server on the configured loopback port if present.
+            try:
+                async with httpx.AsyncClient(timeout=0.5) as probe:
+                    r = await probe.get(f"{self._whisper_url}/")
+                    if r.status_code < 500:
+                        return self._whisper_url
+            except Exception:
+                pass
+
+            log_path = Path("/tmp/plov-whisper-server.log")
+            log_file = log_path.open("ab")
+            try:
+                proc = await asyncio.create_subprocess_exec(
+                    server_bin,
+                    "-m",
+                    str(model_path),
+                    "--host",
+                    "127.0.0.1",
+                    "--port",
+                    str(self._whisper_port),
+                    "-l",
+                    "auto",
+                    "-nt",
+                    "-sns",
+                    stdout=log_file,
+                    stderr=log_file,
+                )
+            finally:
+                log_file.close()
+            self._whisper_proc = proc
+
+            deadline = time.monotonic() + 20.0
+            async with httpx.AsyncClient(timeout=0.6) as probe:
+                while time.monotonic() < deadline:
+                    if proc.returncode is not None:
+                        self._whisper_proc = None
+                        return None
+                    try:
+                        r = await probe.get(f"{self._whisper_url}/")
+                        if r.status_code < 500:
+                            return self._whisper_url
+                    except Exception:
+                        pass
+                    await asyncio.sleep(0.2)
+            await self.stop_whisper_server()
+            return None
+
+    async def stop_whisper_server(self) -> None:
+        proc = self._whisper_proc
+        self._whisper_proc = None
+        if proc is not None and proc.returncode is None:
+            try:
+                proc.terminate()
+                await asyncio.wait_for(proc.wait(), timeout=3.0)
+            except Exception:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+
+    async def transcribe_local_whisper(
+        self,
+        audio_bytes: bytes,
+        *,
+        language: str = "auto",
+        timeout_sec: float = 15.0,
+    ) -> dict[str, Any]:
+        """Transcribe WAV/audio bytes 100% locally via persistent whisper-server (whisper-cli fallback)."""
+        whisper_bin, model_path = discover_whisper_cli()
+        if not whisper_bin or not model_path:
+            return {
+                "ok": False,
+                "provider": "whisper_cpp",
+                "offline": True,
+                "text": "",
+                "error": "whisper_cli_or_model_unavailable",
+            }
+        if not audio_bytes:
+            return {
+                "ok": False,
+                "provider": "whisper_cpp",
+                "offline": True,
+                "text": "",
+                "error": "empty_audio",
+            }
+
+        t0 = time.perf_counter()
+        # Fast path: warm persistent local whisper-server (avoids 6s cold model load per utterance).
+        if _is_wav_bytes(audio_bytes):
+            server_url = await self._ensure_whisper_server(model_path)
+            if server_url:
+                try:
+                    import httpx
+
+                    async with httpx.AsyncClient(timeout=timeout_sec) as client:
+                        resp = await client.post(
+                            f"{server_url}/inference",
+                            files={"file": ("audio.wav", audio_bytes, "audio/wav")},
+                            data={"response_format": "json", "language": language or "auto"},
+                        )
+                    if resp.status_code == 200:
+                        payload = resp.json()
+                        raw_text = str(payload.get("text") or "").strip()
+                        cleaned_lines = [
+                            ln.strip()
+                            for ln in raw_text.splitlines()
+                            if ln.strip() and not re.fullmatch(r"[\[(][^\])]+[\])]", ln.strip())
+                        ]
+                        transcript = " ".join(cleaned_lines).strip()
+                        return {
+                            "ok": True,
+                            "provider": "whisper_server",
+                            "offline": True,
+                            "model": model_path.name,
+                            "text": transcript,
+                            "latency_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+                        }
+                except Exception:
+                    pass
+
+        tmp_path: str | None = None
+        try:
+            suffix = ".wav" if _is_wav_bytes(audio_bytes) else ".audio"
+            with tempfile.NamedTemporaryFile(prefix="plov-stt-", suffix=suffix, delete=False) as tf:
+                tf.write(audio_bytes)
+                tmp_path = tf.name
+
+            args = [
+                whisper_bin,
+                "-m",
+                str(model_path),
+                "-f",
+                tmp_path,
+                "--no-timestamps",
+                "-nt",
+                "-l",
+                language or "auto",
+            ]
+            proc = await asyncio.create_subprocess_exec(
+                *args,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+            stdout_bytes, stderr_bytes = await asyncio.wait_for(
+                proc.communicate(),
+                timeout=timeout_sec,
+            )
+            elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+            if proc.returncode != 0:
+                err_text = stderr_bytes.decode("utf-8", errors="replace").strip()
+                return {
+                    "ok": False,
+                    "provider": "whisper_cpp",
+                    "offline": True,
+                    "text": "",
+                    "error": err_text or f"whisper-cli exited with code {proc.returncode}",
+                    "latency_ms": elapsed_ms,
+                }
+
+            raw_text = stdout_bytes.decode("utf-8", errors="replace").strip()
+            # Filter out bracketed non-speech tokens such as [BLANK_AUDIO] or (music).
+            cleaned_lines = [
+                ln.strip()
+                for ln in raw_text.splitlines()
+                if ln.strip() and not re.fullmatch(r"[\[(][^\])]+[\])]", ln.strip())
+            ]
+            transcript = " ".join(cleaned_lines).strip()
+            return {
+                "ok": True,
+                "provider": "whisper_cpp",
+                "offline": True,
+                "model": model_path.name,
+                "text": transcript,
+                "latency_ms": elapsed_ms,
+            }
+        except Exception as exc:
+            return {
+                "ok": False,
+                "provider": "whisper_cpp",
+                "offline": True,
+                "text": "",
+                "error": str(exc),
+                "latency_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+            }
+        finally:
+            if tmp_path:
+                try:
+                    os.unlink(tmp_path)
+                except OSError:
+                    pass
+
+    async def transcribe_gradium_asr(
+        self,
+        audio_pcm_bytes: bytes,
+        *,
+        sample_rate: int = 24000,
+        timeout_sec: float = 10.0,
+    ) -> dict[str, Any]:
+        """Transcribe audio via Gradium Realtime ASR WebSocket (`wss://api.gradium.ai/api/speech/asr`)."""
+        api_key = self.api_key
+        if not api_key or websockets is None:
+            return {
+                "ok": False,
+                "provider": "gradium_realtime_asr",
+                "offline": True,
+                "text": "",
+                "error": "gradium_api_key_unconfigured",
+            }
+
+        t0 = time.perf_counter()
+        try:
+            async with websockets.connect(
+                GRADIUM_ASR_WS_URL,
+                additional_headers={"x-api-key": api_key},
+                open_timeout=min(timeout_sec, 4.0),
+                close_timeout=2.0,
+            ) as ws:
+                await ws.send(
+                    json.dumps(
+                        {
+                            "type": "setup",
+                            "model_name": "default",
+                            "input_format": "pcm",
+                            "sample_rate": sample_rate,
+                        }
+                    )
+                )
+                await asyncio.wait_for(ws.recv(), timeout=timeout_sec)
+
+                chunk_size = 3840
+                for idx in range(0, len(audio_pcm_bytes), chunk_size):
+                    chunk = audio_pcm_bytes[idx : idx + chunk_size]
+                    await ws.send(
+                        json.dumps({"type": "audio", "audio": base64.b64encode(chunk).decode("ascii")})
+                    )
+                await ws.send(json.dumps({"type": "end_of_stream"}))
+
+                pieces: list[str] = []
+                while True:
+                    raw_frame = await asyncio.wait_for(ws.recv(), timeout=timeout_sec)
+                    if isinstance(raw_frame, bytes):
+                        continue
+                    msg = json.loads(raw_frame)
+                    msg_type = msg.get("type")
+                    if msg_type == "text" and msg.get("text"):
+                        pieces.append(str(msg["text"]))
+                    elif msg_type == "end_of_stream":
+                        break
+                    elif msg_type == "error":
+                        raise RuntimeError(str(msg.get("message", msg)))
+
+            return {
+                "ok": True,
+                "provider": "gradium_realtime_asr",
+                "offline": False,
+                "text": " ".join(pieces).strip(),
+                "latency_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+            }
+        except Exception as exc:
+            return {
+                "ok": False,
+                "provider": "gradium_realtime_asr",
+                "offline": True,
+                "text": "",
+                "error": str(exc),
+                "latency_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+            }
+
+    # ------------------------------------------------------------------
+    # Playback & Unified Speak Entrypoint
+    # ------------------------------------------------------------------
+
+    async def _play_wav_bytes(
+        self,
+        wav_bytes: bytes,
+        *,
+        expected_gen: int | None = None,
+        stop_existing: bool = True,
+        on_started: Callable[[], Any] | None = None,
+    ) -> PlaybackOutcome:
+        if not wav_bytes or sys.platform != "darwin":
+            return "failed"
+        afplay_bin = shutil.which("afplay")
+        if not afplay_bin:
+            return "failed"
+
+        if stop_existing:
+            my_gen = self.stop_playback()
+        else:
+            my_gen = expected_gen if expected_gen is not None else self._playback_gen
+            if my_gen != self._playback_gen:
+                return "cancelled"
+
+        timeout_sec = _compute_playback_timeout(wav_bytes)
+        tmp_path: str | None = None
+        proc: asyncio.subprocess.Process | None = None
+        try:
+            with tempfile.NamedTemporaryFile(prefix="plov-tts-", suffix=".wav", delete=False) as tf:
+                tf.write(wav_bytes)
+                tmp_path = tf.name
+
+            if my_gen != self._playback_gen:
+                return "cancelled"
+
+            self._set_speaking(True)
+            clamped_vol = max(0.0, min(1.0, float(self.volume)))
+            proc = await asyncio.create_subprocess_exec(
+                afplay_bin,
+                "-v",
+                f"{clamped_vol:.2f}",
+                tmp_path,
+                stdout=asyncio.subprocess.DEVNULL,
+                stderr=asyncio.subprocess.DEVNULL,
+            )
+            if my_gen != self._playback_gen:
+                try:
+                    proc.terminate()
+                except Exception:
+                    pass
+                return "cancelled"
+
+            self._active_proc = proc
+            if on_started is not None:
+                try:
+                    on_started()
+                except Exception:
+                    pass
+
+            await asyncio.wait_for(proc.wait(), timeout=timeout_sec)
+            if my_gen != self._playback_gen:
+                return "cancelled"
+            return "played" if proc.returncode == 0 else "failed"
+        except asyncio.CancelledError:
+            if proc is not None and proc.returncode is None:
+                try:
+                    proc.terminate()
+                except Exception:
+                    pass
+            return "cancelled"
+        except Exception:
+            if proc is not None and proc.returncode is None:
+                try:
+                    proc.terminate()
+                except Exception:
+                    pass
+            if my_gen != self._playback_gen:
+                return "cancelled"
+            return "failed"
+        finally:
+            if self._active_proc is proc:
+                self._active_proc = None
+                self._set_speaking(False)
+            if tmp_path:
+                try:
+                    os.unlink(tmp_path)
+                except OSError:
+                    pass
+
+    async def _play_macos_say_outcome(
+        self,
+        text: str,
+        *,
+        expected_gen: int | None = None,
+        stop_existing: bool = True,
+    ) -> PlaybackOutcome:
+        """Last-resort macOS `/usr/bin/say` fallback used ONLY when Phonon synthesis is unavailable."""
+        if not text or sys.platform != "darwin":
+            return "failed"
+        say_bin = shutil.which("say")
+        if not say_bin:
+            return "failed"
+
+        if stop_existing:
+            my_gen = self.stop_playback()
+        else:
+            my_gen = expected_gen if expected_gen is not None else self._playback_gen
+            if my_gen != self._playback_gen:
+                return "cancelled"
+
+        proc: asyncio.subprocess.Process | None = None
+        try:
+            self._set_speaking(True)
+            proc = await asyncio.create_subprocess_exec(
+                say_bin,
+                text,
+                stdout=asyncio.subprocess.DEVNULL,
+                stderr=asyncio.subprocess.DEVNULL,
+            )
+            if my_gen != self._playback_gen:
+                try:
+                    proc.terminate()
+                except Exception:
+                    pass
+                return "cancelled"
+            self._active_proc = proc
+            await asyncio.wait_for(proc.wait(), timeout=MIN_AFPLAY_TIMEOUT_SEC)
+            if my_gen != self._playback_gen:
+                return "cancelled"
+            return "played" if proc.returncode == 0 else "failed"
+        except asyncio.CancelledError:
+            if proc is not None and proc.returncode is None:
+                try:
+                    proc.terminate()
+                except Exception:
+                    pass
+            return "cancelled"
+        except Exception:
+            if proc is not None and proc.returncode is None:
+                try:
+                    proc.terminate()
+                except Exception:
+                    pass
+            if my_gen != self._playback_gen:
+                return "cancelled"
+            return "failed"
+        finally:
+            if self._active_proc is proc:
+                self._active_proc = None
+                self._set_speaking(False)
+
+    async def _play_macos_say(self, text: str) -> bool:
+        """Compatibility wrapper around `_play_macos_say_outcome`."""
+        return (await self._play_macos_say_outcome(text)) == "played"
+
+    async def speak(
+        self,
+        text: str,
+        *,
+        play: bool = True,
+        return_audio: bool = False,
+    ) -> dict[str, Any]:
+        """Synthesize speech using configured hybrid routing and play via afplay.
+
+        Invariant: once Phonon (or online Gradium) synthesizes audio, playback
+        cancellation/interruption (`stop_playback()`, barge-in, new utterance) or
+        playback errors NEVER fall back to Apple's `/usr/bin/say`. Bib keeps one
+        consistent Phonon voice. `/usr/bin/say` is only permitted if Phonon
+        synthesis itself is genuinely unavailable (`offline_fallback`) and the
+        utterance was not cancelled.
+        """
+        cleaned = _clean_text_for_tts(text or "")
+        if not cleaned:
+            return {
+                "ok": True,
+                "provider": "none",
+                "latency_ms": 0.0,
+                "offline": True,
+                "mode": self.mode,
+                "played": False,
+                "cancelled": False,
+                "audio_bytes_len": 0,
+            }
+
+        my_gen = self.stop_playback() if play else self._playback_gen
+
+        t0 = time.perf_counter()
+        provider = "offline_phonon"
+        offline = True
+        fallback_reason: str | None = None
+        wav_bytes = b""
+
+        try_online = (not self.offline_only) and self.online_configured and (
+            self.mode == "online_gradium" or self.mode == "auto"
+        )
+
+        if try_online:
+            try:
+                wav_bytes = await self._synth_gradium_realtime(cleaned)
+                provider = "online_gradium"
+                offline = False
+            except Exception as exc:
+                fallback_reason = f"online_gradium_fallback: {exc}"
+
+        if not wav_bytes:
+            try:
+                wav_bytes = await asyncio.to_thread(self._synth_phonon_sync, cleaned)
+                provider = "offline_phonon"
+                offline = True
+            except Exception as exc:
+                reason = f"phonon_unavailable: {exc}"
+                fallback_reason = f"{fallback_reason}; {reason}" if fallback_reason else reason
+                # Clean silent WAV fallback so callers never crash in headless/offline tests.
+                wav_bytes = _float32_pcm_to_wav_bytes(np.zeros(240, dtype=np.float32))
+                provider = "offline_fallback"
+                offline = True
+
+        played = False
+        cancelled = False
+        if play:
+            if my_gen != self._playback_gen:
+                cancelled = True
+            elif provider != "offline_fallback":
+                outcome = await self._play_wav_bytes(
+                    wav_bytes,
+                    expected_gen=my_gen,
+                    stop_existing=False,
+                )
+                played = outcome == "played"
+                cancelled = outcome == "cancelled"
+                # Strictly NO `/usr/bin/say` fallback once Phonon/Gradium synthesized audio.
+            elif self.macos_say_available:
+                # Only reachable when Phonon synthesis itself failed/is unavailable.
+                played = await self._play_macos_say(cleaned)
+                if played:
+                    provider = "macos_say"
+                elif my_gen != self._playback_gen:
+                    cancelled = True
+
+        latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+        self._last_provider = provider
+        self._last_latency_ms = latency_ms
+
+        result: dict[str, Any] = {
+            "ok": True,
+            "provider": provider,
+            "latency_ms": latency_ms,
+            "offline": offline,
+            "mode": self.mode,
+            "played": played,
+            "cancelled": cancelled,
+            "audio_bytes_len": len(wav_bytes),
+        }
+        if fallback_reason:
+            result["fallback_reason"] = fallback_reason
+        if return_audio:
+            result["audio_wav_b64"] = base64.b64encode(wav_bytes).decode("ascii")
+        return result
+
+    def speak_nonblocking(self, text: str, *, play: bool = True) -> asyncio.Task[Any] | None:
+        """Fire-and-forget speech task for engine command completion/alerts."""
+        cleaned = (text or "").strip()
+        if not cleaned:
+            return None
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return None
+
+        async def _run() -> None:
+            try:
+                await self.speak(cleaned, play=play)
+            except Exception as exc:
+                print(f"[plov-voice] background speak failed: {exc}")
+
+        task = loop.create_task(_run())
+        self._bg_tasks.add(task)
+        task.add_done_callback(self._bg_tasks.discard)
+        return task
