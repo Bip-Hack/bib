@@ -93,6 +93,7 @@ try:
     from .telemetry import TelemetryStore
     from .voice import HybridVoiceDaemon, SentenceChunker, VoiceMode
     from .vonage_2fa import TwoFAChannel, Vonage2FAGate
+    from .local_guard import ALLOW_NULL_ORIGIN, LoopbackGuardMiddleware
 except ImportError:
     from agent_desktop import AgentDesktopAdapter
     from cloud_brain import CloudBrainClient, CloudProvider
@@ -159,6 +160,7 @@ except ImportError:
     from telemetry import TelemetryStore
     from voice import HybridVoiceDaemon, SentenceChunker, VoiceMode
     from vonage_2fa import TwoFAChannel, Vonage2FAGate
+    from local_guard import ALLOW_NULL_ORIGIN, LoopbackGuardMiddleware
 
 # ---------------------------------------------------------------------------
 # Paths & Runtime Config (strictly loopback / offline)
@@ -2049,7 +2051,7 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-# Restrict CORS to local loopback origins + WKWebView null origin
+# Restrict CORS to local loopback origins ("null" only where the guard allows it, see local_guard).
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[
@@ -2057,13 +2059,15 @@ app.add_middleware(
         "http://localhost:5173",
         "http://127.0.0.1:4173",
         "http://localhost:4173",
-        "null",
+        *(["null"] if ALLOW_NULL_ORIGIN else []),
     ],
     allow_origin_regex=r"^http://(127\.0\.0\.1|localhost):\d+$",
     allow_credentials=False,
     allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
     allow_headers=["*"],
 )
+# Added last so it runs first: rejects DNS-rebinding Hosts and cross-site writes / WebSockets.
+app.add_middleware(LoopbackGuardMiddleware)
 
 
 @app.get("/health")
@@ -5563,6 +5567,8 @@ class SettingsUpdateRequest(BaseModel):
     browser_mode_enabled: bool | None = None
     browser_profile_name: str | None = Field(default=None, max_length=120)
     browser_profile_email: str | None = Field(default=None, max_length=254)
+    # A verified /api/2fa request id; unlocks re-pointing vonage_phone or loosening approval_policy.
+    twofa_request_id: str | None = None
 
 
 class CloudKeyRequest(BaseModel):
@@ -5587,6 +5593,16 @@ async def get_settings() -> dict[str, Any]:
 @app.post("/api/settings")
 async def update_settings(req: SettingsUpdateRequest) -> dict[str, Any]:
     patch = req.model_dump(exclude_none=True)
+    twofa_request_id = patch.pop("twofa_request_id", None)
+    # Re-pointing the 2FA phone or loosening approvals needs a fresh code from the current phone.
+    # Other fields still apply, because the app always pushes its whole settings payload.
+    requires_2fa = settings_store.changes_needing_2fa(patch)
+    if requires_2fa and twofa_gate.consume_verified_request(twofa_request_id):
+        requires_2fa = []
+    for field_name in requires_2fa:
+        patch.pop(field_name, None)
+    if requires_2fa:
+        print(f"[plov-guard] settings change to {requires_2fa} ignored: needs a verified 2FA request")
     updated = settings_store.update(patch)
 
     # Apply live changes across engine subsystems.
@@ -5649,6 +5665,7 @@ async def update_settings(req: SettingsUpdateRequest) -> dict[str, Any]:
         "ok": True,
         "settings": updated,
         "cloud_brain": cloud_status,
+        "requires_2fa": requires_2fa,
     }
 
 

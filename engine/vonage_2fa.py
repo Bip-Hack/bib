@@ -96,6 +96,13 @@ class Vonage2FAGate:
             return False
         return True
 
+    def consume_verified_request(self, request_id: str | None) -> bool:
+        """Use up a fresh verified request once (it then authorizes nothing else)."""
+        if not self.is_request_verified(request_id):
+            return False
+        self._verified_requests.pop(str(request_id), None)
+        return True
+
     def _prune_expired(self) -> None:
         now = time.time()
         expired = [rid for rid, item in self._pending.items() if item.expires_at < now]

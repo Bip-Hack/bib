@@ -7,7 +7,8 @@ macOS Keychain only) and pushes the active configuration to `POST /api/settings`
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
+import time
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
@@ -18,6 +19,9 @@ PlacementMode = Literal["notch", "screen_edge", "menu_bar_only"]
 LanguageCode = Literal["en", "de", "tr"]
 LocalModelTier = Literal["distil_2b", "fast_08b", "thinking_8b"]
 ApprovalPolicy = Literal["always", "risky_only"]
+
+# A 2FA phone stays editable this long after its last change, so typing it in Settings works.
+PHONE_EDIT_GRACE_SEC = 60.0
 
 
 def _format_size_mb(path: Path) -> float:
@@ -211,6 +215,34 @@ class EngineSettingsStore:
     # Live connectivity hint from macOS NWPathMonitor
     network_online: bool = True
 
+    # 2FA guard state, not user settings (see changes_needing_2fa).
+    _synced_once: bool = field(default=False, repr=False)
+    _phone_changed_at: float = field(default=0.0, repr=False)
+
+    def changes_needing_2fa(self, patch: dict[str, Any], *, now: float | None = None) -> list[str]:
+        """Fields in `patch` that would weaken 2FA safety, so they need a fresh verified 2FA.
+
+        Re-pointing an already-set `vonage_phone` would redirect 2FA codes, and moving
+        `approval_policy` from "always" to "risky_only" lets actions run unapproved. The first
+        sync is trusted: settings live in memory only and the app pushes its saved values the
+        moment it connects to a freshly started engine.
+        """
+        if not self._synced_once:
+            return []
+        now = time.monotonic() if now is None else now
+        guarded: list[str] = []
+        new_phone = patch.get("vonage_phone")
+        if (
+            isinstance(new_phone, str)
+            and self.vonage_phone
+            and new_phone.strip() != self.vonage_phone
+            and now - self._phone_changed_at > PHONE_EDIT_GRACE_SEC
+        ):
+            guarded.append("vonage_phone")
+        if self.approval_policy == "always" and patch.get("approval_policy") == "risky_only":
+            guarded.append("approval_policy")
+        return guarded
+
     def update(self, patch: dict[str, Any]) -> dict[str, Any]:
         """Apply a partial settings dictionary with safe validation and clamping."""
         if patch.get("hotkey_behavior") in ("auto", "hold", "toggle"):
@@ -259,8 +291,9 @@ class EngineSettingsStore:
 
         if patch.get("approval_policy") in ("always", "risky_only"):
             self.approval_policy = patch["approval_policy"]
-        if isinstance(patch.get("vonage_phone"), str):
+        if isinstance(patch.get("vonage_phone"), str) and patch["vonage_phone"].strip() != self.vonage_phone:
             self.vonage_phone = patch["vonage_phone"].strip()
+            self._phone_changed_at = time.monotonic()
         if "dry_run" in patch and patch["dry_run"] is not None:
             self.dry_run = bool(patch["dry_run"])
 
@@ -280,6 +313,7 @@ class EngineSettingsStore:
         if isinstance(patch.get("browser_profile_email"), str):
             self.browser_profile_email = patch["browser_profile_email"].strip()[:254]
 
+        self._synced_once = True
         return self.to_dict()
 
     def to_dict(self) -> dict[str, Any]:
