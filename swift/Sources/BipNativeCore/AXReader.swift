@@ -2828,7 +2828,9 @@ public final class AXReader: @unchecked Sendable {
         if backoffCache.isAlreadyEnabled(key: key) {
             return (true, false)
         }
-        guard backoffCache.shouldAttempt(key: key) else {
+        // A browser refuses while it is still launching; never back off from it (29.11 15:21: Chrome relaunched,
+        // refused once, then stayed at 0 elements and Bip could not see "Directions").
+        guard backoffCache.shouldAttempt(key: key) || Self.browserBundleIds.contains(bundleId) else {
             return (false, false)
         }
 
