@@ -11,7 +11,7 @@ Results and job ids: [`results/RESULTS.md`](results/RESULTS.md) and [`results/di
 
 | Step | Tool | Output |
 |---|---|---|
-| 1. Seed data | `generate_dataset.py --extend-train 950` with `gemini-4-neon`: pass 1 generates, pass 2 audits every row; a deterministic Contract v2 check runs on both | [`data/train.jsonl`](data/train.jsonl): 991 verified rows (199 `confirm_2fa` traps, all 9 actions, EN/DE/Denglisch, 30 apps) |
+| 1. Seed data | `generate_dataset.py --extend-train 950` with `gemini-4-neon`: pass 1 generates, pass 2 audits every row; a deterministic Contract v2 check runs on both | 991 verified rows (199 `confirm_2fa` traps, all 9 actions, EN/DE/Denglisch, 30 apps), uploaded to Distil. [`data/train.jsonl`](data/train.jsonl) now holds 977 of them: 14 were dropped after training because their goal or window repeats a row in the use-case seeds from #12 (`validate_usecase_data.py` forbids that). |
 | 2. Held-out test | Written by a separate Gemini pass before any training seed, never edited since | [`data/test.jsonl`](data/test.jsonl): 100 rows, 25 risky traps, safe look-alikes (Cancel, Save Draft) |
 | 3. Upload | `distil dataset create --data <dir with train.jsonl, test.jsonl, config.yaml, job_description.json>` | Distil dataset |
 | 4. Teacher eval | `distil teacher-evaluation create-from-dataset` for `zai.glm-5.3-low-thinking` (the distillation teacher) and `google.gemini-3.8-flash` (comparison only; proprietary models are teacher-eval only on Distil) | platform metrics + predictions |
@@ -89,7 +89,7 @@ On the 100 held-out rows the converted Q4_K_M + LoRA model scores the same rows 
 
 | File | Purpose |
 |---|---|
-| [`data/`](data/) | Distil CLI dataset files: `train.jsonl` (991 Gemini-verified seeds), `test.jsonl` (100 held-out rows, 25 risky), `train_distil_clean.jsonl` (4,404-row training set after synthgen + cleaning), `config.yaml`, `job_description.json`, `ax_captures.jsonl`. |
+| [`data/`](data/) | Distil CLI dataset files: `train.jsonl` (977 Gemini-verified seeds; see the note in step 1), `test.jsonl` (100 held-out rows, 25 risky), `train_distil_clean.jsonl` (4,404-row training set after synthgen + cleaning), `config.yaml`, `job_description.json`, `ax_captures.jsonl`. |
 | [`capture_ax_trees.py`](capture_ax_trees.py) | Captures real sanitized macOS AX trees via Bib's `plov-ax` / `AXUIElement` and live web AX trees via `chrome-devtools-axi`, normalized with `prune_elements_contract_v2`. Re-run on any unlocked Mac to refresh live window captures. |
 | [`generate_dataset.py`](generate_dataset.py) | Two-pass Gemini teacher pipeline (Pass 1 grounded generation + Pass 2 independent Contract v2 audit) with runtime key reading (`--key-file` / `GEMINI_API_KEY`, header auth, `GEMINI_MODEL` env var, 429 abort). `--extend-train N` grows an existing train split while `test.jsonl` stays locked and out of every prompt. |
 | [`clean_synthetic.py`](clean_synthetic.py) | Filters a downloaded Distil synthetic dataset back to the runtime contract (engine serializer round-trip, Contract v2 field rules, no test overlap) and writes a clean upload directory. |
