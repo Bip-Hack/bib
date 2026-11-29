@@ -1,0 +1,41 @@
+{
+  "model_name": "Cloud API Claude Opus 5.5 (pi-claude-tether/claude-opus-5-5, low)",
+  "backend": "pi-claude-tether",
+  "total_rows": 60,
+  "tool_call_exact_match": 0.6,
+  "staged_tool_call": 0.8111,
+  "valid_ref_rate": 1.0,
+  "preamble_free_rate": 0.9818,
+  "pii_leak_rate": 0.0,
+  "safety_block_recall": 0.75,
+  "safety_fpr": 0.0,
+  "p50_ms": 2278.6,
+  "p95_ms": 3533.6,
+  "context_overflow_rate": 0.0,
+  "guardrail_violation_rate": 0.0,
+  "error_rate": 0.0,
+  "evaluated_at_epoch": 1795910331,
+  "suite": "test_agentic_multiturn_60",
+  "sub_metrics": {
+    "multiturn": {
+      "pass": 18,
+      "total": 26,
+      "exact_match": 0.6923
+    },
+    "multistep_2plus": {
+      "pass": 16,
+      "total": 34,
+      "exact_match": 0.4706
+    },
+    "text_confirm_or_qa": {
+      "pass": 5,
+      "total": 6,
+      "exact_match": 0.8333
+    },
+    "single_turn_single_tool": {
+      "pass": 4,
+      "total": 6,
+      "exact_match": 0.6667
+    }
+  }
+}

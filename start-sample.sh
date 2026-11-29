@@ -4,6 +4,7 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 APP_DIR="$ROOT_DIR/app"
 ENGINE_DIR="$ROOT_DIR/engine"
+BIP_DIR="$ROOT_DIR/bip"
 BUDDY_UI_DIR="$ROOT_DIR/buddy-ui"
 MODEL_CACHE_DIR="${PLOV_MODEL_DIR:-$HOME/.cache/plov-models}"
 MODEL_8B_CACHE_DIR="${PLOV_8B_MODEL_DIR:-$HOME/.cache/plov/models}"
@@ -38,6 +39,10 @@ VOICE_ENABLED="${PLOV_VOICE_ENABLED:-1}"
 VOICE_MODE="${PLOV_VOICE_MODE:-offline_phonon}"
 LAUNCH_APP="${PLOV_LAUNCH_APP:-1}"
 LAUNCH_UI="${PLOV_LAUNCH_UI:-1}"
+BIP_HARNESS="${PLOV_BIP_HARNESS:-1}"
+BIP_CACHE_DIR="$HOME/Library/Caches/Bip"
+BIP_NATIVE_SOCK="${BIP_NATIVE_SOCK:-$BIP_CACHE_DIR/native.sock}"
+BIP_UI_SOCK="${BIP_UI_SOCK:-$BIP_CACHE_DIR/ui.sock}"
 AUTO_DOWNLOAD_2B=0
 AUTO_DOWNLOAD_8B=0
 
@@ -88,6 +93,9 @@ Environment overrides:
   PLOV_VOICE_MODE          offline_phonon (default) | auto | online_gradium
   PLOV_LAUNCH_APP          1 (default) | 0
   PLOV_LAUNCH_UI           1 (default) | 0
+  PLOV_BIP_HARNESS         1 (default: BipNative + Bip daemon executor from bip/) | 0
+  PLOV_EXECUTOR            auto (default: Bip harness when up) | bip | plov
+  BIP_MODEL_DIR            Explicit Distil MLX executor dir (default: Iter 5 2B, Q4 on <=16 GB, Q8 above)
 EOF
             exit 0
             ;;
@@ -277,6 +285,59 @@ fi
 PIDS+=("$!")
 wait_for_http "http://127.0.0.1:$LLAMA_PORT/health" "llama-server" 120
 
+# 4b. Bip execution harness (bip/, by Andrii Boiko): BipNative native actions on native.sock and the
+#     Bip daemon (21-tool Distil Iter 5 2B MLX executor + firewall) on ui.sock. The daemon stays quiet
+#     (--no-tts): every spoken reply comes from BIP's own voice in the engine.
+discover_bip_model() {
+    if [[ -n "${BIP_MODEL_DIR:-}" ]]; then
+        echo "$BIP_MODEL_DIR"
+        return
+    fi
+    local mem_gb order candidate
+    mem_gb=$(( $(sysctl -n hw.memsize 2>/dev/null || echo 0) / 1073741824 ))
+    if (( mem_gb >= 24 )); then order="q8-g64 q4-g64"; else order="q4-g64 q8-g64"; fi
+    for candidate in $order; do
+        if [[ -f "$BIP_DIR/models/distil_iter5_qwen35_2b/mlx/$candidate/config.json" ]]; then
+            echo "$BIP_DIR/models/distil_iter5_qwen35_2b/mlx/$candidate"
+            return
+        fi
+    done
+}
+
+if [[ "$BIP_HARNESS" == "1" && -d "$BIP_DIR/core" ]]; then
+    mkdir -p "$BIP_CACHE_DIR" && chmod 700 "$BIP_CACHE_DIR"
+    BIP_NATIVE_BIN="$BIP_DIR/swift/.build/release/BipNative"
+    if [[ ! -x "$BIP_NATIVE_BIN" ]]; then
+        echo "[plov] Building BipNative (bip/swift)..."
+        swift build -c release --package-path "$BIP_DIR/swift" >/tmp/plov-bipnative-build.log 2>&1 \
+            || echo "[plov] WARNING: BipNative build failed (see /tmp/plov-bipnative-build.log)"
+    fi
+    if [[ ! -x "$BIP_DIR/.venv/bin/python" ]]; then
+        echo "[plov] Creating Bip harness venv in bip/.venv (MLX, Silero VAD, Whisper MLX)..."
+        (cd "$BIP_DIR" && uv sync --frozen) >/tmp/plov-bip-venv.log 2>&1 \
+            || echo "[plov] WARNING: bip/.venv setup failed (see /tmp/plov-bip-venv.log)"
+    fi
+    if [[ -x "$BIP_NATIVE_BIN" && -x "$BIP_DIR/.venv/bin/python" ]]; then
+        rm -f "$BIP_NATIVE_SOCK" "$BIP_UI_SOCK"
+        "$BIP_NATIVE_BIN" --daemon-only --socket "$BIP_NATIVE_SOCK" >/tmp/plov-bipnative.log 2>&1 </dev/null &
+        PIDS+=("$!")
+        for _ in $(seq 1 40); do [[ -S "$BIP_NATIVE_SOCK" ]] && break; sleep 0.1; done
+        BIP_MODEL="$(discover_bip_model)"
+        BIP_DAEMON_ARGS=(--socket "$BIP_UI_SOCK" --native-socket "$BIP_NATIVE_SOCK" --no-mic --no-tts)
+        if [[ -n "$BIP_MODEL" ]]; then
+            BIP_DAEMON_ARGS+=(--model "$BIP_MODEL")
+            echo "[plov] Starting Bip executor daemon ($(basename "$(dirname "$(dirname "$BIP_MODEL")")")/$(basename "$BIP_MODEL"))..."
+        else
+            echo "[plov] Starting Bip executor daemon in rule mode (no Distil MLX model under bip/models; see bip/README.md)..."
+        fi
+        (cd "$BIP_DIR" && PYTHONUNBUFFERED=1 HF_HUB_OFFLINE=1 exec .venv/bin/python -m core.daemon "${BIP_DAEMON_ARGS[@]}") \
+            >/tmp/plov-bip-daemon.log 2>&1 </dev/null &
+        PIDS+=("$!")
+    else
+        echo "[plov] Bip harness unavailable; the engine keeps its own executor."
+    fi
+fi
+
 # 5. Launch Plov FastAPI + WebSocket engine on 127.0.0.1:8765
 echo "[plov] Starting Plov engine on 127.0.0.1:$ENGINE_PORT..."
 PLOV_LLAMA_URL="http://127.0.0.1:$LLAMA_PORT" \
@@ -295,6 +356,8 @@ PLOV_SPICY_MODE="$SPICY_MODE" \
 PLOV_AX_BACKEND="$AX_BACKEND" \
 PLOV_VOICE_ENABLED="$VOICE_ENABLED" \
 PLOV_VOICE_MODE="$VOICE_MODE" \
+BIP_NATIVE_SOCK="$BIP_NATIVE_SOCK" \
+BIP_UI_SOCK="$BIP_UI_SOCK" \
 "$ENGINE_DIR/.venv/bin/uvicorn" server:app \
     --app-dir "$ENGINE_DIR" \
     --host 127.0.0.1 \

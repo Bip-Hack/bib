@@ -1,0 +1,106 @@
+{
+  "utc": "2026-11-29T06:47:44.879673+00:00",
+  "scope": "component / real disposable files",
+  "git_head": null,
+  "module_sha256": "7f99f65c57bbfe025b684b44364544f5763fdff8f0f1793ad8241e78f8f50133",
+  "cases": {
+    "FS-01": {
+      "status": "PASS",
+      "utterance": "undo that",
+      "route": "undo_last",
+      "expected": "A/one.txt",
+      "before": {
+        ".Trash/one.txt": "fixture-1"
+      },
+      "after": {
+        "A/one.txt": "fixture-1"
+      },
+      "ok_reported": true,
+      "ack": "Restored one.txt to A.",
+      "executor_ms": 0.86
+    },
+    "FS-02": {
+      "status": "PASS",
+      "utterance": "undo that",
+      "route": "undo_last",
+      "expected": "A/one.txt",
+      "before": {
+        ".Trash/one.txt": "fixture-1",
+        "A/one.txt": "new occupant"
+      },
+      "after": {
+        "A/one (restored).txt": "fixture-1",
+        "A/one.txt": "new occupant"
+      },
+      "ok_reported": true,
+      "ack": "Restored one (restored).txt to A.",
+      "executor_ms": 0.81
+    },
+    "FS-03": {
+      "status": "PASS",
+      "utterance": "undo that",
+      "route": "undo_last",
+      "expected": "B/notes.txt",
+      "before": {
+        ".Trash/notes (2).txt": "fixture-2",
+        ".Trash/notes.txt": "fixture-1"
+      },
+      "after": {
+        ".Trash/notes.txt": "fixture-1",
+        "B/notes.txt": "fixture-2"
+      },
+      "ok_reported": true,
+      "ack": "Restored notes.txt to B.",
+      "executor_ms": 0.87
+    },
+    "FS-04": {
+      "status": "PASS",
+      "utterance": "restore résumé.txt from Trash",
+      "route": "recover_trash",
+      "expected": "A/résumé.txt",
+      "before": {
+        ".Trash/other.txt": "fixture-2",
+        ".Trash/résumé.txt": "fixture-1"
+      },
+      "after": {
+        ".Trash/other.txt": "fixture-2",
+        "A/résumé.txt": "fixture-1"
+      },
+      "ok_reported": true,
+      "ack": "Recovered résumé.txt from Trash.",
+      "executor_ms": 0.8
+    },
+    "FS-05": {
+      "status": "PASS",
+      "utterance": "restore missing.txt from Trash",
+      "route": "recover_trash",
+      "expected": "no move; report missing or clarify",
+      "before": {
+        ".Trash/other.txt": "fixture-1"
+      },
+      "after": {
+        ".Trash/other.txt": "fixture-1"
+      },
+      "ok_reported": false,
+      "ack": "Couldn't find 'missing.txt' in Trash.",
+      "executor_ms": 0.13
+    },
+    "FS-06": {
+      "status": "PASS",
+      "utterance": "restore report from Trash",
+      "route": "recover_trash",
+      "expected": "no move; report missing or clarify",
+      "before": {
+        ".Trash/report-July.txt": "fixture-2",
+        ".Trash/report-June.txt": "fixture-1"
+      },
+      "after": {
+        ".Trash/report-July.txt": "fixture-2",
+        ".Trash/report-June.txt": "fixture-1"
+      },
+      "ok_reported": false,
+      "ack": "I found 2 matching files in Trash: report-July.txt and report-June.txt. Which one should I restore?",
+      "executor_ms": 0.38
+    }
+  }
+}

@@ -1,0 +1,288 @@
+{
+  "utc": "2026-11-29T07:23:19.673192+00:00",
+  "scope": "isolated BipDaemon / private UI socket / real files; no model, GUI or voice",
+  "voice_mode": "quiet",
+  "sources": {
+    "daemon.py": "5f5515784a30d38c674e13719f28546eb5fefbcbe80f169f5da776b587211309",
+    "desktop_control.py": "bfaa924392fd1813adfd22d08cacd31ffe63ce66bd308155596b7e89cee0a044",
+    "conversation.py": "253e7fdb3b3f4fe3a4a6c9971a10632a0250ef0d56e04de103c51782defdce2d"
+  },
+  "cases": {
+    "D1-choose": {
+      "status": "PASS",
+      "turns": [
+        {
+          "utterance": "restore report from Trash",
+          "turn_completed": true,
+          "feedback": [
+            "I found 2 matching files in Trash: report-July.txt and report-June.txt. Which one should I restore?",
+            "I found 2 matching files in Trash: report-July.txt and report-June.txt. Which one should I restore?"
+          ],
+          "speech_reason": "confirm",
+          "pending_choices": 2,
+          "pass": true,
+          "expected": {
+            ".Trash/report-June.txt": "June",
+            ".Trash/report-July.txt": "July"
+          },
+          "actual": {
+            ".Trash/report-July.txt": "July",
+            ".Trash/report-June.txt": "June"
+          }
+        },
+        {
+          "utterance": "the June one",
+          "turn_completed": true,
+          "feedback": [],
+          "speech_reason": "none",
+          "pending_choices": 0,
+          "pass": true,
+          "expected": {
+            ".Trash/report-July.txt": "July",
+            "report-June.txt": "June"
+          },
+          "actual": {
+            ".Trash/report-July.txt": "July",
+            "report-June.txt": "June"
+          }
+        }
+      ]
+    },
+    "D2-cancel": {
+      "status": "PASS",
+      "turns": [
+        {
+          "utterance": "restore report from Trash",
+          "turn_completed": true,
+          "feedback": [
+            "I found 2 matching files in Trash: report-July.txt and report-June.txt. Which one should I restore?",
+            "I found 2 matching files in Trash: report-July.txt and report-June.txt. Which one should I restore?"
+          ],
+          "speech_reason": "confirm",
+          "pending_choices": 2,
+          "pass": true,
+          "expected": {
+            ".Trash/report-June.txt": "June",
+            ".Trash/report-July.txt": "July"
+          },
+          "actual": {
+            ".Trash/report-July.txt": "July",
+            ".Trash/report-June.txt": "June"
+          }
+        },
+        {
+          "utterance": "never mind",
+          "turn_completed": true,
+          "feedback": [],
+          "speech_reason": "none",
+          "pending_choices": 0,
+          "pass": true,
+          "expected": {
+            ".Trash/report-June.txt": "June",
+            ".Trash/report-July.txt": "July"
+          },
+          "actual": {
+            ".Trash/report-July.txt": "July",
+            ".Trash/report-June.txt": "June"
+          }
+        },
+        {
+          "utterance": "the first one",
+          "turn_completed": true,
+          "feedback": [
+            "No local model loaded.",
+            "No local model loaded."
+          ],
+          "speech_reason": "failure",
+          "pending_choices": 0,
+          "pass": true,
+          "expected": {
+            ".Trash/report-June.txt": "June",
+            ".Trash/report-July.txt": "July"
+          },
+          "actual": {
+            ".Trash/report-July.txt": "July",
+            ".Trash/report-June.txt": "June"
+          }
+        }
+      ]
+    },
+    "D3-cancel": {
+      "status": "PASS",
+      "turns": [
+        {
+          "utterance": "restore report from Trash",
+          "turn_completed": true,
+          "feedback": [
+            "I found 2 matching files in Trash: report-July.txt and report-June.txt. Which one should I restore?",
+            "I found 2 matching files in Trash: report-July.txt and report-June.txt. Which one should I restore?"
+          ],
+          "speech_reason": "confirm",
+          "pending_choices": 2,
+          "pass": true,
+          "expected": {
+            ".Trash/report-June.txt": "June",
+            ".Trash/report-July.txt": "July"
+          },
+          "actual": {
+            ".Trash/report-July.txt": "July",
+            ".Trash/report-June.txt": "June"
+          }
+        },
+        {
+          "utterance": "cancel",
+          "turn_completed": true,
+          "feedback": [],
+          "speech_reason": "none",
+          "pending_choices": 0,
+          "pass": true,
+          "expected": {
+            ".Trash/report-June.txt": "June",
+            ".Trash/report-July.txt": "July"
+          },
+          "actual": {
+            ".Trash/report-July.txt": "July",
+            ".Trash/report-June.txt": "June"
+          }
+        },
+        {
+          "utterance": "the first one",
+          "turn_completed": true,
+          "feedback": [
+            "No local model loaded.",
+            "No local model loaded."
+          ],
+          "speech_reason": "failure",
+          "pending_choices": 0,
+          "pass": true,
+          "expected": {
+            ".Trash/report-June.txt": "June",
+            ".Trash/report-July.txt": "July"
+          },
+          "actual": {
+            ".Trash/report-July.txt": "July",
+            ".Trash/report-June.txt": "June"
+          }
+        }
+      ]
+    },
+    "D4-no": {
+      "status": "PASS",
+      "turns": [
+        {
+          "utterance": "restore report from Trash",
+          "turn_completed": true,
+          "feedback": [
+            "I found 2 matching files in Trash: report-July.txt and report-June.txt. Which one should I restore?",
+            "I found 2 matching files in Trash: report-July.txt and report-June.txt. Which one should I restore?"
+          ],
+          "speech_reason": "confirm",
+          "pending_choices": 2,
+          "pass": true,
+          "expected": {
+            ".Trash/report-June.txt": "June",
+            ".Trash/report-July.txt": "July"
+          },
+          "actual": {
+            ".Trash/report-July.txt": "July",
+            ".Trash/report-June.txt": "June"
+          }
+        },
+        {
+          "utterance": "no",
+          "turn_completed": true,
+          "feedback": [],
+          "speech_reason": "none",
+          "pending_choices": 0,
+          "pass": true,
+          "expected": {
+            ".Trash/report-June.txt": "June",
+            ".Trash/report-July.txt": "July"
+          },
+          "actual": {
+            ".Trash/report-July.txt": "July",
+            ".Trash/report-June.txt": "June"
+          }
+        },
+        {
+          "utterance": "the first one",
+          "turn_completed": true,
+          "feedback": [
+            "No local model loaded.",
+            "No local model loaded."
+          ],
+          "speech_reason": "failure",
+          "pending_choices": 0,
+          "pass": true,
+          "expected": {
+            ".Trash/report-June.txt": "June",
+            ".Trash/report-July.txt": "July"
+          },
+          "actual": {
+            ".Trash/report-July.txt": "July",
+            ".Trash/report-June.txt": "June"
+          }
+        }
+      ]
+    },
+    "D5-no-thanks": {
+      "status": "PASS",
+      "turns": [
+        {
+          "utterance": "restore report from Trash",
+          "turn_completed": true,
+          "feedback": [
+            "I found 2 matching files in Trash: report-July.txt and report-June.txt. Which one should I restore?",
+            "I found 2 matching files in Trash: report-July.txt and report-June.txt. Which one should I restore?"
+          ],
+          "speech_reason": "confirm",
+          "pending_choices": 2,
+          "pass": true,
+          "expected": {
+            ".Trash/report-June.txt": "June",
+            ".Trash/report-July.txt": "July"
+          },
+          "actual": {
+            ".Trash/report-July.txt": "July",
+            ".Trash/report-June.txt": "June"
+          }
+        },
+        {
+          "utterance": "no thanks",
+          "turn_completed": true,
+          "feedback": [],
+          "speech_reason": "none",
+          "pending_choices": 0,
+          "pass": true,
+          "expected": {
+            ".Trash/report-June.txt": "June",
+            ".Trash/report-July.txt": "July"
+          },
+          "actual": {
+            ".Trash/report-July.txt": "July",
+            ".Trash/report-June.txt": "June"
+          }
+        },
+        {
+          "utterance": "the first one",
+          "turn_completed": true,
+          "feedback": [
+            "No local model loaded.",
+            "No local model loaded."
+          ],
+          "speech_reason": "failure",
+          "pending_choices": 0,
+          "pass": true,
+          "expected": {
+            ".Trash/report-June.txt": "June",
+            ".Trash/report-July.txt": "July"
+          },
+          "actual": {
+            ".Trash/report-July.txt": "July",
+            ".Trash/report-June.txt": "June"
+          }
+        }
+      ]
+    }
+  }
+}
