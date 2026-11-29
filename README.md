@@ -44,8 +44,11 @@ Bip is quiet by default. It speaks to answer a question, to say what failed, or 
 
 ## Results
 
-We evaluate on two held-out sets: 132 single commands and 60 multi-turn agentic flows (192 rows, 0 exact overlap with
-the 84 training seeds). "Exact" means every tool call and argument matches the reference.
+We evaluate on two held-out sets: 132 single commands and 60 multi-turn agentic flows (192 rows). No command of the
+132 set appears in any training file. The 60-flow set shares 2 of its 83 commands ("open calendar", "yes close it")
+with Iter 2 training rows written before that set existed; see the
+[overlap check](distil/README.md#leakage-and-overlap-check). "Exact" means every tool call and argument matches the
+reference.
 
 | Model | 132 commands, exact | 60 agentic flows, exact | Combined (192) | p50 latency | Cost / 1k turns | Works offline |
 |---|---:|---:|---:|---:|---:|:---:|
@@ -157,6 +160,10 @@ Tests today: 1,872 Python tests (`pytest --collect-only`), 109 BipNative and 109
 - Offline, nothing leaves the Mac. Online, outbound queries pass the PII scrubber and screenshots are redacted locally
   first.
 - The model cannot run shell commands. It can only emit calls from the 21-tool schema, and the firewall checks each one.
+- Static analysis: 0 Critical / 0 High / 0 Medium / 0 Low on the local Aikido SAST profile at `88c1645`
+  ([audit](benchmarks/live-qa/aikido_audit.md)).
+- Live check on the demo MacBook Pro: 29/30 scripted scenarios passed in 70.3 s
+  ([report](benchmarks/live-qa/visual_qa/scenario_report.md)).
 
 ## Known limits
 
