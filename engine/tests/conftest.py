@@ -16,6 +16,7 @@ os.environ["PLOV_LLAMA_URL"] = "http://127.0.0.1:9"
 # paths that never exist, so a Bib running on this Mac can never execute a test's command for real.
 os.environ["BIP_UI_SOCK"] = "/nonexistent/bip-tests/ui.sock"
 os.environ["BIP_NATIVE_SOCK"] = "/nonexistent/bip-tests/native.sock"
+os.environ.setdefault("BIP_LATE_RESULT_SEC", "0.3")
 
 
 @pytest.fixture(autouse=True)

@@ -70,6 +70,7 @@ _BIP_COMMAND_RE = re.compile(
     r"volume|mute|unmute|louder|quieter|"
     r"timer|stopwatch|alarm|remind(?:ers?)?|calendar\s+event|events?|meetings?|notes?|inbox|"
     r"write|type|dump|create|add|save|search|scroll|click|press|minimi[sz]e|hide|"
+    r"check|e-?mails?|mail|gmail|photos?|picture|camera|selfie|crop|put\s+(?:it|the\s+\w+)\s+back|"
     r"screenshot|screen\s*shot|wallpaper|desktop\s+background|"
     r"settings|preferences|einstellungen|"
     r"downloads|documents|desktop\s+folder|applications\s+folder|"
@@ -174,6 +175,8 @@ class BipExecutor:
             native_socket or os.environ.get("BIP_NATIVE_SOCK") or DEFAULT_NATIVE_SOCKET
         )
         self.turn_timeout_sec = float(turn_timeout_sec)
+        # How long to wait for a pipeline that speaks after its turn returned (photo, wallpaper, email).
+        self.late_result_sec = float(os.environ.get("BIP_LATE_RESULT_SEC") or 25.0)
         self.mode = resolve_executor_mode(mode)
         self._lock = asyncio.Lock()
         self.pending_confirm: dict[str, Any] | None = None
@@ -254,6 +257,13 @@ class BipExecutor:
             writer.write(b'{"type":"query_telemetry","query_id":"overview"}\n')
             await writer.drain()
             await asyncio.wait_for(self._collect(reader, result), timeout=timeout_sec)
+            if not (result.spoken or result.steps or result.answers or result.confirm):
+                # Bip's pipelines (photo -> crop -> wallpaper, email) run in a background task and speak after
+                # the turn returned: keep listening for that late result, then for its trailing lines.
+                try:
+                    await asyncio.wait_for(self._collect(reader, result, late=True), timeout=self.late_result_sec)
+                except asyncio.TimeoutError:
+                    pass
             result.ok = True
         except asyncio.TimeoutError:
             result.error = f"bip turn timed out after {timeout_sec:.0f}s"
@@ -268,10 +278,16 @@ class BipExecutor:
             result.wall_ms = round((time.perf_counter() - started) * 1000.0, 2)
         return result
 
-    async def _collect(self, reader: asyncio.StreamReader, result: BipTurnResult) -> None:
+    async def _collect(self, reader: asyncio.StreamReader, result: BipTurnResult, *, late: bool = False) -> None:
         steps_by_key: dict[tuple[str, int, str], BipToolStep] = {}
         while True:
-            line = await reader.readline()
+            if late and (result.spoken or result.answers or result.confirm):
+                try:
+                    line = await asyncio.wait_for(reader.readline(), timeout=2.0)
+                except asyncio.TimeoutError:
+                    return
+            else:
+                line = await reader.readline()
             if not line:
                 raise ConnectionError("bip daemon closed ui.sock mid-turn")
             try:
@@ -282,6 +298,8 @@ class BipExecutor:
                 continue
             etype = event.get("type")
             if etype == "telemetry_snapshot":
+                if late:
+                    continue
                 return
             if etype == "transcript":
                 result.turn_id = str(event.get("turn_id") or result.turn_id or "")
