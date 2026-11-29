@@ -993,3 +993,56 @@ def test_g60_lane_turn_broadcasts_latency(monkeypatch: pytest.MonkeyPatch) -> No
     assert out is not None and out["latency"]["model"] is None
     lat = [e for e in d.ipc.events if e.get("type") == "latency"]
     assert lat and lat[-1]["turn_id"] == out["turn_id"] and lat[-1]["total_post_release_ms"] >= 0
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "Wait wait wait... just checking in! Tap yes if you really want me to do that.",
+        "Hold on! Should I really quit TextEdit?",
+        "Quick check before I do that one.",  # no confirm words at all: the pending confirm decides
+        "Boom, ready when you are!",
+    ],
+)
+def test_r31_every_confirm_required_turn_speaks(line: str) -> None:
+    """R31: a turn waiting for a yes must speak its prompt (speech_reason confirm), whatever the persona wording."""
+    d = _FakeDaemon()
+    d._pending_turn_meta = {"a_1": {"tool": "quit_app"}}  # type: ignore[attr-defined]
+    lane = install(d)
+    lane.begin_turn("close both")
+    run(d._speak_line(line))
+    d.trace.record("turn", {"spoken_ack": line, "status": "awaiting_confirm"})
+    assert d.spoken == [line]
+    assert d.trace.events[-1][1]["speech_reason"] == "confirm" and d.trace.events[-1][1]["spoken_ack"] == line
+
+
+def test_r31_without_a_pending_confirm_narration_stays_silent() -> None:
+    d = _FakeDaemon()
+    d._pending_turn_meta = {}  # type: ignore[attr-defined]
+    lane = install(d)
+    lane.begin_turn("open slack")
+    run(d._speak_line("Boom, ready when you are!"))
+    assert d.spoken == []
+
+
+@pytest.mark.parametrize("text", ["switch back to slack", "switch back to telegram"])
+def test_f1_switch_back_to_app_is_a_lane_app_switch(text: str) -> None:
+    """17176 F1: 'switch back to <app>' reached the model, which clicked 'Log out' in Telegram."""
+    mac = FakeMac()
+    lane, model, *_ = make_lane(mac)
+    lane.begin_turn(text)
+    out = run(lane.handle(text))
+    assert out is not None and out["segments"][0]["kind"] == "open_app" and out["model_calls"] == 0
+    assert model.texts == [] and not [c for c in mac.calls if c[0] == "click"]
+
+
+def test_g50_close_all_after_opening_an_app_sends_no_chord() -> None:
+    mac = FakeMac()
+    lane, _model, _traces, spoken = make_lane(mac)
+    run(say(lane, "open chrome open a tab"))
+    tabs = mac.windows[0][1]
+    lane.mem.burst = [conv.Entity(kind="app", app="Google Chrome")]
+    lane.mem.burst_kind = "app"
+    run(say(lane, "close all of them"))
+    assert mac.windows[0][1] == tabs and len(mac.windows) == 1 and "Google Chrome" in mac.running
+    assert spoken[-1] == "Nothing to close."

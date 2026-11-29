@@ -90,6 +90,13 @@ def is_question(utterance: str) -> bool:
     return bool(_QUESTION_START_RE.match(text))
 
 
+_CONFIRM_HINT_RE = re.compile(
+    r"\b(?:tap\s+yes|say\s+yes|yes\s+or\s+no|are\s+you\s+sure|really\s+want|okay\s+to|ok\s+to|shall\s+i|"
+    r"should\s+i|want\s+me\s+to|confirm|approve)\b",
+    re.IGNORECASE,
+)
+
+
 def classify_speech(utterance: str, line: str) -> str:
     """Why Bip would say `line` after `utterance`: none (narration of a success) | answer | failure | confirm | clarify."""
     text = " ".join(str(line or "").strip().split())
@@ -99,6 +106,8 @@ def classify_speech(utterance: str, line: str) -> str:
         if _RISKY_RE.search(text):
             return "confirm"
         return "clarify"
+    if _CONFIRM_HINT_RE.search(text):
+        return "confirm"
     if is_question(utterance):
         return "answer"
     if _FAILURE_RE.search(text):
@@ -1085,7 +1094,8 @@ class ChainExecutor:
             mem.last_reversible = "close"
             return st
         if k == "close_group":
-            group = mem.open_group()
+            # Only windows/tabs Bip created; an app entity is never closed by a chord (G50: it sent cmd+w to Chrome).
+            group = [e for e in mem.open_group() if e.kind in {"window", "tab"}]
             size = a.get("size")
             if size:
                 group = group[-int(size) :]
@@ -1607,6 +1617,7 @@ class ConversationLane:
         self.turn_suppressed: list[str] = []
         self.turn_spoken: list[str] = []
         self.pending_observe: Action | None = None
+        self.confirm_pending: Callable[[], bool] = lambda: False
         self.latest_screenshot: Callable[[], str] = lambda: ""
 
     # ---- G38 gate
@@ -1624,6 +1635,8 @@ class ConversationLane:
     def gate_speech(self, line: str) -> bool:
         """True when `line` may be spoken (and shown). Quiet mode drops narration of successes."""
         reason = classify_speech(self.turn_utterance, line)
+        if reason == "none" and self.confirm_pending():
+            reason = "confirm"  # R31: whatever Bip says while it waits for a yes IS the question; never silent
         if reason == "none" and self.quiet:
             self.turn_suppressed.append(line)
             self._log(f"[quiet] suppressed: {line[:80]}")
@@ -2481,6 +2494,8 @@ def install(daemon: Any) -> ConversationLane:
         return ""
 
     lane.latest_screenshot = _latest_screenshot
+    # R31: a confirm_required turn has issued its pending action before it speaks the prompt.
+    lane.confirm_pending = lambda: bool(getattr(daemon, "_pending_turn_meta", None))
 
     async def _gated_speak(text: str, *, emit_speaking: bool = True) -> float:
         if not lane.gate_speech(text):
