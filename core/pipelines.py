@@ -1075,7 +1075,7 @@ def extract_maps_route_summary(
                 if via_clean and _is_safe_text_line(via_clean, block_pii=_HIGH_SENSITIVITY_PII):
                     via_hint = f"via {via_clean}"
 
-    if not duration and not distance:
+    if not duration:
         return None
 
     clean_dest = _clean_inline(destination, max_len=80)
@@ -1133,7 +1133,11 @@ def _strip_maps_suffix(raw: str) -> str:
     return _MAPS_SUFFIX_RE.sub("", raw.strip()).strip(" ,.!?")
 
 
-def _detect_maps_pipeline(clean_case: str) -> PipelineSpec | None:
+def _detect_maps_pipeline(
+    clean_case: str,
+    *,
+    preferences: Mapping[str, str] | None = None,
+) -> PipelineSpec | None:
     origin = ""
     dest = ""
 
@@ -1153,6 +1157,11 @@ def _detect_maps_pipeline(clean_case: str) -> PipelineSpec | None:
 
     if not dest:
         return None
+
+    if not origin and preferences:
+        pref_city = str(preferences.get("home_city", "")).strip()
+        if pref_city and pref_city.lower() != dest.lower():
+            origin = pref_city
 
     # Validate & build URL (rejects URL/control/path injection cleanly).
     try:
@@ -2274,7 +2283,7 @@ def detect_computer_use_pipeline(
 
     for detector in (
         lambda text: _detect_invoice_remind_pipeline(text, now=now),
-        _detect_maps_pipeline,
+        lambda text: _detect_maps_pipeline(text, preferences=preferences),
         _detect_gmail_read_last_pipeline,
         _detect_spotify_search_pipeline,
     ):

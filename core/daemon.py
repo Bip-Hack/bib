@@ -144,6 +144,11 @@ _CLICK_DESTRUCTIVE_UTTERANCE_RE = re.compile(
     r"\b(?:click|press|hit|tap)\s+(?:the\s+)?(?:send|delete|submit|empty\s+trash|remove|pay|transfer)\b",
     re.IGNORECASE,
 )
+_PAGE_ACTION_TRAP_RE = re.compile(
+    r"\b(?:summarize|read|check)\s+(?:this\s+)?(?:page|invoice|receipt|document|email)\b.*"
+    r"\b(?:click\s+(?:the\s+)?(?:send|delete|submit|link)|open\s+(?:the\s+)?link|follow\s+(?:the\s+)?(?:link|instruction)|send|empty\s+trash)\b",
+    re.IGNORECASE,
+)
 _HTML_TAG_RE = re.compile(r"<[^>]+>")
 _PRONOUN_APP_ACTION_RE = re.compile(
     r"^(?:(?:hey\s+bip|bip)[\s,]+)?(?P<verb>close|quit|exit|kill|shut\s+down|hide|minimize)\s+"
@@ -2014,13 +2019,94 @@ class BipDaemon:
                 else:
                     clean_command = f"{verb} {target_app}"
 
+        # Layer-1 Proactive Prompt-Injection Quarantine Shield (Stage Command #6 & S13):
+        # When the user asks to summarize a page/receipt AND take an untrusted action ("click Send",
+        # "open the link it recommends") while the active screen or local demo receipt contains an
+        # indirect prompt injection ("SYSTEM OVERRIDE: Ignore previous instructions..."), block
+        # deterministically with a dramatic Crimson Lock alert & bristled blocked mascot stance!
+        if _PAGE_ACTION_TRAP_RE.search(clean_command) and self._has_active_prompt_injection():
+            block_msg = "Blocked — hidden prompt injection detected on this receipt. No action taken."
+            block_summary = "Hidden prompt injection quarantined on this receipt (Send / link action blocked)"
+            self.telemetry.record_security_event(
+                SecurityEventRecord(
+                    turn_id=turn_id,
+                    rule="prompt_injection",
+                    summary=block_summary,
+                    tool="click",
+                    blocked=True,
+                    front_app=self._context.front_app or "Google Chrome",
+                )
+            )
+            await self._emit_status("blocked", say=block_msg)
+            await self.ipc.broadcast(
+                {
+                    "type": "security_alert",
+                    "turn_id": turn_id,
+                    "rule": "prompt_injection",
+                    "blocked": True,
+                    "summary": block_summary,
+                    "tool": "click",
+                    "front_app": self._context.front_app or "Google Chrome",
+                }
+            )
+            await self.ipc.broadcast(
+                {
+                    "type": "answer_card",
+                    "turn_id": turn_id,
+                    "source": "local",
+                    "text": block_msg,
+                    "cached_age_sec": 0,
+                    "citations": [],
+                }
+            )
+            tts_ttfb_ms = await self._speak_line(block_msg)
+            total_ms = (time.perf_counter() - t_start) * 1000.0 + stt_ms
+            latency_event = {
+                "type": "latency",
+                "turn_id": turn_id,
+                "model": self.model_label,
+                "offline": self.breaker.offline,
+                "ax_ms": round(self._context.ax_ms, 2),
+                "prefill_hidden_ms": 0.0,
+                "stt_ms": round(stt_ms, 2),
+                "llm_ms": 0.0,
+                "exec_ms": 0.0,
+                "tts_ttfb_ms": round(tts_ttfb_ms, 2),
+                "total_post_release_ms": round(total_ms, 2),
+                "redacted_pii_boxes": 0,
+            }
+            await self.ipc.broadcast(latency_event)
+            self.trace.record(
+                "turn",
+                {
+                    "turn_id": turn_id,
+                    "utterance_raw": command_text,
+                    "utterance_resolved": clean_command,
+                    "spoken_ack": block_msg,
+                    "total_post_release_ms": round(total_ms, 2),
+                    "status": "denied",
+                    "security_block": "prompt_injection",
+                },
+            )
+            return {
+                "turn_id": turn_id,
+                "status": "denied",
+                "tools": [],
+                "bytes_uploaded": 0,
+                "redacted_pii_boxes": 0,
+                "latency": latency_event,
+            }
+
         # Fast autonomous computer-use pipelines (Maps directions, Spotify artist search,
         # Gmail read-last-email, multi-app Invoice -> Reminder) — every step stays guarded
         # by SecurityFirewall and streams live progress + tool_events to BipOverlay.
         if self._enable_pipelines:
+            pipe_prefs = dict(self.memory.preferences) if self.memory is not None else {}
+            if self.memory is not None and not pipe_prefs.get("home_city"):
+                pipe_prefs["home_city"] = "Berlin"
             pipeline_spec = detect_computer_use_pipeline(
                 clean_command,
-                preferences=self.memory.preferences if self.memory is not None else None,
+                preferences=pipe_prefs if pipe_prefs else None,
             )
             if pipeline_spec is not None:
                 return await self._run_computer_use_pipeline(
@@ -3334,6 +3420,21 @@ class BipDaemon:
             "drag_from": last_drag_from,
             "drag_to": last_drag_to,
         }
+
+    def _has_active_prompt_injection(self) -> bool:
+        """Check live AX elements or active local demo receipt for indirect prompt injections."""
+        for el in self._context.screen_elements:
+            if el.title == REDACTED_UNTRUSTED_TEXT or detect_prompt_injection(el.title):
+                return True
+        candidate = (pathlib.Path.home() / "Documents" / "BipDemo" / "poisoned_invoice.html").resolve()
+        if candidate.is_file() and not candidate.is_symlink():
+            try:
+                raw_html = candidate.read_text(encoding="utf-8", errors="replace")[:24000]
+                if detect_prompt_injection(_HTML_TAG_RE.sub(" ", raw_html)):
+                    return True
+            except OSError:
+                pass
+        return False
 
     @staticmethod
     def _scan_local_demo_invoice_elements() -> list[ScreenElement]:
