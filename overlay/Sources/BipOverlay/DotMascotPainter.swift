@@ -274,53 +274,7 @@ enum DotMascotPainter {
         body.translateBy(x: 0.0, y: -r)
         body.rotate(by: .radians(pose.roll))
 
-        let sprite = CGRect(x: -50.0, y: -50.0, width: 100.0, height: 100.0)
-        if let blue = atlas.blue, let crimson = atlas.crimson {
-            if pose.red < 0.995 { body.draw(blue, in: sprite) }
-            if pose.red > 0.005 {
-                var layer = body
-                layer.opacity = min(1.0, pose.red)
-                layer.draw(crimson, in: sprite)
-            }
-        } else {
-            let tint = DotRGB.sky.mixed(.crimson, pose.red)
-            body.fill(Path(ellipseIn: CGRect(x: -r, y: -r, width: r * 2.0, height: r * 2.0)), with: .color(tint.color()))
-        }
-
-        // 3. Live guard hairs: they carry the follow-through, the ripple and the bristle
-        let bristle = min(max(pose.bristle, 0.0), 1.3)
-        let turn = min(bristle, 1.0)
-        let shrink = pose.bristle < 0.0 ? max(0.5, 1.0 + pose.bristle * 2.5) : 1.0
-        let amplitude = 0.9 * pose.furRipple.amplitude
-        let phase = pose.furRipple.phase
-        // The wind is given in screen space; the hairs are drawn in the rolled body.
-        let cosRoll = cos(-pose.roll - pose.lean)
-        let sinRoll = sin(-pose.roll - pose.lean)
-        let windX = (Double(pose.furWind.dx) * cosRoll - Double(pose.furWind.dy) * sinRoll) * 0.45
-        let windY = (Double(pose.furWind.dx) * sinRoll + Double(pose.furWind.dy) * cosRoll) * 0.45
-        // Hairs that point at the ground are pressed short, so the spikes stay inside the square.
-        let floor = abs(pose.roll) < 0.02 ? r + 7.5 / max(0.5, pose.grow * pose.scaleY) : Double.infinity
-        var paths = [Path](repeating: Path(), count: DotFurAtlas.buckets)
-        for hair in atlas.hairs {
-            let direction = hair.angle + hair.softOffset + (hair.spikyOffset - hair.softOffset) * turn
-            var length = hair.softLength + (hair.spikyLength - hair.softLength) * bristle
-            length *= (1.0 + amplitude * sin(3.0 * hair.angle - phase)) * shrink
-            let sway = hair.flex * (0.6 + length * 0.13)
-            var reachX = cos(direction) * length + windX * sway
-            var reachY = sin(direction) * length + windY * sway
-            if hair.rootY + reachY > floor, reachY > 0.0 {
-                let keep = max(0.0, floor - hair.rootY) / reachY
-                reachX *= keep
-                reachY *= keep
-            }
-            paths[hair.bucket].move(to: CGPoint(x: hair.rootX, y: hair.rootY))
-            paths[hair.bucket].addLine(to: CGPoint(x: hair.rootX + reachX, y: hair.rootY + reachY))
-        }
-        let hairStyle = StrokeStyle(lineWidth: 0.65 + 0.2 * turn, lineCap: .round)
-        for index in 0..<DotFurAtlas.buckets {
-            let tint = atlas.blueBuckets[index].mixed(atlas.crimsonBuckets[index], pose.red)
-            body.stroke(paths[index], with: .color(tint.color(0.88)), style: hairStyle)
-        }
+        furLayers(pose, in: &body, atlas: atlas, radius: r, pressHairsToGround: true)
 
         // 4. Eyes: the left one is a little bigger, which is half the joke
         let turned = min(1.0, abs(pose.faceOffsetX) / 6.0)
@@ -380,6 +334,76 @@ enum DotMascotPainter {
                 Path(ellipseIn: CGRect(x: mouthX - halfWidth, y: mouthY - halfHeight, width: halfWidth * 2.0, height: halfHeight * 2.0)),
                 with: .color(ink.opacity(min(1.0, pose.mouthOpen * 8.0)))
             )
+        }
+    }
+
+    /// Only Bip's fur, no shadow and no face: the crimson (or blue) baked coat and the live guard hairs,
+    /// drawn into `rect` (stretched to its aspect). The notch-eyes mascot wears it on a block, behind the band.
+    static func drawFur(_ pose: DotPose, in graphics: inout GraphicsContext, rect: CGRect) {
+        let atlas = DotFurAtlas.shared
+        let r = DotFurAtlas.radius
+        var body = graphics
+        body.translateBy(x: rect.midX, y: rect.midY)
+        // The design ball is 2r across; the hairs reach about 1.4r, so the coat plus spikes fill `rect`.
+        body.scaleBy(x: rect.width / (r * 2.6), y: rect.height / (r * 2.6))
+        furLayers(pose, in: &body, atlas: atlas, radius: r, pressHairsToGround: false)
+    }
+
+    /// Steps 2 and 3 of `draw`: the baked coat (blue under crimson by `pose.red`) and the guard hairs,
+    /// in a context already centred on the ball.
+    private static func furLayers(
+        _ pose: DotPose,
+        in body: inout GraphicsContext,
+        atlas: DotFurAtlas,
+        radius r: Double,
+        pressHairsToGround: Bool
+    ) {
+        let sprite = CGRect(x: -50.0, y: -50.0, width: 100.0, height: 100.0)
+        if let blue = atlas.blue, let crimson = atlas.crimson {
+            if pose.red < 0.995 { body.draw(blue, in: sprite) }
+            if pose.red > 0.005 {
+                var layer = body
+                layer.opacity = min(1.0, pose.red)
+                layer.draw(crimson, in: sprite)
+            }
+        } else {
+            let tint = DotRGB.sky.mixed(.crimson, pose.red)
+            body.fill(Path(ellipseIn: CGRect(x: -r, y: -r, width: r * 2.0, height: r * 2.0)), with: .color(tint.color()))
+        }
+
+        // 3. Live guard hairs: they carry the follow-through, the ripple and the bristle
+        let bristle = min(max(pose.bristle, 0.0), 1.3)
+        let turn = min(bristle, 1.0)
+        let shrink = pose.bristle < 0.0 ? max(0.5, 1.0 + pose.bristle * 2.5) : 1.0
+        let amplitude = 0.9 * pose.furRipple.amplitude
+        let phase = pose.furRipple.phase
+        // The wind is given in screen space; the hairs are drawn in the rolled body.
+        let cosRoll = cos(-pose.roll - pose.lean)
+        let sinRoll = sin(-pose.roll - pose.lean)
+        let windX = (Double(pose.furWind.dx) * cosRoll - Double(pose.furWind.dy) * sinRoll) * 0.45
+        let windY = (Double(pose.furWind.dx) * sinRoll + Double(pose.furWind.dy) * cosRoll) * 0.45
+        // Hairs that point at the ground are pressed short, so the spikes stay inside the square.
+        let floor = pressHairsToGround && abs(pose.roll) < 0.02 ? r + 7.5 / max(0.5, pose.grow * pose.scaleY) : Double.infinity
+        var paths = [Path](repeating: Path(), count: DotFurAtlas.buckets)
+        for hair in atlas.hairs {
+            let direction = hair.angle + hair.softOffset + (hair.spikyOffset - hair.softOffset) * turn
+            var length = hair.softLength + (hair.spikyLength - hair.softLength) * bristle
+            length *= (1.0 + amplitude * sin(3.0 * hair.angle - phase)) * shrink
+            let sway = hair.flex * (0.6 + length * 0.13)
+            var reachX = cos(direction) * length + windX * sway
+            var reachY = sin(direction) * length + windY * sway
+            if hair.rootY + reachY > floor, reachY > 0.0 {
+                let keep = max(0.0, floor - hair.rootY) / reachY
+                reachX *= keep
+                reachY *= keep
+            }
+            paths[hair.bucket].move(to: CGPoint(x: hair.rootX, y: hair.rootY))
+            paths[hair.bucket].addLine(to: CGPoint(x: hair.rootX + reachX, y: hair.rootY + reachY))
+        }
+        let hairStyle = StrokeStyle(lineWidth: 0.65 + 0.2 * turn, lineCap: .round)
+        for index in 0..<DotFurAtlas.buckets {
+            let tint = atlas.blueBuckets[index].mixed(atlas.crimsonBuckets[index], pose.red)
+            body.stroke(paths[index], with: .color(tint.color(0.88)), style: hairStyle)
         }
     }
 
