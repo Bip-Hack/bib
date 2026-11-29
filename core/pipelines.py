@@ -33,7 +33,7 @@ import inspect
 import re
 import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta
 from enum import StrEnum
 from typing import Any
@@ -2404,14 +2404,7 @@ async def execute_pipeline(
         ):
             await _invoke_tool(execute_tool_fn, "open_app", {"app": "Google Chrome"})
             await sleep_fn(0.4)
-            settle = SettleResult(
-                settled=settle.settled,
-                elapsed_ms=settle.elapsed_ms,
-                polls=settle.polls,
-                initial_signature=settle.initial_signature,
-                final_signature=settle.final_signature,
-                snapshot=await _get_snapshot(),
-            )
+            settle = replace(settle, snapshot=await _get_snapshot())
 
         # EU Google Consent Wall recovery (`consent.google.com`):
         # Press PageDown twice (works regardless of mouse cursor position) + scroll if
