@@ -1585,6 +1585,249 @@ LEGACY_SINGLE_KINDS = frozenset(
 _OK_TURN_STATUSES = frozenset({"ok", "verified", "unverified"})
 
 
+# --------------------------------------------------------------------------------------------------------------
+# v1.0.4 speech choke point: every line that reaches TTS or the bubble is short, natural and never a system error
+# --------------------------------------------------------------------------------------------------------------
+
+FAILURE_MAX_WORDS = 10
+CONFIRM_MAX_WORDS = 10
+ANSWER_MAX_WORDS = 25
+ACK_MAX_WORDS = 4
+
+# Anything that smells like a system error never reaches Andrii's ears (it stays in daemon.log / live_traces).
+_RAW_ERROR_RE = re.compile(
+    r"(?i)osascript|apple\s*script|apple\s*event|\bax[a-z]*\b|\bref\s+e?\d+|\be\d+\b|\b\d+(?:\.\d+)?\s*(?:s|ms|sec|secs|seconds?)\b|"
+    r"timed?\s*out|timeout|failed\s+to|\berror\b|exception|traceback|errno|\.app\b|/|:|\bavailable\b|\bnull\b|"
+    r"cmd\+|ctrl\+|opt\+|\bnative\b|\btool\b|snapshot|\bpid\b|socket|exit(?:ed)?\s+(?:with\s+)?code|stderr|[{}\[\]_<>|]"
+)
+_GENERIC_FAILURE_RE = re.compile(
+    r"(?i)^(?:that didn't work|i can't do that yet|i couldn't do that|something went wrong|i don't see .+|"
+    r"couldn't find .+|could not find .+|.+ not found.*|unsupported.*|not supported.*)\.?$"
+)
+_OPEN_APP_FAILURE_RE = re.compile(r"^(?:[Cc]ouldn't|[Cc]ould not) (?:open|launch|start) [A-Z]")  # case-sensitive: app names
+_MODEL_ACK_RE = re.compile(
+    r"(?i)^(?:haha+|hah|ooh+|oh+|hey+|boom|yay+|woo+h?o*|whoa+|wow+|nice|sweet|awesome|yes+|ta-?da+|voila|bam|zap|"
+    r"easy|done and done|all set|there you go|here you go|on it|you got it|got it)\b[\s,!.]*"
+)
+_HARD_FAILURE_RE = re.compile(
+    r"(?i)\b(?:can't|cannot|couldn't|could not|unable|failed|not found|don't see|no such|denied|blocked|not allowed)\b"
+)
+_STATUS_TAIL_RE = re.compile(r"(?i)\s*\b(?:still|i'm|i am|we're)\s+(?:offline|online)(?:\s+right\s+now)?[.!]*\s*$")
+_SENTENCE_RE = re.compile(r"[^.!?]+[.!?]*")
+_SMALL_WORDS = frozenset({"the", "my", "a", "an", "of", "and", "in", "on", "to", "for", "it", "me"})
+_FRIENDLY_NAMES = {
+    "visual studio code": "VS Code", "google chrome": "Chrome", "system settings": "Settings",
+    "system preferences": "Settings", "microsoft word": "Word", "microsoft excel": "Excel",
+}
+
+_VARIANTS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
+    # category: (with {t}, without a target)
+    "slow": (
+        ("Hmm, {t} is dragging its feet. Try again?", "{t} is taking its sweet time. Try again?",
+         "{t} is being slow. One more try?"),
+        ("Hmm, that's dragging its feet. Try again?", "That's taking forever. Try again?",
+         "Slow going there. One more try?"),
+    ),
+    "menu": (
+        ("I looked everywhere, no {t} menu here.", "Can't spot a {t} menu here.", "No {t} menu anywhere, sorry."),
+        ("I looked everywhere, no such menu here.", "Can't spot that menu here.", "That menu is playing hide and seek."),
+    ),
+    "notfound": (
+        ("I looked everywhere, no {t} here.", "Can't spot {t} on this screen.", "{t}? Not anywhere I can see."),
+        ("I looked everywhere and came up empty.", "Can't spot that on this screen.", "Hmm, I can't find that anywhere."),
+    ),
+    "open": (
+        ("Hmm, {t} won't open for me. Try again?", "{t} won't budge. Want me to try again?",
+         "{t} is ignoring me. One more try?"),
+        ("Hmm, that won't open for me. Try again?", "That won't budge. Want me to try again?",
+         "No luck opening that. One more try?"),
+    ),
+    "permission": (
+        (), ("macOS won't let me do that yet.", "macOS says no to that, for now.", "I need macOS's okay for that first."),
+    ),
+    "network": ((), ("The internet's hiding from me.", "No internet right now, sorry.", "The web isn't answering me.")),
+    "security": (
+        (), ("That looked fishy, so I left it alone.", "Something smelled off, so I didn't touch it.",
+             "Nope, that looked like a trap."),
+    ),
+    "cant": (
+        (), ("That one's beyond my paws for now.", "My paws can't reach that one yet.", "Not a trick I know yet, sorry."),
+    ),
+    "unknown": (
+        (), ("Oops, that didn't work. Want me to try again?", "Hmm, no luck there. Try again?",
+             "That fizzled. Want me to try again?"),
+    ),
+}
+
+
+def _words(text: str) -> int:
+    return len(text.split())
+
+
+def _sentences(text: str) -> list[str]:
+    return [s.strip() for s in _SENTENCE_RE.findall(text) if s.strip(" .!?")]
+
+
+def _end(text: str, mark: str = ".") -> str:
+    t = text.strip().rstrip(",;:-")
+    return t if t.endswith((".", "!", "?")) else t + mark
+
+
+def _cap_words(text: str, n: int, mark: str = ".") -> str:
+    toks = text.split()
+    if len(toks) <= n:
+        return _end(text, mark)
+    return _end(" ".join(toks[:n]).rstrip(".!?,;:"), mark)
+
+
+def _plain_name(raw: str) -> str:
+    """A target in plain words: no path, no '.app', no quotes, at most 4 words; '' when it is not presentable."""
+    t = str(raw or "").strip().strip("'\"`“”‘’ ")
+    if "/" in t:
+        t = t.rstrip("/").rsplit("/", 1)[-1]
+    t = re.sub(r"(?i)\.app\b", "", t).strip(" .,:;")
+    if not t or _RAW_ERROR_RE.search(t) or _words(t) > 4:
+        return ""
+    friendly = _FRIENDLY_NAMES.get(t.lower())
+    if friendly:
+        return friendly
+    if t.islower():
+        t = " ".join(w.upper() if len(w) <= 3 and w not in _SMALL_WORDS else w.capitalize() for w in t.split())
+    return t
+
+
+_TARGET_PATTERNS = (
+    re.compile(r"(?i)\bmenu\s+(?:item\s+)?'([^']{1,40})'"),
+    re.compile(r"(?i)\bcalled\s+'?([A-Za-z0-9][\w .&+'-]{0,40}?)'?(?:[.:,;]|$)"),
+    re.compile(r"(?i)\bopening\s+([\w .&+-]{1,40}?)\.app\b"),
+    re.compile(r"(?:[Cc]ouldn't|[Cc]ould not|[Cc]an't|[Cc]annot|[Ff]ailed to|[Uu]nable to)\s+(?:open|find|launch|start|quit|close|reach)\s+"
+               r"([A-Z][\w .&+-]{0,40}?)(?:[.:,;]|$)"),
+    re.compile(r"(?i)\bi\s+(?:don't|do not|can't)\s+see\s+([\w .&+-]{1,40}?)(?:[.:,;!?]|$)"),
+    re.compile(r"'([^']{1,40})'"),
+)
+
+
+def _target_from(raw: str, utterance: str) -> str:
+    for pat in _TARGET_PATTERNS:
+        m = pat.search(raw)
+        if m:
+            name = _plain_name(m.group(1))
+            if name and name.lower() not in {"it", "that", "this", "the app", "app"}:
+                return name
+    u = _normalize(utterance)
+    u = re.sub(r"^(?:(?:hey|ok(?:ay)?|bip|yeah|please|so|now)\s+)*(?:can|could|would)\s+you\s+(?:please\s+)?", "", u)
+    m = re.match(r"(?:open|launch|start|quit|close|go\s+to|switch\s+to|show\s+me|show|find)\s+(?:the\s+|my\s+)?"
+                 r"([a-z0-9][a-z0-9 .&+-]{0,30}?)(?:\s+(?:app|please|now))?$", u)
+    return _plain_name(m.group(1)) if m else ""
+
+
+def failure_category(raw: str) -> str:
+    t = raw.lower()
+    if re.search(r"inject|quarantin|blocked|suspicious|unsafe|safety", t):
+        return "security"
+    if re.search(r"permission|not authori[sz]ed|unauthori[sz]ed|not allowed|denied|\btcc\b|privacy|accessibility", t):
+        return "permission"
+    if re.search(r"offline|network|internet|connection|unreachable|\bdns\b|no route to host|\bssl\b|\bhttp", t):
+        return "network"
+    if re.search(r"timed?\s*out|timeout|took too long|not responding|hung|still launching", t):
+        return "slow"
+    if re.search(r"\bmenu\b", t) and re.search(r"not found|no such|doesn't exist|does not exist|missing", t):
+        return "menu"
+    if re.search(r"not found|couldn't find|could not find|can't find|cannot find|no such|doesn't exist|"
+                 r"does not exist|i don't see|i do not see|no accessible|nothing matches|no match", t):
+        return "notfound"
+    if re.search(r"unsupported|not supported|can't do|cannot do|no route|not a tool|unknown tool|"
+                 r"can't do that|beyond", t):
+        return "cant"
+    if re.search(r"(?:couldn't|could not|failed to|unable to|can't)\s+(?:open|launch|start)", t):
+        return "open"
+    return "unknown"
+
+
+class SpeechShaper:
+    """Turns any line into what Bip may say: failure <= 10 words natural (never a raw error), answer <= 2 sentences
+    and <= 25 words, confirm/clarify <= 10 words. Variants rotate so the same line is not said back to back."""
+
+    def __init__(self) -> None:
+        self._rot: dict[str, int] = {}
+        self.last_line = ""
+
+    def _pick(self, category: str, target: str) -> str:
+        with_t, without = _VARIANTS.get(category, _VARIANTS["unknown"])
+        pool = [v.format(t=target) for v in with_t] if (target and with_t) else list(without)
+        pool = [p for p in pool if _words(p) <= FAILURE_MAX_WORDS] or list(without) or list(_VARIANTS["unknown"][1])
+        i = self._rot.get(category, 0)
+        line = pool[i % len(pool)]
+        if line == self.last_line and len(pool) > 1:
+            i += 1
+            line = pool[i % len(pool)]
+        self._rot[category] = i + 1
+        self.last_line = line
+        return line
+
+    def failure(self, raw: str, utterance: str = "") -> str:
+        text = dedupe_sentences(" ".join(str(raw or "").split()), set()) or " ".join(str(raw or "").split())
+        first = _sentences(text)[0] if _sentences(text) else text
+        clean = not _RAW_ERROR_RE.search(text) and _words(text) <= FAILURE_MAX_WORDS and len(_sentences(text)) <= 1
+        cat = failure_category(text)
+        if (clean and not _GENERIC_FAILURE_RE.match(first) and not _OPEN_APP_FAILURE_RE.match(first)
+                and cat not in {"network", "permission", "security", "slow"}):
+            return _end(text)
+        target = "" if cat in {"permission", "network", "security", "cant", "unknown"} else _target_from(text, utterance)
+        return self._pick(cat, target)
+
+    @staticmethod
+    def _sanitize(text: str) -> str:
+        t = re.sub(r"(?:~|/)[\w .\-/]*/([\w .\-]+)", r"\1", text)  # paths -> basename
+        return re.sub(r"(?i)\.app\b", "", t)
+
+    def answer(self, raw: str) -> str:
+        text = self._sanitize(" ".join(str(raw or "").split()))
+        text = _MODEL_ACK_RE.sub("", text, count=1).strip() or text
+        sents = _sentences(text)[:2] or [text]
+        out = " ".join(_end(s) for s in sents)
+        if _words(out) > ANSWER_MAX_WORDS:
+            out = _end(sents[0]) if _words(sents[0]) <= ANSWER_MAX_WORDS else _cap_words(sents[0], ANSWER_MAX_WORDS)
+        return out
+
+    def question(self, raw: str) -> str:
+        text = self._sanitize(" ".join(str(raw or "").split()))
+        sents = _sentences(text) or [text]
+        asks = [s for s in sents if s.endswith("?") or _CONFIRM_HINT_RE.search(s)]
+        pick = (asks or sents)[-1]
+        pick = _MODEL_ACK_RE.sub("", pick, count=1).strip() or pick
+        pick = pick[:1].upper() + pick[1:]
+        if _words(pick) <= CONFIRM_MAX_WORDS:
+            return _end(pick, "?")
+        return _cap_words(pick, CONFIRM_MAX_WORDS, "?")
+
+    def shape(self, raw: str, reason: str, utterance: str = "") -> str:
+        if reason == "failure":
+            return self.failure(raw, utterance)
+        if reason in {"confirm", "clarify"}:
+            return self.question(raw)
+        return self.answer(raw)
+
+
+def is_model_ack(line: str, utterance: str = "") -> bool:
+    """'Haha, knocked every one out!' / 'Ooh, app is up!' / 'Hey, pulled that app right up!' (never spoken)."""
+    text = _STATUS_TAIL_RE.sub("", " ".join(str(line or "").split()))
+    if not _MODEL_ACK_RE.match(text) or is_question(utterance):
+        return False
+    return not _HARD_FAILURE_RE.search(text)
+
+
+def dedupe_sentences(text: str, seen: set[str]) -> str:
+    """Drop sentences already said this turn (and repeats inside `text`)."""
+    out = []
+    for s in _sentences(text):
+        key = re.sub(r"[^a-z0-9 ]", "", s.lower()).strip()
+        if key and key not in seen:
+            seen.add(key)
+            out.append(s)
+    return " ".join(out)
+
+
 def _predict(mem: WorkingMemory, act: Action) -> None:
     """Cheap plan-time model of what `act` will add to memory (no effects)."""
     k = act.kind
@@ -1678,6 +1921,10 @@ class ConversationLane:
         self.turn_speech_reason = "none"
         self.turn_suppressed: list[str] = []
         self.turn_spoken: list[str] = []
+        self.turn_shaped: dict[str, str] = {}
+        self.turn_seen: set[str] = set()
+        self.shaper = SpeechShaper()
+        self.shaping = os.environ.get("BIP_SPEECH_SHAPING", "on").strip().lower() not in {"off", "0", "false", "no"}
         self.pending_observe: Action | None = None
         self.confirm_pending: Callable[[], bool] = lambda: False
         self.latest_screenshot: Callable[[], str] = lambda: ""
@@ -1693,19 +1940,78 @@ class ConversationLane:
         self.turn_speech_reason = "none"
         self.turn_suppressed = []
         self.turn_spoken = []
+        self.turn_shaped = {}
+        self.turn_seen = set()
+
+    def speech_reason_of(self, line: str) -> str:
+        text = _STATUS_TAIL_RE.sub("", " ".join(str(line or "").split()))
+        if not text or is_model_ack(text, self.turn_utterance):
+            return "confirm" if (text and self.confirm_pending()) else "none"
+        reason = classify_speech(self.turn_utterance, text)
+        if reason == "none" and self.confirm_pending():
+            reason = "confirm"  # R31: whatever Bip says while it waits for a yes IS the question; never silent
+        cat = failure_category(text)
+        if reason in {"none", "answer"} and _RAW_ERROR_RE.search(text) and (
+            cat != "unknown" or re.search(r"(?i)error|exception|traceback|failed|errno|refused", text)
+        ):
+            reason = "failure"  # a raw system error is never an answer or a narration
+        elif reason == "none" and _HARD_FAILURE_RE.search(text):
+            reason = "failure"
+        elif reason == "answer" and _HARD_FAILURE_RE.search(text) and cat in {"network", "permission", "slow", "security", "cant"}:
+            reason = "failure"
+        return reason
+
+    def deterministic_ack(self) -> str:
+        """Talkative acks: <= 4 words, never model-written ('Opened Slack.', 'Closed Spotify.', 'Done.')."""
+        u = _normalize(self.turn_utterance)
+        m = re.search(r"\b(open|launch|start|quit|close|kill|exit)\s+(?:the\s+|my\s+)?([a-z0-9 .&+-]{2,30}?)(?:\s+(?:app|please|now))?$", u)
+        if m:
+            app = self._resolve_app(m.group(2))
+            if app and _words(app) <= 3:
+                return f"{'Opened' if m.group(1) in {'open', 'launch', 'start'} else 'Closed'} {app}."
+        return "Done."
+
+    def display_text(self, line: str) -> str:
+        """What Bip may show or say for `line` ('' = nothing). Cached per turn so bubble and voice match."""
+        raw = " ".join(str(line or "").split())
+        if not raw:
+            return ""
+        if raw in self.turn_shaped:
+            return self.turn_shaped[raw]
+        if not self.shaping:
+            # BIP_SPEECH_SHAPING=off (legacy test suites only): the pre-v1.0.4 gate, raw lines in talkative mode.
+            out = raw if (not self.quiet or self.speech_reason_of(raw) != "none") else ""
+            self.turn_shaped[raw] = out
+            return out
+        reason = self.speech_reason_of(raw)
+        if reason == "none":
+            out = "" if self.quiet else self.deterministic_ack()
+        else:
+            out = self.shaper.shape(_STATUS_TAIL_RE.sub("", raw) or raw, reason, self.turn_utterance)
+        if out != raw:
+            self._log(f"[speech] {reason}: {raw[:200]!r} -> {out!r}")
+        self.turn_shaped[raw] = out
+        return out
+
+    def prepare_speech(self, line: str) -> str:
+        """The single choke point before TTS: shaped, natural, deduped within the turn; '' = stay silent."""
+        raw = " ".join(str(line or "").split())
+        out = self.display_text(raw)
+        if not out:
+            if raw:
+                self.turn_suppressed.append(raw)
+                self._log(f"[quiet] suppressed: {raw[:80]}")
+            return ""
+        out = dedupe_sentences(out, self.turn_seen)
+        if not out:
+            return ""
+        self.turn_speech_reason = merge_speech_reason(self.turn_speech_reason, self.speech_reason_of(raw))
+        self.turn_spoken.append(out)
+        return out
 
     def gate_speech(self, line: str) -> bool:
         """True when `line` may be spoken (and shown). Quiet mode drops narration of successes."""
-        reason = classify_speech(self.turn_utterance, line)
-        if reason == "none" and self.confirm_pending():
-            reason = "confirm"  # R31: whatever Bip says while it waits for a yes IS the question; never silent
-        if reason == "none" and self.quiet:
-            self.turn_suppressed.append(line)
-            self._log(f"[quiet] suppressed: {line[:80]}")
-            return False
-        self.turn_speech_reason = merge_speech_reason(self.turn_speech_reason, reason if reason != "none" else "none")
-        self.turn_spoken.append(line)
-        return True
+        return bool(self.prepare_speech(line))
 
     def observe(self, status: str) -> None:
         """Learn from a turn the existing path ran (a single legacy-owned segment) once it reports success."""
@@ -1748,10 +2054,13 @@ class ConversationLane:
         out = dict(payload)
         out.setdefault("speech_reason", self.turn_speech_reason)
         out.setdefault("voice_mode", self.voice_mode)
-        ack = str(out.get("spoken_ack", "") or "")
+        ack = " ".join(str(out.get("spoken_ack", "") or "").split())
         if ack and ack in self.turn_suppressed:
             out["suppressed_ack"] = ack
             out["spoken_ack"] = ""
+        elif ack and ack in self.turn_shaped and self.turn_shaped[ack] != ack:
+            out["raw_ack"] = ack  # the raw line stays in the trace only
+            out["spoken_ack"] = self.turn_shaped[ack]
         return out
 
     # ---- planning
@@ -2007,13 +2316,20 @@ class ConversationLane:
             return {}
 
     async def speak_result(self, out: dict[str, Any]) -> None:
-        line = str(out.get("speak", "") or "")
-        if line and self._speak is not None:
-            # Failures, confirmations and choices always pass the gate (classified non-"none").
-            self.turn_speech_reason = merge_speech_reason(self.turn_speech_reason, out.get("speech_reason", "failure"))
+        raw_line = str(out.get("speak", "") or "")
+        line = ""
+        if raw_line and self._speak is not None:
+            # The lane's own lines go through the same choke point (natural, short, deduped).
+            reason = str(out.get("speech_reason", "failure"))
+            shaped = " ".join(self.shaper.shape(s, self.speech_reason_of(s) if self.speech_reason_of(s) != "none" else reason,
+                                                self.turn_utterance) for s in [raw_line])
+            line = dedupe_sentences(shaped, self.turn_seen)
+            self.turn_speech_reason = merge_speech_reason(self.turn_speech_reason, reason)
+            if line:
+                await self._speak(line)
+        if self.voice_mode == VOICE_MODE_TALKATIVE and not raw_line and self._speak is not None and out.get("grammar_segments"):
+            line = self.deterministic_ack()
             await self._speak(line)
-        if self.voice_mode == VOICE_MODE_TALKATIVE and not line and self._speak is not None and out.get("grammar_segments"):
-            await self._speak("Done.")
         if self._record is not None:
             self._record(
                 "turn",
@@ -2852,9 +3168,10 @@ def install(daemon: Any) -> ConversationLane:
     lane.confirm_pending = lambda: bool(getattr(daemon, "_pending_turn_meta", None))
 
     async def _gated_speak(text: str, *, emit_speaking: bool = True) -> float:
-        if not lane.gate_speech(text):
+        line = lane.prepare_speech(text)  # v1.0.4: the single choke point for every spoken line
+        if not line:
             return 0.0
-        return await orig_speak(text, emit_speaking=emit_speaking)
+        return await orig_speak(line, emit_speaking=emit_speaking)
 
     orig_record = daemon.trace.record
 
@@ -2866,14 +3183,19 @@ def install(daemon: Any) -> ConversationLane:
     orig_broadcast = daemon.ipc.broadcast
 
     async def _gated_broadcast(event: Mapping[str, Any]) -> Any:
-        if (
-            lane.quiet
-            and isinstance(event, Mapping)
-            and event.get("type") == "answer_card"
-            and str(event.get("source", "")) == "local"
-            and classify_speech(lane.turn_utterance, str(event.get("text", ""))) == "none"
+        if isinstance(event, Mapping) and event.get("type") == "answer_card" and str(event.get("source", "")) == "local":
+            shown = lane.display_text(str(event.get("text", "")))
+            if not shown:
+                return None
+            event = {**event, "text": shown}
+        elif (
+            isinstance(event, Mapping)
+            and event.get("type") == "status"
+            and event.get("say")
+            and str(event.get("say")) not in lane.turn_shaped.values()  # already shaped by the speech gate
         ):
-            return None
+            shown = lane.display_text(str(event.get("say", "")))
+            event = {**event, "say": shown} if shown else {k: v for k, v in event.items() if k != "say"}
         return await orig_broadcast(event)
 
     lane._speak = orig_speak

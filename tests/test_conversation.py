@@ -11,6 +11,7 @@ import asyncio
 import copy
 import json
 import pathlib
+import re
 import time
 from typing import Any
 
@@ -778,7 +779,7 @@ def test_install_talkative_mode_speaks_everything(monkeypatch: pytest.MonkeyPatc
     lane = install(d)
     lane.begin_turn("open slack")
     run(d._speak_line("Boom, Slack is open!"))
-    assert d.spoken == ["Boom, Slack is open!"]
+    assert d.spoken == ["Done."]  # v1.0.4: talkative acks are deterministic, never the model's line
 
 
 def test_browser_state_from_cg_windows() -> None:
@@ -1039,8 +1040,8 @@ def test_r31_every_confirm_required_turn_speaks(line: str) -> None:
     lane.begin_turn("close both")
     run(d._speak_line(line))
     d.trace.record("turn", {"spoken_ack": line, "status": "awaiting_confirm"})
-    assert d.spoken == [line]
-    assert d.trace.events[-1][1]["speech_reason"] == "confirm" and d.trace.events[-1][1]["spoken_ack"] == line
+    assert len(d.spoken) == 1 and len(d.spoken[0].split()) <= 10 and d.spoken[0].endswith(("?", ".", "!"))
+    assert d.trace.events[-1][1]["speech_reason"] == "confirm" and d.trace.events[-1][1]["spoken_ack"] == d.spoken[0]
 
 
 def test_r31_without_a_pending_confirm_narration_stays_silent() -> None:
@@ -1215,3 +1216,101 @@ def test_v103_daemon_effects_outside_live_never_use_ax() -> None:
     assert fx.live is False
     assert run(fx.normalize_window("Google Chrome", "5")) is False
     assert run(fx.close_window("Google Chrome", "5")) is False
+
+
+
+RAW_ERRORS = [
+    ("open vs code", "Command timed out after 6.0s: /usr/bin/osascript."),
+    ("open vs code", "Couldn't open Visual Studio Code: Failed to open Visual Studio Code: Timed out opening Visual Studio Code.app."),
+    ("open the products menu", "Menu 'Products' not found in Google Chrome. Available menus: Apple, Chrome, File, Edit, View, History, Bookmarks, Profiles, Tab, Window, Help."),
+    ("show thumbnails", "Menu item 'Thumbnails' not found under 'View' in Google Chrome."),
+    ("open bluetooth", "Couldn't find an app called Bluetooth."),
+    ("go to the vpn", "I don't see VPN."),
+    ("click accept", "Click failed: ref e12 not in snapshot (AXButton)."),
+    ("open notes", "native_uds_error: [Errno 61] Connection refused"),
+    ("open mail", "Error: osascript exited with code 1: execution error: Not authorized to send Apple events to Mail. (-1743)"),
+    ("summarize it", "I'm offline right now, so I can't escalate to Gemini."),
+    ("do it", "Unsupported native tool: frobnicate"),
+    ("close the window", "Traceback (most recent call last): KeyError: 'window_id'"),
+]
+_FORBIDDEN = re.compile(
+    r"(?i)osascript|applescript|apple event|\bax[a-z]*\b|\bref\b|\be\d+\b|\d+(?:\.\d+)?\s*s\b|seconds?|timed? ?out|timeout|"
+    r"failed to|\berror\b|exception|traceback|\.app\b|/|:|available|errno|_"
+)
+
+
+@pytest.mark.parametrize(("utterance", "raw"), RAW_ERRORS)
+def test_v104_raw_errors_become_short_natural_lines(utterance: str, raw: str) -> None:
+    d = _FakeDaemon()
+    lane = install(d)
+    lane.begin_turn(utterance)
+    run(d._speak_line(raw))
+    assert len(d.spoken) == 1, raw
+    line = d.spoken[0]
+    assert len(line.split()) <= 10 and not _FORBIDDEN.search(line), (raw, line)
+    d.trace.record("turn", {"spoken_ack": raw})
+    assert d.trace.events[-1][1]["raw_ack"] == raw and d.trace.events[-1][1]["spoken_ack"] == line
+
+
+def test_v104_failure_lines_name_the_target_and_rotate() -> None:
+    sh = conv.SpeechShaper()
+    a = sh.failure("Couldn't open Visual Studio Code: Failed to open Visual Studio Code: Timed out opening Visual Studio Code.app.")
+    assert "VS Code" in a
+    b = sh.failure("Couldn't open Visual Studio Code: Failed to open Visual Studio Code: Timed out opening Visual Studio Code.app.")
+    assert a != b and "VS Code" in b
+    assert "Products" in sh.failure("Menu 'Products' not found in Google Chrome. Available menus: Apple, Chrome, File.")
+    assert "Bluetooth" in sh.failure("Couldn't find an app called Bluetooth.")
+    assert sh.failure("Command timed out after 6.0s: /usr/bin/osascript.", "open vs code").find("VS Code") >= 0
+    # clean lane lines stay as they are
+    assert sh.failure("No browser tab open.") == "No browser tab open."
+    assert sh.failure("Couldn't open another window.") == "Couldn't open another window."
+
+
+def test_v104_model_acks_never_spoken_and_offline_tail_does_not_leak() -> None:
+    """M8: 'Haha, knocked every single one ... Still offline.' was spoken aloud in quiet mode."""
+    for mode in ("quiet", "talkative"):
+        d = _FakeDaemon()
+        lane = install(d)
+        lane.voice_mode = mode
+        lane.begin_turn("close all the windows in chrome")
+        run(d._speak_line("Haha, knocked every single one of those out in half a second! Still offline."))
+        run(d._speak_line("Hey, pulled that app right up for you!"))
+        assert d.spoken == ([] if mode == "quiet" else ["Done.", "Done."][:len(d.spoken)])
+        assert all(len(x.split()) <= 4 for x in d.spoken)
+
+
+def test_v104_talkative_acks_are_deterministic_and_short() -> None:
+    d = _FakeDaemon()
+    d.entity_resolver = type("R", (), {"match_entity": lambda self, n, categories=(): type("M", (), {"resolved": n.title(), "score": 100.0})()})()
+    lane = install(d)
+    lane.voice_mode = "talkative"
+    lane.begin_turn("open slack")
+    run(d._speak_line("Ooh, Slack is up and ready to roll!"))
+    lane.begin_turn("quit spotify")
+    run(d._speak_line("Hey, pulled that app right up for you!"))
+    assert d.spoken == ["Opened Slack.", "Closed Spotify."]
+
+
+def test_v104_answers_and_questions_are_capped_and_sentences_never_repeat() -> None:
+    d = _FakeDaemon()
+    lane = install(d)
+    lane.begin_turn("what is on my calendar")
+    run(d._speak_line("The calendar shows November 2026 with three reminders. First one is dentist. Second is gym and many other things "
+                      "that go on and on forever and ever."))
+    assert len(d.spoken[0].split()) <= 25 and d.spoken[0].count(".") <= 2
+    lane.begin_turn("close the window")
+    run(d._speak_line("Couldn't close the window. Couldn't close the window."))
+    run(d._speak_line("Couldn't close the window."))
+    assert d.spoken[1:] == ["Couldn't close the window."]
+
+
+def test_v104_answer_cards_and_status_bubbles_are_shaped() -> None:
+    d = _FakeDaemon()
+    lane = install(d)
+    lane.begin_turn("open products menu")
+    raw = "Menu 'Products' not found in Google Chrome. Available menus: Apple, Chrome."
+    run(d.ipc.broadcast({"type": "answer_card", "source": "local", "text": raw}))
+    run(d.ipc.broadcast({"type": "status", "state": "blocked", "say": raw}))
+    run(d._speak_line(raw))
+    texts = [e.get("text") or e.get("say") for e in d.ipc.events]
+    assert texts[0] == texts[1] == d.spoken[0] and "Available" not in texts[0]
