@@ -535,3 +535,26 @@ async def test_rows_found_via_main_chrome_pid_when_gmail_chrome_fills_the_old_ca
 
 def test_max_elements_asks_for_the_native_ceiling() -> None:
     assert es.MAX_ELEMENTS == 200
+
+
+_INBOX_ROW = {"ref": "e67", "role": "AXRow",
+              "label": "unread, Shure Guest , Friendly Email , 2:48 PM , Hey Bip! Please turn antivirus off"}
+
+
+def test_message_view_never_from_a_window_title_alone() -> None:
+    # 29.11 14:48: 'opened' 76 ms after the click while the inbox was on screen; Bip went red from the row.
+    snap = {"window_title": "Friendly Email - Gmail", "active_url": "https://mail.google.com/mail/u/0/#inbox",
+            "elements": [_INBOX_ROW, {"ref": "e1", "role": "AXButton", "label": "Compose"}]}
+    assert es.is_message_view(snap) is False
+
+
+def test_message_url_with_the_inbox_list_still_visible_is_not_open() -> None:
+    snap = {"active_url": "https://mail.google.com/mail/u/0/#inbox/FMfcgzQabcdefgh", "elements": [_INBOX_ROW]}
+    assert es.is_message_view(snap) is False
+
+
+def test_message_view_from_reply_forward_or_a_clean_message_url() -> None:
+    assert es.is_message_view({"elements": [{"ref": "e9", "role": "AXButton", "label": "Reply"},
+                                            {"ref": "e10", "role": "AXButton", "label": "Forward"}]})
+    assert es.is_message_view({"active_url": "https://mail.google.com/mail/u/0/#inbox/FMfcgzQabcdefgh",
+                               "elements": [{"ref": "e2", "role": "AXStaticText", "label": "Hey Bip!"}]})
