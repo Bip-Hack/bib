@@ -64,6 +64,7 @@ try:
         render_mishit_speech,
         render_safety_confirmation_speech,
         render_tool_chain_speech,
+        spicy_done,
         spicy_failure,
     )
     from .multistep import (
@@ -148,6 +149,7 @@ except ImportError:
         render_mishit_speech,
         render_safety_confirmation_speech,
         render_tool_chain_speech,
+        spicy_done,
         spicy_failure,
     )
     from multistep import (
@@ -1954,6 +1956,7 @@ async def _run_system_control_turn(
 
 # Bip's own verdict wins: when its quick op checks the effect and says "Notes didn't come up, sorry.",
 # a tool event that reported `ok` must not become "Notes is up".
+_BIP_NO_MODEL_RE = re.compile(r"\bno (?:local )?model\b", re.IGNORECASE)
 _BIP_FAILURE_LINE_RE = re.compile(
     r"\b(?:didn'?t|did not|couldn'?t|could not|can'?t|cannot|won'?t|wasn'?t|failed|sorry|unable|"
     r"not (?:found|installed|working|open)|no \w+ here|nothing happened)\b",
@@ -1989,7 +1992,32 @@ async def _run_bip_harness_turn(req: "CommandRequest", *, spicy: bool, started: 
         return None
     executed = result.executed_steps
     if result.confirm is None and not result.steps:
-        print(f"[bip-executor] no tool ran for {req.prompt!r}; engine pipeline takes over")
+        # Bip's conversation lane and chain planner (screenshot -> wallpaper -> put it back, email, Settings
+        # panes) speak their result without tool events. A turn Bip answered is handled: its words win, and
+        # an action-shaped prompt never falls through to the engine's chat or click path.
+        line = result.spoken[-1] if result.spoken else ""
+        if not line and result.answers:
+            line = str(result.answers[-1].get("text") or "")
+        if line and not _BIP_NO_MODEL_RE.search(line):
+            failure = bool(_BIP_FAILURE_LINE_RE.search(line))
+            speech = spicy_failure(line, spicy_mode=spicy) if failure else spicy_done(line, spicy_mode=spicy)
+            event = _executor_result_event(
+                req,
+                action="bip_turn",
+                speech=speech,
+                ok=not failure,
+                executed=not failure,
+                routing_reason="bip_executor",
+                latency_ms=round((time.perf_counter() - started) * 1000.0, 2),
+                exec_ms=0.0,
+                model=BIP_EXECUTOR_LABEL,
+                tools=[],
+                spicy=spicy,
+            )
+            if result.answers:
+                event["answer_card"] = result.answers[-1]
+            return await _finish_executor_turn(req, event, success=not failure)
+        print(f"[bip-executor] Bip said nothing for {req.prompt!r}; engine pipeline takes over")
         return None
 
     tools = [

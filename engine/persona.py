@@ -495,6 +495,16 @@ def _pick(options: tuple[str, ...], seed_text: str) -> str:
     return options[zlib.crc32(seed_text.encode("utf-8")) % len(options)]
 
 
+def spicy_done(text: str, *, spicy_mode: bool = True) -> str:
+    """Bip's own confirmation line ("Wallpaper set.") with one BIP closer in spicy mode."""
+    line = (text or "").strip()
+    if not spicy_mode or not line:
+        return line
+    if not line.endswith((".", "!", "?")):
+        line += "."
+    return f"{line} {_pick(_SPICY_DONE_CLOSERS, line)}"
+
+
 def spicy_failure(text: str, *, spicy_mode: bool = True) -> str:
     """An honest failure line in BIP's voice ("Damn. I couldn't change Wi-Fi...")."""
     clean = re.sub(r"^\s*(?:hmm+|oops|uh+|um+|sorry)[,.!]*\s*", "", (text or "").strip(), flags=re.IGNORECASE)
@@ -534,6 +544,12 @@ _ACTION_CLAIM_RE = re.compile(
     r"started|muted|unmuted|enabled|disabled|killed|changed|cranked|dimmed|shut)\b"
     rf"|\b(?:turned|switched|toggled|flipped|shut)\s+(?:it|that|your|the)?\s*{_CLAIM_SUBJECT}?\s*(?:off|on|down)\b"
     rf"|^\s*(?:done|all\s+set)[,.!]\s*{_CLAIM_SUBJECT}"
+    # "Screenshot taken. Wallpaper set." / "Already did": past-tense results with no verb in front.
+    r"|\b(?:screenshot|photo|picture|wallpaper|background|note|reminder|timer|alarm|email|mail|message|file|folder|"
+    r"window|tab|app|volume|dark\s*mode|wi-?fi|bluetooth)s?\s+(?:is\s+|are\s+|has\s+been\s+|have\s+been\s+)?"
+    r"(?:taken|set|saved|created|made|opened|changed|sent|done|started|deleted|moved|closed|cropped|restored|"
+    r"back|updated|written|added)\b"
+    r"|\balready\s+(?:did|done|on\s+it|handled)\b"
     # Promises: chat never ran anything, so "I'll dump the notes in a second" is a false claim too.
     # ("say it as a command and I'll do it" is an offer, not a promise).
     r"|(?<!and )(?<!then )(?<!so )\bi(?:'ll|\u2019ll|\s+will)\s+(?:go\s+ahead\s+and\s+|just\s+|quickly\s+|now\s+)?"

@@ -368,3 +368,31 @@ def test_bip_failure_verdict_beats_an_ok_tool_event(engine: dict[str, Any], monk
         body = client.post("/api/command", json={"prompt": "write a note saying hello jury", "voice_enabled": False}).json()
     assert "Notes didn't come up" in body["speech"] and "is up" not in body["speech"]
     assert body["beam"] == "alert"
+
+
+@pytest.mark.parametrize(
+    ("spoken", "expect", "beam"),
+    [
+        ("Couldn't take the screenshot.", "Couldn't take the screenshot.", "alert"),
+        ("I don't remember your old wallpaper, sorry!", "old wallpaper", "alert"),
+        ("Wallpaper set.", "Wallpaper set.", "done"),
+    ],
+)
+def test_bip_lane_turn_without_tool_events_is_handled_never_chat(
+    engine: dict[str, Any], monkeypatch: pytest.MonkeyPatch, spoken: str, expect: str, beam: str
+) -> None:
+    from bip_executor import BipTurnResult
+
+    async def _lane(_text: str, **_kw: Any) -> Any:
+        return BipTurnResult(ok=True, steps=[], spoken=[spoken])
+
+    async def _no_chat(*_a: Any, **_kw: Any) -> Any:
+        raise AssertionError("a turn Bip answered must not reach the engine's chat or click path")
+
+    monkeypatch.setattr(server.bip_executor, "should_route", lambda _p: True)
+    monkeypatch.setattr(server.bip_executor, "run_turn", _lane)
+    monkeypatch.setattr(server, "query_local_llm", _no_chat)
+    with TestClient(server.app) as client:
+        body = client.post("/api/command", json={"prompt": "take a screenshot and make it my wallpaper", "voice_enabled": False}).json()
+    assert body["routing_reason"] == "bip_executor"
+    assert expect in body["speech"] and body["beam"] == beam

@@ -327,3 +327,13 @@ def test_honest_offer_lines_are_not_claims() -> None:
 
     assert not claims_completed_action(HONEST_NO_ACTION_LINE_CLEAN)
     assert not claims_completed_action(HONEST_NO_ACTION_LINE_SPICY)
+
+
+@pytest.mark.parametrize(
+    "sentence",
+    ["Screenshot taken. Wallpaper set.", "Already did, you just didn't notice.", "Your note is saved."],
+)
+def test_past_tense_results_count_as_claims(sentence: str) -> None:
+    from persona import claims_completed_action
+
+    assert claims_completed_action(sentence)
