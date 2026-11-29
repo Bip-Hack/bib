@@ -1,4 +1,4 @@
-# Bib Demo Readiness Report
+# BIP Demo Readiness Report
 
 **Status: 70/70 (100.0%) end-to-end demo scenarios pass across English and German (baseline on main: 53/70, 75.7%). Overall median latency: 238 ms (baseline: 761 ms). Engine tests: 180 passed. Swift tests: 116 passed (`-warnings-as-errors` clean).**
 
@@ -9,7 +9,7 @@ This report verifies every live-demo and demo-video scenario end to end on Apple
 - **Test Host**: Mac Studio (Apple M1 Max, 32 GB RAM), macOS with German system UI (`Finder`, `Systemeinstellungen`, `Safari`, `Notizen`, `Pages`, `Schlüsselbundverwaltung`).
 - **Default Local Fast Tier (`:8080`)**: `Qwen3.5-2B-Q4_K_M.gguf` + Distil Labs R2 LoRA `bib-distil-2b-lora.gguf` (167 MB, merged in PR #6: **99.0% exact action+target / 100.0% safety recall / 100.0% web recall** on the locked 100-row held-out set, up from 57.0% / 20.0% base).
 - **Deep Tier (`:8081`)**: `Qwen3-8B-Q4_K_M.gguf` (lazy-managed by `engine/router.py`; prewarmed for chat only on >=24 GB Macs, strictly lazy with `120 s` idle unload on <=18 GB Macs; fast non-thinking JSON for Teach/Multi-step, bounded `--reasoning-budget 128` thinking for typed factual questions).
-- **Compare Mode**: Zero-extra-RAM in-place LoRA hot-swap via `POST /lora-adapters` (`scale: 0.0` Base vs `scale: 1.0` Bib Distil, ~27 ms toggle, with 2-port `:8082` fallback when `:8080` runs without `--lora`).
+- **Compare Mode**: Zero-extra-RAM in-place LoRA hot-swap via `POST /lora-adapters` (`scale: 0.0` Base vs `scale: 1.0` BIP Distil, ~27 ms toggle, with 2-port `:8082` fallback when `:8080` runs without `--lora`).
 - **Voice Pipeline**: Real macOS `say` (English `Reed`, German `Anna`) -> 16 kHz mono WAV -> `POST /api/voice/transcribe` (persistent warm `whisper-server` on `127.0.0.1`) -> `POST /api/voice/stream-turn` SSE.
 - **Native App**: Real `Bib.app` signed bundle built via `app/make-bundle.sh` and launched via `open -n` inside `./start-sample.sh`, plus 2x `ImageRenderer` visual audits of every Notch, Glass Panel, Approval Card, Danger Card, Compare Overlay, and Control Room state.
 - **Honest Environment Note**: The overnight matrix ran while macOS `CGSSessionScreenIsLocked=Yes` (lock screen active). Every HTTP/WS route, `llama-server` (Distil 2B + 8B), `whisper-server` STT, intent/grounding/teach/multistep/2FA/compare module, and `Bib.app` launch ran live on this Mac; AX window trees were served through `PLOV_AX_BIN` from authentic German-macOS AX captures recorded on this same Mac Studio.
@@ -18,7 +18,7 @@ This report verifies every live-demo and demo-video scenario end to end on Apple
 
 - **Swift 6.2 / macOS 14+ Compatibility**: `app/Package.swift` targets `swift-tools-version: 6.0` and `.macOS(.v14)`. Static audit confirmed zero macOS 15+/26+/27+-only or Swift 6.3+/6.4+-only APIs across `app/Sources/` and `app/Tests/`, and `swift build -Xswiftc -warnings-as-errors` + `swift test` (116/116) pass with zero warnings.
 - **16 GB RAM Profile Verification** (verified live with `PLOV_8B_PREWARM_MIN_RAM_GB=64`, `PLOV_8B_IDLE_UNLOAD_SEC=120`):
-  - **Boot & routine operation**: `2B + Distil LoRA` ready (`deep_loaded=False`); PDF pointing, 2FA safety hold, and Base-vs-Bib Distil Compare Mode hot-swap all succeed without waking 8B (`phys_footprint`: `llama-server 2B` 421 MB + mmap weights ~1.4 GB, `engine` 226 MB, `Bib.app` 49 MB).
+  - **Boot & routine operation**: `2B + Distil LoRA` ready (`deep_loaded=False`); PDF pointing, 2FA safety hold, and Base-vs-BIP Distil Compare Mode hot-swap all succeed without waking 8B (`phys_footprint`: `llama-server 2B` 421 MB + mmap weights ~1.4 GB, `engine` 226 MB, `Bib.app` 49 MB).
   - **Lazy 8B on demand**: Teach Mode lazily wakes `Qwen3-8B` (`deep_loaded=True`, `phys_footprint` 1,002 MB + mmap weights ~4.7 GB), completes cleanly, and `start-sample.sh` auto-sets `PLOV_8B_IDLE_UNLOAD_SEC=120` on `<=18 GB` Macs so 8B reclaims RAM automatically.
 
 ## Summary by Scenario Group (14 Groups x 5 EN/DE Paraphrases = 70 Runs)
@@ -46,7 +46,7 @@ This report verifies every live-demo and demo-video scenario end to end on Apple
 - **Local Whisper STT (`/api/voice/transcribe`)**: `6.1 s` (cold `whisper-cli` per turn) -> **`1119 ms` warm median** via persistent local `whisper-server` (with automatic `whisper-cli` fallback).
 - **Multi-step Chained Planning (`multistep`)**: `9.3 s` median (22.9 s worst) -> **`3.1 s` median** (3.0x faster).
 - **Teach Mode On-Screen Guides (`teach_mode`)**: `9.8 s` median (15.2 s worst) -> **`4.3 s` median** (2.3x faster).
-- **Base vs Bib Compare Mode (`undo_and_compare`)**: `1.9 s` -> **`1.4 s`** via zero-RAM in-place `POST /lora-adapters` hot-swap (`scale: 0.0` vs `1.0`).
+- **Base vs BIP Compare Mode (`undo_and_compare`)**: `1.9 s` -> **`1.4 s`** via zero-RAM in-place `POST /lora-adapters` hot-swap (`scale: 0.0` vs `1.0`).
 
 ## Failures, Flakes, Slow Steps & UI Defects Fixed
 
@@ -63,7 +63,7 @@ This report verifies every live-demo and demo-video scenario end to end on Apple
 6. **Pixel-Level Native Glass Panel & Notch Polish (`app/Sources/PlovApp/BibGlassPanelView.swift`, `BibNotchView.swift`, `BibGlassPanelModel.swift`)**:
    - Fixed `.mask(alignment: .top)` clipping that sliced off tall answers' bottom source chip/toolbar and hard-clipped drop shadows into a dark rectangle; increased `windowMargin` (`36 -> 48 pt`).
    - Centered the Glass Panel header eyes via `.overlay(alignment: .top)` so they never drift left when `× Clear` is shown (`36-panel-speaking.png`).
-   - Fixed left/right-edge expanded notch (`18-left-edge-open-settings.png`): shortened side-edge caption to `On this Mac · 0 B` (zero ellipsis), replaced capsule rotation with directional chevron symbols, made icon-only `NotchDeckButton` a true `28x28` circle, replaced `Nah` with `Cancel` on high-risk 2FA cards, and formatted Distil model chips as `Bib 2B · Distil`.
+   - Fixed left/right-edge expanded notch (`18-left-edge-open-settings.png`): shortened side-edge caption to `On this Mac · 0 B` (zero ellipsis), replaced capsule rotation with directional chevron symbols, made icon-only `NotchDeckButton` a true `28x28` circle, replaced `Nah` with `Cancel` on high-risk 2FA cards, and formatted Distil model chips as `BIP 2B · Distil`.
 
 ## Full 70-Run Matrix
 
@@ -74,7 +74,7 @@ This report verifies every live-demo and demo-video scenario end to end on Apple
 | S1.3 | `offline_continuity` | en | text | Does anything I say leave this Mac? | PASS | **PASS** | 3.3 s -> 13 ms | Still here. I run 100% locally and offline on this Mac, and nothing you… |
 | S1.4 | `offline_continuity` | de | voice | WLAN ist aus, bist du noch da? | PASS | **PASS** | 430 ms -> 2 ms | Noch da. Ich laufe komplett lokal und offline auf diesem Mac, nichts ve… |
 | S1.5 | `offline_continuity` | de | text | Läufst du komplett lokal und offline auf meinem… | PASS | **PASS** | 2.9 s -> 2 ms | Noch da. Ich laufe komplett lokal und offline auf diesem Mac, nichts ve… |
-| S2.1 | `persona_banter` | en | voice | Hey Bib | PASS | **PASS** | 2.6 s -> 323 ms | Hey yourself. I just rearranged your desktop icons alphabetically. Agai… |
+| S2.1 | `persona_banter` | en | voice | Hey BIP | PASS | **PASS** | 2.6 s -> 323 ms | Hey yourself. I just rearranged your desktop icons alphabetically. Agai… |
 | S2.2 | `persona_banter` | en | voice | Tell me a joke | PASS | **PASS** | 5 ms -> 1 ms | I tried to organize your Downloads folder. It filed a restraining order. |
 | S2.3 | `persona_banter` | de | voice | Erzähl mir einen Witz | PASS | **PASS** | 2 ms -> 1 ms | Ich wollte deinen Downloads-Ordner aufräumen. Er hat einen Anwalt einge… |
 | S2.4 | `persona_banter` | en | voice | Roast my desktop | PASS | **PASS** | 2.0 s -> 1.3 s | Your desktop’s chaos rivals a toddler’s art project. That “PitchDeckv4.… |

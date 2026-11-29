@@ -1,6 +1,6 @@
-# Bib Drawing DSL Dataset (Handoff for `bib-distil-data` / `Qwen3.5-4B`)
+# BIP Drawing DSL Dataset (Handoff for `bib-distil-data` / `Qwen3.5-4B`)
 
-This directory contains the ready-to-train **Bib Interactive Drawing DSL** dataset and Distil Labs v0.43 configuration for fine-tuning a fast local **`Qwen3.5-4B`** student so Bib can draw crisp, interactive, AX-anchored diagrams live offline — complementing online **F13** (`https://api.f13.com/v1/generations`) vector generation.
+This directory contains the ready-to-train **BIP Interactive Drawing DSL** dataset and Distil Labs v0.43 configuration for fine-tuning a fast local **`Qwen3.5-4B`** student so BIP can draw crisp, interactive, AX-anchored diagrams live offline — complementing online **F13** (`https://api.f13.com/v1/generations`) vector generation.
 
 ## Contents
 
@@ -11,7 +11,7 @@ This directory contains the ready-to-train **Bib Interactive Drawing DSL** datas
 | `config-qwen35-4b-drawing.yaml` | Distil v0.43 config (`student_model_name: Qwen3.5-4B`, `teacher_model_name: zai.glm-5.3-low-thinking`, `task: question-answering`, `visual_task: false`, `enable_thinking: false`, `output_is_json: true`, `max_completion_length: 768`) |
 | `job_description.json` | Exact Drawing DSL task spec, LLM-as-a-judge rubric, and synthetic generation instructions |
 | `validate_drawing_dataset.py` | Zero-dependency validator checking schema compliance, 640×380 bounds, AX `anchor_id` referential integrity, and zero train/test leakage |
-| `collect_f13_samples.py` | Live F13 SVG collector (`POST https://api.f13.com/v1/generations`) that pairs live F13 SVGs with Bib Drawing DSL once an `f13_sk_live_*` key is provisioned |
+| `collect_f13_samples.py` | Live F13 SVG collector (`POST https://api.f13.com/v1/generations`) that pairs live F13 SVGs with BIP Drawing DSL once an `f13_sk_live_*` key is provisioned |
 
 ## Shared DSL Contract (`engine/drawing_dsl.py`)
 

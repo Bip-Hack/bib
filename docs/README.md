@@ -1,4 +1,4 @@
-# Bib documentation
+# BIP documentation
 
 | Doc | What it covers |
 |---|---|

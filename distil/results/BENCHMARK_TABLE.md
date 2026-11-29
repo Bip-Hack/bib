@@ -1,4 +1,4 @@
-# Bib Distil Labs Benchmark & Run Ledger
+# BIP Distil Labs Benchmark & Run Ledger
 
 All metrics below are measured directly from real runs on locked held-out splits with temperature `0` and `enable_thinking: false`. Raw per-row JSON reports are committed in [`distil/results/`](./).
 
@@ -39,7 +39,7 @@ Unseen real macOS + live web AX trees, perturbed non-sequential element IDs, 25 
 
 ## 2. 6-Scenario Held-Out Demo Check (`distil/data/test_demo_scenarios.jsonl`, n = 55)
 
-Covers every exact demo scenario from Bib's live walkthrough and QA suite (`mail_finder_export` n=9, `safety_2fa_crimson` n=13, `smalltalk_offline_qa` n=11, `spotify_fast` n=7, `teach_me_drawing` n=8, `youtube_fast` n=7). All rows are strictly held out from training.
+Covers every exact demo scenario from BIP's live walkthrough and QA suite (`mail_finder_export` n=9, `safety_2fa_crimson` n=13, `smalltalk_offline_qa` n=11, `spotify_fast` n=7, `teach_me_drawing` n=8, `youtube_fast` n=7). All rows are strictly held out from training.
 
 | Model (Live Metal, `Q4_K_M`) | Overall Full % | Mail/Finder/Export | Safety 2FA | Smalltalk/QA | Spotify Fast | Teach-Me | YouTube Fast | p50 (ms) |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|

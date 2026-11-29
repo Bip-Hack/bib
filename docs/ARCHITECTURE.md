@@ -1,16 +1,16 @@
-# Bib architecture
+# BIP architecture
 
-This document explains every component of Bib, how the processes talk to each other, and which guarantees are enforced in code.
+This document explains every component of BIP, how the processes talk to each other, and which guarantees are enforced in code.
 Every claim links to the file that implements it, and names the function or class so it can be checked.
 All links are relative to the `docs/` folder.
 
-Bib is an offline macOS AI buddy.
+BIP is an offline macOS AI buddy.
 It reads the Accessibility tree of the frontmost app, asks a small local Qwen model for a compact JSON decision, gates risky actions behind a host-side safety guard, and then points, draws, answers or acts.
 It speaks with a local voice and logs everything to an embedded ClickHouse (chDB) database on the same Mac.
 
 A note on names.
-The product is called Bib.
-Many internal identifiers still carry the earlier code name "Plov", for example the Swift targets `PlovApp` and `PlovCore`, the helper binary `plov-ax`, the chDB database `plov`, and the `PLOV_*` environment variables.
+The product is called BIP.
+Many internal identifiers still carry earlier working names (`Plov`, `Bib`), for example the Swift targets `PlovApp` and `PlovCore`, the helper binary `plov-ax`, the chDB database `plov`, and the `PLOV_*` environment variables.
 These are code identifiers only, and this document keeps them as written so they can be searched.
 
 ## Contents
@@ -27,7 +27,7 @@ These are code identifiers only, and this document keeps them as written so they
 
 ## 1. Overview
 
-Bib is four cooperating layers on one Mac.
+BIP is four cooperating layers on one Mac.
 
 | Layer | Folder | Language | Role |
 |---|---|---|---|
@@ -145,7 +145,7 @@ All servers bind to `127.0.0.1`.
 | Process | Started by | Bind address and port | Overrides | Log file |
 |---|---|---|---|---|
 | `llama-server` fast tier (2B, always warm) | `start-sample.sh` | `127.0.0.1:8080` | `PLOV_LLAMA_PORT`, `PLOV_LLAMA_BIN`, `PLOV_MODEL_PATH`, `PLOV_MODEL_DIR` | `/tmp/plov-llama.log` |
-| `llama-server` trained Bib model (compare mode only, lazy) | `CompareManager.ensure_trained_endpoint` in [`../engine/compare.py`](../engine/compare.py), only when compare mode is on and a trained GGUF or LoRA is configured | `127.0.0.1:8082` | `BIB_TRAINED_PORT`, `BIB_TRAINED_LLAMA_URL`, `BIB_TRAINED_MODEL_PATH`, `BIB_TRAINED_LORA_PATH` | `/tmp/bib-llama-trained.log` |
+| `llama-server` trained BIP model (compare mode only, lazy) | `CompareManager.ensure_trained_endpoint` in [`../engine/compare.py`](../engine/compare.py), only when compare mode is on and a trained GGUF or LoRA is configured | `127.0.0.1:8082` | `BIB_TRAINED_PORT`, `BIB_TRAINED_LLAMA_URL`, `BIB_TRAINED_MODEL_PATH`, `BIB_TRAINED_LORA_PATH` | `/tmp/bib-llama-trained.log` |
 | `llama-server` deep tier (8B, lazy) | `ModelRouter.ensure_deep_tier_ready` in [`../engine/router.py`](../engine/router.py), only when a request routes to it | `127.0.0.1:8081` | `PLOV_8B_PORT`, `PLOV_8B_URL`, `PLOV_8B_MODEL_PATH`, `PLOV_8B_IDLE_UNLOAD_SEC` | `/tmp/plov-llama-8b.log` |
 | Engine (`uvicorn server:app`) | `start-sample.sh` (also `python server.py`) | `127.0.0.1:8765` | `PLOV_ENGINE_PORT` | `/tmp/plov-engine.log` |
 | `plov-ax` helper | Spawned per call by the engine, built by `start-sample.sh` with `swiftc -O` | no socket, stdin and stdout JSON | `PLOV_AX_BIN` | none |
@@ -154,7 +154,7 @@ All servers bind to `127.0.0.1`.
 | `afplay` | Spawned per sentence by `HybridVoiceDaemon._play_wav_bytes` | no socket | none | none |
 | buddy-ui dev server (`npm run dev`) | `start-sample.sh` unless `--no-ui` | `127.0.0.1:5173` with `--strictPort` | `PLOV_UI_PORT`, `PLOV_LAUNCH_UI` | `/tmp/plov-buddy-ui.log` |
 | buddy-ui preview (`npm run preview`) | manual | `127.0.0.1:4173` | none | none |
-| `PlovApp`, packaged as `Bib.app` | `start-sample.sh` runs [`../app/make-bundle.sh`](../app/make-bundle.sh), which builds the executable and signs it into `app/.build/Bib.app`, then launches it with `open -n` so macOS asks Bib itself for microphone and speech access, unless `--no-app` | no listening socket, it is a client | `PLOV_ENGINE_URL`, `PLOV_WS_URL`, `PLOV_UI_BASE_URL`, `PLOV_UI_URL`, `PLOV_LAUNCH_APP` | `/tmp/plov-app.log` |
+| `PlovApp`, packaged as `Bib.app` | `start-sample.sh` runs [`../app/make-bundle.sh`](../app/make-bundle.sh), which builds the executable and signs it into `app/.build/Bib.app`, then launches it with `open -n` so macOS asks BIP itself for microphone and speech access, unless `--no-app` | no listening socket, it is a client | `PLOV_ENGINE_URL`, `PLOV_WS_URL`, `PLOV_UI_BASE_URL`, `PLOV_UI_URL`, `PLOV_LAUNCH_APP` | `/tmp/plov-app.log` |
 | chDB | In process inside the engine | no socket, data directory `engine/.plov_chdb` | `PLOV_CHDB_PATH`, `PLOV_CHDB_DIR` | none |
 | Landing page dev server | manual (`npm --prefix web run dev`) | `127.0.0.1:5174` | none | none |
 | Landing page preview | manual | `127.0.0.1:4174` | none | none |
@@ -186,11 +186,11 @@ The browser buddy-ui also has a text field that calls `POST /api/command` (with 
 
 1. Hotkey down.
    `MenuBarController.dispatchShortcut` sees `Option+Space` through `NSEvent` global and local monitors and calls `SpeechInputController.handleOptionSpaceDown`.
-   It captures the frontmost app PID before Bib takes focus (`captureForegroundTargetApp`).
+   It captures the frontmost app PID before BIP takes focus (`captureForegroundTargetApp`).
 2. Tap versus hold.
    `PushToTalkStateMachine` (threshold `holdThresholdMs`, 220 ms by default, clamped to at least 80 ms) turns a short press into `.openCommandHUD` and a long press into `.startListening(source: .hotkeyHold)`.
 3. Barge-in.
-   If Bib is speaking when the hotkey goes down, the machine emits `.stopPlayback`.
+   If BIP is speaking when the hotkey goes down, the machine emits `.stopPlayback`.
    `PlovEngineHTTPClient.stopVoicePlayback` calls `POST /api/voice/stop`, and `HybridVoiceDaemon.stop_playback` bumps `_playback_gen`, cancels the active `StreamingSpeechSession` and terminates `afplay`.
 4. Speech to text.
    `SpeechInputController.startAudioCapture` uses `SFSpeechRecognizer` with `requiresOnDeviceRecognition = true` whenever `supportsOnDeviceRecognition` is true.
@@ -238,7 +238,7 @@ The browser buddy-ui also has a text field that calls `POST /api/command` (with 
     The engine maps `target_id` to the real rectangle and click point from the captured element list.
     The model never supplies coordinates.
 12. Answer text.
-    If the action is `answer` (or an offline `web_search`) and the text is empty or truncated, `generate_local_answer` makes a second local call using the Bib persona prompt.
+    If the action is `answer` (or an offline `web_search`) and the text is empty or truncated, `generate_local_answer` makes a second local call using the BIP persona prompt.
 13. Guard.
     The host guard runs (section 4.7).
     It can flag the action as high risk from the model output, the user prompt, the target label, a hotkey or the text to type.
@@ -361,12 +361,12 @@ Swift package defined in [`../app/Package.swift`](../app/Package.swift): macOS 1
 | [`MenuBarController.swift`](../app/Sources/PlovApp/MenuBarController.swift) | `MenuBarController` | `NSStatusItem` menu and all hotkeys. Uses `NSEvent` global and local monitors for `keyDown`, `keyUp` and `flagsChanged` (not a Carbon hotkey and not a CGEvent tap). Hotkeys: `Option+Space` (tap or hold), exact `Control+Option` (lasso plus voice), `Escape` (clear drawings when no card is open), and `Option+Cmd` plus `P` (Ask), `V` (voice output), `S` (Spicy or Clean), `B` (show or hide buddy), `N` (expand notch), `D` (cycle demo beam), `T` (teach preview), `L` (lasso preview), `H` (open full HUD in a browser), `R` (reload buddy). |
 | [`SpeechInputController.swift`](../app/Sources/PlovApp/SpeechInputController.swift) | `SpeechInputController`, `WhisperPCMBuffer` | Push-to-talk. Drives `PushToTalkStateMachine`, requests microphone and speech permissions, runs `SFSpeechRecognizer` or the `whisper-cli` fallback, tracks the cursor path while the lasso hotkey is held, and submits the final transcript to `/api/voice/stream-turn`. A lasso released with no speech asks "What is this?". |
 | [`BibGlassPanelController.swift`](../app/Sources/PlovApp/BibGlassPanelController.swift), [`BibGlassPanelView.swift`](../app/Sources/PlovApp/BibGlassPanelView.swift), [`PlovEngineHTTPClient.swift`](../app/Sources/PlovApp/PlovEngineHTTPClient.swift) | `PlovEngineHTTPClient`, `BibGlassPanelController`, `BibGlassPanelView` | `PlovEngineHTTPClient` is the app's HTTP/SSE surface to the engine (`submitCommand`, `submitTeach`, `streamVoiceTurn`, `approveAction`, `cancelAction`, `advanceTeach`, `clearTeach`, `toggleVoice`, `toggleSpicyMode`, `stopVoicePlayback`, `fetchHealthVoiceState`, settings & 2FA calls). `BibGlassPanelController` and `BibGlassPanelView` render the translucent glass ask/answer/approval panel hanging directly from the notch seam. |
-| [`ControlRoom/`](../app/Sources/PlovApp/ControlRoom/) | `BipControlRoomWindowController`, `BipControlRoomView`, `BipControlRoomStage`, `BipControlRoomRail`, `BipSafetyHoldCard` | Native macOS Control Room replacing the browser HUD: conversation stage, live toggles, Base-vs-Bib compare scoreboard, Teach Mode progress, 6-digit 2FA safety hold keypad, and live ClickHouse `chDB` memory stats. |
+| [`ControlRoom/`](../app/Sources/PlovApp/ControlRoom/) | `BipControlRoomWindowController`, `BipControlRoomView`, `BipControlRoomStage`, `BipControlRoomRail`, `BipSafetyHoldCard` | Native macOS Control Room replacing the browser HUD: conversation stage, live toggles, Base-vs-BIP compare scoreboard, Teach Mode progress, 6-digit 2FA safety hold keypad, and live ClickHouse `chDB` memory stats. |
 | [`BibSettingsView.swift`](../app/Sources/PlovApp/BibSettingsView.swift), [`BibSettingsStore.swift`](../app/Sources/PlovApp/BibSettingsStore.swift), [`BibKeychainStore.swift`](../app/Sources/PlovApp/BibKeychainStore.swift) | `BibSettingsView`, `BibSettingsStore`, `BibKeychainStore` | Native macOS Settings window (General, Voice, Models + optional Cloud Brain with automatic Wi-Fi offline/online handoff, Personality, Safety + Browser Mode, Privacy & Partners, History). API keys live strictly in macOS Keychain. |
 | [`DictationController.swift`](../app/Sources/PlovApp/DictationController.swift), [`DictationWhisperEngine.swift`](../app/Sources/PlovApp/DictationWhisperEngine.swift), [`ReliablePasteController.swift`](../app/Sources/PlovApp/ReliablePasteController.swift) | `DictationController`, `DictationWhisperEngine`, `ReliablePasteController` | Local Whisper dictation subsystem (see [`THIRD_PARTY_NOTICES.md`](../THIRD_PARTY_NOTICES.md)): push-to-talk / toggle / hold-or-toggle with smoothed VAD, supervised warm `whisper-server` (`ggml-large-v3-turbo` on Metal with idle unload), zero LLM calls unless wake phrase, and clipboard-preserving paste. |
 | [`DrawingOverlayView.swift`](../app/Sources/PlovApp/DrawingOverlayView.swift), [`BipSnapshots.swift`](../app/Sources/PlovApp/BipSnapshots.swift) | `DrawingOverlayView`, `BipSnapshotRunner` | Interactive vector drawing overlay for F13 / local Drawing DSL shapes, plus `--bip-snapshots` 2x visual audit renderer for all notch, panel, compare, and Control Room states. |
 | [`BuddyPanel.swift`](../app/Sources/PlovApp/BuddyPanel.swift) | `BuddyPanelController`, `KeyableBuddyPanel`, `BuddyWebViewBridge`, `TransparentBuddyWebView`, `BuddyContentSurfaceView` | The floating 380 by 420 borderless panel (`.floating` level, joins all Spaces). `BuddyWebViewBridge` owns the single persistent transparent `WKWebView` that loads `buddy-ui/?mode=overlay`, retries the load every 3 seconds until the dev server is up, and pushes events with `window.plovOverlay.pushEvent(...)`. The same web view is re-parented between the floating panel and the notch dock, so switching modes does not reload it. A native glass card is the fallback when the dev server is unreachable. |
-| [`Notch/`](../app/Sources/PlovApp/Notch/) | `BibNotchController`, `BibNotchPanel`, `BibNotchView`, `NotchShape`, `NotchPlanCard`, `NotchProofRunner` | Bib's notch (see [`THIRD_PARTY_NOTICES.md`](../THIRD_PARTY_NOTICES.md)). A non-activating panel at `mainMenu + 3` window level docked to any screen edge, or joined to the hardware notch when dragged near it; the edge, offset and display persist. Hover peeks with a hint card and folds 0.45 s after the pointer leaves; dragging the body moves it to any edge of any display. The body shows Bib's voice stage (listening waveform, thinking, speaking with a Clear pill) and docks the plan card (Do it, Adjust, No) and the mic permission card. A click opens the glass panel out of the notch through `BibChatPanelPresenting`. `PLOV_SIMULATE_NOTCH` simulates a hardware cutout, and `PLOV_NOTCH_PROOF_DIR` writes a snapshot of every edge and state. |
+| [`Notch/`](../app/Sources/PlovApp/Notch/) | `BibNotchController`, `BibNotchPanel`, `BibNotchView`, `NotchShape`, `NotchPlanCard`, `NotchProofRunner` | BIP's notch (see [`THIRD_PARTY_NOTICES.md`](../THIRD_PARTY_NOTICES.md)). A non-activating panel at `mainMenu + 3` window level docked to any screen edge, or joined to the hardware notch when dragged near it; the edge, offset and display persist. Hover peeks with a hint card and folds 0.45 s after the pointer leaves; dragging the body moves it to any edge of any display. The body shows BIP's voice stage (listening waveform, thinking, speaking with a Clear pill) and docks the plan card (Do it, Adjust, No) and the mic permission card. A click opens the glass panel out of the notch through `BibChatPanelPresenting`. `PLOV_SIMULATE_NOTCH` simulates a hardware cutout, and `PLOV_NOTCH_PROOF_DIR` writes a snapshot of every edge and state. |
 | [`OverlayWindow.swift`](../app/Sources/PlovApp/OverlayWindow.swift) | `OverlayWindow`, `OverlayWindowManager` | One borderless, transparent, click-through window per `NSScreen` at `.screenSaver` level (`ignoresMouseEvents = true`, joins all Spaces). The manager rebuilds the windows when display parameters change. |
 | [`OverlayCanvasView.swift`](../app/Sources/PlovApp/OverlayCanvasView.swift) | `OverlayCanvasView`, `TargetAXHighlightView`, `TargetFocusRippleView` | The SwiftUI scene inside each overlay window. Draws at most two beams per screen (a screen or window perimeter beam, and a beam or ripple around the target AX rectangle), then layers the teach drawings, the flying cursor and the lasso ink on top. Coordinates are converted from global top-left CG space to each screen with `ScreenCoordinateMapper`. |
 | [`BorderBeamView.swift`](../app/Sources/PlovApp/BorderBeamView.swift) | `BorderBeamView`, `BeamPalette`, `PlovMotion`, `PlovGlass` | Shader-free 60 fps edge light made from `TimelineView` and `AngularGradient`. Palette per `BeamMode`: ocean (active), amber (base compare), crimson (alert), emerald (done). |
@@ -382,7 +382,7 @@ Swift package defined in [`../app/Package.swift`](../app/Package.swift): macOS 1
 | [`PlovEvent.swift`](../app/Sources/PlovCore/PlovEvent.swift) | `PlovEvent`, `BeamMode`, `BuddyActivityState`, `TargetRect` | Decodes engine WebSocket and HTTP payloads. `BeamMode` is `idle`, `active`, `base`, `alert`, `done`, and accepts aliases on the wire (for example `working`, `crimson`, `2fa`, `blocked`). `TargetRect` decodes either `{x,y,w,h}`, `{x,y,width,height}` or a four-element array. |
 | [`PushToTalkStateMachine.swift`](../app/Sources/PlovCore/PushToTalkStateMachine.swift) | `PushToTalkStateMachine`, `PushToTalkPhase`, `PushToTalkEffect`, `SpeechPermissionState` | Pure state machine for tap versus hold, mic button, barge-in, silence endpoint and permission errors. `SpeechPermissionState.effectiveBackend` picks `appleOnDevice`, `whisperCLI`, `appleServerFallback` or `unavailable`. |
 | [`SpatialLassoModel.swift`](../app/Sources/PlovCore/SpatialLassoModel.swift) | `SpatialLassoSession` | Records cursor samples (minimum spacing 3 points, at most 240 points, activation travel 24 points, fade-out 0.72 s) and returns the stroke bounding box in global CG coordinates. |
-| [`CursorFlightModel.swift`](../app/Sources/PlovCore/CursorFlightModel.swift) | `BezierFlightPath` | Flight arc between two points kept inside safe bounds so Bib never clips the notch. Duration scales with distance and is clamped to 0.26 to 0.44 s. Reduced Motion collapses the flight to the destination. |
+| [`CursorFlightModel.swift`](../app/Sources/PlovCore/CursorFlightModel.swift) | `BezierFlightPath` | Flight arc between two points kept inside safe bounds so BIP never clips the notch. Duration scales with distance and is clamped to 0.26 to 0.44 s. Reduced Motion collapses the flight to the destination. |
 | [`OverlayAnnotation.swift`](../app/Sources/PlovCore/OverlayAnnotation.swift) | `OverlayAnnotation`, `AnnotationKind`, `TeachStep`, `TeachSessionState`, `TeachAnnotationBuilder` | Wire model for drawings (`arrow`, `ring`, `spotlight`, `step_badge`) and the Teach session, including progressive beat reveal and click-through hit matching. |
 | [`AnnotationGeometry.swift`](../app/Sources/PlovCore/AnnotationGeometry.swift) | `CurvedArrowGeometry`, `OrganicRingGeometry`, `StepBadgePlacement` | Pure geometry for arrows, rings and badge placement. |
 | [`ScreenCoordinateMapper.swift`](../app/Sources/PlovCore/ScreenCoordinateMapper.swift) | `ScreenCoordinateMapper` | Converts between AX and CGEvent global top-left coordinates, AppKit bottom-left coordinates, and per-screen SwiftUI local coordinates. |
@@ -468,7 +468,7 @@ Execution details:
 
 ### 4.4 Engine server (`server.py`)
 
-[`../engine/server.py`](../engine/server.py) is one FastAPI application (`title="Bib Local Computer-Use Engine"`) and holds these module-level singletons:
+[`../engine/server.py`](../engine/server.py) is one FastAPI application (`title="BIP Local Computer-Use Engine"`) and holds these module-level singletons:
 
 | Object | Type | Role |
 |---|---|---|
@@ -782,7 +782,7 @@ The result carries the best element, its label and rectangle, and up to two `nea
 Use of the match:
 
 - On `/api/command`, `format_lasso_prompt_hint` prefixes the goal with `[circled: #3 'Export' (AXButton)]`.
-  If the model returns no valid target, the circled element becomes the target so Bib still flies to it.
+  If the model returns no valid target, the circled element becomes the target so BIP still flies to it.
 - On `/api/voice/stream-turn`, `format_lasso_voice_context` grounds a short spoken answer about what the circled control is, and the engine emits a `lasso_matched` event.
 
 ### 4.10 Persona and voice
@@ -897,7 +897,7 @@ Two values are estimates, not measurements:
 - `seconds_saved_*` multiplies each successful action by a fixed per-action constant (`SECONDS_SAVED_BY_ACTION`, for example 45 for `teach`, 18 for `click`, 12 for `answer`).
 - `cloud_baseline_ms` is the constant `CLOUD_BASELINE_MS = 3000`, and `speedup_x` is `3000 / p50_ms`.
 
-`TelemetryStore.answer_memory_question` answers questions such as "how much time did Bib save me today" or "which apps do I use most" with a direct SQL query and no model call.
+`TelemetryStore.answer_memory_question` answers questions such as "how much time did BIP save me today" or "which apps do I use most" with a direct SQL query and no model call.
 
 `GET /api/traces/export` streams chat-format JSONL through `iter_distil_traces_jsonl`.
 `POST /api/stats/sync` is the only way rows leave the machine for ClickHouse Cloud (section 7).
@@ -911,7 +911,7 @@ It is opt-in at three levels:
 1. A key must exist (`TAVILY_API_KEY`).
 2. Online research must be enabled (`PLOV_ONLINE_RESEARCH`, `POST /api/research/mode`, a `research_toggle` WebSocket message, or `online_research: true` on one request).
 3. The prompt must be eligible.
-   `is_factual_research_question` returns true for an explicit search verb or a factual question pattern, and false for Bib self-memory questions and anything matching `_LOCAL_UI_INTENT_RE` (click, press, type, scroll, "on my screen", Finder, Safari, chess terms, and similar).
+   `is_factual_research_question` returns true for an explicit search verb or a factual question pattern, and false for BIP self-memory questions and anything matching `_LOCAL_UI_INTENT_RE` (click, press, type, scroll, "on my screen", Finder, Safari, chess terms, and similar).
 
 In `/api/command` it runs before the local model, only for non-destructive, non-safety prompts.
 A local model decision of `web_search` also calls Tavily when research is enabled and configured.
@@ -954,7 +954,7 @@ One entry, two modes, selected by the `mode` query parameter in [`App.tsx`](../b
 
 | Mode | URL | Component | Used by |
 |---|---|---|---|
-| Control panel | `http://127.0.0.1:5173/` | `ControlRoom` | Browser fallback for the native Control Room: mascot, answer morph, conversation log, Base-vs-Bib compare, safety hold, and settings/memory rail. |
+| Control panel | `http://127.0.0.1:5173/` | `ControlRoom` | Browser fallback for the native Control Room: mascot, answer morph, conversation log, Base-vs-BIP compare, safety hold, and settings/memory rail. |
 | Overlay | `http://127.0.0.1:5173/?mode=overlay` | `OverlayView` | Optional transparent `WKWebView` inside the floating `BuddyPanel`. |
 
 Key modules:
@@ -967,7 +967,7 @@ Key modules:
 | [`components/Answer.tsx`](../buddy-ui/src/components/Answer.tsx), [`components/Morph.tsx`](../buddy-ui/src/components/Morph.tsx) | Morphing answer surface with word cascade, source provenance (local Mac, chDB memory, or Tavily with byte count), and inline approvals (`components/Approval.tsx`). |
 | [`components/Rail.tsx`](../buddy-ui/src/components/Rail.tsx) | Settings controls and live ClickHouse `chDB` memory/stats view (`/api/stats`). |
 | [`components/SafetyHold.tsx`](../buddy-ui/src/components/SafetyHold.tsx) | Crimson 2FA safety hold card with 6-digit keypad. |
-| [`components/Compare.tsx`](../buddy-ui/src/components/Compare.tsx) | Side-by-side Base vs Bib comparison card and scoreboard. |
+| [`components/Compare.tsx`](../buddy-ui/src/components/Compare.tsx) | Side-by-side Base vs BIP comparison card and scoreboard. |
 | [`components/InteractiveDrawingCanvas.tsx`](../buddy-ui/src/components/InteractiveDrawingCanvas.tsx), [`f13/interactiveDrawing.ts`](../buddy-ui/src/f13/interactiveDrawing.ts) | Interactive SVG overlay with draw-on reveal, part highlighting, and sanitization for F13 and local Drawing DSL outputs. |
 
 ### 4.16 Landing page (`web/`)
@@ -998,21 +998,21 @@ Headline live Apple Silicon Metal results (`Q4_K_M` + Distil LoRA GGUF):
 
 Runtime to training loop: `GET /api/traces/export` produces chat-format JSONL from logged decisions, and `config.yaml` has a `trace_processing` section for Distil's relabelling stage.
 
-### 4.18 Base vs Bib compare mode
+### 4.18 Base vs BIP compare mode
 
 [`../engine/compare.py`](../engine/compare.py), class `CompareManager`, wired into `run_command_endpoint` in [`../engine/server.py`](../engine/server.py).
 
 - Toggle it with `⌥⌘C` in the native app (menu bar item, Control Room toggle, or HUD button), `POST /api/compare/toggle`, `BIB_COMPARE_MODE=1`, or `./start-sample.sh --compare`.
   A single request can also opt in with `compare: true` on `POST /api/command`.
-- When `:8080` runs with `bib-distil-2b-lora.gguf` loaded (the default whenever cached), Compare Mode uses **zero-extra-RAM in-place `POST /lora-adapters` hot-swapping** (`scale: 0.0` Base vs `scale: 1.0` Bib Distil, ~27 ms toggle). Otherwise it falls back cleanly to a lazily spawned second loopback `llama-server` on `BIB_TRAINED_PORT` (default `8082`).
-- Honest fallback: if no trained model or LoRA is configured or found, the Bib side runs on the base endpoint, is labeled "Base Fallback", and reports `trained_model_not_configured`, so the scoreboard cannot show a win the trained model did not earn.
+- When `:8080` runs with `bib-distil-2b-lora.gguf` loaded (the default whenever cached), Compare Mode uses **zero-extra-RAM in-place `POST /lora-adapters` hot-swapping** (`scale: 0.0` Base vs `scale: 1.0` BIP Distil, ~27 ms toggle). Otherwise it falls back cleanly to a lazily spawned second loopback `llama-server` on `BIB_TRAINED_PORT` (default `8082`).
+- Honest fallback: if no trained model or LoRA is configured or found, the BIP side runs on the base endpoint, is labeled "Base Fallback", and reports `trained_model_not_configured`, so the scoreboard cannot show a win the trained model did not earn.
 - Each side becomes a `CompareSideResult` with its action, target, rectangle, latency and a verdict from `evaluate_prediction_correctness`, kept in a running scoreboard (`compare_scoreboard`) rendered natively in [`CompareOverlayViews.swift`](../app/Sources/PlovApp/CompareOverlayViews.swift) and the Control Room.
 - Tests: [`../engine/tests/test_compare_mode.py`](../engine/tests/test_compare_mode.py).
 
 ### 4.19 Browser mode, F13 Drawing DSL & Optional Cloud Brain
 
 - **Browser Mode** ([`../engine/browser.py`](../engine/browser.py), [`../engine/browser_mode.py`](../engine/browser_mode.py), [`BROWSER_MODE.md`](BROWSER_MODE.md)): Deterministic browser intent router driving the visible Safari or Chrome window via `plov-ax` (`web-dump`, `web-nav`, `web-tabs`, `web-act`, `web-history`), with offline loaded-page operations and approval/2FA-gated mutations.
-- **F13 Live Drawing & Offline Drawing DSL** ([`../engine/f13_draw.py`](../engine/f13_draw.py), [`../engine/drawing_dsl.py`](../engine/drawing_dsl.py), `POST /api/draw`, `POST /api/draw/stream`, `POST /api/draw/mode`): Feature-flagged live F13 SSE vector generation (`F13_ENABLED=auto` + `f13_sk_live_*` key) with automatic offline fallback to Bib's compact Drawing DSL (Distil `4B` streaming strokes + `<1 ms` deterministic fallback) and SVG sanitization (`sanitize_and_index_svg`).
+- **F13 Live Drawing & Offline Drawing DSL** ([`../engine/f13_draw.py`](../engine/f13_draw.py), [`../engine/drawing_dsl.py`](../engine/drawing_dsl.py), `POST /api/draw`, `POST /api/draw/stream`, `POST /api/draw/mode`): Feature-flagged live F13 SSE vector generation (`F13_ENABLED=auto` + `f13_sk_live_*` key) with automatic offline fallback to BIP's compact Drawing DSL (Distil `4B` streaming strokes + `<1 ms` deterministic fallback) and SVG sanitization (`sanitize_and_index_svg`).
 - **Settings & Optional Cloud Brain** ([`../engine/settings_store.py`](../engine/settings_store.py), [`../engine/cloud_brain.py`](../engine/cloud_brain.py), `GET/POST /api/settings`, `POST /api/cloud/key`, `POST /api/network/status`): Starts disabled by default; desktop actions, voice, lasso, Teach Mode, and PII prompts stay hard-pinned to local models; API keys stay in macOS Keychain / process memory only; Wi-Fi drops trigger immediate `offline_fallback` and auto-resume online.
 
 ### 4.20 CI and security
@@ -1076,10 +1076,10 @@ Because `start-sample.sh` exports several `PLOV_*` values explicitly, those win 
 | `PLOV_UI_PORT` | `5173` | buddy-ui port in the script. | `start-sample.sh` |
 | `PYTEST_CURRENT_TEST` | set by pytest | Disables lazy 8B spawn and Phonon preload during tests. | `router.py`, `voice.py` |
 
-| `BIB_COMPARE_MODE` | `0` | Start with Base vs Bib compare mode on (`--compare` sets it). | `start-sample.sh`, `compare.py` |
+| `BIB_COMPARE_MODE` | `0` | Start with Base vs BIP compare mode on (`--compare` sets it). | `start-sample.sh`, `compare.py` |
 | `BIB_COMPARE_PARALLEL` | `0` | Run the base and trained calls concurrently. | `compare.py` |
 | `BIB_BASE_LLAMA_URL` | `PLOV_LLAMA_URL` | Base endpoint for compare mode. | `compare.py` |
-| `BIB_TRAINED_LLAMA_URL`, `BIB_TRAINED_PORT` | port `8082` | Trained Bib endpoint for compare mode. | `compare.py` |
+| `BIB_TRAINED_LLAMA_URL`, `BIB_TRAINED_PORT` | port `8082` | Trained BIP endpoint for compare mode. | `compare.py` |
 | `BIB_TRAINED_MODEL_PATH`, `BIB_TRAINED_LORA_PATH` | unset | Trained GGUF, or a LoRA adapter applied to the base GGUF, for the lazily spawned trained server. Each also accepts a `PLOV_` prefix. | `compare.py` |
 
 Script flags: `--no-app`, `--no-ui`, `--download-2b`, `--download-8b`, `--clean`, `--compare`, `-h`.
@@ -1187,14 +1187,14 @@ Notes:
 | Secrets stay out of git | `.gitignore` blocks `.env` and key files, keys are read from the environment, and CI scans for key patterns. |
 | Dependencies degrade, not crash | Every online integration returns a structured failure and the engine continues locally (Tavily, Gradium, Vonage, ClickHouse Cloud, 8B tier, `agent-desktop`). |
 
-To verify on a running machine, list listeners (`lsof -nP -iTCP -sTCP:LISTEN`) and check that Bib's processes show `127.0.0.1`, then turn Wi-Fi off and use `GET /api/stats`, whose `bytes_sent_cloud` total stays at zero for offline use.
+To verify on a running machine, list listeners (`lsof -nP -iTCP -sTCP:LISTEN`) and check that BIP's processes show `127.0.0.1`, then turn Wi-Fi off and use `GET /api/stats`, whose `bytes_sent_cloud` total stays at zero for offline use.
 
 ### 7.2 What can leave the machine, and when
 
 | Destination | Trigger | What is sent | Counted in `bytes_sent_cloud` |
 |---|---|---|---|
 | Tavily | Research enabled, key set, eligible prompt or a `web_search` decision | The scrubbed query (at most 12 words) and fixed search options | Yes |
-| Gradium TTS | `GRADIUM_API_KEY` set and mode `auto` or `online_gradium` | The text of each sentence Bib speaks | No |
+| Gradium TTS | `GRADIUM_API_KEY` set and mode `auto` or `online_gradium` | The text of each sentence BIP speaks | No |
 | Gradium ASR | Local transcription failed and a key is set | The recorded audio | No |
 | Vonage | 2FA started with keys configured | Brand, destination number, then the entered code | No |
 | ClickHouse Cloud | `POST /api/stats/sync` with `CLICKHOUSE_URL` and `CLICKHOUSE_PASSWORD` set | Up to the requested number of rows from `agent_actions`, `security_events` and `distil_traces`, including prompts and logged AX elements | No |
@@ -1218,7 +1218,7 @@ A voice turn is always logged with `bytes_sent_cloud = 0`, even if Gradium synth
   The guard is a flag protocol, so a local caller that sets `confirmed: true` bypasses the hold.
 - If on-device speech recognition is unsupported and no `whisper-cli` is installed, `SpeechPermissionState.effectiveBackend` selects `appleServerFallback`, which uses Apple's recognizer without the on-device requirement.
 - buddy-ui falls back to the browser `SpeechRecognition` API when raw audio capture is blocked.
-  Where that audio is processed is decided by the browser or web view, not by Bib.
+  Where that audio is processed is decided by the browser or web view, not by BIP.
 - Phonon weights are fetched from Hugging Face on first use if they are not cached.
   Preloading is skipped in `auto` mode when nothing is cached and voice is off, to avoid a surprise download.
 - Setting `PLOV_VOICE_MODE=auto` together with `GRADIUM_API_KEY` sends spoken text to Gradium.

@@ -1062,7 +1062,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         dictationSubmenu.addItem(vadItem)
 
         let wakeItem = NSMenuItem(
-            title: "Route \"Hey Bib, ...\" to Bib Agent",
+            title: "Route \"Hey BIP, ...\" to BIP Agent",
             action: #selector(handleToggleDictationWakeWord),
             keyEquivalent: ""
         )

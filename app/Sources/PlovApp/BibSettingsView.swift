@@ -72,7 +72,7 @@ struct BibSettingsView: View {
                     animateContinuously: false
                 )
                 VStack(alignment: .leading, spacing: 1) {
-                    Text("Bib")
+                    Text("BIP")
                         .font(.system(size: 15, weight: .bold, design: .rounded))
                         .foregroundStyle(.white.opacity(0.95))
                     Text("Settings")
@@ -139,7 +139,7 @@ struct BibSettingsView: View {
                 .help("Active model & offline/online status — click to open Models")
 
                 HStack {
-                    Text("Bib v0.3.0")
+                    Text("BIP v0.3.0")
                         .font(.system(size: 10.5, weight: .medium, design: .monospaced))
                         .foregroundStyle(.white.opacity(0.36))
                     Spacer(minLength: 0)
@@ -263,7 +263,7 @@ struct BibSettingsView: View {
             ) {
                 BibSettingsRow(
                     title: "Push-to-Talk",
-                    subtitle: "Hold to speak to Bib locally",
+                    subtitle: "Hold to speak to BIP locally",
                     symbolName: "mic.fill",
                     symbolTint: Color(red: 0.40, green: 0.78, blue: 1.0)
                 ) {
@@ -274,7 +274,7 @@ struct BibSettingsView: View {
 
                 BibSettingsRow(
                     title: "Command HUD",
-                    subtitle: "Open Bib's glass ask bar anywhere",
+                    subtitle: "Open BIP's glass ask bar anywhere",
                     symbolName: "sparkles",
                     symbolTint: Color(red: 0.72, green: 0.64, blue: 1.0)
                 ) {
@@ -325,7 +325,7 @@ struct BibSettingsView: View {
 
                 BibSettingsToggleRow(
                     title: "Launch at Login",
-                    subtitle: store.launchAtLoginNotice ?? "Start Bib automatically in the menu bar when you sign in",
+                    subtitle: store.launchAtLoginNotice ?? "Start BIP automatically in the menu bar when you sign in",
                     symbolName: "power",
                     symbolTint: Color(red: 0.34, green: 0.84, blue: 0.54),
                     isOn: Binding(
@@ -336,8 +336,8 @@ struct BibSettingsView: View {
             }
 
             BibSettingsSectionCard(
-                title: "Where Bib Lives",
-                subtitle: "Choose how Bib anchors on your Mac desktop"
+                title: "Where BIP Lives",
+                subtitle: "Choose how BIP anchors on your Mac desktop"
             ) {
                 HStack(spacing: 10) {
                     ForEach(BibPlacement.allCases, id: \.self) { placement in
@@ -414,7 +414,7 @@ struct BibSettingsView: View {
                             Text("Spoken Language")
                                 .font(.system(size: 13, weight: .medium))
                                 .foregroundStyle(.white.opacity(0.94))
-                            Text("Used for on-device Speech / Whisper STT and Bib replies")
+                            Text("Used for on-device Speech / Whisper STT and BIP replies")
                                 .font(.system(size: 11.5))
                                 .foregroundStyle(.white.opacity(0.48))
                         }
@@ -461,7 +461,7 @@ struct BibSettingsView: View {
 
                 BibSettingsToggleRow(
                     title: "Speak Replies",
-                    subtitle: "Read Bib's replies aloud via local Phonon (or Gradium online)",
+                    subtitle: "Read BIP's replies aloud via local Phonon (or Gradium online)",
                     symbolName: "speaker.wave.2.fill",
                     symbolTint: Color(red: 0.34, green: 0.84, blue: 0.54),
                     isOn: $store.settings.speakReplies
@@ -471,7 +471,7 @@ struct BibSettingsView: View {
 
                 BibSettingsRow(
                     title: "Output Device",
-                    subtitle: "Speaker or headphones for Bib's voice playback",
+                    subtitle: "Speaker or headphones for BIP's voice playback",
                     symbolName: "hifispeaker",
                     symbolTint: Color(red: 0.62, green: 0.74, blue: 1.0)
                 ) {
@@ -528,7 +528,7 @@ struct BibSettingsView: View {
         let hook = appState.dictationSettingsHook
         return BibSettingsSectionCard(
             title: "Local Whisper Dictation",
-            subtitle: "Offline speech-to-text directly into any focused app · zero LLM unless you say \"Hey Bib\""
+            subtitle: "Offline speech-to-text directly into any focused app · zero LLM unless you say \"Hey BIP\""
         ) {
             BibSettingsToggleRow(
                 title: "Enable Local Dictation",
@@ -655,8 +655,8 @@ struct BibSettingsView: View {
                 BibSettingsDivider()
 
                 BibSettingsToggleRow(
-                    title: "Route \"Hey Bib, ...\" to Bib Agent",
-                    subtitle: "Starts Bib only when you say the wake phrase; everything else pastes directly",
+                    title: "Route \"Hey BIP, ...\" to BIP Agent",
+                    subtitle: "Starts BIP only when you say the wake phrase; everything else pastes directly",
                     symbolName: "sparkles",
                     symbolTint: Color(red: 0.98, green: 0.78, blue: 0.32),
                     isOn: Binding(
@@ -1102,7 +1102,7 @@ struct BibSettingsView: View {
     private var personalityTab: some View {
         VStack(alignment: .leading, spacing: 18) {
             BibSettingsSectionCard(
-                title: "Bib Voice & Attitude",
+                title: "BIP Voice & Attitude",
                 subtitle: "100% prompt-driven — safety & 2FA flows automatically drop all jokes"
             ) {
                 BibSettingsToggleRow(
@@ -1121,7 +1121,7 @@ struct BibSettingsView: View {
 
                 BibSettingsRow(
                     title: "Roast Level",
-                    subtitle: "How hard Bib teases messy desktops and chaotic tabs",
+                    subtitle: "How hard BIP teases messy desktops and chaotic tabs",
                     symbolName: "gauge.with.needle.fill",
                     symbolTint: Color(red: 1.0, green: 0.62, blue: 0.24)
                 ) {
@@ -1148,7 +1148,7 @@ struct BibSettingsView: View {
                         animateContinuously: false
                     )
                     VStack(alignment: .leading, spacing: 4) {
-                        Text(store.settings.spicyMode ? "Bib · \(store.settings.roastLevel.title)" : "Bib · Jury-Safe Clean")
+                        Text(store.settings.spicyMode ? "BIP · \(store.settings.roastLevel.title)" : "BIP · Jury-Safe Clean")
                             .font(.system(size: 11.5, weight: .semibold))
                             .foregroundStyle(.white.opacity(0.55))
                         Text(
@@ -1173,7 +1173,7 @@ struct BibSettingsView: View {
         VStack(alignment: .leading, spacing: 18) {
             BibSettingsSectionCard(
                 title: "Action Guardrails",
-                subtitle: "Bib points first and never executes destructive actions without confirmation"
+                subtitle: "BIP points first and never executes destructive actions without confirmation"
             ) {
                 BibSettingsRow(
                     title: "Action Approval",
@@ -1219,7 +1219,7 @@ struct BibSettingsView: View {
                 BibSettingsToggleRow(
                     title: "Control Safari & Chrome",
                     subtitle: store.settings.offlineOnly
-                        ? "Offline-Only Mode is on: Bib reads, scrolls and summarizes open pages but opens nothing new"
+                        ? "Offline-Only Mode is on: BIP reads, scrolls and summarizes open pages but opens nothing new"
                         : "Open sites, search, scroll, find, switch tabs, read and fill pages",
                     symbolName: "safari.fill",
                     symbolTint: Color(red: 0.38, green: 0.76, blue: 1.0),
@@ -1436,7 +1436,7 @@ struct BibSettingsView: View {
                     Text("No recorded actions yet")
                         .font(.system(size: 13.5, weight: .semibold))
                         .foregroundStyle(.white.opacity(0.76))
-                    Text("Ask Bib something with \(store.settings.pushToTalkHotkey.displayString) or \(store.settings.commandHUDHotkey.displayString) — recent actions appear here.")
+                    Text("Ask BIP something with \(store.settings.pushToTalkHotkey.displayString) or \(store.settings.commandHUDHotkey.displayString) — recent actions appear here.")
                         .font(.system(size: 11.5))
                         .foregroundStyle(.white.opacity(0.45))
                         .multilineTextAlignment(.center)
@@ -1573,12 +1573,12 @@ struct BibSettingsView: View {
 
     private var infoTab: some View {
         VStack(alignment: .leading, spacing: 18) {
-            BibSettingsSectionCard(title: "About Bib") {
+            BibSettingsSectionCard(title: "About BIP") {
                 HStack(spacing: 14) {
                     PlovGhostBuddyView(size: 46, posture: .happy, tracksGlobalCursor: false, animateContinuously: false)
                     VStack(alignment: .leading, spacing: 4) {
                         HStack(spacing: 8) {
-                            Text("Bib")
+                            Text("BIP")
                                 .font(.system(size: 17, weight: .bold, design: .rounded))
                                 .foregroundStyle(.white)
                             BibStatusPill(text: "v0.3.0", tint: .white.opacity(0.75))
@@ -1617,7 +1617,7 @@ struct BibSettingsView: View {
                         }
                         .buttonStyle(BibSettingsSmallButtonStyle(isPrimary: false, tint: Color(red: 1.0, green: 0.52, blue: 0.48)))
                         .confirmationDialog(
-                            "Reset all Bib settings to defaults?",
+                            "Reset all BIP settings to defaults?",
                             isPresented: $showingResetConfirm,
                             titleVisibility: .visible
                         ) {

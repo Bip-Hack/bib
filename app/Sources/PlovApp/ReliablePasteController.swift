@@ -235,7 +235,7 @@ final class ReliablePasteController {
             return DictationPasteOutcome(
                 methodUsed: .clipboardOnly,
                 didSynthesizeInput: false,
-                clipboardOnlyFallbackReason: "Enable Accessibility for Bib to auto-paste; copied to clipboard.",
+                clipboardOnlyFallbackReason: "Enable Accessibility for BIP to auto-paste; copied to clipboard.",
                 pasteLatencyMs: ms
             )
         }

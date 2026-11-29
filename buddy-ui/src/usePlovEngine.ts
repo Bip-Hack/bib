@@ -1936,8 +1936,8 @@ export function usePlovEngine(): PlovEngineSnapshot {
       },
       bib: {
         side: 'bib',
-        label: 'Bib (Distil)',
-        model: 'Bib-Qwen3.5-2B-Distil',
+        label: 'BIP (Distil)',
+        model: 'BIP-Qwen3.5-2B-Distil',
         action: 'point',
         target_id: 12,
         target_label: 'Export PNG',
@@ -2186,8 +2186,8 @@ export function usePlovEngine(): PlovEngineSnapshot {
             },
             bib: {
               side: 'bib',
-              label: 'Bib (Distil)',
-              model: 'Bib-Qwen3.5-2B-Distil',
+              label: 'BIP (Distil)',
+              model: 'BIP-Qwen3.5-2B-Distil',
               action: sim.action.toLowerCase(),
               target_id: 2,
               target_label: prompt.slice(0, 32),
@@ -2195,7 +2195,7 @@ export function usePlovEngine(): PlovEngineSnapshot {
               latency_ms: sim.latencyMs,
               correct: true,
               verdict_source: 'auto_ax',
-              reason: 'Bib locked exact target',
+              reason: 'BIP locked exact target',
             },
           };
           localCompareRoundsRef.current = [...localCompareRoundsRef.current, simComp];

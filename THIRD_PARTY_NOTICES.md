@@ -1,6 +1,6 @@
 # Third-Party Notices
 
-Bib includes code adapted from, and packages built by, the following open-source projects.
+BIP includes code adapted from, and packages built by, the following open-source projects.
 Each is used under the MIT License, whose full text is reproduced below as the license requires.
 Base models (Qwen), Whisper weights (`ggml-large-v3-turbo`), and the Phonon voice model are downloaded at runtime and are not redistributed in this repository; Qwen and Phonon are licensed under Apache-2.0 and Whisper weights under MIT by their authors.
 
@@ -8,7 +8,7 @@ Base models (Qwen), Whisper weights (`ggml-large-v3-turbo`), and the Phonon voic
 
 Source: https://github.com/vinzdg/codenotch
 
-Bib's notch (`app/Sources/PlovApp/Notch/` and the edge, placement and drag maths in `app/Sources/PlovCore/NotchGeometry.swift`) adapts codenotch's notch window architecture, `SideNotchShape` flare geometry, `NotchPlacement` edge maths, sticky-edge dragging, follow spring, hit-testing hosting view, tooltip silhouette and `NotchMotion` springs.
+BIP's notch (`app/Sources/PlovApp/Notch/` and the edge, placement and drag maths in `app/Sources/PlovCore/NotchGeometry.swift`) adapts codenotch's notch window architecture, `SideNotchShape` flare geometry, `NotchPlacement` edge maths, sticky-edge dragging, follow spring, hit-testing hosting view, tooltip silhouette and `NotchMotion` springs.
 
 ```
 MIT License
@@ -38,7 +38,7 @@ SOFTWARE.
 
 Source: https://github.com/cjpais/Handy
 
-Bib's local Whisper dictation subsystem (`app/Sources/PlovCore/DictationCoordinatorStateMachine.swift`, `SmoothedVoiceActivityDetector.swift`, `DictationTextProcessor.swift`, `PasteTransactionState.swift`, and `app/Sources/PlovApp/ReliablePasteController.swift`, `DictationModelManager.swift`, `DictationWhisperEngine.swift`, `DictationHistoryStore.swift`, `DictationController.swift`) ports Handy's architecture to Swift, including push-to-talk / toggle / hold-or-toggle coordination with release grace and busy-pipeline parity, smoothed pre-roll/hangover VAD, receipt-sequenced `NSPasteboard` promise paste with concealment markers and guarded clipboard restoration, isolated worker supervision with idle unload, model download management, and filler/stutter/custom-word transcript post-processing.
+BIP's local Whisper dictation subsystem (`app/Sources/PlovCore/DictationCoordinatorStateMachine.swift`, `SmoothedVoiceActivityDetector.swift`, `DictationTextProcessor.swift`, `PasteTransactionState.swift`, and `app/Sources/PlovApp/ReliablePasteController.swift`, `DictationModelManager.swift`, `DictationWhisperEngine.swift`, `DictationHistoryStore.swift`, `DictationController.swift`) ports Handy's architecture to Swift, including push-to-talk / toggle / hold-or-toggle coordination with release grace and busy-pipeline parity, smoothed pre-roll/hangover VAD, receipt-sequenced `NSPasteboard` promise paste with concealment markers and guarded clipboard restoration, isolated worker supervision with idle unload, model download management, and filler/stutter/custom-word transcript post-processing.
 
 ```
 MIT License
@@ -68,7 +68,7 @@ SOFTWARE.
 
 Source: https://github.com/ggml-org/whisper.cpp
 
-Bib uses `whisper-server` / `whisper-cli` and `ggml-large-v3-turbo` weights (`ggerganov/whisper.cpp`) for local Apple Silicon Metal dictation inference.
+BIP uses `whisper-server` / `whisper-cli` and `ggml-large-v3-turbo` weights (`ggerganov/whisper.cpp`) for local Apple Silicon Metal dictation inference.
 
 ```
 MIT License
@@ -98,7 +98,7 @@ SOFTWARE.
 
 Source: https://github.com/farzaa/clicky
 
-Bib's menu bar shell, non-activating floating panel (`app/Sources/PlovApp/BuddyPanel.swift`), click-through overlay window (`app/Sources/PlovApp/OverlayWindow.swift`) and menu bar controller (`app/Sources/PlovApp/MenuBarController.swift`) are modeled on its macOS companion architecture.
+BIP's menu bar shell, non-activating floating panel (`app/Sources/PlovApp/BuddyPanel.swift`), click-through overlay window (`app/Sources/PlovApp/OverlayWindow.swift`) and menu bar controller (`app/Sources/PlovApp/MenuBarController.swift`) are modeled on its macOS companion architecture.
 
 ```
 MIT License
@@ -128,7 +128,7 @@ SOFTWARE.
 
 Source: https://github.com/Jakubantalik/Libraries.dev (npm packages `bot-avatars` and `border-beam`)
 
-`buddy-ui/` and `web/` depend on these packages for Bib's ghost buddy and animated state borders.
+`buddy-ui/` and `web/` depend on these packages for BIP's ghost buddy and animated state borders.
 The native SwiftUI ghost (`app/Sources/PlovApp/PlovGhostBuddyView.swift`) and border beam (`app/Sources/PlovApp/BorderBeamView.swift`) mirror their look.
 
 ```
