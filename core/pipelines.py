@@ -1201,6 +1201,8 @@ def _detect_maps_pipeline(
 # Pipeline 2: Spotify Specific Search & Play (`spotify_search_play`)
 # ---------------------------------------------------------------------------
 
+SPOTIFY_PLAY_SIGNATURE_LINE = "Too damn easy!"
+
 _SPOTIFY_FORBIDDEN_RE = re.compile(
     r"\b(?:pause|stop|skip|next|previous|quit|close|mute|apple\s+music)\b",
     re.IGNORECASE,
@@ -2764,11 +2766,8 @@ async def execute_pipeline(
         extracted_data["search_query"] = query
         extracted_data["typed_in_spotify"] = typed_in_spotify
 
-        if typed_in_spotify and ok3:
-            spoken = f"I searched for {query} in Spotify and started playback."
-            status = "ok"
-        elif ok3:
-            spoken = f"I opened Spotify for {query} and started playback."
+        if ok3:
+            spoken = SPOTIFY_PLAY_SIGNATURE_LINE  # Andrii's call 29.11: Bip's line when the song starts
             status = "ok"
         else:
             spoken = f"I opened Spotify, though playback for {query} didn't start."
