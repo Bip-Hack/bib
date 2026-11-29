@@ -1,0 +1,50 @@
+=== Remote ai2 (M5 Ultra) LoRA + PEFT Merge -> MLX Q4/Q8 Verification Log ===
+Host: ai2 (Darwin MacStudio-AI2 arm64, 3.1 TiB free disk)
+Workspace: ~/bip_distil_work (isolated from ai3)
+Venv: ~/bip_distil_work/.venv (Python 3.12.16)
+Installed versions:
+- mlx==0.32.5, mlx-lm==0.32.2, mlx-metal==0.32.5
+- transformers==5.24.1, peft==0.22.0, torch==2.15.0, accelerate==1.16.0
+
+[1] Pre-cached HuggingFace Base Models on ai2
+- Qwen/Qwen3.5-2B: /Users/ai2macstudio/.cache/huggingface/hub/models--Qwen--Qwen3.5-2B/snapshots/15852e8c16360a2fea060d615a32b45270f8a8fc
+- Qwen/Qwen3-1.7B: /Users/ai2macstudio/.cache/huggingface/hub/models--Qwen--Qwen3-1.7B/snapshots/70d244cc86ccca08cf5af4e1e306ecf908b1ad5e
+
+[2] Qwen/Qwen3.5-2B PEFT AutoModelForImageTextToText Merge -> MLX Q4 & Q8 Convert + Verify
+- Base architecture: Qwen3_5ForConditionalGeneration (VLM architecture)
+- Loader used by distil/merge_and_convert_mlx.py: AutoModelForImageTextToText (dtype=torch.bfloat16)
+- Synthetic PEFT LoRA: r=8, lora_alpha=16, target_modules=[q_proj,k_proj,v_proj,o_proj], 737,280 trainable params (0.0333% of 2.214B)
+- PEFT merge_and_unload() + save_pretrained(safe_serialization=True): PASS (~3s)
+- mlx_lm convert Q4 (--q-bits 4 --q-group-size 64): PASS (4.503 bits/weight) -> ~/bip_distil_work/dummy_export/mlx/q4-g64
+- mlx_lm convert Q8 (--q-bits 8 --q-group-size 64): PASS (8.502 bits/weight) -> ~/bip_distil_work/dummy_export/mlx/q8-g64
+- Q4 verification (verify_qwen35_mlx.py):
+  - load_s=0.56s, prefix_tokens=2509, gen_ms(64tok)=111.0ms
+  - cache_invariance=True, deterministic_replay=True, think_suppressed=True
+  - hybrid GatedDeltaNet + attention cache offsets: [0, 0, 0, 2509, 0, 0, 0, 2509, ...] (every 4th layer full attention)
+  - 1-prompt generation sanity check ("Turn on dark mode"): emitted valid <tool_call><function=...> XML structure
+- Q8 verification (verify_qwen35_mlx.py):
+  - load_s=0.64s, prefix_tokens=2509, gen_ms(64tok)=115.9ms
+  - cache_invariance=True, deterministic_replay=True, think_suppressed=True
+
+[3] Qwen/Qwen3-1.7B PEFT AutoModelForCausalLM Merge -> MLX Q4 & Q8 Convert + --verify
+- Base architecture: Qwen3ForCausalLM
+- Loader: AutoModelForCausalLM (dtype=torch.bfloat16)
+- distil/merge_and_convert_mlx.py --bits 4 8 --group-size 64 --verify: PASS unmodified (~15s total)
+  - Q4: 4.501 bits/weight, prefix_tokens=2391, cache_invariance=True, deterministic_replay=True, enable_thinking_false_verified=True
+  - Q8: 8.501 bits/weight, prefix_tokens=2391, cache_invariance=True, deterministic_replay=True, enable_thinking_false_verified=True
+
+[4] Local mlx_lm.lora Dry-Run on M5 Ultra ai2 (Qwen3.5-2B Q4)
+- Dataset: ~/bip_distil_work/lora_data (72 train / 12 valid from seeds.jsonl with SYSTEM_PROMPT + 21 TOOLS)
+- Initial run with --max-seq-length 1536: truncated all sequences (2659-2923 tokens) -> NaN loss under --mask-prompt (important quirk documented!)
+- Verified run with --max-seq-length 3584, --iters 4, --batch-size 1, --num-layers 8, --learning-rate 1e-4, --mask-prompt:
+  - Trainable params: 0.149% (2.803M / 1881.825M)
+  - iter 1 val_loss: 0.694 (0.40s) -> iter 4 val_loss: 0.157 (0.78s)
+  - train_loss: iter 1=0.806, iter 2=0.113, iter 3=0.240, iter 4=0.382
+  - Saved: ~/bip_distil_work/lora_dry_run_adapter/adapters.safetensors (11M) + adapter_config.json (1.1K)
+  - Throughput note: ~40s/iter on Qwen3.5 GatedDeltaNet unchunked recurrence backprop at ~2800 tokens (whereas MLX inference is 111ms). Confirms Distil cloud GPU training is far faster for Qwen3.5-2B fine-tuning.
+
+[5] Critical Quirks Flagged for Wave 2 Merge & Runtime
+1. Qwen3.5-2B Jinja chat template throws `jinja2.exceptions.TemplateError: No user query found in messages.` if `tokenizer.apply_chat_template([{"role": "system", ...}], tools=TOOLS)` is called without a user message (affects `distil/merge_and_convert_mlx.py:226` and any prefix-cache runtime).
+   Fix: render `[system, {"role": "user", "content": "..."}]` and slice `prefix_text = rendered.split("<|im_start|>user\n", 1)[0]`.
+2. Qwen3.5-2B with `enable_thinking=False` appends an empty closed think block `<|im_start|>assistant\n<think>\n\n</think>\n\n` at the prompt tail.
+3. Any local `mlx_lm.lora` run on Bip MUST pass `--max-seq-length 3584` (or `4096`) because `SYSTEM_PROMPT + 21 TOOLS` is 2,509 tokens.
