@@ -405,6 +405,23 @@ _STOP_SLOTS: frozenset[str] = frozenset(
         "window",
         "tab",
         "screen",
+        # Key names are keys, never apps: WRatio("enter", "Print Center") = 90 turned "press enter" into
+        # "press Print Center" (the model then pressed Cmd+P) and typed "... and press Print Center".
+        "enter",
+        "return",
+        "escape",
+        "esc",
+        "space",
+        "spacebar",
+        "backspace",
+        "page up",
+        "page down",
+        "shift",
+        "command",
+        "cmd",
+        "option",
+        "control",
+        "ctrl",
     }
 )
 

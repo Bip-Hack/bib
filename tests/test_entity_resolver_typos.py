@@ -61,3 +61,28 @@ def test_short_or_generic_words_do_not_become_web_services(word: str) -> None:
 
 def test_longer_spoken_name_never_collapses_to_substring_app(resolver: EntityResolver) -> None:
     assert resolver.match_entity("whatsapp", categories=("app",)) is None
+
+
+@pytest.mark.parametrize(
+    "said",
+    [
+        "press enter",  # was "press Print Center" -> the model pressed Cmd+P (oracle M20, R1)
+        "hit enter",
+        "type github.com and press enter",  # was typed as "github.com and press Print Center" (M38)
+        "type hello and press return",
+        "press escape",
+        "press esc",
+        "press space",
+        "press backspace",
+        "press page down",
+    ],
+)
+def test_key_names_are_never_rewritten_to_apps(said: str) -> None:
+    # "Print Center" and "Control Center" are real mbp apps that fuzzy-match key names.
+    r = EntityResolver(apps=[*MBP_APPS, "Print Center", "Control Center", "Screen Sharing", "Escape Room"])
+    assert r.resolve_command(said).resolved_text == said
+
+
+def test_open_control_center_still_resolves() -> None:
+    r = EntityResolver(apps=[*MBP_APPS, "Control Center"])
+    assert r.resolve_command("open control center").resolved_text == "open Control Center"
