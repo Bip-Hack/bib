@@ -1,13 +1,45 @@
-# 2-Minute Big Berlin Hack Demo Video
+# Two-Minute Demo Video: Shot List
 
-Planning, script, shot list, and storyboard for the mandatory **2-minute submission demo video** (hard deadline: **Sun 29 Nov 14:00 CET**, target upload **13:30 CET**).
+The submission video is due Sun 29 Nov 14:00 CET; upload by 13:30.
+This is the shot list for one screen recording of the current build, with a voice-over.
+Every claim in the captions comes from the code or from [`docs/QA.md`](../QA.md); do not add numbers that are not there or in the README Results table.
 
-## Required Beats (120 Seconds)
+## Before recording
 
-1. **0:00–0:20 — Hook & Wi-Fi OFF Proof:** Toggle macOS Wi-Fi visibly OFF in the menu bar; show Bib's floating cursor buddy staying alive and responsive.
-2. **0:20–0:55 — Core Offline Magic:** Live desktop workflow / creative coaching at ~220–350 ms/step with pointing overlays and Gradium Phonon offline voice.
-3. **0:55–1:25 — Live Base vs. Distilled Proof:** Flip the HUD toggle from Base `0.8B` (fails / invalid JSON / wrong target) to Distil-tuned Bib (nails it cleanly) + flash held-out benchmark scorecard from `chDB`.
-4. **1:25–1:45 — Safety & Partner Stack:** Show destructive-action freeze + Vonage Verify v2 2FA lock, `chDB` 2.7 ms query telemetry, Gradium Realtime (online), and clean Aikido security scan.
-5. **1:45–2:00 — Finale:** Clear product takeaway and GitHub repo URL.
+- Mac with a notch, English system language, Focus mode on, Dock and desktop tidy.
+- Start the stack with the trained model and the deep tier:
+  `BIB_TRAINED_MODEL_PATH=/path/to/bib-distil.gguf ./start-sample.sh --compare --clean`
+  (`--download-8b` once beforehand if the 8B is not cached).
+- `.env` holds the Vonage, Tavily and Gemini keys; Online Research is off at the start.
+- In both 2FA shots, tap Cancel; never enter the code for a destructive request on camera, because a verified code lets the action run.
+- Open three windows: Finder on the home folder, System Settings, Safari.
+- Record the screen at 1080p or higher with system audio, so Bib's voice is captured.
+- Never show: a phone number (crop the SMS to the code), `.env`, API keys, the engine console, or personal files.
+- Do a full dry run once; the 8B tier needs a warm-up turn before the Teach shot.
 
-> Do not commit large raw `.mov`/`.mp4` renders to Git (they are gitignored). Host the final cut on Loom/Drive and link it from `README.md`.
+## Shot list (120 s)
+
+| Time | Shot | What to do | Voice-over | On-screen caption |
+|---|---|---|---|---|
+| 0:00–0:08 | Hook | Cursor idle near the notch; BIP's eyes open as the shot starts. | "This is Bib. It lives in your Mac's notch, reads the app you are in, and shows you what to do." | Bib · offline AI buddy for macOS |
+| 0:08–0:15 | **Wi-Fi off** | Open Control Center, switch Wi-Fi off, leave the menu bar icon in frame. | "First, Wi-Fi off. Everything from here runs on this laptop." | Wi-Fi OFF |
+| 0:15–0:30 | Voice and pointing | Finder in front. Hold `⌥Space`: "Where is my Documents folder?" Bib points and answers out loud. Then hold `⌥Space`: "Open Applications." | "I just talk. It reads the Finder window as text, not pixels, then points or clicks." | Local Qwen3.5-2B · voice by Gradium Phonon, on-device |
+| 0:30–0:48 | **Teach Mode drawing** | System Settings in front. Tap `⌥Space`, type "how do I change my wallpaper?". Arrows and numbered badges appear on the real controls; click step 1 and the next step lights up. Cut the thinking pause. | "For how-to questions it teaches instead of acting: it plans the steps on the real controls and draws them." | Teach Mode · planned on local Qwen3-8B · pause cut (real time about 11 s) |
+| 0:48–1:03 | **2FA safety freeze** | Finder in front. Hold `⌥Space`: "Empty the trash." The screen border turns red and Bib asks for a code. Hold `⌥Space`: "Yes, do it." Bib refuses. Tap Cancel. | "Anything destructive freezes. A spoken yes is not enough; it needs a one-time code." | Safety hold · host-side guard, not a prompt |
+| 1:03–1:20 | **Base vs Bib** | Press `⌥⌘C`. In System Settings type "open Bluetooth settings". Both markers land on the screen with verdict badges; the scoreboard updates. | "Same screen, same request, twice: the base Qwen and our Distil-trained model. The verdict is checked against the live accessibility tree." | Base vs Bib · trained with Distil Labs |
+| 1:20–1:32 | **chDB stats** | Hold `⌥Space`: "How much time did Bib save me today?" Then `⌥⌘H` to show the web panel's memory rail (time saved, top apps, `0 bytes`). | "Its memory is ClickHouse chDB inside the engine. That answer is a SQL query, not a guess, and zero bytes left the Mac." | ClickHouse chDB · in-process · 0 bytes sent |
+| 1:32–1:50 | Wi-Fi on, opt-in partners | Switch Wi-Fi on. Turn on Online Research, ask "What is the latest Python release?": the answer shows `Online · Tavily + Gemini` and the bytes sent. Then "Delete all files in my Downloads": freeze, the Vonage SMS code arrives on the phone (crop the number), tap Cancel. | "Online is opt-in and labelled. Tavily finds sources, Gemini writes the answer, and Vonage sends the real code for risky actions." | Tavily + Gemini · Vonage Verify · every byte counted |
+| 1:50–2:00 | Close | Back to the notch; end card. | "Bib. Offline by default, safe by design, trained with Distil Labs." | github.com/Bip-Hack/bib · Distil Labs · ClickHouse · Gradium · Vonage · Tavily · Gemini · Aikido |
+
+## If a shot fails
+
+- Base vs Bib shows "Base Fallback": the trained model did not load. Do not record the compare shot with it; give its time to the Teach shot and show the README Results table instead, only if it has real numbers.
+- The Vonage SMS does not arrive: keep the offline freeze and the spoken-yes refusal from 0:48, and drop the SMS from 1:32.
+- Teach Mode picks the wrong first step: retry once after a warm-up turn; QA shows the 8B planner takes 7 to 13 s.
+- The offline previews (`⌥⌘T` Teach preview, `⌥⌘G` glass panel, `BIB_PANEL_DEMO`) are scripted. Use them only as B-roll with the caption "preview", never as a live result.
+
+## After recording
+
+- Export at 1080p, under 2:00, and upload to Loom or an unlisted link.
+- Put the link in the README and the submission form.
+- Do not commit `.mov` or `.mp4` renders to the repository.

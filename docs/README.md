@@ -5,7 +5,10 @@
 | Doc | What it covers |
 |---|---|
 | [`ARCHITECTURE.md`](ARCHITECTURE.md) | Every component in depth: processes and ports, the request lifecycle with sequence diagrams, the decision contract, the three-layer safety guard, voice, Teach Mode, telemetry, configuration, tests and privacy guarantees. |
-| [`partners.md`](partners.md) | What each partner technology does in Bib, how it behaves offline, and its endpoints and tests. |
+| [`partners.md`](partners.md) | What each partner technology does in Bib, how it behaves offline, its endpoints and tests, and a proof table with one demo moment per partner. |
+| [`QA.md`](QA.md) | End-to-end experience QA on a real Mac: 47 scenarios, before and after, with latencies and an offline rerun. |
+| [`BROWSER_MODE.md`](BROWSER_MODE.md) | Safari and Chrome browser mode: how it reads and acts on pages, what works offline, and a demo script. |
+| [`COVERAGE.md`](COVERAGE.md) | Coverage of the Distil training seed rows by app and use case. |
 | [`aikido.md`](aikido.md) | Repository security policy, CI scanning and how to attach an Aikido workspace. |
 | [`BUILD_PLAN.md`](BUILD_PLAN.md) | The build plan: scope, the frozen model contract, owners and checkpoints. |
 
@@ -28,5 +31,6 @@ Where a note and the code disagree, the code and [`ARCHITECTURE.md`](ARCHITECTUR
 | [`USE_CASES.md`](notes/USE_CASES.md), [`USE_CASES_EVERYDAY.md`](notes/USE_CASES_EVERYDAY.md) | Demo and everyday use cases |
 | [`CREATIVE_TASKS.md`](notes/CREATIVE_TASKS.md), [`CHESS_COACH.md`](notes/CHESS_COACH.md), [`IDEAS_50.md`](notes/IDEAS_50.md) | Idea research and skill concepts |
 | [`JUDGING.md`](notes/JUDGING.md) | Event rules, tracks and deadlines |
-| [`DEMO_VIDEO.md`](notes/DEMO_VIDEO.md) | Two-minute demo video plan |
+| [`DEMO_VIDEO.md`](notes/DEMO_VIDEO.md) | Two-minute demo video shot list |
+| [`PITCH.md`](notes/PITCH.md) | Five-minute finalist pitch script |
 | [`BUILT_WITH_GEMINI.md`](notes/BUILT_WITH_GEMINI.md) | How the team built Bib with coding agents |

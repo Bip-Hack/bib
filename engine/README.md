@@ -1,6 +1,6 @@
 # `engine/` — Bib Offline Computer-Use & Partner Stack Engine
 
-100% offline-first local macOS Computer-Use backend running strictly on `127.0.0.1:8765`, combining [`vercel-labs/agent-desktop`](https://github.com/vercel-labs/agent-desktop) (Apache-2.0) with Bib's native Swift `plov-ax` fallback, local Metal `llama-server` (4B-tier default with 0.8B cache fallback), ClickHouse `chDB`, Gradium Hybrid Voice (offline Phonon + online Realtime WS), and Vonage Verify v2 2FA safety gating.
+100% offline-first local macOS Computer-Use backend running strictly on `127.0.0.1:8765`, combining [`vercel-labs/agent-desktop`](https://github.com/vercel-labs/agent-desktop) (Apache-2.0) with Bib's native Swift `plov-ax` fallback, local Metal `llama-server` (always-warm Qwen3.5-2B on `:8080`, lazy Qwen3-8B on `:8081`), ClickHouse `chDB`, Gradium Hybrid Voice (offline Phonon + online Realtime WS), and Vonage Verify v2 2FA safety gating.
 
 ## Architecture
 
@@ -14,7 +14,8 @@
    - Outputs frontmost app, active window, and interactive elements (`id, role, title, x, y, w, h, enabled`) as compact JSON.
    - Executes `click`, `type`, `hotkey`, and `scroll` via `CGEvent` with built-in destructive action & AX hit-test safety guards (refuses destructive actions unless `--confirmed` is explicitly passed).
 3. **`engine/telemetry.py` — ClickHouse `chDB` Persistent Store (`engine/.plov_chdb/`)**
-   - Keeps `chdb` imported once inside the persistent Python 3.12 FastAPI process so embedded ClickHouse MergeTree inserts and analytics run in ~2–5 ms with zero network calls (graceful SQLite fallback only if `chdb` is unavailable in tests).
+   - Keeps `chdb` imported once inside the persistent Python 3.12 FastAPI process, so MergeTree inserts and analytics stay in-process with zero network calls (a persistent insert plus aggregate measured 2.7 ms on day one, against about 5 s for a fresh `import chdb`; see [`docs/notes/FEASIBILITY.md`](../docs/notes/FEASIBILITY.md)).
+   - Falls back to SQLite with the same API when `chdb` cannot be imported (for example on a platform without a `chdb` wheel); `/api/stats` reports which backend is active.
    - Creates 3 MergeTree tables:
      - `agent_actions(ts, app_name, prompt, action, target_id, ax_ms, llm_ms, total_ms, model_mode, ax_backend, success, bytes_sent_cloud)`
      - `security_events(ts, prompt, action, risk, verdict, twofa_method, request_id)`
@@ -30,7 +31,9 @@
    - Endpoints: `POST /api/2fa/start`, `POST /api/2fa/verify` — logs every challenge and verification attempt into `security_events` in `chDB` and broadcasts live `beam: "alert"` / `"done"` events over `WS /ws`.
 6. **`engine/server.py` (`127.0.0.1:8765`)**
    - Python 3.12 FastAPI + WebSocket daemon connecting `agent_desktop` / `plov-ax` to local `/opt/homebrew/bin/llama-server` (`127.0.0.1:8080`, Metal GPU `-ngl 99 --flash-attn on --offline`, strict JSON schema, `enable_thinking: false`).
-   - Auto-discovers cached **4B** GGUF models first (`~/.cache/plov-models/*4B*.gguf` or explicit `PLOV_MODEL_PATH`), falling back cleanly to cached `Qwen3.5-0.8B-Q4_K_M.gguf`.
+   - Resolves the model as explicit `PLOV_MODEL_PATH`, then a cached 2B, then 4B, then `Qwen3.5-0.8B-Q4_K_M.gguf` in `~/.cache/plov-models/` (`discover_local_model`; `start-sample.sh` uses the same order).
+   - [`router.py`](router.py) adds the deep tier: Qwen3-8B on `127.0.0.1:8081` (`PLOV_8B_PORT`), started lazily for multi-step, Teach and invalid fast-tier output, prewarmed for chat on Macs with at least 24 GB RAM (`PLOV_8B_PREWARM_MIN_RAM_GB`), and unloaded after 300 idle seconds (`PLOV_8B_IDLE_UNLOAD_SEC`). Planner calls think with a per-request budget (`PLOV_8B_THINKING_BUDGET`) under the server ceiling (`PLOV_8B_REASONING_BUDGET`, default 384).
+   - [`compare.py`](compare.py) runs Base vs Bib: the trained model loads lazily on `127.0.0.1:8082` (`BIB_TRAINED_PORT`) from `BIB_TRAINED_MODEL_PATH` or `BIB_TRAINED_LORA_PATH`; endpoints `GET /api/compare/status`, `POST /api/compare/toggle|reset|verdict|preview`.
    - Exposes `llama_model`, `model_file`, `model_tier`, `model_quant`, `ax_backend`, `agent_desktop_available`, and `agent_desktop_version` on `/health`, `/api/health`, and the `WS /ws` hello event.
 7. **Experience layer (`intent.py`, `grounding.py`, `quick_answers.py`, `multistep.py`, `persona.py`)**
    - `intent.py` classifies every push-to-talk turn (chat, action, teach, approve, reject, undo, clarify) in well under a millisecond, so `POST /api/voice/stream-turn` hands UI requests to the same grounded, 2FA-gated `/api/command` pipeline the Command HUD uses, and a spoken "yes" / "no" answers a pending Approval Card (never a 2FA hold).
@@ -44,7 +47,13 @@
    - Opening and searching need the network and are labelled online; reading, summarizing (local Qwen), finding, scrolling and tab switching work offline on loaded pages.
    - Clicks, fills and submits always wait for the approval card; payments, sending, destructive actions and credential submits also need 2FA. Password, code and card fields are never typed into.
    - `GET /api/browser/status` reports the frontmost browser, connectivity and active page. Demo script: [`docs/BROWSER_MODE.md`](../docs/BROWSER_MODE.md).
-9. **Open Skill Plugins (`engine/skills/*.json` and optional `skills/*.json`)**
+9. **`engine/settings_store.py` + `engine/cloud_brain.py` - Settings and optional Cloud Brain**
+   - The macOS Settings window keeps preferences in `UserDefaults` and cloud keys in the Keychain, and pushes the active configuration to `POST /api/settings` (`GET /api/settings` reads it back with the phone number masked).
+   - Settings cover the approval policy (`always` by default, or `risky_only`), dry run, offline-only kill switch, Spicy mode, the 2FA phone number and Cloud Brain routing; `GET /api/models/status` lists the local model inventory.
+   - Cloud Brain (Anthropic Claude Opus 5.5 or Gemini) is off by default. Clicks, typing, Teach Mode, voice and private prompts always stay local, screen context goes out only with `allow_screen_context_to_cloud`, and a failed cloud call hands the turn back to the local models (`handoff_status: offline_fallback`).
+   - Keys reach the engine through `POST /api/cloud/key` (or the local `.env`), live in memory only and are never returned by a GET. The app reports Wi-Fi changes from `NWPathMonitor` to `POST /api/cloud/network`, which drives the handoff, and `POST /api/cloud/test` checks the configured provider.
+   - `GET /api/history` and `POST /api/memory/clear` back the History tab.
+10. **Open Skill Plugins (`engine/skills/*.json` and optional `skills/*.json`)**
    - Drop any `.json` plugin file to add a new creative skill (e.g., Chess Coach, Creative DJ) with zero server restart.
 
 ---
@@ -89,7 +98,7 @@ agent-desktop snapshot --surface dock --compact -i --include-bounds
 ./engine/bin/plov-ax web-tabs --pid "$(./engine/bin/plov-ax status | python3 -c 'import json,sys; print(json.load(sys.stdin)["app"]["pid"])')"
 curl -s http://127.0.0.1:8765/api/browser/status
 
-# Start the full local preview stack (auto-selects 4B GGUF if cached, falls back to 0.8B)
+# Start the full local preview stack (picks a cached 2B GGUF, then 4B, then 0.8B)
 ./start-sample.sh
 # Optional overrides:
 # PLOV_AX_BACKEND=plov-ax ./start-sample.sh

@@ -2,7 +2,7 @@
 
 # Bib
 
-**The AI buddy that lives next to your Mac cursor, shows you how to do things, and runs entirely on your laptop.**
+**The AI buddy in your Mac's notch that shows you how to do things, asks before it acts, and runs entirely on your laptop.**
 
 [![macOS 14+](https://img.shields.io/badge/macOS-14%2B-111?logo=apple&logoColor=white)](#quickstart)
 [![Apple Silicon](https://img.shields.io/badge/Apple%20Silicon-Metal-111)](#quickstart)
@@ -11,11 +11,11 @@
 [![Python 3.12](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)](engine/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
-[Why Bib](#why-bib) · [How it works](#how-it-works) · [Features](#features) · [Results](#results) · [Partners](#partners-and-what-each-one-actually-does-in-bib) · [Quickstart](#quickstart) · [Architecture](docs/ARCHITECTURE.md)
+[Why Bib](#why-bib) · [How it works](#how-it-works) · [Features](#features) · [Results](#results) · [Prove it is offline](#prove-it-is-offline) · [Partners](#partners-and-what-each-one-actually-does-in-bib) · [Quickstart](#quickstart) · [Architecture](docs/ARCHITECTURE.md)
 
 <img src="assets/readme/hero.png" alt="Bib, a fluffy ghost buddy, in its HUD after refusing a high-risk action: 'Safety freeze respected. Action cancelled with zero side effects.' The top bar reads OFFLINE · 0 BYTES." width="880">
 
-<sub>Bib's HUD captured from a local run, right after it froze and cancelled "Delete old build artifacts and empty Trash".</sub>
+<sub>Bib's HUD from an earlier build, before the notch redesign, captured from a local run right after it froze and cancelled "Delete old build artifacts and empty Trash".</sub>
 
 </div>
 
@@ -27,18 +27,25 @@ Turn Wi-Fi off and none of that changes: the model, the voice, the screen readin
 
 Built for **Big Berlin Hack 2026**, Distil Labs **"Going Offline"** track.
 
+**At a glance**
+
+- **Local stack:** Qwen3.5-2B (always warm) and Qwen3-8B (on demand) in `llama-server` on `127.0.0.1`, Gradium Phonon voice, Accessibility-tree reading instead of screenshots, and a chDB action log where every offline row records `bytes_sent_cloud = 0`.
+- **Safety:** the model only emits a six-key JSON decision; host code and the native helper hold destructive actions until a Vonage Verify code (a local one-time code offline) checks out.
+- **Measured:** 47 of 47 end-to-end scenarios pass on a real Mac, 13 of 13 with the network blackholed ([`docs/QA.md`](docs/QA.md)); the held-out base vs Distil comparison is in [Results](#results).
+- **Run it:** `./start-sample.sh --download-2b` on macOS 14+ with Apple Silicon ([Quickstart](#quickstart)).
+
 ---
 
 ## Why Bib
 
 | | What it means |
 |---|---|
-| **Useful on every Mac, every day** | No robot, no special sensor, no niche workflow. Bib works in the apps people already use (Finder, Mail, Safari, Chrome, System Settings, Notes, Slack, VS Code) on the laptop they already own. Every "where is that setting?" and "how do I do this?" is a Bib moment. |
-| **Truly offline, on a laptop** | No GPU server, no tethered workstation, no cloud fallback hiding in the loop. A small Distil-trained Qwen runs in `llama-server` on Apple Silicon Metal, bound to `127.0.0.1` with `--offline`. Every action row in the local telemetry store records `bytes_sent_cloud`, and the offline loop writes `0`. |
-| **Safe by design, not by prompt** | The model only proposes. A host-side guard checks the request, the target label, the keys and the text *before* any Accessibility call. The native helper refuses destructive actions on its own unless it gets an explicit confirmation flag. Normal actions wait for an Approval Card (`↵` / `⎋`). High-risk actions freeze red until a human confirms, and in the Bib HUD that confirmation runs through a **Vonage Verify** one-time code. |
+| **Works in the apps you already use** | Finder, Mail, Safari, Chrome, System Settings, Notes, Slack and VS Code, on the laptop you already own, with no extra hardware. Every "where is that setting?" and "how do I do this?" is a Bib moment. |
+| **Truly offline, on a laptop** | No GPU server, no tethered workstation, no cloud fallback hiding in the loop. A small Qwen runs in `llama-server` on Apple Silicon Metal, bound to `127.0.0.1` with `--offline`: the base Qwen3.5-2B out of the box, or the Distil-trained student via `PLOV_MODEL_PATH`. Every action row in the local telemetry store records `bytes_sent_cloud`, and the offline loop writes `0`. |
+| **Safe by design, not by prompt** | The model only proposes. A host-side guard checks the request, the target label, the keys and the text *before* any Accessibility call. The native helper refuses destructive actions on its own unless it gets an explicit confirmation flag. Normal actions wait for an Approval Card (`↵` / `⎋`). High-risk actions freeze red until a human confirms with a **Vonage Verify** one-time code, or a local one-time code when offline. |
 | **Teaches you, not only acts for you** | For "how do I..." questions Bib defaults to *pointing*, not clicking. Teach Mode plans 1 to 4 steps and draws arrows, rings, spotlights and numbered badges on the real on-screen controls, then advances as you click. You learn the app instead of outsourcing it. |
-| **A buddy with a personality** | Bib is a fluffy ghost that floats next to your cursor, docks into the MacBook notch, and answers in a fast, dry, slightly cocky voice. Spicy mode roasts your 40 open tabs. Clean mode keeps the wit and drops the swearing. Both go dead serious the moment a safety or 2FA flow starts. |
-| **Measured, not claimed** | A held-out test set with destructive and prompt-injection traps, scored by a deterministic local harness, compares the base model with the Distil-trained student. The [Results](#results) table is filled only from real runs. |
+| **A buddy with a personality** | On screen Bib is **BIP**: two glowing eyes inside the MacBook notch that listen, think and point, and answers that grow out of the notch. It talks in a fast, dry, slightly cocky voice. Spicy mode roasts your 40 open tabs. Clean mode keeps the wit and drops the swearing. Both go dead serious the moment a safety or 2FA flow starts. |
+| **Measured, not claimed** | 47 of 47 end-to-end scenarios pass on a real Mac (23 of 47 before the QA pass), and 13 of 13 with the network blackholed ([`docs/QA.md`](docs/QA.md)). A held-out test set with destructive and prompt-injection traps, scored by a deterministic local harness, compares the base model with the Distil-trained student; the [Results](#results) table is filled only from real runs. |
 
 ---
 
@@ -51,7 +58,7 @@ flowchart TD
   HUD --> ENG["Bib engine on 127.0.0.1"]
   STT --> ENG
   AX["Accessibility tree of the frontmost app"] -->|"≤ 60 controls as text, no pixels"| ENG
-  ENG <-->|"JSON-schema grammar, one 6-key decision"| LLM["Distil-trained Qwen in llama-server, Metal"]
+  ENG <-->|"JSON-schema grammar, one 6-key decision"| LLM["Local Qwen in llama-server, Metal"]
   ENG --> GUARD{"Host safety guard"}
   GUARD -->|"safe"| ACT["Point, draw, or act: AXPress / CGEvent"]
   GUARD -->|"destructive"| FREEZE["Crimson freeze until a Vonage Verify code checks out"]
@@ -64,8 +71,14 @@ flowchart TD
   It returns exactly six keys (`action`, `target_id`, `text`, `keys`, `query`, `risk`), enforced by a JSON-schema grammar with thinking disabled and temperature 0.
   Speech and mood come from templates in host code, so the model never has to write prose in order to act.
 - **Two local tiers.**
-  A fast 2B tier stays warm on `:8080` for single-step requests.
+  A fast Qwen3.5-2B tier stays warm on `:8080` for single-step actions.
   A larger Qwen3-8B tier loads lazily on `:8081` for multi-step and Teach requests, or when the fast tier's output is invalid or points at an element that does not exist, and unloads itself after 5 idle minutes ([`engine/router.py`](engine/router.py)).
+  Chat runs on the 8B when it is warm (prewarmed on Macs with at least 24 GB RAM), with the 2B as the instant fallback; `PLOV_CHAT_TIER=2b` keeps chat on the 2B.
+- **Deterministic guard rails around the model.**
+  [`engine/intent.py`](engine/intent.py) sorts each turn into chat, action, teach, approve, reject, undo or clarify without a model call.
+  [`engine/grounding.py`](engine/grounding.py) checks the model's target against what you named (with an English to German alias table), repairs near misses and asks a short question when the request is vague.
+  [`engine/quick_answers.py`](engine/quick_answers.py) answers arithmetic, time, date and jokes exactly, and says "no live data" offline instead of inventing a weather report.
+  [`engine/multistep.py`](engine/multistep.py) plans chained requests (at most 4 steps) and re-reads the screen before every step.
 - **Accessibility-tree grounding, not screenshots.**
   Bib reads the real UI tree through `AXUIElement` with a native Swift helper, and clicks element ids that exist on screen rather than guessed pixel coordinates.
   Password fields are never read.
@@ -82,6 +95,9 @@ The full component-by-component walkthrough, with request sequence diagrams, eve
 ---
 
 ## Features
+
+Offline by default: the safety freeze with 2FA, Teach Mode, the lasso, the notch, multi-step plans, browser reading and tab control, dictation, chDB memory and Base vs Bib.
+Opt-in online: Tavily and Gemini research, Cloud Brain, SMS codes, and opening or searching pages in browser mode.
 
 ### Safety freeze with 2FA
 
@@ -106,15 +122,44 @@ Plans can only reference element ids that exist in the captured tree, with a det
 Hold `⌃⌥`, draw a loop around anything on screen, and ask about it.
 Bib matches the loop to live Accessibility rectangles with plain geometry (overlap, containment, proximity), no vision model needed ([`engine/lasso.py`](engine/lasso.py)).
 
-### A buddy that lives on your screen
+### A buddy that lives in the notch
 
-<img src="assets/readme/buddy-safety-freeze.png" alt="Bib's compact floating buddy card in its crimson safety-freeze state, with 0 BYTES, chDB and 2B tier chips." width="360" align="right">
+<img src="assets/readme/buddy-safety-freeze.png" alt="An earlier build of Bib's compact buddy card in its crimson safety-freeze state, with 0 BYTES, chDB and 2B tier chips." width="360" align="right">
 
-Bib floats next to your cursor in a transparent panel, docks into the MacBook notch on machines that have one, and glows in state colors: blue while working, crimson when frozen, green when done.
-A click-through overlay draws on top of every app without stealing focus.
-The ghost tracks your cursor, naps when idle, and changes outfits.
+Bib's home is the MacBook notch (or a notch it draws on any screen edge of a Mac without one).
+Two eyes open inside the black when you talk to it; amber means it is waiting for you, crimson means a step needs confirmation.
+Short spoken answers drop out of the notch and fold back on their own; longer answers, approvals and the safety hold open as a glass panel attached to it.
+A click-through overlay draws Teach Mode arrows and the flying pointer on top of every app without stealing focus, and the red screen border appears only during a safety freeze.
+`PLOV_DOCK_MODE=floating` brings back the floating buddy panel.
+The screenshot on the right is from an earlier build, before the notch redesign.
 
 <br clear="right">
+
+### Multi-step plans
+
+"Open a new tab and then go to apple.com" becomes a plan of up to four steps on the 8B tier ([`engine/multistep.py`](engine/multistep.py)).
+Bib shows the plan for approval, re-reads the screen before each step and re-grounds the target, and any destructive step freezes the whole plan behind 2FA.
+
+### Browser mode
+
+In Safari and Chrome, Bib opens sites, searches, reads and summarizes the page with the local model, scrolls, finds text, switches tabs, and clicks, fills and submits after approval ([`docs/BROWSER_MODE.md`](docs/BROWSER_MODE.md)).
+It reads the page through the browser's own accessibility tree, so no browser extension or developer setting is needed.
+Reading, summarizing and tab switching work offline on a loaded page; opening and searching are labelled online.
+Password, code and card fields are never typed into.
+
+### Dictation anywhere
+
+Hold Right `⌥` and speak to type into any app with a local Whisper `large-v3-turbo` model through `whisper.cpp` (`brew install whisper-cpp`).
+The model downloads once from the menu bar, and nothing leaves the Mac.
+Dictation is separate from talking to Bib, which stays on `⌥Space`.
+
+### Settings and an optional Cloud Brain
+
+`⌘,` opens a native Settings window with General, Voice, Models, Personality, Safety, Privacy & Partners, History and Info tabs.
+By default actions wait for approval (`approval_policy: always`); `risky_only` lets safe actions run directly, and high-risk ones still need 2FA.
+Cloud Brain is off by default: when you turn it on with your own Anthropic or Gemini key (stored in the macOS Keychain), hard reasoning questions can go to the cloud, while clicks, typing, Teach Mode, voice and private prompts always stay local ([`engine/cloud_brain.py`](engine/cloud_brain.py)).
+Screen context never goes to the cloud unless you allow it, and when Wi-Fi drops Bib hands the turn back to the local models.
+A hard kill switch in Privacy blocks Cloud Brain, Tavily, online voice and cloud sync at once.
 
 ### Base vs Bib, side by side
 
@@ -174,10 +219,11 @@ See [`distil/README.md`](distil/README.md) for the base-vs-tuned comparison mode
 | **Vonage** | **Verify v2** is the circuit breaker for high-risk actions: Bib freezes, sends a one-time code by SMS, and the action only proceeds after the code checks out. | Falls back to a local one-time code, so the gate still holds without a network. | [`engine/vonage_2fa.py`](engine/vonage_2fa.py) |
 | **ClickHouse** | **chDB** is embedded in the engine process: actions, latency breakdowns, security events and training traces land in local MergeTree tables and power Bib's memory answers and the stats popover. | Fully local and in-process. Cloud sync is opt-in. | [`engine/telemetry.py`](engine/telemetry.py) |
 | **Tavily** | Opt-in **Online Research** for factual and current-info questions. Queries are scrubbed of emails, phone numbers, IBANs, card numbers, keys and local paths, capped at 12 words, measured in bytes, and every answer is labeled **ONLINE · TAVILY** with its sources (**ONLINE · TAVILY + GEMINI** when Gemini wrote it). | Off by default. With Wi-Fi off Bib answers from the local model. | [`engine/tavily_search.py`](engine/tavily_search.py) |
-| **Google Gemini** | In Online Research, Gemini writes the short answer Bib speaks, grounded only on the Tavily sources. It sees the scrubbed query and public snippets, never the screen. Model from `GEMINI_MODEL` (default `gemini-4-neon`, fallbacks on 503); a 429 switches it off for the session. Gemini also generated and verified the Distil training data. | Never called offline or with Online Research off. | [`engine/gemini_answer.py`](engine/gemini_answer.py), [`docs/notes/BUILT_WITH_GEMINI.md`](docs/notes/BUILT_WITH_GEMINI.md) |
-| **Aikido** | Repository policy plus a CI workflow for secret scanning, loopback-bind checks, dependency audit and the Aikido scanner once a key is set. | Not part of the runtime. | [`.aikido`](.aikido), [`docs/aikido.md`](docs/aikido.md) |
+| **Google Gemini** | In Online Research, Gemini writes the short answer Bib speaks, grounded only on the Tavily sources. It sees the scrubbed query and public snippets, never the screen. Model from `GEMINI_MODEL` (default `gemini-4-neon`, fallbacks on 503); a 429 switches it off for the session. Gemini is also one of the two optional Cloud Brain providers, and it generated and verified the Distil training data. | Never called offline or with Online Research and Cloud Brain off (the defaults). | [`engine/gemini_answer.py`](engine/gemini_answer.py), [`docs/notes/BUILT_WITH_GEMINI.md`](docs/notes/BUILT_WITH_GEMINI.md) |
+| **Aikido** | Repository policy plus a CI workflow for secret scanning, loopback-bind checks and dependency audit on every push. The Aikido Local Scanner job runs only once the `AIKIDO_API_KEY` repository secret is set; until then it is skipped. | Not part of the runtime. | [`.aikido`](.aikido), [`docs/aikido.md`](docs/aikido.md) |
 
-Details, endpoints and test commands for every integration: [`docs/partners.md`](docs/partners.md).
+Details, endpoints, test commands and the demo moment that proves each integration: [`docs/partners.md`](docs/partners.md#partner-proof).
+F13 is not on `main`; its status is in [`docs/partners.md`](docs/partners.md#8-f13--not-on-main-yet).
 
 ---
 
@@ -222,7 +268,8 @@ The macOS app is built, signed and opened as `app/.build/Bib.app`, so macOS asks
 
 - Point it at the Distil student: `PLOV_MODEL_PATH=/path/to/bib-distil.gguf ./start-sample.sh`
 - Jury-safe clean persona: `./start-sample.sh --clean`
-- Live Base vs Bib comparison: `./start-sample.sh --compare`
+- Live Base vs Bib comparison: `./start-sample.sh --compare` (set `BIB_TRAINED_MODEL_PATH` to the trained GGUF; without it the Bib side is labelled "Base Fallback")
+- Deep 8B tier for multi-step plans, Teach Mode and chat: `./start-sample.sh --download-8b` (about 5 GB, needs 7 GB free disk)
 - Engine and UI only, no native app: `./start-sample.sh --no-app`
 - Optional online keys go in a local `.env` (copy [`.env.example`](.env.example)); never commit it.
 
@@ -251,6 +298,7 @@ bib/
 ├── buddy-ui/          React buddy and HUD, rendered inside the app (and in a browser)
 ├── distil/            Distil Labs configs, seeds, held-out test set, validator, scorer
 ├── web/               Landing page
+├── design/            BIP design language and the live mascot
 ├── docs/              Architecture, partner integrations, build plan and working notes
 ├── assets/readme/     Images used by this README
 ├── start-sample.sh    One-command launcher for the whole local stack
@@ -261,6 +309,7 @@ bib/
 
 Each component folder has its own README with setup details.
 Internal code identifiers still use the earlier code name "Plov" (`PlovApp`, `plov-ax`, `PLOV_*`).
+The app, the web panel and the website show the character's wordmark, BIP.
 
 ---
 
@@ -269,7 +318,7 @@ Internal code identifiers still use the earlier code name "Plov" (`PlovApp`, `pl
 **Does Bib need the internet?**
 No.
 Speech recognition, the decision model, the voice, screen reading and the logs all run on the Mac.
-The only network paths are opt-in partner features (online research, online voice, SMS 2FA, cloud sync), and each one degrades to a local behavior when the network is gone.
+The only network paths are opt-in features (online research, online voice, SMS 2FA, cloud sync, Cloud Brain, and opening pages in browser mode), and each one degrades to a local behavior when the network is gone.
 
 **Does Bib take screenshots of my screen?**
 No.
@@ -281,8 +330,8 @@ The model cannot act on its own: it emits one JSON decision and host code decide
 Destructive requests are caught by keyword, target and hotkey checks in three separate layers before anything is pressed, and they wait for a human confirmation.
 
 **Which model does it run?**
-A small Qwen, trained with Distil Labs on Bib's action contract, served by `llama-server` with Metal.
-A larger Qwen3-8B tier loads only when a request needs it.
+A small Qwen served by `llama-server` with Metal: the base Qwen3.5-2B out of the box, or the student trained with Distil Labs on Bib's action contract once `PLOV_MODEL_PATH` points at it.
+A larger, untuned Qwen3-8B tier loads only when a request needs it.
 
 **Can I teach Bib new tricks?**
 Yes.
