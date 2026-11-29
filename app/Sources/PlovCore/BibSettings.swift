@@ -457,7 +457,52 @@ public struct BibSettings: Codable, Equatable, Sendable {
     public var tavilyEnabled: Bool = false
     public var clickhouseMemoryEnabled: Bool = true
 
+    // Browser mode (Safari + Chrome). Name and email only fill fields after an approval card.
+    public var browserModeEnabled: Bool = true
+    public var browserProfileName: String = ""
+    public var browserProfileEmail: String = ""
+
     public init() {}
+
+    /// Tolerant decoding: settings saved by an older build (missing newer keys) keep every value
+    /// they do have instead of failing and resetting the whole window to defaults.
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let defaults = BibSettings()
+        func value<T: Decodable>(_ key: CodingKeys, _ fallback: T) -> T {
+            (try? container.decodeIfPresent(T.self, forKey: key)) ?? fallback
+        }
+        pushToTalkHotkey = value(.pushToTalkHotkey, defaults.pushToTalkHotkey)
+        commandHUDHotkey = value(.commandHUDHotkey, defaults.commandHUDHotkey)
+        dictationHotkey = value(.dictationHotkey, defaults.dictationHotkey)
+        cancelHotkey = value(.cancelHotkey, defaults.cancelHotkey)
+        hotkeyBehavior = value(.hotkeyBehavior, defaults.hotkeyBehavior)
+        launchAtLogin = value(.launchAtLogin, defaults.launchAtLogin)
+        placement = value(.placement, defaults.placement)
+        language = value(.language, defaults.language)
+        micDeviceUID = value(.micDeviceUID, defaults.micDeviceUID)
+        speakReplies = value(.speakReplies, defaults.speakReplies)
+        outputDeviceUID = value(.outputDeviceUID, defaults.outputDeviceUID)
+        voiceVolume = value(.voiceVolume, defaults.voiceVolume)
+        muteDuringRecording = value(.muteDuringRecording, defaults.muteDuringRecording)
+        localModelTier = value(.localModelTier, defaults.localModelTier)
+        cloudBrainEnabled = value(.cloudBrainEnabled, defaults.cloudBrainEnabled)
+        cloudProvider = value(.cloudProvider, defaults.cloudProvider)
+        cloudModel = value(.cloudModel, defaults.cloudModel)
+        cloudRoutingMode = value(.cloudRoutingMode, defaults.cloudRoutingMode)
+        allowScreenContextToCloud = value(.allowScreenContextToCloud, defaults.allowScreenContextToCloud)
+        spicyMode = value(.spicyMode, defaults.spicyMode)
+        roastLevel = value(.roastLevel, defaults.roastLevel)
+        approvalPolicy = value(.approvalPolicy, defaults.approvalPolicy)
+        vonagePhone = value(.vonagePhone, defaults.vonagePhone)
+        dryRun = value(.dryRun, defaults.dryRun)
+        offlineOnly = value(.offlineOnly, defaults.offlineOnly)
+        tavilyEnabled = value(.tavilyEnabled, defaults.tavilyEnabled)
+        clickhouseMemoryEnabled = value(.clickhouseMemoryEnabled, defaults.clickhouseMemoryEnabled)
+        browserModeEnabled = value(.browserModeEnabled, defaults.browserModeEnabled)
+        browserProfileName = value(.browserProfileName, defaults.browserProfileName)
+        browserProfileEmail = value(.browserProfileEmail, defaults.browserProfileEmail)
+    }
 
     public var effectiveCloudModelLabel: String {
         cloudProvider.label(forModel: cloudModel)
@@ -488,7 +533,10 @@ public struct BibSettings: Codable, Equatable, Sendable {
             offline_only: offlineOnly,
             tavily_enabled: tavilyEnabled && !offlineOnly,
             clickhouse_memory_enabled: clickhouseMemoryEnabled,
-            network_online: networkOnline
+            network_online: networkOnline,
+            browser_mode_enabled: browserModeEnabled,
+            browser_profile_name: browserProfileName.trimmingCharacters(in: .whitespacesAndNewlines),
+            browser_profile_email: browserProfileEmail.trimmingCharacters(in: .whitespacesAndNewlines)
         )
     }
 }
@@ -519,6 +567,9 @@ public struct BibSettingsEnginePayload: Codable, Equatable, Sendable {
     public let tavily_enabled: Bool
     public let clickhouse_memory_enabled: Bool
     public let network_online: Bool
+    public let browser_mode_enabled: Bool
+    public let browser_profile_name: String
+    public let browser_profile_email: String
 }
 
 // MARK: - UserDefaults Persistence (Never Stores API Keys)
