@@ -658,6 +658,58 @@ _KIND_FAIL_LINES = {
     "reopen_group": "Couldn't reopen them.", "reopen_closed": "Couldn't reopen it.", "open_app": "Couldn't open that app.",
     "quit_apps": "Couldn't close that app.", "screenshot": "Couldn't take the screenshot.",
 }
+# ---- v1.0.4 (10:54): hands-free follow-up utterances act only when they clearly address Bip
+FOLLOWUP_COMMAND_VERBS = frozenset(
+    {"open", "close", "quit", "make", "take", "put", "search", "find", "type", "write", "send", "scroll", "click", "go",
+     "show", "turn", "set", "start", "stop", "undo", "crop", "save", "check", "play", "pause", "mute", "unmute",
+     "launch", "minimize", "maximize", "reopen", "restore", "recover", "delete", "cancel", "tell", "read", "copy",
+     "paste", "select", "press", "hit", "move", "resize", "lock", "switch", "skip", "resume", "hide", "bring",
+     "change", "empty", "rename", "create", "zoom", "reload", "refresh", "volume", "louder", "quieter", "next",
+     "previous", "screenshot", "snap", "kill", "exit", "revert", "add", "remove"}
+)
+_FOLLOWUP_FILLER_RE = re.compile(
+    r"^(?:(?:yeah|yes|yep|ok|okay|so|um+|uh+|uhm|and|now|hey|hi|alright|well|just|oh|actually|please|right|then)[\s,.!]+)+"
+)
+_BIP_NAME_RE = re.compile(r"\b(?:bip|beep|bipp|beeb|bib)\b")
+_ASK_BIP_RE = re.compile(r"^(?:can|could|would|will|do|did|are|is|have|what|what's|whats|how|who|where|when|why|which)\b")
+_OTHER_PEOPLE_RE = re.compile(r"\b(?:we|we'll|we're|we've|us|our|they|them|their|he|she|his|her|i|i'm|i've|i'll|my|me)\b")
+
+
+def addresses_bip(raw: str, *, awaiting_reply: bool = False, parses: Callable[[str], bool] | None = None) -> bool:
+    """True when a hands-free utterance (no wake word, no push-to-talk) clearly talks to Bip.
+
+    It names Bip; starts with a command verb; is a direct question to Bip ("can you ...", "what's your name",
+    a short "what time is it"); is a short (<= 8 words) reply while Bip waits for one; or the lane's grammar
+    parses it ("one more", "close it"). Anything else is ambient speech near Bip and is dropped silently.
+    """
+    text = " ".join(str(raw or "").lower().replace("\u2019", "'").split())
+    if not text:
+        return False
+    if _BIP_NAME_RE.search(text):
+        return True
+    s = _FOLLOWUP_FILLER_RE.sub("", text).strip(" ,.!?")
+    words = re.findall(r"[a-z0-9']+", s)
+    if not words:
+        return False
+    if words[0] in FOLLOWUP_COMMAND_VERBS:
+        return True
+    if len(words) > 25:
+        return False  # long run-on talk without "Bip" and without a command verb up front
+    if awaiting_reply and len(words) <= 8:
+        return True
+    if _ASK_BIP_RE.match(s):
+        if re.search(r"\b(?:you|your|you're|yours|ya|u)\b", s):
+            return True
+        if len(words) <= 8 and not _OTHER_PEOPLE_RE.search(s):
+            return True  # "what time is it", "what's the date today", "is slack open"
+    if parses is not None and len(words) <= 12:
+        try:
+            return bool(parses(s))
+        except Exception:  # noqa: BLE001
+            return False
+    return False
+
+
 _WINDOW_KIND_PREFIXES = ("window_", "tab_", "close_", "reopen_")
 _PEOPLE_APPS = frozenset({"Slack", "Telegram", "WhatsApp", "Messages", "Discord", "Mail", "Signal", "Microsoft Teams"})
 _SHORT_APPS = {"Google Chrome": "Chrome", "Visual Studio Code": "VS Code", "Microsoft Teams": "Teams", "System Settings": "Settings"}
@@ -2385,6 +2437,7 @@ class ConversationLane:
         self.turn_seen: set[str] = set()
         self.shaper = SpeechShaper()
         self.small_talk = SmallTalk()
+        self.last_spoken: tuple[str, float] = ("", 0.0)
         self.quick_state: Callable[[], Any] = lambda: None  # install(): quick_ops.get_state(daemon)
         self.shaping = os.environ.get("BIP_SPEECH_SHAPING", "on").strip().lower() not in {"off", "0", "false", "no"}
         self.pending_observe: Action | None = None
@@ -2871,6 +2924,22 @@ class ConversationLane:
         except Exception:  # noqa: BLE001
             return {}
 
+    def awaiting_reply(self) -> bool:
+        """Bip asked something and waits for the answer (a confirm, a choice, 'For how long?', 'Send it?', a '?')."""
+        now = time.monotonic()
+        if self.confirm_pending() or self.executor.pending_send:
+            return True
+        if self.mem.choice and self.mem.clock() - self.mem.choice_ts <= 120.0:
+            return True
+        if self.mem.timer_ask_ts and self.mem.clock() - self.mem.timer_ask_ts <= 90.0:
+            return True
+        line, ts = self.last_spoken
+        return bool(line) and line.rstrip().endswith("?") and now - ts <= 20.0
+
+    def note_spoken(self, line: str) -> None:
+        if line:
+            self.last_spoken = (line, time.monotonic())
+
     async def speak_result(self, out: dict[str, Any]) -> None:
         raw_line = str(out.get("speak", "") or "")
         line = ""
@@ -2885,9 +2954,11 @@ class ConversationLane:
                 line = dedupe_sentences(shaped, self.turn_seen)
             self.turn_speech_reason = merge_speech_reason(self.turn_speech_reason, reason)
             if line:
+                self.note_spoken(line)
                 await self._speak(line)
         if self.voice_mode == VOICE_MODE_TALKATIVE and not raw_line and self._speak is not None and out.get("grammar_segments"):
             line = self.deterministic_ack()
+            self.note_spoken(line)
             await self._speak(line)
         if self._record is not None:
             self._record(
@@ -3894,6 +3965,7 @@ def install(daemon: Any) -> ConversationLane:
         line = lane.prepare_speech(text)  # v1.0.4: the single choke point for every spoken line
         if not line:
             return 0.0
+        lane.note_spoken(line)
         return await orig_speak(line, emit_speaking=emit_speaking)
 
     orig_record = daemon.trace.record

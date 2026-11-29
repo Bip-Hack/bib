@@ -107,6 +107,7 @@ from core.telemetry import (
     TelemetryStore,
 )
 from core.voice import (
+    FOLLOWUP_WINDOW_SEC,
     DEFAULT_GRADIUM_VOICE_ID,
     DEFAULT_GRADIUM_VOICE_NAME,
     FAST_TEMPLATES,
@@ -2417,6 +2418,11 @@ class BipDaemon:
 
             conv_res = await _conversation.handle_turn(self, self.conversation, command_text, stt_ms=stt_ms)
             if conv_res is not None:  # grammar chain ran (0 model calls for parsed segments)
+                if self._state != "confirm" and conv_res.get("status") not in {"dropped"}:
+                    try:  # rapid chains keep their hands-free window (it counts from this turn's end)
+                        self.wake_engine.open_followup_window(FOLLOWUP_WINDOW_SEC)
+                    except Exception:  # noqa: BLE001
+                        pass
                 return conv_res
 
             if self._skip_next_auto_refresh:
@@ -2429,6 +2435,35 @@ class BipDaemon:
                 if agent_res is not None:
                     return agent_res
             return await self._run_text_turn_unlocked(command_text, stt_ms=stt_ms)
+
+    async def handle_heard(self, transcript: str, *, stt_ms: float = 0.0, source: str = "wake", raw: str = "") -> dict[str, Any] | None:
+        """A microphone transcript. Hands-free captures (follow-up window / always-listen: no wake word, no PTT) run
+        only when they clearly address Bip; ambient speech near Bip is dropped silently (v1.0.4, 10:54 stage P0)."""
+        if source == "hands_free" and not self._addresses_bip(raw or transcript, transcript):
+            self._log(f"[followup] ignored ambient speech: {transcript[:80]!r}")
+            self.trace.record("ambient", {"utterance_raw": transcript[:200], "source": source, "stt_ms": round(stt_ms, 1)})
+            await self._emit_status("wake_armed" if (self.wake_engine.enabled or self.wake_engine.always_listen) else "idle")
+            return None
+        return await self.handle_utterance(transcript, stt_ms=stt_ms)
+
+    def _addresses_bip(self, raw: str, transcript: str) -> bool:
+        lane = getattr(self, "conversation", None)
+        awaiting = bool(self._pending_turn_meta) or self._state == "confirm"
+        parses: Any = None
+        if lane is not None:
+            try:
+                awaiting = awaiting or lane.awaiting_reply()
+            except Exception:  # noqa: BLE001
+                pass
+
+            def parses(text: str) -> bool:
+                try:
+                    planned = lane.plan(text)
+                except Exception:  # noqa: BLE001
+                    return False
+                return bool(planned) and planned[0].action is not None
+
+        return _conversation.addresses_bip(raw, awaiting_reply=awaiting, parses=parses)
 
     async def run_text_turn(
         self,
@@ -3824,7 +3859,7 @@ class BipDaemon:
             trace_payload["recipe"] = recipe_match.recipe_name
         self.trace.record("turn", trace_payload)
         if not awaiting_confirm and self._state != "confirm":
-            self.wake_engine.open_followup_window(15.0)
+            self.wake_engine.open_followup_window(FOLLOWUP_WINDOW_SEC)
             await self._emit_status("wake_armed" if (self.wake_engine.enabled or self.wake_engine.always_listen) else "idle")
         elif awaiting_confirm and self._state != "confirm":
             await self._emit_status("confirm")
@@ -4125,7 +4160,7 @@ class BipDaemon:
         self._last_turn_utterance = clean_command
         self._last_turn_ts = self._clock()
         if self._state != "confirm":
-            self.wake_engine.open_followup_window(15.0)
+            self.wake_engine.open_followup_window(FOLLOWUP_WINDOW_SEC)
             await self._emit_status("wake_armed" if (self.wake_engine.enabled or self.wake_engine.always_listen) else "idle")
         return {
             "turn_id": turn_id,
@@ -4321,7 +4356,7 @@ class BipDaemon:
         )
         self._last_turn_utterance = clean_command
         self._last_turn_ts = self._clock()
-        self.wake_engine.open_followup_window(15.0)
+        self.wake_engine.open_followup_window(FOLLOWUP_WINDOW_SEC)
         await self._emit_status("wake_armed" if (self.wake_engine.enabled or self.wake_engine.always_listen) else "idle")
         return {
             "turn_id": turn_id,
@@ -4745,7 +4780,7 @@ class BipDaemon:
         )
         self._last_turn_utterance = clean_command
         self._last_turn_ts = self._clock()
-        self.wake_engine.open_followup_window(15.0)
+        self.wake_engine.open_followup_window(FOLLOWUP_WINDOW_SEC)
         await self._emit_status(
             "wake_armed" if (self.wake_engine.enabled or self.wake_engine.always_listen) else "idle"
         )
@@ -4861,7 +4896,7 @@ class BipDaemon:
                 }
             )
             await self._speak_line(ack)
-            self.wake_engine.open_followup_window(15.0)
+            self.wake_engine.open_followup_window(FOLLOWUP_WINDOW_SEC)
             await self._emit_status(
                 "wake_armed" if (self.wake_engine.enabled or self.wake_engine.always_listen) else "idle"
             )
@@ -6112,7 +6147,13 @@ async def _run_daemon_forever(
             log_fn(f"[stt] Warning: Whisper pre-warm skipped ({exc})")
 
         async def _on_audio_transcript(transcript: str, stt_ms: float) -> None:
-            await daemon.handle_utterance(transcript, stt_ms=stt_ms)
+            ctl = audio_controller
+            await daemon.handle_heard(
+                transcript,
+                stt_ms=stt_ms,
+                source=str(getattr(ctl, "last_capture_source", "") or "wake"),
+                raw=str(getattr(ctl, "last_raw_transcript", "") or transcript),
+            )
 
         async def _on_audio_status(state: str, rms: float) -> None:
             await daemon._emit_status(state, audio_rms=rms)
