@@ -37,7 +37,8 @@ SCREEN = {"x": 0, "y": 25, "w": 1512, "h": 920}
 class FakeMac:
     """Recording fake of BipNative + the AppleScript probes the lane reads (ground truth for the tests)."""
 
-    def __init__(self, *, chrome: bool = True, front: str = "Google Chrome", volume: int = 20) -> None:
+    def __init__(self, *, chrome: bool = True, front: str = "Google Chrome", volume: int = 20, tabs_visible: bool = True) -> None:
+        self.tabs_visible = tabs_visible  # False = like the daemon's CGWindowList probe: windows yes, tabs unknown
         self.calls: list[tuple[str, dict[str, Any]]] = []
         self.running: list[str] = ["Finder"] + (["Google Chrome"] if chrome else [])
         self.front = front if (chrome or front != "Google Chrome") else "Finder"
@@ -101,6 +102,10 @@ class FakeMac:
                 self.frames[app] = {"x": 0, "y": 25, "w": 756, "h": 920}
             elif layout == "right_half":
                 self.frames[app] = {"x": 756, "y": 25, "w": 756, "h": 920}
+            elif layout in {"bigger", "smaller"}:
+                f = self.frames.get(app, {"x": 400, "y": 200, "w": 700, "h": 500})
+                k = 1.2 if layout == "bigger" else 0.8
+                self.frames[app] = {**f, "w": min(SCREEN["w"], int(f["w"] * k)), "h": min(SCREEN["h"], int(f["h"] * k))}
             else:
                 self.frames[app] = {"x": 400, "y": 200, "w": 700, "h": 500}
             return {"ok": True}
@@ -147,10 +152,10 @@ class FakeMac:
         if app != "Google Chrome" or app not in self.running:
             return None
         if not self.windows:
-            return BrowserState(windows=0, tabs=0)
+            return BrowserState(windows=0, tabs=0 if self.tabs_visible else -1)
         return BrowserState(
             windows=len(self.windows),
-            tabs=self.windows[0][1],
+            tabs=self.windows[0][1] if self.tabs_visible else -1,
             front_id=str(self.windows[0][0]),
             ids=tuple(str(w[0]) for w in self.windows),
         )
@@ -191,10 +196,6 @@ class FakeMac:
 
     async def window_frame(self, app: str) -> dict[str, Any] | None:
         return dict(self.frames[app]) if app in self.frames else None
-
-    async def set_window_frame(self, app: str, frame: dict[str, Any]) -> bool:
-        self.frames[app] = {k: int(frame[k]) for k in ("x", "y", "w", "h")}
-        return True
 
     async def desktop(self, phrase: str) -> dict[str, Any] | None:
         words = phrase.split()
@@ -717,8 +718,68 @@ def test_install_talkative_mode_speaks_everything(monkeypatch: pytest.MonkeyPatc
     assert d.spoken == ["Boom, Slack is open!"]
 
 
-def test_parse_browser_state() -> None:
-    st = conv.parse_browser_state("3|2|1234|1234,99,7,")
-    assert st == BrowserState(windows=3, tabs=2, front_id="1234", ids=("1234", "99", "7"))
-    assert conv.parse_browser_state("none") is None
-    assert conv.parse_browser_state("0|0||") == BrowserState(windows=0, tabs=0, front_id="", ids=())
+def test_browser_state_from_cg_windows() -> None:
+    wins = [conv.CGWindow("Google Chrome", 7, 0, 0, 800, 600), conv.CGWindow("Slack", 3, 0, 0, 800, 600),
+            conv.CGWindow("Google Chrome", 9, 10, 10, 800, 600)]
+    st = conv.browser_state_from_windows("Google Chrome", wins)
+    assert st == BrowserState(windows=2, tabs=-1, front_id="7", ids=("7", "9"))
+    assert conv.browser_state_from_windows("Safari", wins).windows == 0
+
+
+def test_lane_sends_no_apple_events_to_other_apps() -> None:
+    """G49: Bip.app has no Automation grant, so any `tell application` would put a TCC prompt on screen."""
+    src = (pathlib.Path(conv.__file__)).read_text()
+    assert "tell application" not in src.lower()
+    assert "system events" not in src.lower()
+
+
+def test_chain_a_with_cg_ground_truth_only_tabs_unverified_and_silent() -> None:
+    """Like live: CGWindowList counts windows but not tabs. Tab segments are unverified, silent, never abort."""
+    mac = FakeMac(tabs_visible=False)
+    lane, model, _traces, spoken = make_lane(mac)
+    out = run(say(lane, CHAINS["CHAIN-A"]["one_utterance"]))
+    assert out is not None and all(s["ok"] for s in out["segments"]), out["segments"]
+    verified = [s["verified"] for s in out["segments"]]
+    assert verified[0] is None and verified[1] is None  # tab open / tab close: no tab ground truth
+    assert all(v is True for v in verified[2:8])  # windows: CG ground truth
+    assert spoken == [] and model.texts == [] and out["speech_reason"] == "none"
+    assert len(mac.windows) == 5 and mac.wallpaper == "W0"
+
+
+def test_g50_close_all_of_them_closes_only_the_group_and_never_quits_the_browser() -> None:
+    mac = FakeMac()
+    lane, *_ = make_lane(mac)
+    run(say(lane, "open a window one more one more"))
+    run(say(lane, "close all of them"))
+    assert [w[0] for w in mac.windows] == [mac.original_id]
+    assert not [c for c in mac.calls if c[0] == "quit_app"]
+    assert "Google Chrome" in mac.running
+    # With no group at all: a short failure line, nothing closed, nothing quit.
+    mac2 = FakeMac()
+    lane2, _m, _t, spoken2 = make_lane(mac2)
+    run(say(lane2, "open chrome"))
+    run(say(lane2, "close all of them"))
+    assert len(mac2.windows) == 1 and "Google Chrome" in mac2.running
+    assert not [c for c in mac2.calls if c[0] in {"quit_app", "press_keys"}]
+    assert spoken2 == ["Nothing to close."]
+
+
+def test_browser_and_window_chords_with_repeats() -> None:
+    mac = FakeMac()
+    lane, model, _traces, spoken = make_lane(mac)
+    out = run(say(lane, "next tab one more go back reload minimize it"))
+    assert out is not None
+    assert [s["kind"] for s in out["segments"]] == ["keys"] * 5
+    keys = [a["keys"] for n, a in mac.calls if n == "press_keys"]
+    assert keys == ["ctrl+tab", "ctrl+tab", "cmd+[", "cmd+r", "cmd+m"]
+    assert model.texts == [] and spoken == []
+    # "go back to slack" stays an app switch, never browser back.
+    run(say(lane, "open slack scroll down go back to telegram"))
+    assert mac.front == "Telegram"
+
+
+def test_browser_chord_without_a_browser_says_so() -> None:
+    mac = FakeMac(chrome=False, front="Finder")
+    lane, _model, _traces, spoken = make_lane(mac)
+    run(say(lane, "reload the page"))
+    assert spoken == ["No browser window open."]

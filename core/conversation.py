@@ -154,8 +154,12 @@ SPLIT_VERBS = frozenset(
         "open", "close", "make", "put", "take", "set", "go", "show", "hide", "minimize", "maximize", "scroll",
         "type", "switch", "move", "mute", "unmute", "play", "pause", "undo", "redo", "restore", "reopen",
         "delete", "copy", "paste", "select", "zoom", "quit", "launch", "start", "turn", "volume", "swap",
-        "capture", "screenshot", "bring", "create", "new", "resize", "center", "focus",
+        "capture", "screenshot", "bring", "create", "new", "resize", "center", "focus", "reload", "refresh",
     }
+)
+# Verbs that are a whole command alone ("reload minimize it" = two segments; but "open new tab" stays one).
+_STANDALONE_VERBS = frozenset(
+    {"reload", "refresh", "mute", "unmute", "undo", "redo", "minimize", "maximize", "pause", "paste", "hide"}
 )
 # After these heads the rest of the segment is free text: never split it on verbs.
 _FREE_TEXT_HEADS = frozenset({"type", "write", "search", "say", "send", "text", "message", "remind", "note", "google"})
@@ -309,7 +313,8 @@ def _segment_tokens(tokens: list[str]) -> list[str]:
         if tok in SPLIT_VERBS and _clean_segment(cur) and not free:
             prev = cur[-1] if cur else ""
             head = _clean_segment(cur)
-            if prev not in _NO_SPLIT_BEFORE_PREV and not (len(head) == 1 and head[0] in SPLIT_VERBS):
+            bare = len(head) == 1 and head[0] in SPLIT_VERBS and head[0] not in _STANDALONE_VERBS
+            if prev not in _NO_SPLIT_BEFORE_PREV and not bare:
                 flush()
         cur.append(tok)
         i += 1
@@ -440,6 +445,20 @@ _APP_ALIASES = {
     "spotify": "Spotify", "mail": "Mail", "music": "Music", "terminal": "Terminal", "calendar": "Calendar",
     "reminders": "Reminders", "messages": "Messages", "keynote": "Keynote", "photo booth": "Photo Booth",
 }
+
+
+_KEY_GRAMMAR: tuple[tuple[str, str, str], ...] = (
+    (r"(?:go\s+to\s+(?:the\s+)?)?next\s+tab|(?:switch\s+to\s+)?(?:the\s+)?next\s+tab|tab\s+(?:right|forward)", "ctrl+tab", "browser"),
+    (r"(?:go\s+to\s+(?:the\s+)?)?(?:previous|prev|last)\s+tab|(?:switch\s+to\s+)?(?:the\s+)?previous\s+tab|tab\s+(?:left|back)", "ctrl+shift+tab", "browser"),
+    (r"go\s+back|back|(?:go\s+to\s+(?:the\s+)?)?previous\s+page|page\s+back", "cmd+[", "browser"),
+    (r"go\s+forward|forward|(?:go\s+to\s+(?:the\s+)?)?next\s+page|page\s+forward", "cmd+]", "browser"),
+    (r"(?:reload|refresh)(?:\s+(?:it|the\s+page|this\s+page|the\s+tab|this))?", "cmd+r", "browser"),
+    (r"zoom\s+in(?:\s+(?:on\s+)?(?:the\s+page|it))?|make\s+(?:the\s+)?(?:text|page|font)\s+bigger", "cmd+=", "browser"),
+    (r"zoom\s+out(?:\s+(?:of\s+)?(?:the\s+page|it))?|make\s+(?:the\s+)?(?:text|page|font)\s+smaller", "cmd+-", "browser"),
+    (r"(?:reset\s+(?:the\s+)?zoom|actual\s+size)", "cmd+0", "browser"),
+    (r"minimi[sz]e(?:\s+(?:it|that|this|the\s+window|this\s+window))?", "cmd+m", "front"),
+    (r"hide(?:\s+(?:it|that|this|the\s+app|this\s+app))?", "cmd+h", "front"),
+)
 
 
 def _count_from(text: str, default: int = 1) -> int:
@@ -632,12 +651,15 @@ def parse_segment(segment: str, mem: WorkingMemory, ctx: ParseContext) -> Action
     m = re.fullmatch(rf"(?:close|shut)\s+({_GROUP})(?:\s+(?:windows|tabs|apps|ones))?", s)
     if m:
         size = _group_size(m.group(1))
-        if mem.pair and (re.search(r"\bboth\b", s) or not mem.open_group()):
-            return Action("quit_apps", {"apps": list(mem.pair)})
-        if mem.open_group():
+        group = mem.open_group()
+        window_group = bool(group) and mem.burst_kind in {"window", "tab"}
+        if window_group:
             return Action("close_group", {"size": size})
-        if len(mem.apps) >= 2 and size == 2:
-            return Action("quit_apps", {"apps": mem.apps[:2]})
+        # G50: quitting by pronoun only for apps Bip itself opened as a pair or an app burst, never a browser.
+        apps = list(mem.pair) if mem.pair else ([e.app for e in group] if mem.burst_kind == "app" else [])
+        apps = [x for x in apps if x and x not in _BROWSERS]
+        if len(apps) >= 2 or (apps and size in {None, 1}):
+            return Action("quit_apps", {"apps": apps[-size:] if size else apps})
         return Action("close_group", {"size": size})
     m = re.fullmatch(
         rf"(?:open|bring)\s+({_GROUP})\s+(?:again|back)|reopen\s+({_GROUP})|(?:bring|get)\s+({_GROUP})\s+back|(?:open|reopen)\s+(?:all\s+)?(?:the\s+)?closed\s+(?:windows|tabs|ones)",
@@ -683,6 +705,11 @@ def parse_segment(segment: str, mem: WorkingMemory, ctx: ParseContext) -> Action
         tail = s
         amt = 5 if _AMOUNT_RE.search(tail) else (1 if _SMALL_RE.search(tail) else 3)
         return Action("scroll", {"direction": direction, "amount": amt})
+
+    # --- plain chords: browser tab/history navigation, window minimize/hide, page zoom
+    for pattern, keys, scope in _KEY_GRAMMAR:
+        if re.fullmatch(pattern, s):
+            return Action("keys", {"keys": keys, "scope": scope})
 
     # --- "close it": newest closable entity
     if re.fullmatch(rf"(?:close|quit|kill|exit|shut)\s+{_PRON}(?:\s+(?:down|now))?", s):
@@ -740,7 +767,6 @@ class Effects(Protocol):
     async def restore_wallpaper(self) -> dict[str, Any]: ...
     async def volume(self) -> tuple[int, bool] | None: ...
     async def window_frame(self, app: str) -> dict[str, Any] | None: ...
-    async def set_window_frame(self, app: str, frame: Mapping[str, Any]) -> bool: ...
     async def desktop(self, phrase: str) -> dict[str, Any] | None: ...
 
 
@@ -873,8 +899,8 @@ class ChainExecutor:
     async def _chord_with_count_effect(self, app: str, keys: str, *, field_name: str, delta: int, cap: float) -> BrowserState | None:
         before = await self.fx.browser_state(app)
         await self._tool("press_keys", {"keys": keys})
-        if before is None:
-            return None
+        if before is None or getattr(before, field_name) < 0:
+            return None  # no ground truth for this field (tabs via CGWindowList): unverified, silent, go on
         target = getattr(before, field_name) + delta
 
         async def _done() -> bool:
@@ -919,14 +945,14 @@ class ChainExecutor:
         if k == "tab_new":
             app = await self._browser_target(must_exist=False, what="tab")
             st = await self._chord_with_count_effect(app, "cmd+t", field_name="tabs", delta=1, cap=CAP_KEYS)
-            self._burst_add(Entity(kind="tab", app=app, ref=st.front_id if st else ""))
-            return st is not None
+            self._burst_add(Entity(kind="tab", app=app, ref=""))
+            return True if st is not None else None
         if k == "tab_close":
             app = await self._browser_target(must_exist=True, what="tab")
             before = await self.fx.browser_state(app)
             if before is not None and before.windows == 0:
                 raise ActionFailed("No browser tab open.")
-            if before is not None and before.tabs <= 1:
+            if before is not None and 0 <= before.tabs <= 1:
                 # Closing the last tab closes its window: count windows instead.
                 st = await self._chord_with_count_effect(app, "cmd+w", field_name="windows", delta=-1, cap=CAP_WINDOW)
             else:
@@ -936,12 +962,12 @@ class ChainExecutor:
                 ent.closed = True
             mem.closed_group = [ent] if ent is not None else [Entity(kind="tab", app=app, closed=True)]
             mem.last_reversible = "close"
-            return st is not None
+            return True if st is not None else None
         if k == "window_new":
             app = await self._browser_target(must_exist=False, what="window")
             st = await self._chord_with_count_effect(app, "cmd+n", field_name="windows", delta=1, cap=CAP_WINDOW)
             self._burst_add(Entity(kind="window", app=app, ref=st.front_id if st else ""))
-            return st is not None
+            return True if st is not None else None
         if k == "window_close":
             app = await self._browser_target(must_exist=True, what="window")
             st = await self._close_front_window(app)
@@ -958,7 +984,8 @@ class ChainExecutor:
                 group = group[-int(size) :]
             if not group:
                 raise ActionFailed("Nothing to close.")
-            verified_all = True
+            # G50: a group closes ONLY its own windows/tabs with chords; never quit_app, never a window outside it.
+            verified_all: bool | None = True
             for ent in reversed(group):
                 self._check_abort()
                 if ent.kind == "window":
@@ -969,10 +996,15 @@ class ChainExecutor:
                             continue
                         if st is not None and st.front_id != ent.ref:
                             await self.fx.raise_window(ent.app, ent.ref)
+                            st = await self.fx.browser_state(ent.app)
+                            if st is not None and st.front_id != ent.ref:
+                                raise ActionFailed("Couldn't reach those windows.")
+                    elif (await self.fx.front_app()).lower() != ent.app.lower():
+                        await self._activate(ent.app)
                     ok = await self._close_front_window(ent.app)
                 else:
                     ok = await self._close_tab_in(ent.app)
-                verified_all = verified_all and bool(ok)
+                verified_all = None if ok is None or verified_all is None else (verified_all and bool(ok))
                 ent.closed = True
             mem.closed_group = list(group)
             mem.last_reversible = "close"
@@ -991,7 +1023,8 @@ class ChainExecutor:
                 self._check_abort()
                 before = await self.fx.browser_state(app)
                 await self._tool("press_keys", {"keys": "cmd+shift+t"})
-                if before is not None:
+                observable = before is not None and (ent.kind == "window" or before.tabs >= 0)
+                if observable and before is not None:
 
                     async def _changed(b: BrowserState = before) -> bool:
                         st = await self.fx.browser_state(app)
@@ -1043,12 +1076,11 @@ class ChainExecutor:
             app = ent.app if ent is not None and ent.app else await self.fx.front_app()
             if not app or app.lower() in _NON_TARGET_FRONT:
                 raise ActionFailed("No window to resize.")
+            layout = "maximize" if k == "window_bigger" else "smaller"
             if k == "window_smaller" and mem.frame_prev is not None and mem.frame_app == app:
-                ok = await self.fx.set_window_frame(app, mem.frame_prev)
-                mem.frame_prev = None
-                return ok
+                layout = "center"  # back from maximized to a normal centered window
             before = await self.fx.window_frame(app)
-            res = await self._tool("arrange_window", {"app": app, "layout": "maximize" if k == "window_bigger" else "center"})
+            res = await self._tool("arrange_window", {"app": app, "layout": layout})
             if not res.get("ok", True):
                 raise ActionFailed("Couldn't resize it.")
 
@@ -1056,16 +1088,18 @@ class ChainExecutor:
                 return before is None or (await self.fx.window_frame(app)) != before
 
             ok = await wait_for(_frame_changed, CAP_FRAME)
-            mem.frame_prev = before
+            mem.frame_prev = before if k == "window_bigger" else None
             mem.frame_app = app
-            mem.last_reversible = "frame"
-            return ok
+            mem.last_reversible = "frame" if k == "window_bigger" else ""
+            return ok if before is not None else None
         if k == "frame_restore":
             if mem.frame_prev is None:
                 raise ActionFailed("Nothing to put back.")
-            ok = await self.fx.set_window_frame(mem.frame_app, mem.frame_prev)
+            res = await self._tool("arrange_window", {"app": mem.frame_app, "layout": "center"})
             mem.frame_prev = None
-            return ok
+            if not res.get("ok", True):
+                raise ActionFailed("Couldn't resize it.")
+            return None
         if k == "wallpaper_set":
             ent = mem.latest(("screenshot", "file"))
             if ent is None or not ent.ref:
@@ -1190,22 +1224,32 @@ class ChainExecutor:
             await self._place(right, "right_half")
             mem.pair = [left, right]
             return True
+        if k == "keys":
+            if a.get("scope") == "browser":
+                app = await self._browser_target(must_exist=True, what="window")
+            else:
+                ent = mem.latest(("window", "app"))
+                app = ent.app if ent is not None and ent.app else ""
+                front = await self.fx.front_app()
+                if app and front.lower() != app.lower() and app in await self.fx.running_apps():
+                    await self._activate(app)
+            res = await self._tool("press_keys", {"keys": str(a["keys"])})
+            if not res.get("ok", True):
+                raise ActionFailed("That didn't work.")
+            return None
         if k == "resize_side":
             if len(mem.pair) != 2:
                 raise ActionFailed("Nothing side by side.")
             left, right = mem.pair
-            lf = await self.fx.window_frame(left)
-            rf = await self.fx.window_frame(right)
-            if lf is None or rf is None:
-                raise ActionFailed("Couldn't read the windows.")
-            x0 = int(lf["x"])
-            total = int(rf["x"]) + int(rf["w"]) - x0
-            grow_left = (a.get("side") == "left") == bool(a.get("grow", True))
-            lw = int(total * (0.62 if grow_left else 0.38))
-            ok1 = await self.fx.set_window_frame(left, {"x": x0, "y": lf["y"], "w": lw, "h": lf["h"]})
-            ok2 = await self.fx.set_window_frame(right, {"x": x0 + lw, "y": rf["y"], "w": total - lw, "h": rf["h"]})
-            self._tools.append({"tool": "set_window_frame", "args": {"left": left, "w": lw, "right": right}, "ok": ok1 and ok2, "ms": 0.0})
-            return ok1 and ok2
+            target = left if a.get("side") == "left" else right
+            before = await self.fx.window_frame(target)
+            res = await self._tool("arrange_window", {"app": target, "layout": "bigger" if a.get("grow", True) else "smaller"})
+            if not res.get("ok", True):
+                raise ActionFailed("Couldn't resize it.")
+            after = await self.fx.window_frame(target)
+            if before is None or after is None:
+                return None
+            return (after["w"] > before["w"]) == bool(a.get("grow", True))
         raise ActionFailed("I can't do that yet.")
 
     def _two_apps(self) -> list[str]:
@@ -1241,9 +1285,9 @@ class ChainExecutor:
         await self._chord_with_count_effect(app, keys, field_name="windows", delta=-1, cap=CAP_WINDOW)
         return True
 
-    async def _close_tab_in(self, app: str) -> bool:
-        await self._chord_with_count_effect(app, "cmd+w", field_name="tabs", delta=-1, cap=CAP_KEYS)
-        return True
+    async def _close_tab_in(self, app: str) -> bool | None:
+        st = await self._chord_with_count_effect(app, "cmd+w", field_name="tabs", delta=-1, cap=CAP_KEYS)
+        return True if st is not None else None
 
     def _burst_add(self, ent: Entity, *, push: bool = True) -> None:
         mem = self.mem
@@ -1642,52 +1686,13 @@ class ConversationLane:
 # --------------------------------------------------------------------------------------------------------------
 
 _OSASCRIPT = "/usr/bin/osascript"
-_CHROME_STATE_AS = (
-    "on run argv\n"
-    "  set appName to item 1 of argv\n"
-    "  if application appName is not running then return \"none\"\n"
-    "  tell application appName\n"
-    "    set n to count of windows\n"
-    "    if n is 0 then return \"0|0||\"\n"
-    "    set t to count of tabs of front window\n"
-    "    set f to (id of front window) as text\n"
-    "    set ids to \"\"\n"
-    "    repeat with w in windows\n"
-    "      set ids to ids & ((id of w) as text) & \",\"\n"
-    "    end repeat\n"
-    "    return (n as text) & \"|\" & (t as text) & \"|\" & f & \"|\" & ids\n"
-    "  end tell\n"
-    "end run\n"
-)
-_CHROME_RAISE_AS = (
-    "on run argv\n"
-    "  set appName to item 1 of argv\n"
-    "  set wid to (item 2 of argv) as integer\n"
-    "  tell application appName to set index of (first window whose id is wid) to 1\n"
-    "  return \"ok\"\n"
-    "end run\n"
-)
+# Standard Additions only (no Apple Event to another app, so no Automation prompt).
 _VOLUME_AS = "set s to get volume settings\nreturn ((output volume of s) as text) & \"|\" & ((output muted of s) as text)"
-_WINDOW_FRAME_AS = (
-    "on run argv\n"
-    "  tell application \"System Events\" to tell process (item 1 of argv)\n"
-    "    if (count of windows) is 0 then return \"\"\n"
-    "    set p to position of front window\n"
-    "    set z to size of front window\n"
-    "    return ((item 1 of p) as text) & \"|\" & ((item 2 of p) as text) & \"|\" & ((item 1 of z) as text) & \"|\" & ((item 2 of z) as text)\n"
-    "  end tell\n"
-    "end run\n"
+_WINDOW_APPS_NO_TABS = -1  # CGWindowList sees windows, not tabs: tab counts are unknown (segment stays unverified)
+_IGNORED_OWNERS = frozenset(
+    {"bipoverlay", "bipnative", "bip", "dock", "window server", "control center", "systemuiserver",
+     "notification center", "wallpaper", "spotlight", "screenshot", "loginwindow"}
 )
-_SET_WINDOW_FRAME_AS = (
-    "on run argv\n"
-    "  tell application \"System Events\" to tell process (item 1 of argv)\n"
-    "    set position of front window to {(item 2 of argv) as integer, (item 3 of argv) as integer}\n"
-    "    set size of front window to {(item 4 of argv) as integer, (item 5 of argv) as integer}\n"
-    "  end tell\n"
-    "  return \"ok\"\n"
-    "end run\n"
-)
-_SCRIPTABLE_BROWSERS = frozenset({"Google Chrome", "Chromium", "Brave Browser", "Microsoft Edge", "Arc"})
 
 
 def _osascript(script: str, *args: str, timeout: float = 2.0) -> tuple[int, str]:
@@ -1701,24 +1706,171 @@ def _osascript(script: str, *args: str, timeout: float = 2.0) -> tuple[int, str]
         return 1, ""
 
 
-def parse_browser_state(raw: str) -> BrowserState | None:
-    if not raw or raw == "none":
-        return None
-    parts = raw.split("|")
+@dataclass(slots=True)
+class CGWindow:
+    owner: str
+    wid: int
+    x: int
+    y: int
+    w: int
+    h: int
+
+
+def list_cg_windows(driver: Any | None = None) -> list[CGWindow]:
+    """On-screen layer-0 app windows, front to back, via CGWindowListCopyWindowInfo (no TCC, no Apple Event).
+
+    Reuses desktop_control's CoreGraphics loader; owner names and bounds need no Screen Recording grant.
+    """
+    import ctypes
+
+    from core.desktop_control import CoreGraphicsScrollDriver, _CGRect
+
+    drv = driver if driver is not None else _cg_driver()
+    if drv is None or not drv._ensure_loaded():
+        return []
+    cg, cf = drv._cg, drv._cf
+    enc = CoreGraphicsScrollDriver._UTF8_ENCODING
+    keys = {n: cf.CFStringCreateWithCString(None, n.encode(), enc) for n in
+            ("kCGWindowOwnerName", "kCGWindowLayer", "kCGWindowBounds", "kCGWindowNumber")}
+    arr = cg.CGWindowListCopyWindowInfo(CoreGraphicsScrollDriver._K_CG_WINDOW_LIST_ON_SCREEN_NO_DESKTOP, 0)
+    out: list[CGWindow] = []
     try:
-        ids = tuple(x for x in (parts[3].split(",") if len(parts) > 3 else []) if x)
-        return BrowserState(windows=int(parts[0]), tabs=int(parts[1] or 0), front_id=parts[2] if len(parts) > 2 else "", ids=ids)
-    except (ValueError, IndexError):
-        return None
+        if not arr:
+            return []
+        buf = ctypes.create_string_buffer(256)
+        for idx in range(min(int(cf.CFArrayGetCount(arr)), 200)):
+            d = cf.CFArrayGetValueAtIndex(arr, idx)
+            if not d:
+                continue
+            num = ctypes.c_int64(0)
+            lv = cf.CFDictionaryGetValue(d, keys["kCGWindowLayer"])
+            if lv:
+                cf.CFNumberGetValue(lv, CoreGraphicsScrollDriver._K_CF_NUMBER_SINT64, ctypes.byref(num))
+            if num.value != 0:
+                continue
+            ov = cf.CFDictionaryGetValue(d, keys["kCGWindowOwnerName"])
+            owner = buf.value.decode("utf-8", "ignore").strip() if ov and cf.CFStringGetCString(ov, buf, 256, enc) else ""
+            if not owner or owner.lower() in _IGNORED_OWNERS:
+                continue
+            rect = _CGRect()
+            bv = cf.CFDictionaryGetValue(d, keys["kCGWindowBounds"])
+            if not (bv and cg.CGRectMakeWithDictionaryRepresentation(bv, ctypes.byref(rect))):
+                continue
+            if rect.size.width < 100.0 or rect.size.height < 100.0:
+                continue
+            wid = ctypes.c_int64(0)
+            nv = cf.CFDictionaryGetValue(d, keys["kCGWindowNumber"])
+            if nv:
+                cf.CFNumberGetValue(nv, CoreGraphicsScrollDriver._K_CF_NUMBER_SINT64, ctypes.byref(wid))
+            out.append(CGWindow(owner, int(wid.value), int(rect.origin.x), int(rect.origin.y),
+                                int(rect.size.width), int(rect.size.height)))
+        return out
+    finally:
+        if arr:
+            cf.CFRelease(arr)
+        for k in keys.values():
+            if k:
+                cf.CFRelease(k)
+
+
+_CG_DRIVER: Any | None = None
+
+
+def _cg_driver() -> Any | None:
+    global _CG_DRIVER
+    if _CG_DRIVER is None:
+        try:
+            from core.desktop_control import CoreGraphicsScrollDriver
+
+            _CG_DRIVER = CoreGraphicsScrollDriver()
+        except Exception:  # noqa: BLE001 - no CoreGraphics (Linux CI): every probe reads as unknown
+            return None
+    return _CG_DRIVER
+
+
+def browser_state_from_windows(app: str, windows: Sequence[CGWindow]) -> BrowserState:
+    mine = [w for w in windows if w.owner.lower() == app.lower()]
+    return BrowserState(
+        windows=len(mine),
+        tabs=_WINDOW_APPS_NO_TABS,
+        front_id=str(mine[0].wid) if mine else "",
+        ids=tuple(str(w.wid) for w in mine),
+    )
+
+
+class _ObjC:
+    """Minimal Objective-C runtime bridge over ctypes for NSWorkspace desktop pictures (no PyObjC, no TCC)."""
+
+    def __init__(self) -> None:
+        import ctypes
+
+        self.c = ctypes
+        self.objc = ctypes.CDLL("/usr/lib/libobjc.A.dylib")
+        ctypes.CDLL("/System/Library/Frameworks/AppKit.framework/AppKit")
+        self.objc.objc_getClass.restype = ctypes.c_void_p
+        self.objc.objc_getClass.argtypes = [ctypes.c_char_p]
+        self.objc.sel_registerName.restype = ctypes.c_void_p
+        self.objc.sel_registerName.argtypes = [ctypes.c_char_p]
+        self._send = self.objc.objc_msgSend
+
+    def send(self, obj: Any, sel: str, *args: Any, restype: Any = None, argtypes: Sequence[Any] = ()) -> Any:
+        c = self.c
+        self._send.restype = restype if restype is not None else c.c_void_p
+        self._send.argtypes = [c.c_void_p, c.c_void_p, *argtypes]
+        return self._send(obj, self.objc.sel_registerName(sel.encode()), *args)
+
+    def cls(self, name: str) -> Any:
+        return self.objc.objc_getClass(name.encode())
+
+    def nsstring(self, text: str) -> Any:
+        return self.send(self.cls("NSString"), "stringWithUTF8String:", text.encode(), argtypes=[self.c.c_char_p])
+
+    def screens(self) -> list[Any]:
+        arr = self.send(self.cls("NSScreen"), "screens")
+        n = int(self.send(arr, "count", restype=self.c.c_ulong) or 0)
+        return [self.send(arr, "objectAtIndex:", i, argtypes=[self.c.c_ulong]) for i in range(n)]
+
+    def desktop_paths(self) -> list[str]:
+        ws = self.send(self.cls("NSWorkspace"), "sharedWorkspace")
+        out = []
+        for scr in self.screens():
+            url = self.send(ws, "desktopImageURLForScreen:", scr, argtypes=[self.c.c_void_p])
+            path = self.send(url, "path") if url else None
+            raw = self.send(path, "UTF8String", restype=self.c.c_char_p) if path else None
+            out.append(raw.decode("utf-8", "ignore") if raw else "")
+        return out
+
+    def set_desktop(self, path: str) -> bool:
+        c = self.c
+        ws = self.send(self.cls("NSWorkspace"), "sharedWorkspace")
+        url = self.send(self.cls("NSURL"), "fileURLWithPath:", self.nsstring(path), argtypes=[c.c_void_p])
+        opts = self.send(self.cls("NSDictionary"), "dictionary")
+        ok = True
+        for scr in self.screens():
+            err = c.c_void_p(0)
+            res = self.send(
+                ws, "setDesktopImageURL:forScreen:options:error:", url, scr, opts, c.byref(err),
+                restype=c.c_bool, argtypes=[c.c_void_p, c.c_void_p, c.c_void_p, c.c_void_p],
+            )
+            ok = ok and bool(res)
+        return ok
 
 
 class DaemonEffects:
-    """Effects over the running daemon: guarded native tools, lsappinfo/CG front app, AppleScript probes."""
+    """Effects over the running daemon with ZERO Apple Events to other apps (G49: Bip.app has no Automation grant).
+
+    Window ground truth: CGWindowList. Actions: the guarded native tools (press_keys, open_app, arrange_window,
+    open_file, set_volume). Desktop picture: NSWorkspace through the ObjC runtime, exact restore from an Index.plist
+    snapshot. Volume read: Standard Additions. Whatever cannot be read leaves the segment unverified, never a prompt.
+    """
 
     def __init__(self, daemon: Any) -> None:
         self.d = daemon
         self.turn_id = ""
         self._step = 0
+        self._wall_prev: list[str] = []
+        self._wall_plist: bytes | None = None
+        self._objc: _ObjC | None = None
 
     async def front_app(self) -> str:
         fn = getattr(self.d, "_real_front_app_fn", None)
@@ -1727,7 +1879,7 @@ class DaemonEffects:
         try:
             name, _rect = await asyncio.to_thread(fn)
             return str(name or "")
-        except Exception:
+        except Exception:  # noqa: BLE001 - unknown front app reads as ""
             return ""
 
     async def tool(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
@@ -1749,7 +1901,7 @@ class DaemonEffects:
                 return {"ok": False, "status": "denied", "detail": decision.reason}
             if decision.tier == SafetyTier.CONFIRM_REQUIRED:
                 return {"ok": False, "status": "needs_confirm", "detail": decision.reason}
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - a broken firewall denies
             return {"ok": False, "status": "denied", "detail": f"firewall: {exc}"}
         t0 = time.perf_counter()
         res = await d._execute_tool(self.turn_id, name, dict(args), step=self._step)
@@ -1766,28 +1918,48 @@ class DaemonEffects:
                     detail=str(res.get("detail", "")),
                 )
             )
-        except Exception:
-            pass
+        except Exception as exc:  # noqa: BLE001 - the overlay cue is best effort
+            self.d._log(f"[conversation] tool_event broadcast failed: {exc}")
         return res
 
+    async def _windows(self) -> list[CGWindow]:
+        try:
+            return await asyncio.to_thread(list_cg_windows)
+        except Exception:  # noqa: BLE001 - unreadable reads as no ground truth
+            return []
+
     async def browser_state(self, app: str) -> BrowserState | None:
-        if app not in _SCRIPTABLE_BROWSERS:
+        if app not in _BROWSERS:
             return None
-        rc, out = await asyncio.to_thread(_osascript, _CHROME_STATE_AS, app)
-        return parse_browser_state(out) if rc == 0 else None
+        if _cg_driver() is None:
+            return None
+        return browser_state_from_windows(app, await self._windows())
 
     async def raise_window(self, app: str, window_id: str) -> bool:
-        if app not in _SCRIPTABLE_BROWSERS or not window_id.isdigit():
-            return False
-        rc, _ = await asyncio.to_thread(_osascript, _CHROME_RAISE_AS, app, window_id)
-        return rc == 0
+        """Bring one of `app`'s windows to the front with the system's cmd+` window cycle (a native chord)."""
+        for _ in range(8):
+            st = await self.browser_state(app)
+            if st is None or window_id not in st.ids:
+                return False
+            if st.front_id == window_id:
+                return True
+            before = st.front_id
+            await self.tool("press_keys", {"keys": "cmd+`"})
+
+            async def _cycled(b: str = before) -> bool:
+                s2 = await self.browser_state(app)
+                return s2 is not None and s2.front_id != b
+
+            await wait_for(_cycled, CAP_KEYS)
+        st = await self.browser_state(app)
+        return st is not None and st.front_id == window_id
 
     async def running_apps(self) -> list[str]:
         from core.desktop_control import list_running_user_apps
 
         try:
             return list(await asyncio.to_thread(list_running_user_apps))
-        except Exception:
+        except Exception:  # noqa: BLE001
             return []
 
     async def take_screenshot(self) -> str:
@@ -1797,14 +1969,10 @@ class DaemonEffects:
         intent = detect_desktop_intent("take a screenshot", episodic=d.episodic, front_app="", active_url="")
         if intent is None:
             return ""
-
-        async def _no_tool(tool: str, args: dict[str, Any]) -> dict[str, Any]:
-            return await self.tool(tool, args)
-
         res = await execute_desktop_intent(
             intent,
             episodic=d.episodic,
-            execute_tool_fn=_no_tool,
+            execute_tool_fn=self.tool,
             front_app=d._context.front_app,
             window_title=d._context.window_title,
             active_url=d._context.active_url,
@@ -1838,16 +2006,51 @@ class DaemonEffects:
             )
         )
 
+    def _index_plist(self) -> pathlib.Path:
+        return pathlib.Path(self.d.wallpaper_manager._macos_wallpaper_index_plist)
+
+    def _set_wallpaper_sync(self, path: str) -> dict[str, Any]:
+        from core.camera_and_wallpaper import validate_image_path
+
+        safe = validate_image_path(path, allowed_roots=self.d.wallpaper_manager.allowed_roots)
+        if self._objc is None:
+            self._objc = _ObjC()
+        if not self._wall_prev:
+            self._wall_prev = self._objc.desktop_paths()
+            plist = self._index_plist()
+            if plist.is_file() and not plist.is_symlink():
+                self._wall_plist = plist.read_bytes()
+        ok = self._objc.set_desktop(str(safe))
+        return {"ok": ok, "image_path": str(safe), "previous_wallpapers": list(self._wall_prev)}
+
+    def _restore_wallpaper_sync(self) -> dict[str, Any]:
+        if not self._wall_prev and self._wall_plist is None:
+            return {"ok": False, "error": "No saved wallpaper to restore"}
+        if self._wall_plist is not None:
+            plist = self._index_plist()
+            if not plist.is_symlink():
+                plist.write_bytes(self._wall_plist)
+                self.d.wallpaper_manager._reload_wallpaper_agent()
+                self._wall_plist = None
+                self._wall_prev = []
+                return {"ok": True, "restored": [str(plist)]}
+        if self._objc is None:
+            self._objc = _ObjC()
+        prev = next((p for p in self._wall_prev if p), "")
+        ok = bool(prev) and self._objc.set_desktop(prev)
+        self._wall_prev = []
+        return {"ok": ok, "restored": [prev] if ok else []}
+
     async def set_wallpaper(self, path: str) -> dict[str, Any]:
         try:
-            return dict(await asyncio.to_thread(self.d.wallpaper_manager.set_wallpaper, path))
-        except Exception as exc:
+            return await asyncio.to_thread(self._set_wallpaper_sync, path)
+        except Exception as exc:  # noqa: BLE001 - reported as a failure line
             return {"ok": False, "error": str(exc)}
 
     async def restore_wallpaper(self) -> dict[str, Any]:
         try:
-            return dict(await asyncio.to_thread(self.d.wallpaper_manager.restore_wallpaper))
-        except Exception as exc:
+            return await asyncio.to_thread(self._restore_wallpaper_sync)
+        except Exception as exc:  # noqa: BLE001
             return {"ok": False, "error": str(exc)}
 
     async def volume(self) -> tuple[int, bool] | None:
@@ -1861,20 +2064,10 @@ class DaemonEffects:
             return None
 
     async def window_frame(self, app: str) -> dict[str, Any] | None:
-        rc, out = await asyncio.to_thread(_osascript, _WINDOW_FRAME_AS, app)
-        parts = out.split("|") if rc == 0 else []
-        if len(parts) != 4:
-            return None
-        try:
-            x, y, w, h = (int(float(p)) for p in parts)
-        except ValueError:
-            return None
-        return {"x": x, "y": y, "w": w, "h": h}
-
-    async def set_window_frame(self, app: str, frame: Mapping[str, Any]) -> bool:
-        vals = [str(int(frame.get(k, 0))) for k in ("x", "y", "w", "h")]
-        rc, _ = await asyncio.to_thread(_osascript, _SET_WINDOW_FRAME_AS, app, *vals)
-        return rc == 0
+        for w in await self._windows():
+            if w.owner.lower() == app.lower():
+                return {"x": w.x, "y": w.y, "w": w.w, "h": w.h}
+        return None
 
 
 def install(daemon: Any) -> ConversationLane:
