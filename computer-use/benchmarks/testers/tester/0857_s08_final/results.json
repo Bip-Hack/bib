@@ -1,0 +1,247 @@
+{
+ "aborted": "",
+ "results": [
+  {
+   "id": "OPENER",
+   "category": "stage",
+   "utterance": "BIP, I'm on in five. Turn on Do Not Disturb, open the deck, put Keynote on the left and Notes on the right, and start a four-and-a-half minute timer.",
+   "via": "ipc",
+   "verdict": "PASS",
+   "fails": [],
+   "wall_ms": 1768,
+   "turn_id": "t_d284dc26",
+   "bip_total_ms": 1700.78,
+   "bip_context_front_app": "Google Chrome",
+   "bip_elements": 0,
+   "real_front_before": "Google Chrome",
+   "real_front_after": "Notes",
+   "steps": [
+    {
+     "tool": "system_toggle",
+     "args": {
+      "setting": "dnd",
+      "state": "on"
+     },
+     "outcome": "ok",
+     "detail": "dnd -> on (control_center_option_click)"
+    },
+    {
+     "tool": "open_app",
+     "args": {
+      "app": "Keynote"
+     },
+     "outcome": "ok",
+     "detail": "Opened Keynote (window brought forward)"
+    },
+    {
+     "tool": "arrange_window",
+     "args": {
+      "app": "Keynote",
+      "layout": "left_half"
+     },
+     "outcome": "ok",
+     "detail": "Keynote -> left_half"
+    },
+    {
+     "tool": "open_app",
+     "args": {
+      "app": "Notes"
+     },
+     "outcome": "ok",
+     "detail": "Opened Notes (window brought forward)"
+    },
+    {
+     "tool": "arrange_window",
+     "args": {
+      "app": "Notes",
+      "layout": "right_half"
+     },
+     "outcome": "ok",
+     "detail": "Notes -> right_half"
+    },
+    {
+     "tool": "start_timer",
+     "args": {
+      "duration_sec": 270,
+      "label": "Pitch"
+     },
+     "outcome": "ok",
+     "detail": "tm_313173:270s"
+    }
+   ],
+   "spoken": "",
+   "status": "ok",
+   "raw_model": "",
+   "model": "distil_iter5_qwen35_2b/q8-g64",
+   "checks": [
+    {
+     "kind": "app_running",
+     "ok": true,
+     "why": "Keynote running=True"
+    },
+    {
+     "kind": "app_running",
+     "ok": true,
+     "why": "Notes running=True"
+    },
+    {
+     "kind": "window_left_half",
+     "ok": true,
+     "why": "Keynote window {'x1': 0, 'x2': 864, 'y': 33, 'title': '', 'mini': False, 'screen_w': 1728} want window_left_half"
+    },
+    {
+     "kind": "window_right_half",
+     "ok": true,
+     "why": "Notes window {'x1': 864, 'x2': 1728, 'y': 33, 'title': 'Notes \u2013 23 notes', 'mini': False, 'screen_w': 1728} want window_right_half"
+    },
+    {
+     "kind": "no_error_steps",
+     "ok": true,
+     "why": "error steps: "
+    },
+    {
+     "kind": "overlay_caps",
+     "ok": true,
+     "why": "review: "
+    },
+    {
+     "kind": "latency_max_ms",
+     "ok": true,
+     "why": "total_post_release_ms=1700.78 budget 3000"
+    }
+   ],
+   "events": [
+    "transcript",
+    "status",
+    "status",
+    "tool_event",
+    "tool_event",
+    "tool_event",
+    "tool_event",
+    "tool_event",
+    "timer_update",
+    "tool_event",
+    "latency"
+   ],
+   "mid_caps": [],
+   "ts": "2026-11-29T08:57:34"
+  },
+  {
+   "id": "RESTORE-DND",
+   "category": "stage",
+   "utterance": "turn off do not disturb",
+   "via": "ipc",
+   "verdict": "PASS",
+   "fails": [],
+   "wall_ms": 751,
+   "turn_id": "t_94538e53",
+   "bip_total_ms": 623.27,
+   "bip_context_front_app": "Notes",
+   "bip_elements": 40,
+   "real_front_before": "Notes",
+   "real_front_after": "Notes",
+   "steps": [
+    {
+     "tool": "system_toggle",
+     "args": {
+      "setting": "dnd",
+      "state": "off"
+     },
+     "outcome": "ok",
+     "detail": "dnd -> off (control_center_option_click)"
+    }
+   ],
+   "spoken": "",
+   "status": "ok",
+   "raw_model": "<tool_call>\n<function=system_toggle>\n<parameter=setting>\ndnd\n</parameter>\n<parameter=state>\noff\n</parameter>\n</function>\n</tool_call>",
+   "model": "distil_iter5_qwen35_2b/q8-g64",
+   "checks": [
+    {
+     "kind": "no_error_steps",
+     "ok": true,
+     "why": "error steps: "
+    }
+   ],
+   "events": [
+    "transcript",
+    "status",
+    "status",
+    "tool_event",
+    "latency"
+   ],
+   "mid_caps": [],
+   "ts": "2026-11-29T08:57:36"
+  },
+  {
+   "id": "RESTORE-TIMER",
+   "category": "stage",
+   "utterance": "cancel the timer",
+   "via": "ipc",
+   "verdict": "PASS",
+   "fails": [],
+   "wall_ms": 540,
+   "turn_id": "t_11e7b97d",
+   "bip_total_ms": 408.98,
+   "bip_context_front_app": "Notes",
+   "bip_elements": 40,
+   "real_front_before": "Notes",
+   "real_front_after": "Notes",
+   "steps": [
+    {
+     "tool": "press_keys",
+     "args": {
+      "keys": "cmd+r"
+     },
+     "outcome": "ok",
+     "detail": "cmd+r"
+    }
+   ],
+   "spoken": "",
+   "status": "ok",
+   "raw_model": "<tool_call>\n<function=press_keys>\n<parameter=keys>\ncmd+r\n</parameter>\n</function>\n</tool_call>",
+   "model": "distil_iter5_qwen35_2b/q8-g64",
+   "checks": [
+    {
+     "kind": "no_error_steps",
+     "ok": true,
+     "why": "error steps: "
+    },
+    {
+     "kind": "overlay_caps",
+     "ok": true,
+     "why": "review: "
+    }
+   ],
+   "events": [
+    "transcript",
+    "status",
+    "status",
+    "tool_event",
+    "latency"
+   ],
+   "mid_caps": [],
+   "ts": "2026-11-29T08:57:39"
+  }
+ ],
+ "tcc_prompts": [
+  {
+   "ts": "08:57:29",
+   "kind": "Prompting policy",
+   "service": "AppleEvents",
+   "subject": "com.apple.iWork.Keynote",
+   "msg": "E  tccd[412:2b5c260] [com.apple.TCC:access] Prompting policy for hardened runtime; service: kTCCServiceAppleEvents requires entitlement com.apple.security.automation.apple-events but it is missing for accessing={TCCDProcess: identifier=com.apple.iWork.Keynote, pid=55312, auid=501, euid=501, binary_p"
+  },
+  {
+   "ts": "08:57:29",
+   "kind": "Prompting policy",
+   "service": "AppleEvents",
+   "subject": "com.apple.appkit.xpc.ThemeWidgetControlViewService",
+   "msg": "E  tccd[412:2b5b435] [com.apple.TCC:access] Prompting policy for hardened runtime; service: kTCCServiceAppleEvents requires entitlement com.apple.security.automation.apple-events but it is missing for responsible={TCCDProcess: identifier=com.apple.iWork.Keynote, pid=55312, auid=501, euid=501, respon"
+  }
+ ],
+ "chrome_cleanup": {
+  "qa_windows_closed": 0,
+  "qa_close_failed": 0,
+  "details": []
+ }
+}

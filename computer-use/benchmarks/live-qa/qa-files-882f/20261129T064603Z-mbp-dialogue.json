@@ -1,0 +1,100 @@
+{
+  "utc": "2026-11-29T06:46:03.547925+00:00",
+  "scope": "isolated BipDaemon / private UI socket / real files; no model, GUI or voice",
+  "sources": {
+    "daemon.py": "6fc6c6c521db903473b03c1b7d174004b99060e973393f662f1f117a767fd5cc",
+    "desktop_control.py": "f8c6bb49559779a32e5c282656e70046772027bab9762e4f0282f49b337a01a8"
+  },
+  "cases": {
+    "D1-choose": {
+      "status": "FAIL",
+      "turns": [
+        {
+          "utterance": "restore report from Trash",
+          "turn_completed": true,
+          "feedback": [
+            "Recovered report-July.txt from Trash.",
+            "Recovered report-July.txt from Trash."
+          ],
+          "expected": {
+            ".Trash/report-July.txt": "July",
+            ".Trash/report-June.txt": "June"
+          },
+          "actual": {
+            ".Trash/report-June.txt": "June",
+            "report-July.txt": "July"
+          }
+        },
+        {
+          "utterance": "the June one",
+          "turn_completed": true,
+          "feedback": [
+            "No local model loaded.",
+            "No local model loaded."
+          ],
+          "expected": {
+            ".Trash/report-July.txt": "July",
+            "report-June.txt": "June"
+          },
+          "actual": {
+            ".Trash/report-June.txt": "June",
+            "report-July.txt": "July"
+          }
+        }
+      ]
+    },
+    "D2-cancel": {
+      "status": "FAIL",
+      "turns": [
+        {
+          "utterance": "restore report from Trash",
+          "turn_completed": true,
+          "feedback": [
+            "Recovered report-July.txt from Trash.",
+            "Recovered report-July.txt from Trash."
+          ],
+          "expected": {
+            ".Trash/report-July.txt": "July",
+            ".Trash/report-June.txt": "June"
+          },
+          "actual": {
+            ".Trash/report-June.txt": "June",
+            "report-July.txt": "July"
+          }
+        },
+        {
+          "utterance": "never mind",
+          "turn_completed": true,
+          "feedback": [
+            "No local model loaded.",
+            "No local model loaded."
+          ],
+          "expected": {
+            ".Trash/report-July.txt": "July",
+            ".Trash/report-June.txt": "June"
+          },
+          "actual": {
+            ".Trash/report-June.txt": "June",
+            "report-July.txt": "July"
+          }
+        },
+        {
+          "utterance": "the first one",
+          "turn_completed": true,
+          "feedback": [
+            "No local model loaded.",
+            "No local model loaded."
+          ],
+          "expected": {
+            ".Trash/report-July.txt": "July",
+            ".Trash/report-June.txt": "June"
+          },
+          "actual": {
+            ".Trash/report-June.txt": "June",
+            "report-July.txt": "July"
+          }
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,100 @@
+{
+  "utc": "2026-11-29T06:47:44.869368+00:00",
+  "scope": "isolated BipDaemon / private UI socket / real files; no model, GUI or voice",
+  "sources": {
+    "daemon.py": "640a130e06cbd3cdfdc5a1ebd2761dd7c740697587a65a1d01d14d8614710dc8",
+    "desktop_control.py": "7f99f65c57bbfe025b684b44364544f5763fdff8f0f1793ad8241e78f8f50133"
+  },
+  "cases": {
+    "D1-choose": {
+      "status": "PASS",
+      "turns": [
+        {
+          "utterance": "restore report from Trash",
+          "turn_completed": true,
+          "feedback": [
+            "I found 2 matching files in Trash: report-July.txt and report-June.txt. Which one should I restore?",
+            "I found 2 matching files in Trash: report-July.txt and report-June.txt. Which one should I restore?"
+          ],
+          "expected": {
+            ".Trash/report-July.txt": "July",
+            ".Trash/report-June.txt": "June"
+          },
+          "actual": {
+            ".Trash/report-July.txt": "July",
+            ".Trash/report-June.txt": "June"
+          }
+        },
+        {
+          "utterance": "the June one",
+          "turn_completed": true,
+          "feedback": [
+            "Recovered report-June.txt from Trash.",
+            "Recovered report-June.txt from Trash."
+          ],
+          "expected": {
+            ".Trash/report-July.txt": "July",
+            "report-June.txt": "June"
+          },
+          "actual": {
+            ".Trash/report-July.txt": "July",
+            "report-June.txt": "June"
+          }
+        }
+      ]
+    },
+    "D2-cancel": {
+      "status": "PASS",
+      "turns": [
+        {
+          "utterance": "restore report from Trash",
+          "turn_completed": true,
+          "feedback": [
+            "I found 2 matching files in Trash: report-July.txt and report-June.txt. Which one should I restore?",
+            "I found 2 matching files in Trash: report-July.txt and report-June.txt. Which one should I restore?"
+          ],
+          "expected": {
+            ".Trash/report-July.txt": "July",
+            ".Trash/report-June.txt": "June"
+          },
+          "actual": {
+            ".Trash/report-July.txt": "July",
+            ".Trash/report-June.txt": "June"
+          }
+        },
+        {
+          "utterance": "never mind",
+          "turn_completed": true,
+          "feedback": [
+            "Left them in Trash.",
+            "Left them in Trash."
+          ],
+          "expected": {
+            ".Trash/report-July.txt": "July",
+            ".Trash/report-June.txt": "June"
+          },
+          "actual": {
+            ".Trash/report-July.txt": "July",
+            ".Trash/report-June.txt": "June"
+          }
+        },
+        {
+          "utterance": "the first one",
+          "turn_completed": true,
+          "feedback": [
+            "No local model loaded.",
+            "No local model loaded."
+          ],
+          "expected": {
+            ".Trash/report-July.txt": "July",
+            ".Trash/report-June.txt": "June"
+          },
+          "actual": {
+            ".Trash/report-July.txt": "July",
+            ".Trash/report-June.txt": "June"
+          }
+        }
+      ]
+    }
+  }
+}
