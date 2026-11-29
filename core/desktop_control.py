@@ -263,11 +263,13 @@ DESKTOP_ACTIONS: frozenset[str] = frozenset(
         "web_media",
         "smart_scroll",
         "browser_nav",
+        "switch_back_app",
         "shortcut_action",
         "relative_volume",
         "direct_type",
         "undo_last",
         "what_did_you_do",
+        "local_datetime",
         "delete_file_confirm",
     }
 )
@@ -2969,6 +2971,23 @@ def _is_chrome_like_app(front_app: str) -> bool:
     return low in {"google chrome", "chrome", "chromium"}
 
 
+def _is_browser_app(front_app: str) -> bool:
+    low = str(front_app or "").strip().lower()
+    return low in {
+        "google chrome",
+        "chrome",
+        "chromium",
+        "safari",
+        "arc",
+        "brave browser",
+        "firefox",
+        "microsoft edge",
+        "orion",
+        "dia",
+        "zen",
+    }
+
+
 def perform_smart_scroll(
     direction: str = "down",
     *,
@@ -3000,22 +3019,8 @@ def perform_smart_scroll(
     driver = scroll_driver or CoreGraphicsScrollDriver()
     sleeper = sleep_fn or time.sleep
 
-    # Handle edge jumps ("top" / "bottom")
+    # Handle edge jumps ("top" / "bottom") — ZERO osascript 'tell application' (avoids Automation TCC prompts)
     if norm_edge in {"top", "bottom"}:
-        if _is_chrome_like_app(front_app):
-            script = _CHROME_SCROLL_TOP_AS if norm_edge == "top" else _CHROME_SCROLL_BOTTOM_AS
-            rc, _out, _err = _run_static_osascript(script, runner=runner)
-            if rc == 0:
-                return {
-                    "ok": True,
-                    "direction": norm_dir,
-                    "edge": norm_edge,
-                    "region": norm_region,
-                    "amount": clamped_amount,
-                    "steps": 1,
-                    "total_px": 0,
-                    "method": "chrome_js",
-                }
         chord = "cmd+up" if norm_edge == "top" else "cmd+down"
         if press_keys_fn is not None:
             press_keys_fn(chord)
@@ -3030,10 +3035,11 @@ def perform_smart_scroll(
                 "total_px": 0,
                 "method": "key_chord",
             }
-        key_script = _KEY_CMD_UP_AS if norm_edge == "top" else _KEY_CMD_DOWN_AS
-        rc, _out, err = _run_static_osascript(key_script, runner=runner)
+        ok = False
+        if hasattr(driver, "post_key_chord"):
+            ok = bool(driver.post_key_chord(chord))  # type: ignore[union-attr]
         return {
-            "ok": rc == 0,
+            "ok": ok,
             "direction": norm_dir,
             "edge": norm_edge,
             "region": norm_region,
@@ -3042,7 +3048,7 @@ def perform_smart_scroll(
             "steps": 1,
             "total_px": 0,
             "method": "key_chord",
-            "error": err if rc != 0 else "",
+            "error": "" if ok else f"Failed to post key chord {chord}",
         }
 
     # Resolve target window bounds
@@ -3462,6 +3468,12 @@ _DRAFT_TEXT_SHORT_RE = re.compile(
     r"^text\s+(?P<contact>saved\s+messages|[A-Za-z][A-Za-z0-9._-]{1,30})\s+(?P<msg>.+)$",
     re.IGNORECASE,
 )
+_DRAFT_CONTACT_ONLY_RE = re.compile(
+    r"^(?:write\s+to|message|draft\s+(?:a\s+)?message\s+to|text)\s+"
+    r"(?P<contact>[A-Za-z][A-Za-z0-9 ._-]{0,40})$",
+    re.IGNORECASE,
+)
+_DRAFT_LEADING_MY_RE = re.compile(r"^my\s+", re.IGNORECASE)
 _KINSHIP_CONTACT_RE = re.compile(
     r"^my\s+(?P<rel>mom|mum|mother|dad|father|wife|husband|brother|sister|partner)$",
     re.IGNORECASE,
@@ -3476,9 +3488,12 @@ _BROWSER_NAV_PATTERNS: tuple[tuple[str, re.Pattern[str], bool], ...] = (
     ), False),
     ("new_tab", re.compile(r"^(?:open\s+(?:a\s+)?)?new\s+tab$", re.IGNORECASE), False),
     ("close_tab", re.compile(r"^close\s+(?:this\s+|the\s+|current\s+)?tab$", re.IGNORECASE), False),
-    ("next_tab", re.compile(r"^(?:go\s+to\s+|switch\s+to\s+)?next\s+tab$", re.IGNORECASE), False),
+    ("next_tab", re.compile(
+        r"^(?:(?:go\s+to|switch\s+to)\s+)?(?:the\s+)?next\s+tab$",
+        re.IGNORECASE,
+    ), False),
     ("prev_tab", re.compile(
-        r"^(?:go\s+to\s+|switch\s+to\s+)?(?:previous|prev|last)\s+tab$",
+        r"^(?:(?:go\s+to|switch\s+to)\s+)?(?:the\s+)?(?:previous|prev|last)\s+tab$",
         re.IGNORECASE,
     ), False),
     ("reload", re.compile(
@@ -3642,11 +3657,133 @@ _SHORTCUT_ACTION_PATTERNS: tuple[tuple[str, str, str, re.Pattern[str]], ...] = (
     ("zoom_in", "cmd+=", "Zoomed in.", re.compile(r"^zoom\s+in$", re.IGNORECASE)),
     ("zoom_out", "cmd+-", "Zoomed out.", re.compile(r"^zoom\s+out$", re.IGNORECASE)),
     (
+        "text_bigger",
+        "cmd+=",
+        "Made text bigger.",
+        re.compile(
+            r"^(?:"
+            r"make\s+(?:the\s+|this\s+)?(?:text|font)(?:\s+size)?\s+"
+            r"(?:(?:a\s+(?:bit|little)\s+)?(?:bigger|larger))"
+            r"|(?:increase|enlarge)\s+(?:the\s+|this\s+)?(?:text|font)(?:\s+size)?"
+            r"|(?:bigger|larger)\s+(?:text|font)(?:\s+size)?"
+            r")$",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "text_smaller",
+        "cmd+-",
+        "Made text smaller.",
+        re.compile(
+            r"^(?:"
+            r"make\s+(?:the\s+|this\s+)?(?:text|font)(?:\s+size)?\s+"
+            r"(?:(?:a\s+(?:bit|little)\s+)?smaller)"
+            r"|(?:decrease|reduce|shrink)\s+(?:the\s+|this\s+)?(?:text|font)(?:\s+size)?"
+            r"|smaller\s+(?:text|font)(?:\s+size)?"
+            r")$",
+            re.IGNORECASE,
+        ),
+    ),
+    (
         "reset_zoom",
         "cmd+0",
         "Reset zoom.",
         re.compile(r"^(?:reset\s+zoom|zoom\s+reset|actual\s+size)$", re.IGNORECASE),
     ),
+)
+
+_CLOSE_ALL_WINDOWS_RE = re.compile(
+    r"^close\s+(?:all(?:\s+of)?(?:\s+the)?\s+(?:(?P<app1>[A-Za-z0-9][A-Za-z0-9 ._+-]{0,40})\s+)?windows|"
+    r"every\s+(?:(?P<app2>[A-Za-z0-9][A-Za-z0-9 ._+-]{0,40})\s+)?window)$",
+    re.IGNORECASE,
+)
+_CLOSE_ALL_WINDOW_GENERIC_WORDS: frozenset[str] = frozenset(
+    {"open", "the", "my", "current", "these", "active", "visible"}
+)
+
+# --- local_datetime (N20 & L24: offline local date/day/time) ---
+_LOCAL_DATE_RE = re.compile(
+    r"^(?:"
+    r"what(?:'s|\u2019s|\s+is)\s+(?:the\s+)?(?:current\s+)?(?:date|day)(?:\s+(?:today|is\s+it|of\s+the\s+week))?"
+    r"|what(?:'s|\u2019s|\s+is)\s+today(?:'s|\u2019s)?\s+(?:date|day)"
+    r"|what\s+(?:date|day)\s+is\s+(?:it|today)(?:\s+today)?"
+    r"|tell\s+me\s+(?:the\s+|today(?:'s|\u2019s)?\s+)(?:date|day)(?:\s+today)?"
+    r")$",
+    re.IGNORECASE,
+)
+_LOCAL_TIME_RE = re.compile(
+    r"^(?:"
+    r"what\s+time\s+is\s+it(?:\s+(?:now|right\s+now))?"
+    r"|what(?:'s|\u2019s|\s+is)\s+the\s+(?:current\s+)?time(?:\s+(?:now|right\s+now))?"
+    r"|tell\s+me\s+the\s+(?:current\s+)?time"
+    r")$",
+    re.IGNORECASE,
+)
+
+# --- switch_back_app (R19: deterministic app switch-back) ---
+_SWITCH_BACK_APP_RE = re.compile(
+    r"^(?:go\s+back\s+to|switch\s+back\s+to|return\s+to|back\s+to)\s+"
+    r"(?P<app>[a-z0-9][a-z0-9 ._-]{1,30})$",
+    re.IGNORECASE,
+)
+_SWITCH_BACK_EXCLUDED: frozenset[str] = frozenset(
+    {
+        "downloads",
+        "downloads folder",
+        "trash",
+        "the trash",
+        "trashcan",
+        "trash can",
+        "bin",
+        "recycle bin",
+        "desktop",
+        "desktop folder",
+        "documents",
+        "documents folder",
+        "pictures",
+        "pictures folder",
+        "applications",
+        "applications folder",
+        "home",
+        "home folder",
+        "movies",
+        "movies folder",
+        "recents",
+        "recent files",
+        "files",
+        "my files",
+        "top",
+        "the top",
+        "bottom",
+        "the bottom",
+        "start",
+        "the start",
+        "beginning",
+        "the beginning",
+        "previous page",
+        "the previous page",
+        "last page",
+        "the last page",
+        "page",
+        "the page",
+        "previous tab",
+        "the previous tab",
+        "last tab",
+        "the last tab",
+        "previous window",
+        "the previous window",
+        "previous app",
+        "the previous app",
+        "normal",
+        "default",
+        "sleep",
+        "work",
+    }
+)
+_SWITCH_BACK_EXCLUDED_WORD_RE = re.compile(
+    r"\b(?:page|tab|window|folder|wallpaper|background|top|bottom|beginning|start|"
+    r"previous|last|old|original|downloads|trash|trashcan|desktop|documents|recents)\b",
+    re.IGNORECASE,
 )
 
 _HIDE_CURRENT_APP_RE = re.compile(
@@ -3724,6 +3861,22 @@ _DIRECT_TYPE_RE = re.compile(
     r"(?:\s+(?:saying|that\s+says|with\s+text)|\s*:)?"
     r"\s+(?P<text>.+)$",
     re.IGNORECASE,
+)
+_DIRECT_TYPE_SUBMIT_SUFFIX_RE = re.compile(
+    r"(?:,?\s+and\s+(?:press|hit)\s+(?:enter|return)|,?\s+and\s+submit)\s*$",
+    re.IGNORECASE,
+)
+_EDITABLE_TEXT_ROLES: frozenset[str] = frozenset(
+    {
+        "axtextfield",
+        "axtextarea",
+        "axsearchfield",
+        "axcombobox",
+        "textfield",
+        "textarea",
+        "searchfield",
+        "combobox",
+    }
 )
 _DIRECT_TYPE_MESSAGING_GUARD_RE = re.compile(
     r"^(?:"
@@ -4018,14 +4171,22 @@ def _detect_draft_message_intent(
         explicit_app = lead_m.group("app").strip().lower()
         working = lead_m.group("rest").strip()
 
+    contact = ""
+    message = ""
     match = _DRAFT_EXPLICIT_RE.match(working) or _DRAFT_TEXT_SHORT_RE.match(working)
-    if not match:
-        return None
-
-    contact = match.group("contact").strip()
-    message = match.group("msg").strip()
-    if not contact or not message:
-        return None
+    if match:
+        contact = match.group("contact").strip()
+        message = match.group("msg").strip()
+        if not contact or not message:
+            return None
+    else:
+        contact_only_m = _DRAFT_CONTACT_ONLY_RE.match(working)
+        if not contact_only_m:
+            return None
+        contact = contact_only_m.group("contact").strip()
+        message = ""
+        if not contact:
+            return None
 
     # Optional "in telegram" / "in slack" attached to contact or trailing end of message
     if not explicit_app:
@@ -4033,19 +4194,25 @@ def _detect_draft_message_intent(
         if c_app:
             explicit_app = c_app.group("app").strip().lower()
             contact = contact[: c_app.start()].strip()
-    if not explicit_app:
+    if not explicit_app and message:
         m_app = _DRAFT_TRAILING_APP_RE.search(message)
         if m_app:
             explicit_app = m_app.group("app").strip().lower()
             message = message[: m_app.start()].strip()
 
-    if not contact or not message:
+    if not contact:
+        return None
+    if match and not message:
         return None
 
-    # Strip leading "my " from kinship contacts ("my mom" -> "mom")
+    # Strip leading possessive "my " from contact ("my mom" -> "mom")
     kin_m = _KINSHIP_CONTACT_RE.fullmatch(contact)
     if kin_m:
         contact = kin_m.group("rel")
+    elif _DRAFT_LEADING_MY_RE.match(contact):
+        stripped_contact = _DRAFT_LEADING_MY_RE.sub("", contact).strip()
+        if stripped_contact:
+            contact = stripped_contact
 
     front_low = str(front_app or "").strip().lower()
     is_saved_messages = contact.lower() == "saved messages"
@@ -4059,6 +4226,12 @@ def _detect_draft_message_intent(
     else:
         return None
 
+    spoken_ack = (
+        f"Draft ready for {contact} — want me to send it?"
+        if message
+        else f"What would you like to write to {contact}?"
+    )
+
     return DesktopIntent(
         action="draft_message",
         sub_action=target_app.lower(),
@@ -4069,7 +4242,7 @@ def _detect_draft_message_intent(
             "message": message,
             "explicit_app": bool(explicit_app or is_saved_messages),
         },
-        spoken_ack=f"Draft ready for {contact} — want me to send it?",
+        spoken_ack=spoken_ack,
         confirm_required=False,
         raw_utterance=utterance,
         normalized_utterance=normalized,
@@ -4161,6 +4334,73 @@ def _canonicalize_hide_app_name(raw_app: str) -> str:
     return clean
 
 
+def _detect_local_datetime_intent(
+    normalized: str,
+    *,
+    utterance: str,
+) -> DesktopIntent | None:
+    """Detect offline local date, day, or time questions (N20 & L24)."""
+    if not normalized:
+        return None
+    if _LOCAL_DATE_RE.fullmatch(normalized):
+        return DesktopIntent(
+            action="local_datetime",
+            sub_action="date",
+            params={"kind": "date"},
+            spoken_ack="",
+            confirm_required=False,
+            raw_utterance=utterance,
+            normalized_utterance=normalized,
+        )
+    if _LOCAL_TIME_RE.fullmatch(normalized):
+        return DesktopIntent(
+            action="local_datetime",
+            sub_action="time",
+            params={"kind": "time"},
+            spoken_ack="",
+            confirm_required=False,
+            raw_utterance=utterance,
+            normalized_utterance=normalized,
+        )
+    return None
+
+
+def _detect_switch_back_app_intent(
+    raw_clean: str,
+    normalized: str,
+    *,
+    utterance: str,
+) -> DesktopIntent | None:
+    """Detect deterministic app switch-back commands like 'Go back to Slack.' (R19)."""
+    if not raw_clean or not normalized:
+        return None
+    m = _SWITCH_BACK_APP_RE.fullmatch(raw_clean)
+    if not m:
+        return None
+    raw_app = m.group("app").strip()
+    low_app = _WHITESPACE_RE.sub(" ", raw_app.lower()).strip()
+    if not low_app:
+        return None
+    if low_app in _SWITCH_BACK_EXCLUDED or _SWITCH_BACK_EXCLUDED_WORD_RE.search(low_app):
+        return None
+    if low_app.startswith(("the ", "my ")):
+        return None
+    if low_app in KNOWN_WEB_SERVICES and low_app not in _CANONICAL_APP_NAMES:
+        return None
+    if not _APP_NAME_SAFE_RE.fullmatch(raw_app):
+        return None
+    canonical_app = _canonicalize_hide_app_name(raw_app)
+    return DesktopIntent(
+        action="switch_back_app",
+        sub_action=canonical_app.lower(),
+        params={"app": canonical_app},
+        spoken_ack=f"Switched back to {canonical_app}.",
+        confirm_required=False,
+        raw_utterance=utterance,
+        normalized_utterance=normalized,
+    )
+
+
 def _detect_shortcut_action_intent(
     raw_clean: str,
     normalized: str,
@@ -4182,6 +4422,26 @@ def _detect_shortcut_action_intent(
                 raw_utterance=utterance,
                 normalized_utterance=normalized,
             )
+
+    close_all_m = _CLOSE_ALL_WINDOWS_RE.fullmatch(raw_clean)
+    if close_all_m:
+        raw_target = str(close_all_m.group("app1") or close_all_m.group("app2") or "").strip()
+        canonical_app = ""
+        if raw_target and raw_target.lower() not in _CLOSE_ALL_WINDOW_GENERIC_WORDS:
+            if not _APP_NAME_SAFE_RE.fullmatch(raw_target):
+                return None
+            canonical_app = _canonicalize_hide_app_name(raw_target)
+        return DesktopIntent(
+            action="shortcut_action",
+            sub_action="close_all_windows",
+            params={"keys": "cmd+alt+w", "app": canonical_app},
+            spoken_ack=(
+                f"Closed all {canonical_app} windows." if canonical_app else "Closed all windows."
+            ),
+            confirm_required=False,
+            raw_utterance=utterance,
+            normalized_utterance=normalized,
+        )
 
     if _HIDE_CURRENT_APP_RE.fullmatch(normalized):
         return DesktopIntent(
@@ -4234,7 +4494,16 @@ def _detect_direct_type_intent(
         return None
 
     nl_tok = str(m.group("nl") or "").strip().lower()
-    raw_text = _strip_surrounding_quotes(str(m.group("text") or "").strip())
+    raw_body = str(m.group("text") or "").strip()
+    submit = False
+    sub_m = _DIRECT_TYPE_SUBMIT_SUFFIX_RE.search(raw_body)
+    if sub_m:
+        candidate_body = raw_body[: sub_m.start()].strip()
+        if candidate_body:
+            raw_body = candidate_body
+            submit = True
+
+    raw_text = _strip_surrounding_quotes(raw_body)
     if not raw_text:
         return None
 
@@ -4244,7 +4513,7 @@ def _detect_direct_type_intent(
     return DesktopIntent(
         action="direct_type",
         sub_action="new_line" if prepend_newline else "type",
-        params={"text": final_text, "new_line": prepend_newline, "submit": False},
+        params={"text": final_text, "new_line": prepend_newline, "submit": submit},
         spoken_ack="Typed that in.",
         confirm_required=False,
         raw_utterance=utterance,
@@ -4257,16 +4526,122 @@ def _extract_screen_el_fields(el: Any) -> tuple[str, str, str, bool, bool]:
     if isinstance(el, Mapping):
         ref = str(el.get("ref") or "").strip()
         role = str(el.get("role") or "").strip()
-        title = strip_invisible_and_control(str(el.get("title") or "")).strip()
+        raw_title = el.get("title") or el.get("label") or ""
+        title = strip_invisible_and_control(str(raw_title)).strip()
         enabled = bool(el.get("enabled", True))
         focused = bool(el.get("focused", False))
         return (ref, role, title, enabled, focused)
     ref = str(getattr(el, "ref", "") or "").strip()
     role = str(getattr(el, "role", "") or "").strip()
-    title = strip_invisible_and_control(str(getattr(el, "title", "") or "")).strip()
+    raw_title = getattr(el, "title", "") or getattr(el, "label", "") or ""
+    title = strip_invisible_and_control(str(raw_title)).strip()
     enabled = bool(getattr(el, "enabled", True))
     focused = bool(getattr(el, "focused", False))
     return (ref, role, title, enabled, focused)
+
+
+def _find_focused_editable_ref(screen_elements: Sequence[Any] | None) -> str | None:
+    """Return the first valid `eN` ref for a focused editable text field/area/combo box."""
+    if not screen_elements:
+        return None
+    for el in screen_elements:
+        ref, role, _title, enabled, focused = _extract_screen_el_fields(el)
+        if focused and enabled and _AX_REF_RE.fullmatch(ref) and role.lower() in _EDITABLE_TEXT_ROLES:
+            return ref
+    return None
+
+
+def _is_search_element(role: str, title: str) -> bool:
+    role_low = role.lower()
+    if role_low in {"axsearchfield", "searchfield"}:
+        return True
+    if role_low in _EDITABLE_TEXT_ROLES:
+        title_low = title.lower()
+        return "search" in title_low or "find" in title_low
+    return False
+
+
+def _find_messaging_contact_ref(
+    screen_elements: Sequence[Any] | None,
+    contact: str,
+) -> str | None:
+    """Find a clickable chat/contact item matching `contact` in AX `screen_elements`."""
+    if not screen_elements or not contact:
+        return None
+    needle = _DRAFT_LEADING_MY_RE.sub("", strip_invisible_and_control(contact).strip()).strip().lower()
+    if not needle:
+        return None
+
+    skip_roles = _EDITABLE_TEXT_ROLES | {"axscrollarea", "scrollarea", "axsecuretextfield"}
+    exact_ref: str | None = None
+    leading_ref: str | None = None
+    word_ref: str | None = None
+    leading_re = re.compile(rf"^{re.escape(needle)}\b", re.IGNORECASE)
+    word_re = re.compile(rf"\b{re.escape(needle)}\b", re.IGNORECASE)
+
+    for el in screen_elements:
+        ref, role, title, enabled, _focused = _extract_screen_el_fields(el)
+        if not enabled or not _AX_REF_RE.fullmatch(ref) or not title:
+            continue
+        role_low = role.lower()
+        if role_low in skip_roles or _is_search_element(role, title):
+            continue
+        cand_low = _WHITESPACE_RE.sub(" ", title.lower()).strip()
+        if cand_low in {"send", "send now", "messages", "chats", "search"}:
+            continue
+        if cand_low == needle:
+            exact_ref = ref
+            break
+        if leading_ref is None and leading_re.search(cand_low):
+            leading_ref = ref
+        elif word_ref is None and word_re.search(cand_low):
+            word_ref = ref
+
+    return exact_ref or leading_ref or word_ref
+
+
+def _find_messaging_search_ref(screen_elements: Sequence[Any] | None) -> str | None:
+    """Find a search input field in AX `screen_elements` (`AXSearchField` or Search/Find input)."""
+    if not screen_elements:
+        return None
+    fallback_ref: str | None = None
+    for el in screen_elements:
+        ref, role, title, enabled, _focused = _extract_screen_el_fields(el)
+        if not enabled or not _AX_REF_RE.fullmatch(ref):
+            continue
+        role_low = role.lower()
+        if role_low in {"axsearchfield", "searchfield"}:
+            return ref
+        if fallback_ref is None and _is_search_element(role, title):
+            fallback_ref = ref
+    return fallback_ref
+
+
+def _find_messaging_composer_ref(screen_elements: Sequence[Any] | None) -> str | None:
+    """Find a message composer field in AX `screen_elements` (skipping search inputs)."""
+    if not screen_elements:
+        return None
+    composer_keywords = ("message", "write", "reply", "chat", "compose")
+    focused_ref: str | None = None
+    titled_ref: str | None = None
+    textarea_ref: str | None = None
+
+    for el in screen_elements:
+        ref, role, title, enabled, focused = _extract_screen_el_fields(el)
+        if not enabled or not _AX_REF_RE.fullmatch(ref):
+            continue
+        role_low = role.lower()
+        if role_low not in _EDITABLE_TEXT_ROLES or _is_search_element(role, title):
+            continue
+        if focused and focused_ref is None:
+            focused_ref = ref
+        title_low = title.lower()
+        if titled_ref is None and any(tok in title_low for tok in composer_keywords):
+            titled_ref = ref
+        if textarea_ref is None and role_low in {"axtextarea", "textarea"}:
+            textarea_ref = ref
+
+    return focused_ref or titled_ref or textarea_ref
 
 
 def _select_web_result_ax_candidates(
@@ -4476,6 +4851,11 @@ def detect_desktop_intent(
             normalized_utterance=normalized,
         )
 
+    # 1b. Offline local date / day / time (`local_datetime`, N20 & L24)
+    local_dt_intent = _detect_local_datetime_intent(normalized, utterance=utterance)
+    if local_dt_intent is not None:
+        return local_dt_intent
+
     # 2. Reopen recently deleted or closed app (`reopen_app`)
     if _REOPEN_TRASHED_APP_RE.search(normalized):
         return DesktopIntent(
@@ -4679,6 +5059,15 @@ def detect_desktop_intent(
                 raw_utterance=utterance,
                 normalized_utterance=normalized,
             )
+
+    # 8a. Deterministic app switch-back (`switch_back_app`, R19)
+    switch_back_intent = _detect_switch_back_app_intent(
+        raw_clean,
+        normalized,
+        utterance=utterance,
+    )
+    if switch_back_intent is not None:
+        return switch_back_intent
 
     # 8b. Safe messaging draft flow (`draft_message`, G12 — NEVER auto-sends!)
     draft_intent = _detect_draft_message_intent(
@@ -5164,6 +5553,7 @@ async def execute_desktop_intent(
     active_url: str = "",
     window_frame: Mapping[str, float] | tuple[float, float, float, float] | None = None,
     screen_elements: Sequence[Any] | None = None,
+    refresh_screen_fn: Callable[[], Awaitable[Any] | Any] | None = None,
     offline: bool = False,
     trash_dir: str | pathlib.Path | None = None,
     fallback_restore_dir: str | pathlib.Path | None = None,
@@ -5255,15 +5645,14 @@ async def execute_desktop_intent(
             "tools": tool_log,
         }
 
-    # 1c. draft_message (G12 — safe messaging draft flow; NEVER presses Enter to send!)
+    # 1c. draft_message (G12 — AX-first safe messaging draft flow; NEVER presses Enter to send!)
     if action == "draft_message":
         target_app = str(intent.params.get("app") or "Telegram").strip()
         search_shortcut = str(intent.params.get("search_shortcut") or "cmd+k").strip()
         contact = str(intent.params.get("contact") or "").strip()
         message = str(intent.params.get("message") or "").strip()
-        explicit_app = bool(intent.params.get("explicit_app", False))
 
-        if not contact or not message or not _APP_NAME_SAFE_RE.fullmatch(target_app):
+        if not contact or not _APP_NAME_SAFE_RE.fullmatch(target_app):
             return {
                 "ok": False,
                 "action": action,
@@ -5271,13 +5660,14 @@ async def execute_desktop_intent(
                 "confirm_required": False,
                 "draft_ready": False,
                 "sent": False,
-                "spoken_ack": "I need both a recipient and a message to draft.",
-                "detail": "Missing contact or message",
+                "spoken_ack": "Who would you like to write to?",
+                "detail": "Missing contact",
                 "tools": tool_log,
             }
 
-        # Step 1: Activate target messaging app if explicitly named or not frontmost
-        if explicit_app or front_app.strip().lower() != target_app.lower():
+        # Step 1: Activate target messaging app only if not already frontmost
+        switched_app = False
+        if front_app.strip().lower() != target_app.lower():
             if execute_tool_fn is not None:
                 open_ok, open_detail, _ = await _call_tool(
                     execute_tool_fn,
@@ -5302,77 +5692,199 @@ async def execute_desktop_intent(
                     "detail": open_detail or f"Failed to open {target_app}",
                     "tools": tool_log,
                 }
+            switched_app = True
             await _sleep_maybe_sync(0.25, sleep_fn)
 
-        # Step 2: Open contact search / new chat shortcut
-        if execute_tool_fn is not None:
-            search_ok, search_detail, _ = await _call_tool(
+        effective_elements: Sequence[Any] = () if switched_app else (screen_elements or ())
+        if switched_app and refresh_screen_fn is not None:
+            try:
+                snap = refresh_screen_fn()
+                if inspect.isawaitable(snap):
+                    snap = await snap
+                if isinstance(snap, Mapping):
+                    refreshed = snap.get("elements") or snap.get("screen_elements")
+                    if isinstance(refreshed, Sequence):
+                        effective_elements = refreshed
+                elif isinstance(snap, Sequence) and not isinstance(snap, (str, bytes)):
+                    effective_elements = snap
+            except Exception:
+                pass
+
+        # Step 2: Find & open `<contact>` chat (AX contact click -> AX search input -> shortcut + type_raw)
+        contact_opened = False
+        contact_method = "none"
+        contact_ref = _find_messaging_contact_ref(effective_elements, contact)
+        if contact_ref is not None and execute_tool_fn is not None:
+            click_ok, _click_detail, _ = await _call_tool(
                 execute_tool_fn,
-                "press_keys",
-                {"keys": search_shortcut},
+                "click",
+                {"ref": contact_ref},
                 tool_log,
             )
-        else:
-            cg_driver = (
-                scroll_driver
-                if hasattr(scroll_driver, "post_key_chord")
-                else CoreGraphicsScrollDriver()
-            )
-            search_ok = bool(cg_driver.post_key_chord(search_shortcut))  # type: ignore[union-attr]
-            search_detail = search_shortcut if search_ok else f"Failed to send {search_shortcut}"
-        if not search_ok:
+            if click_ok:
+                contact_opened = True
+                contact_method = "ax_click"
+
+        # Contact-only request (e.g. "write to saved messages"): click row if visible & ask what to write!
+        if not message:
+            ask_msg = f"What would you like to write to {contact}?"
             return {
-                "ok": False,
+                "ok": True,
+                "verified": True,
                 "action": action,
                 "sub_action": target_app.lower(),
                 "app": target_app,
                 "contact": contact,
+                "contact_method": contact_method,
+                "message_chars": 0,
                 "confirm_required": False,
                 "draft_ready": False,
+                "needs_message": True,
                 "sent": False,
-                "spoken_ack": f"Could not open contact search in {target_app}.",
-                "detail": search_detail,
+                "spoken_ack": ask_msg,
+                "detail": ask_msg,
                 "tools": tool_log,
             }
+
+        if not contact_opened:
+            search_ref = _find_messaging_search_ref(effective_elements)
+            if search_ref is not None and execute_tool_fn is not None:
+                s_ok, _s_detail, _ = await _call_tool(
+                    execute_tool_fn,
+                    "type_text",
+                    {"ref": search_ref, "text": contact, "submit": True},
+                    tool_log,
+                )
+                if s_ok:
+                    contact_opened = True
+                    contact_method = "ax_search"
+
+        if not contact_opened:
+            if execute_tool_fn is not None:
+                search_ok, search_detail, _ = await _call_tool(
+                    execute_tool_fn,
+                    "press_keys",
+                    {"keys": search_shortcut},
+                    tool_log,
+                )
+            else:
+                cg_driver = (
+                    scroll_driver
+                    if hasattr(scroll_driver, "post_key_chord")
+                    else CoreGraphicsScrollDriver()
+                )
+                search_ok = bool(cg_driver.post_key_chord(search_shortcut))  # type: ignore[union-attr]
+                search_detail = search_shortcut if search_ok else f"Failed to send {search_shortcut}"
+            if not search_ok:
+                return {
+                    "ok": False,
+                    "action": action,
+                    "sub_action": target_app.lower(),
+                    "app": target_app,
+                    "contact": contact,
+                    "confirm_required": False,
+                    "draft_ready": False,
+                    "sent": False,
+                    "spoken_ack": f"Could not open contact search in {target_app}.",
+                    "detail": search_detail,
+                    "tools": tool_log,
+                }
+            await _sleep_maybe_sync(0.15, sleep_fn)
+
+            if execute_tool_fn is not None:
+                c_raw_ok, _c_raw_det, _ = await _call_tool(
+                    execute_tool_fn,
+                    "type_raw",
+                    {"text": contact, "submit": True},
+                    tool_log,
+                )
+                if c_raw_ok:
+                    contact_opened = True
+                    contact_method = "shortcut_type_raw"
+
+            if not contact_opened:
+                contact_res = await _async_type_text_direct(
+                    contact,
+                    submit=True,
+                    execute_tool_fn=execute_tool_fn,
+                    runner=runner,
+                    driver=scroll_driver,
+                    sleep_fn=sleep_fn,
+                    tool_log=tool_log,
+                )
+                if not contact_res.get("ok"):
+                    return {
+                        "ok": False,
+                        "action": action,
+                        "sub_action": target_app.lower(),
+                        "app": target_app,
+                        "contact": contact,
+                        "confirm_required": False,
+                        "draft_ready": False,
+                        "sent": False,
+                        "spoken_ack": f"Could not select {contact} in {target_app}.",
+                        "detail": str(contact_res.get("detail") or "Contact entry failed"),
+                        "tools": tool_log,
+                    }
+                contact_opened = True
+                contact_method = "shortcut_direct"
+
         await _sleep_maybe_sync(0.15, sleep_fn)
 
-        # Step 3: Type contact name + Return to switch into the right chat
-        contact_res = await _async_type_text_direct(
-            contact,
-            submit=True,
-            execute_tool_fn=execute_tool_fn,
-            runner=runner,
-            driver=scroll_driver,
-            sleep_fn=sleep_fn,
-            tool_log=tool_log,
-        )
-        if not contact_res.get("ok"):
-            return {
-                "ok": False,
-                "action": action,
-                "sub_action": target_app.lower(),
-                "app": target_app,
-                "contact": contact,
-                "confirm_required": False,
-                "draft_ready": False,
-                "sent": False,
-                "spoken_ack": f"Could not select {contact} in {target_app}.",
-                "detail": str(contact_res.get("detail") or "Contact entry failed"),
-                "tools": tool_log,
-            }
-        await _sleep_maybe_sync(0.25, sleep_fn)
+        if contact_opened and refresh_screen_fn is not None:
+            try:
+                snap = refresh_screen_fn()
+                if inspect.isawaitable(snap):
+                    snap = await snap
+                if isinstance(snap, Mapping):
+                    refreshed = snap.get("elements") or snap.get("screen_elements")
+                    if isinstance(refreshed, Sequence):
+                        effective_elements = refreshed
+                elif isinstance(snap, Sequence) and not isinstance(snap, (str, bytes)):
+                    effective_elements = snap
+            except Exception:
+                pass
 
-        # Step 4: Type draft message with submit=False — NEVER presses Enter to send!
-        msg_res = await _async_type_text_direct(
-            message,
-            submit=False,
-            execute_tool_fn=execute_tool_fn,
-            runner=runner,
-            driver=scroll_driver,
-            sleep_fn=sleep_fn,
-            tool_log=tool_log,
-        )
-        ok = bool(msg_res.get("ok"))
+        # Step 3: Draft `<message>` with submit=False — NEVER presses Enter / Send!!
+        ok = False
+        msg_detail = ""
+        msg_method = "none"
+        composer_ref = _find_messaging_composer_ref(effective_elements)
+        if composer_ref is not None and execute_tool_fn is not None:
+            ok, msg_detail, _ = await _call_tool(
+                execute_tool_fn,
+                "type_text",
+                {"ref": composer_ref, "text": message, "submit": False},
+                tool_log,
+            )
+            if ok:
+                msg_method = "ax_composer"
+
+        if not ok and execute_tool_fn is not None:
+            ok, msg_detail, _ = await _call_tool(
+                execute_tool_fn,
+                "type_raw",
+                {"text": message, "submit": False},
+                tool_log,
+            )
+            if ok:
+                msg_method = "type_raw"
+
+        if not ok:
+            msg_res = await _async_type_text_direct(
+                message,
+                submit=False,
+                execute_tool_fn=execute_tool_fn,
+                runner=runner,
+                driver=scroll_driver,
+                sleep_fn=sleep_fn,
+                tool_log=tool_log,
+            )
+            ok = bool(msg_res.get("ok"))
+            msg_detail = str(msg_res.get("detail") or "")
+            if ok:
+                msg_method = "type_text_direct"
+
         if ok:
             episodic.record_action(
                 "draft_message",
@@ -5381,10 +5893,13 @@ async def execute_desktop_intent(
             )
         return {
             "ok": ok,
+            "verified": ok,
             "action": action,
             "sub_action": target_app.lower(),
             "app": target_app,
             "contact": contact,
+            "contact_method": contact_method,
+            "message_method": msg_method,
             "message_chars": len(message),
             "confirm_required": False,
             "draft_ready": ok,
@@ -5397,7 +5912,7 @@ async def execute_desktop_intent(
             "detail": (
                 f"Draft ready for {contact} in {target_app} (not sent)"
                 if ok
-                else str(msg_res.get("detail") or "Draft typing failed")
+                else (msg_detail or "Draft typing failed")
             ),
             "tools": tool_log,
         }
@@ -5739,31 +6254,14 @@ async def execute_desktop_intent(
                 }
 
         if execute_tool_fn is not None and edge not in {"top", "bottom"}:
+            # G61: Schema-strict native scroll args only (direction + amount 1..5; NEVER pass unknown 'region' to firewall)
+            clamped_tool_amt = max(1, min(5, int(amount)))
             ok, detail, raw_res = await _call_tool(
                 execute_tool_fn,
                 "scroll",
-                {"direction": direction, "amount": amount, "region": region},
+                {"direction": direction, "amount": clamped_tool_amt},
                 tool_log,
             )
-            # Schema-compat fallback if firewall rejects `region` or `amount > 5` on main pane
-            if not ok and (
-                "region" in detail.lower() or "above maximum" in detail.lower()
-            ):
-                clamped_tool_amt = max(1, min(5, amount))
-                if region == "main":
-                    ok, detail, raw_res = await _call_tool(
-                        execute_tool_fn,
-                        "scroll",
-                        {"direction": direction, "amount": clamped_tool_amt},
-                        tool_log,
-                    )
-                elif "above maximum" in detail.lower() and "region" not in detail.lower():
-                    ok, detail, raw_res = await _call_tool(
-                        execute_tool_fn,
-                        "scroll",
-                        {"direction": direction, "amount": clamped_tool_amt, "region": region},
-                        tool_log,
-                    )
             if ok:
                 episodic.record_scroll_state(direction, region)
                 verified = (
@@ -5820,6 +6318,21 @@ async def execute_desktop_intent(
     # 7. browser_nav
     if action == "browser_nav":
         sub = intent.sub_action
+        # G46 (P0 safety): Never send browser tab chords (cmd+t / cmd+w / cmd+shift+t / ctrl+tab)
+        # into non-browser apps such as Finder, Terminal, Telegram, or Slack.
+        _tab_subs = {"new_tab", "close_tab", "reopen_tab", "next_tab", "prev_tab"}
+        _front_low = (front_app or "").strip().lower()
+        if sub in _tab_subs and _front_low and not _is_browser_app(front_app):
+            return {
+                "ok": False,
+                "verified": False,
+                "action": action,
+                "sub_action": sub,
+                "confirm_required": False,
+                "spoken_ack": "No browser tab open.",
+                "detail": f"Refused browser tab action {sub!r} while front app is {front_app!r}",
+                "tools": tool_log,
+            }
         if sub == "copy_url":
             ok1, d1, _ = await _call_tool(execute_tool_fn, "press_keys", {"keys": "cmd+l"}, tool_log)
             ok2, d2, _ = await _call_tool(execute_tool_fn, "press_keys", {"keys": "cmd+c"}, tool_log)
@@ -5915,6 +6428,79 @@ async def execute_desktop_intent(
                 "tools": tool_log,
             }
 
+        if sub == "close_all_windows":
+            target_app = str(intent.params.get("app") or "").strip()
+            front_low = str(front_app or "").strip().lower()
+            if target_app and target_app.lower() != front_low:
+                if not _APP_NAME_SAFE_RE.fullmatch(target_app):
+                    return {
+                        "ok": False,
+                        "verified": False,
+                        "action": action,
+                        "sub_action": sub,
+                        "app": target_app,
+                        "confirm_required": False,
+                        "spoken_ack": "Invalid application name.",
+                        "detail": f"Unsafe app name rejected: {target_app!r}",
+                        "tools": tool_log,
+                    }
+                if execute_tool_fn is not None:
+                    open_ok, open_detail, _ = await _call_tool(
+                        execute_tool_fn,
+                        "open_app",
+                        {"app": target_app},
+                        tool_log,
+                    )
+                else:
+                    rc, _out, open_detail = _run_cmd(
+                        ("/usr/bin/open", "-a", target_app),
+                        runner=runner,
+                    )
+                    open_ok = rc == 0
+                if not open_ok:
+                    return {
+                        "ok": False,
+                        "verified": False,
+                        "action": action,
+                        "sub_action": sub,
+                        "app": target_app,
+                        "keys": "cmd+alt+w",
+                        "confirm_required": False,
+                        "spoken_ack": f"Could not switch to {target_app}.",
+                        "detail": open_detail or f"Failed to activate {target_app}",
+                        "tools": tool_log,
+                    }
+                await _sleep_maybe_sync(0.15, sleep_fn)
+
+            if execute_tool_fn is not None:
+                ok, detail, _ = await _call_tool(
+                    execute_tool_fn,
+                    "press_keys",
+                    {"keys": "cmd+alt+w"},
+                    tool_log,
+                )
+            else:
+                cg_driver = (
+                    scroll_driver
+                    if hasattr(scroll_driver, "post_key_chord")
+                    else CoreGraphicsScrollDriver()
+                )
+                ok = bool(cg_driver.post_key_chord("cmd+alt+w"))  # type: ignore[union-attr]
+                detail = "cmd+alt+w" if ok else "Failed to post cmd+alt+w"
+            return {
+                "ok": ok,
+                "verified": ok,
+                "action": action,
+                "sub_action": sub,
+                "app": target_app or front_app,
+                "keys": "cmd+alt+w",
+                "method": "press_keys",
+                "confirm_required": False,
+                "spoken_ack": intent.spoken_ack if ok else "Could not close all windows.",
+                "detail": detail or "cmd+alt+w",
+                "tools": tool_log,
+            }
+
         if sub == "hide_app":
             target_app = str(intent.params.get("app") or "").strip()
             front_low = str(front_app or "").strip().lower()
@@ -5929,6 +6515,48 @@ async def execute_desktop_intent(
                         "confirm_required": False,
                         "spoken_ack": "Invalid application name.",
                         "detail": f"Unsafe app name rejected: {target_app!r}",
+                        "tools": tool_log,
+                    }
+                if execute_tool_fn is not None and runner is None:
+                    ok_open, d_open, _ = await _call_tool(
+                        execute_tool_fn,
+                        "open_app",
+                        {"app": target_app},
+                        tool_log,
+                    )
+                    ok_hide = False
+                    d_hide = ""
+                    if ok_open:
+                        ok_hide, d_hide, _ = await _call_tool(
+                            execute_tool_fn,
+                            "press_keys",
+                            {"keys": "cmd+h"},
+                            tool_log,
+                        )
+                    ok = ok_open and ok_hide
+                    return {
+                        "ok": ok,
+                        "verified": ok,
+                        "action": action,
+                        "sub_action": sub,
+                        "app": target_app,
+                        "method": "native_hide_shortcut",
+                        "confirm_required": False,
+                        "spoken_ack": f"Hid {target_app}." if ok else f"Could not hide {target_app}.",
+                        "detail": (d_hide or d_open) if not ok else f"Hid {target_app}",
+                        "tools": tool_log,
+                    }
+                if runner is None:
+                    return {
+                        "ok": False,
+                        "verified": False,
+                        "action": action,
+                        "sub_action": sub,
+                        "app": target_app,
+                        "method": "native_hide_unavailable",
+                        "confirm_required": False,
+                        "spoken_ack": f"Could not hide {target_app}.",
+                        "detail": "No native executor available for hide_app without Apple Events",
                         "tools": tool_log,
                     }
                 rc, _out, err = _run_static_osascript(_HIDE_APP_AS, target_app, runner=runner)
@@ -6095,7 +6723,7 @@ async def execute_desktop_intent(
             "tools": tool_log,
         }
 
-    # 7d. direct_type (G43: deterministic typing into focused field)
+    # 7d. direct_type (G2, G36 & G43: AX focused editable -> BipNative type_raw -> pbcopy fallback)
     if action == "direct_type":
         text = str(intent.params.get("text") or "")
         submit = bool(intent.params.get("submit", False))
@@ -6117,33 +6745,35 @@ async def execute_desktop_intent(
         method = "type_text"
 
         if execute_tool_fn is not None:
-            ok, detail, raw_res = await _call_tool(
-                execute_tool_fn,
-                "type_text",
-                {"ref": "focused", "text": text, "submit": submit},
-                tool_log,
-            )
-            if ok:
-                verified = (
-                    bool(raw_res.get("verified", True))
-                    if isinstance(raw_res, Mapping)
-                    else True
+            focused_ref = _find_focused_editable_ref(screen_elements)
+            if focused_ref is not None:
+                ok, detail, raw_res = await _call_tool(
+                    execute_tool_fn,
+                    "type_text",
+                    {"ref": focused_ref, "text": text, "submit": submit},
+                    tool_log,
                 )
-            else:
-                focused_ref = _find_focused_element_ref(screen_elements)
-                if focused_ref is not None:
-                    ok, detail, raw_res = await _call_tool(
-                        execute_tool_fn,
-                        "type_text",
-                        {"ref": focused_ref, "text": text, "submit": submit},
-                        tool_log,
+                if ok:
+                    verified = (
+                        bool(raw_res.get("verified", True))
+                        if isinstance(raw_res, Mapping)
+                        else True
                     )
-                    if ok:
-                        verified = (
-                            bool(raw_res.get("verified", True))
-                            if isinstance(raw_res, Mapping)
-                            else True
-                        )
+
+            if not ok:
+                method = "type_raw"
+                ok, detail, raw_res = await _call_tool(
+                    execute_tool_fn,
+                    "type_raw",
+                    {"text": text, "submit": submit},
+                    tool_log,
+                )
+                if ok:
+                    verified = (
+                        bool(raw_res.get("verified", True))
+                        if isinstance(raw_res, Mapping)
+                        else True
+                    )
 
         if not ok:
             method = "type_text_direct"
@@ -6166,6 +6796,7 @@ async def execute_desktop_intent(
             "action": action,
             "sub_action": intent.sub_action,
             "chars": len(text),
+            "submit": submit,
             "method": method,
             "confirm_required": False,
             "spoken_ack": "Typed that in." if ok else "Could not type into the focused field.",
@@ -6184,7 +6815,7 @@ async def execute_desktop_intent(
         ):
             top_kind = str(top_entry.get("kind") or "")
             if top_kind in {"delete_file", "trash_app", "close_app", "quit_app", "close_tab"}:
-                entry = episodic.pop_undo()
+                entry = top_entry
 
         if entry is not None:
             kind = str(entry.get("kind") or "")
@@ -6207,6 +6838,8 @@ async def execute_desktop_intent(
                     runner=runner,
                 )
                 ok = bool(rec.get("ok"))
+                if ok:
+                    episodic.pop_undo()
                 if ok and kind == "trash_app" and rec.get("restored_path"):
                     _run_cmd(("/usr/bin/open", "-a", str(rec["restored_path"])), runner=runner)
                 if ok and rec.get("restored_path"):
@@ -6233,6 +6866,8 @@ async def execute_desktop_intent(
                 if app_name and _APP_NAME_SAFE_RE.fullmatch(app_name):
                     rc, _out, err = _run_cmd(("/usr/bin/open", "-a", app_name), runner=runner)
                     ok = rc == 0
+                    if ok:
+                        episodic.pop_undo()
                     return {
                         "ok": ok,
                         "action": action,
@@ -6248,6 +6883,8 @@ async def execute_desktop_intent(
                 ok, detail, _ = await _call_tool(
                     execute_tool_fn, "press_keys", {"keys": "cmd+shift+t"}, tool_log
                 )
+                if ok:
+                    episodic.pop_undo()
                 return {
                     "ok": ok,
                     "action": action,
@@ -6291,6 +6928,65 @@ async def execute_desktop_intent(
             "confirm_required": False,
             "spoken_ack": answer,
             "detail": answer,
+            "tools": tool_log,
+        }
+
+    # 9b. local_datetime (N20 & L24: offline zero-tool local date/day/time)
+    if action == "local_datetime":
+        now_dt = datetime.datetime.now()
+        kind = str(intent.params.get("kind") or intent.sub_action or "date")
+        if kind == "time":
+            hour_12 = now_dt.hour % 12 or 12
+            ampm = "AM" if now_dt.hour < 12 else "PM"
+            answer = f"It's {hour_12}:{now_dt.minute:02d} {ampm}."
+        else:
+            answer = f"Today is {now_dt.strftime('%A, %B')} {now_dt.day}, {now_dt.year}."
+        return {
+            "ok": True,
+            "verified": True,
+            "action": action,
+            "sub_action": kind,
+            "answer": answer,
+            "confirm_required": False,
+            "spoken_ack": answer,
+            "detail": answer,
+            "tools": tool_log,
+        }
+
+    # 9c. switch_back_app (R19: deterministic app switch-back via open_app)
+    if action == "switch_back_app":
+        target_app = str(intent.params.get("app") or "").strip()
+        if not target_app or not _APP_NAME_SAFE_RE.fullmatch(target_app):
+            return {
+                "ok": False,
+                "verified": False,
+                "action": action,
+                "sub_action": intent.sub_action,
+                "app": target_app,
+                "confirm_required": False,
+                "spoken_ack": "Invalid application name.",
+                "detail": f"Unsafe app name rejected: {target_app!r}",
+                "tools": tool_log,
+            }
+        if execute_tool_fn is not None:
+            ok, detail, _ = await _call_tool(
+                execute_tool_fn,
+                "open_app",
+                {"app": target_app},
+                tool_log,
+            )
+        else:
+            rc, _out, detail = _run_cmd(("/usr/bin/open", "-a", target_app), runner=runner)
+            ok = rc == 0
+        return {
+            "ok": ok,
+            "verified": ok,
+            "action": action,
+            "sub_action": target_app.lower(),
+            "app": target_app,
+            "confirm_required": False,
+            "spoken_ack": f"Switched back to {target_app}." if ok else f"Could not switch to {target_app}.",
+            "detail": detail or target_app,
             "tools": tool_log,
         }
 

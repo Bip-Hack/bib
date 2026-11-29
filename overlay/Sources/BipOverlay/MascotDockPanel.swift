@@ -343,7 +343,9 @@ struct MascotDockView: View {
 
         let activeBubble: MascotBubble? = {
             guard presentation.bubblesVisible else { return nil }
-            if let dragCaption = behaviorEngine.dragCaption {
+            if let dragCaption = behaviorEngine.dragCaption,
+               !dragCaption.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            {
                 return MascotBubble(
                     text: dragCaption,
                     tone: .speaking,
@@ -352,7 +354,8 @@ struct MascotDockView: View {
                     expiresAt: nil
                 )
             }
-            return mascot.bubble
+            guard let candidate = mascot.bubble, candidate.hasVisibleText else { return nil }
+            return candidate
         }()
 
         let visibleTimer: ActiveTimerState? = presentation.runningTimer.flatMap { timer in

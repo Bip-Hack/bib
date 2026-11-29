@@ -1541,3 +1541,119 @@ async def test_g27_take_photo_polls_refresh_screen_exiting_immediately_when_read
 async def _record_async_sleep(bucket: list[float], sec: float) -> None:
     bucket.append(round(sec, 4))
 
+
+# ---------------------------------------------------------------------------
+# 8. L07 (open latest photo prefers real photo over Desktop screenshot; N22 intact)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_l07_open_latest_photo_prefers_real_photo_over_screenshot_and_keeps_n22(
+    tmp_path: pathlib.Path,
+) -> None:
+    state_dir = tmp_path / "state"
+    pictures = tmp_path / "Pictures"
+    desktop = tmp_path / "Desktop"
+    orig_wp = _make_image(tmp_path / "Sonoma.heic")
+    real_photo = _make_image(pictures / "IMG_0420.jpg", b"\xff\xd8\xff\xe0photo")
+    screenshot = _make_image(desktop / "Screenshot 2026-11-29 at 08.05.00.png", b"\x89PNGshot")
+
+    now = time.time()
+    os.utime(real_photo, (now - 120, now - 120))
+    os.utime(screenshot, (now - 2, now - 2))  # Screenshot is NEWER than IMG_0420.jpg!
+
+    desktop_state = {"wallpaper": str(orig_wp.resolve())}
+
+    def fake_runner(argv: tuple[str, ...]) -> tuple[int, str, str]:
+        if argv[0] == "/usr/bin/osascript":
+            if argv[2] == _GET_WALLPAPERS_AS:
+                return (0, desktop_state["wallpaper"], "")
+            if argv[2] == _SET_WALLPAPER_AS:
+                desktop_state["wallpaper"] = argv[4]
+                return (0, "", "")
+        if argv[0] == "/usr/bin/open":
+            return (0, "", "")
+        raise AssertionError(f"Unexpected runner argv: {argv}")
+
+    wm = WallpaperManager(state_dir=state_dir, runner=fake_runner, allowed_roots=[tmp_path])
+
+    # Direct WallpaperManager.find_newest_photo preference checks
+    assert wm.find_newest_photo(search_dirs=[pictures, desktop]) == screenshot.resolve()
+    assert (
+        wm.find_newest_photo(search_dirs=[pictures, desktop], prefer_non_screenshots=True)
+        == real_photo.resolve()
+    )
+    assert (
+        wm.find_newest_photo(search_dirs=[pictures, desktop], prefer_screenshots=True)
+        == screenshot.resolve()
+    )
+
+    # Simulate L05 ("make a screenshot") saving the Desktop screenshot to last_photo.json
+    wm.save_last_photo(screenshot)
+
+    tool_calls: list[tuple[str, dict[str, Any]]] = []
+
+    async def fake_exec(tool: str, args: dict[str, Any]) -> dict[str, Any]:
+        tool_calls.append((tool, args))
+        return {"ok": True}
+
+    # 1. N22 ("put it as wallpaper") right after L05 -> MUST still use the Desktop screenshot!
+    wp_intent = detect_camera_wallpaper_intent("put it as wallpaper")
+    assert wp_intent is not None
+    res_n22 = await execute_camera_wallpaper_intent(
+        wp_intent,
+        execute_tool_fn=fake_exec,
+        wallpaper_manager=wm,
+        sleep_fn=_noop_sleep,
+        photo_search_dirs=[pictures, desktop],
+    )
+    assert res_n22["ok"] is True
+    assert res_n22["photo_path"] == str(screenshot.resolve())
+    assert desktop_state["wallpaper"] == str(screenshot.resolve())
+
+    # 2. L07 ("open the latest photo") while last_photo.json still holds Screenshot*.png -> opens IMG_0420.jpg!
+    wm.save_last_photo(screenshot)
+    tool_calls.clear()
+    open_photo_intent = detect_camera_wallpaper_intent("open the latest photo")
+    assert open_photo_intent is not None
+    res_l07 = await execute_camera_wallpaper_intent(
+        open_photo_intent,
+        execute_tool_fn=fake_exec,
+        wallpaper_manager=wm,
+        sleep_fn=_noop_sleep,
+        photo_search_dirs=[pictures, desktop],
+    )
+    assert res_l07["ok"] is True
+    assert res_l07["photo_path"] == str(real_photo.resolve())
+    assert ("open_file", {"path": str(real_photo.resolve())}) in tool_calls
+
+    # 3. "open the latest screenshot" even when IMG_0420.jpg is in last_photo.json -> opens Screenshot*.png!
+    tool_calls.clear()
+    open_ss_intent = detect_camera_wallpaper_intent("open the latest screenshot")
+    assert open_ss_intent is not None
+    res_ss = await execute_camera_wallpaper_intent(
+        open_ss_intent,
+        execute_tool_fn=fake_exec,
+        wallpaper_manager=wm,
+        sleep_fn=_noop_sleep,
+        photo_search_dirs=[pictures, desktop],
+    )
+    assert res_ss["ok"] is True
+    assert res_ss["photo_path"] == str(screenshot.resolve())
+    assert ("open_file", {"path": str(screenshot.resolve())}) in tool_calls
+
+    # 4. Fallback: when ONLY a screenshot exists (no real photo anywhere), "open the latest photo" opens it cleanly!
+    real_photo.unlink()
+    wm.save_last_photo(screenshot)
+    tool_calls.clear()
+    res_fallback = await execute_camera_wallpaper_intent(
+        open_photo_intent,
+        execute_tool_fn=fake_exec,
+        wallpaper_manager=wm,
+        sleep_fn=_noop_sleep,
+        photo_search_dirs=[pictures, desktop],
+    )
+    assert res_fallback["ok"] is True
+    assert res_fallback["photo_path"] == str(screenshot.resolve())
+
+

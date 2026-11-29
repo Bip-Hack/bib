@@ -33,6 +33,8 @@ public struct DotMotionInput: Sendable, Equatable {
     public var shakeIntensity: Double
     /// Screen-edge bonk impact pulse `0...1`.
     public var bonkImpulse: Double
+    /// Silent action-success micro-cue envelope `0...1` (G38, settles in `< 300 ms`).
+    public var silentAckPulse: Double
 
     public init(
         mood: MascotMood,
@@ -42,7 +44,8 @@ public struct DotMotionInput: Sendable, Equatable {
         facing: Double = 0,
         velocity: CGVector = .zero,
         shakeIntensity: Double = 0.0,
-        bonkImpulse: Double = 0.0
+        bonkImpulse: Double = 0.0,
+        silentAckPulse: Double = 0.0
     ) {
         self.mood = mood
         self.look = look
@@ -52,6 +55,7 @@ public struct DotMotionInput: Sendable, Equatable {
         self.velocity = velocity
         self.shakeIntensity = shakeIntensity
         self.bonkImpulse = bonkImpulse
+        self.silentAckPulse = silentAckPulse
     }
 }
 
@@ -263,6 +267,7 @@ public struct DotMotionModel: Sendable {
     private var sleepy = 0.0
     private var dizzy = 0.0
     private var lastBonkImpulse = 0.0
+    private var silentAck = 0.0
     private var smile = 0.0
     private var frown = 0.0
     private var mouthWide = 0.5
@@ -351,7 +356,7 @@ public struct DotMotionModel: Sendable {
         guard mood == .idle, behavior == .none, gag == nil, hopArc == nil, queuedHop == nil else { return false }
         guard blinks.isEmpty, spinAt == nil, sleep != .yawning, walkPhase == 0.0 else { return false }
         guard clock >= happyUntil, clock >= startleUntil, clock - exhaleAt > 0.7 else { return false }
-        guard red < 0.004, angry < 0.004, happy < 0.004, dizzy < 0.004, flare < 0.004, abs(rollScript) < 0.002 else { return false }
+        guard red < 0.004, angry < 0.004, happy < 0.004, dizzy < 0.004, silentAck < 0.004, flare < 0.004, abs(rollScript) < 0.002 else { return false }
         guard abs(sy.v) < 0.05, abs(sy.x - 1.0) < 0.01, abs(lean.v) < 0.02, abs(lean.x) < 0.03 else { return false }
         guard abs(bristle.x) < 0.01, abs(bristle.v) < 0.1, abs(mouth.x) < 0.02, abs(tilt.x) < 0.01 else { return false }
         guard abs(windX.x) < 0.05, abs(windY.x) < 0.05, abs(windX.v) < 0.6, abs(windY.v) < 0.6 else { return false }
@@ -386,6 +391,7 @@ public struct DotMotionModel: Sendable {
         )
         out.shakeIntensity = dotClamp(input.shakeIntensity, 0.0, 1.0)
         out.bonkImpulse = dotClamp(input.bonkImpulse, 0.0, 1.0)
+        out.silentAckPulse = dotClamp(input.silentAckPulse, 0.0, 1.0)
         return out
     }
 
@@ -417,6 +423,7 @@ public struct DotMotionModel: Sendable {
         entranceAt = clock - 10.0
         flare = 0.0
         lastBonkImpulse = input.bonkImpulse
+        silentAck = input.mood == .blocked ? 0.0 : input.silentAckPulse
         thinkingBeat = -1
         previousLook = input.look
         gazeAnchor = input.look
@@ -465,7 +472,7 @@ public struct DotMotionModel: Sendable {
         if mood != .blocked, mood != .listening { startHop(height: 5.0, anticipation: 0.0) }
     }
 
-    private mutating func enter(_ next: MascotMood, look: CGVector) {
+    private mutating func enter(_ next: MascotMood, look: CGVector, silentAckPulse: Double) {
         let previous = mood
         mood = next
         moodAt = clock
@@ -479,7 +486,10 @@ public struct DotMotionModel: Sendable {
             stillAnchor = look
             nextGagAt = clock + rng.range(3.5, 7.0)
             nextBlinkAt = clock + rng.range(1.2, 3.0)
-            if previous == .acting || previous == .speaking {
+            if previous == .acting, silentAckPulse > 0.0 {
+                // G38: quiet action completion plays the crisp < 300 ms micro-nod instead of the 900 ms celebration hop.
+                break
+            } else if previous == .acting || previous == .speaking {
                 happyUntil = clock + 0.9
                 startHop(height: 6.0, anticipation: 0.0)
                 flare = max(flare, 0.12)
@@ -628,7 +638,7 @@ public struct DotMotionModel: Sendable {
         }
 
         if !snap {
-            if input.mood != mood { enter(input.mood, look: look) }
+            if input.mood != mood { enter(input.mood, look: look, silentAckPulse: input.silentAckPulse) }
             let wanted = Self.effective(input.behavior, for: mood)
             if wanted != behavior { enter(wanted, look: look) }
         }
@@ -696,13 +706,13 @@ public struct DotMotionModel: Sendable {
                 } else {
                     stillFor += h
                 }
-                if sleep == .awake, stillFor >= 25.0, gag == nil, hopArc == nil, t >= happyUntil {
+                if sleep == .awake, stillFor >= 25.0, gag == nil, hopArc == nil, t >= happyUntil, input.silentAckPulse <= 0.0 {
                     sleep = .yawning
                     yawnAt = t
                 } else if sleep == .drowsy, stillFor >= 40.0 {
                     sleep = .asleep
                 }
-                if sleep == .awake, gag == nil, hopArc == nil, t >= nextGagAt, t >= happyUntil, t - exhaleAt > 1.6, !snap {
+                if sleep == .awake, gag == nil, hopArc == nil, t >= nextGagAt, t >= happyUntil, t - exhaleAt > 1.6, input.silentAckPulse <= 0.0, !snap {
                     begin(drawGag())
                 }
             }
@@ -1074,6 +1084,25 @@ public struct DotMotionModel: Sendable {
             tSleepy = 0.0
         }
 
+        // 5b. G38 silent action-success micro-nod + happy blink (< 300 ms, settles right back to calm rest)
+        let ackTarget = mood == .blocked ? 0.0 : input.silentAckPulse
+        if ackTarget > 0.01, sleep != .awake {
+            wake(startle: false, look: look)
+        }
+        silentAck += (ackTarget - silentAck) * gain(0.010)
+        if ackTarget == 0.0, silentAck < 0.005 {
+            silentAck = 0.0
+        }
+        let ack = dotClamp(silentAck, 0.0, 1.0)
+        if ack > 0.0 {
+            addHop += 2.5 * ack
+            addSy += 0.045 * ack
+            addLean += 0.03 * ack
+            gazeY += 0.14 * ack
+            tRipple = max(tRipple, 0.22 * ack)
+            rippleRate = max(rippleRate, 14.0)
+        }
+
         // 6. Scripted hops
         var airStretch = 0.0
         hopNow = 0.0
@@ -1207,8 +1236,10 @@ public struct DotMotionModel: Sendable {
         out.look = CGVector(dx: lx, dy: ly)
         out.cross = dotClamp(cross, 0.0, 1.0)
         out.eyeScale = dotClamp(eyeScale.x, 0.7, 1.45)
-        out.lidLeft = dotClamp(min(lidBase, blinkLeft), 0.0, 1.0)
-        out.lidRight = dotClamp(min(lidBase, lidRightBase, blinkRight), 0.0, 1.0)
+        let ackLidLeft = 1.0 - 0.88 * ack
+        let ackLidRight = 1.0 - 0.96 * ack
+        out.lidLeft = dotClamp(min(lidBase, blinkLeft, ackLidLeft), 0.0, 1.0)
+        out.lidRight = dotClamp(min(lidBase, lidRightBase, blinkRight, ackLidRight), 0.0, 1.0)
         out.squint = dotClamp(squint, 0.0, 1.0)
         out.angry = dotClamp(angry, 0.0, 1.0)
         out.happy = dotClamp(happy, 0.0, 1.0)
@@ -1216,7 +1247,7 @@ public struct DotMotionModel: Sendable {
         out.dizzy = dotClamp(dizzy, 0.0, 1.0)
         out.mouthOpen = dotClamp(mouth.x, 0.0, 1.35)
         out.mouthWide = dotClamp(mouthWide, 0.0, 1.0)
-        out.smile = dotClamp(smile, 0.0, 1.0)
+        out.smile = dotClamp(max(smile, 0.92 * ack), 0.0, 1.0)
         out.frown = dotClamp(frown, 0.0, 1.0)
         out.farEyeScale = 1.0 - 0.12 * dotClamp(abs(face.x) / 6.0, 0.0, 1.0)
         Self.fit(&out)

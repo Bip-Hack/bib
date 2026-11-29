@@ -609,4 +609,91 @@ final class DotMascotMotionTests: XCTestCase {
         XCTAssertLessThan(landingSquash, 0.88)
         XCTAssertLessThan(settled.pose.dizzy, 0.1)
     }
+
+    func testSilentAckPulsePerformsSub300msMicroNodAndBlinkAndSettlesCleanly() {
+        /// Matches `MascotStateMachine.silentAckPulse(at:)` 240 ms envelope.
+        func ackEnvelope(elapsed: Double, duration: Double = 0.24) -> Double {
+            guard elapsed >= 0.0, elapsed < duration else { return 0.0 }
+            let u = elapsed / duration
+            if u < 0.20 {
+                let t = u / 0.20
+                let smooth = t * t * (3.0 - 2.0 * t)
+                return 0.55 + 0.45 * smooth
+            }
+            let t = (u - 0.20) / 0.80
+            return max(0.0, min(1.0, 0.5 * (1.0 + cos(.pi * t))))
+        }
+
+        // 1. From calm idle: crisp ~2.5 u nod + squash-stretch + smile glint + cheerful blink, all settled < 300 ms.
+        var model = DotMotionModel(seed: 11)
+        let start = run(&model, from: 0.0, seconds: 0.5, input: DotMotionInput(mood: .idle)).time
+        XCTAssertTrue(model.isAtRest)
+
+        var time = start
+        var peakHop = 0.0
+        var peakScaleY = 1.0
+        var peakSmile = 0.0
+        var minLidLeft = 1.0
+        var minLidRight = 1.0
+        let totalWindow = 0.29 // strictly < 300 ms
+        let frames = Int((totalWindow / Self.frame).rounded())
+        var finalPose = DotPose.rest
+        for _ in 0..<frames {
+            time += Self.frame
+            let elapsed = time - start
+            let pulse = ackEnvelope(elapsed: elapsed)
+            finalPose = model.advance(to: time, input: DotMotionInput(mood: .idle, silentAckPulse: pulse))
+            assertInBounds(finalPose)
+            peakHop = max(peakHop, finalPose.hop)
+            peakScaleY = max(peakScaleY, finalPose.scaleY)
+            peakSmile = max(peakSmile, finalPose.smile)
+            minLidLeft = min(minLidLeft, finalPose.lidLeft)
+            minLidRight = min(minLidRight, finalPose.lidRight)
+        }
+
+        XCTAssertGreaterThan(peakHop, 1.8)
+        XCTAssertLessThanOrEqual(peakHop, 3.0)
+        XCTAssertGreaterThan(peakScaleY, 1.02)
+        XCTAssertGreaterThan(peakSmile, 0.7)
+        XCTAssertLessThan(minLidLeft, 0.30)
+        XCTAssertLessThan(minLidRight, 0.20)
+
+        // Settled back to calm rest before 300 ms.
+        XCTAssertEqual(finalPose.hop, 0.0, accuracy: 0.05)
+        XCTAssertEqual(finalPose.smile, 0.0, accuracy: 0.02)
+        XCTAssertGreaterThan(finalPose.lidLeft, 0.97)
+        XCTAssertGreaterThan(finalPose.lidRight, 0.97)
+        XCTAssertEqual(finalPose.scaleY, 1.0, accuracy: 0.03)
+
+        // 2. Quiet acting -> idle with silentAckPulse skips the 900 ms 6 u celebration hop and completes < 300 ms.
+        var quietModel = DotMotionModel(seed: 12)
+        let actEnd = run(&quietModel, from: 0.0, seconds: 0.4, input: DotMotionInput(mood: .acting)).time
+        var qTime = actEnd
+        var quietPeakHop = 0.0
+        var quietEndPose = DotPose.rest
+        for _ in 0..<frames {
+            qTime += Self.frame
+            let pulse = ackEnvelope(elapsed: qTime - actEnd)
+            quietEndPose = quietModel.advance(to: qTime, input: DotMotionInput(mood: .idle, silentAckPulse: pulse))
+            assertInBounds(quietEndPose)
+            quietPeakHop = max(quietPeakHop, quietEndPose.hop)
+        }
+        XCTAssertGreaterThan(quietPeakHop, 1.8)
+        XCTAssertLessThan(quietPeakHop, 4.2, "quiet ack must NOT launch the 6 u 900 ms celebration hop")
+        XCTAssertEqual(quietEndPose.happy, 0.0, accuracy: 1e-9)
+        XCTAssertEqual(quietEndPose.smile, 0.0, accuracy: 0.02)
+
+        // 3. Blocked stance suppresses silentAckPulse and hostile inputs stay finite/in-bounds.
+        var blockedModel = DotMotionModel(seed: 13)
+        let bStart = run(&blockedModel, from: 0.0, seconds: 0.3, input: DotMotionInput(mood: .blocked)).time
+        let bPose = run(&blockedModel, from: bStart, seconds: 0.1, input: DotMotionInput(mood: .blocked, silentAckPulse: 1.0)).pose
+        assertInBounds(bPose)
+        XCTAssertEqual(bPose.smile, 0.0, accuracy: 1e-9)
+        XCTAssertEqual(bPose.lidLeft, 1.0, accuracy: 1e-9)
+        XCTAssertEqual(bPose.hop, 0.0, accuracy: 1e-9)
+
+        assertInBounds(model.advance(to: time + Self.frame, input: DotMotionInput(mood: .idle, silentAckPulse: .nan)))
+        assertInBounds(model.advance(to: time + 2.0 * Self.frame, input: DotMotionInput(mood: .idle, silentAckPulse: 99.0)))
+        assertInBounds(model.advance(to: time + 3.0 * Self.frame, input: DotMotionInput(mood: .idle, silentAckPulse: -5.0)))
+    }
 }

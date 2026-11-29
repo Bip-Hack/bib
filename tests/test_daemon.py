@@ -948,26 +948,29 @@ async def test_g2_focused_typing_reactivates_intended_app_when_bip_overlay_front
         telemetry.close()
 
 
-def test_g16_fetch_browser_active_url_sync_uses_static_osascript(
+def test_g16_fetch_browser_active_url_sync_never_runs_osascript_and_ax_extracts_url(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """G16: _fetch_browser_active_url_sync uses static /usr/bin/osascript and validates http(s) URL."""
-    seen_cmds: list[tuple[str, ...]] = []
+    """P0 (17176 08:05): _fetch_browser_active_url_sync never runs osascript; AX snapshot supplies the browser URL."""
+    def _forbid_run(cmd: Any, **kwargs: Any) -> Any:
+        raise AssertionError(f"Must never invoke subprocess.run/osascript: {cmd!r}")
 
-    class _FakeProc:
-        def __init__(self, rc: int, stdout: str) -> None:
-            self.returncode = rc
-            self.stdout = stdout
-
-    def fake_run(cmd: tuple[str, ...], **kwargs: Any) -> _FakeProc:
-        seen_cmds.append(tuple(cmd))
-        assert kwargs.get("timeout", 1.0) <= 0.2
-        return _FakeProc(0, "https://github.com/B0yko\n")
-
-    monkeypatch.setattr(daemon_mod.subprocess, "run", fake_run)
-    assert daemon_mod._fetch_browser_active_url_sync("Google Chrome") == "https://github.com/B0yko"
-    assert seen_cmds == [daemon_mod._BROWSER_ACTIVE_URL_OSASCRIPTS["google chrome"]]
+    monkeypatch.setattr(daemon_mod.subprocess, "run", _forbid_run)
+    assert daemon_mod._fetch_browser_active_url_sync("Google Chrome") == ""
     assert daemon_mod._fetch_browser_active_url_sync("Terminal") == ""
+    assert (
+        daemon_mod._extract_url_from_ax_elements(
+            [
+                {
+                    "ref": "e1",
+                    "role": "text_field",
+                    "title": "Address and search bar",
+                    "value": "https://github.com/B0yko",
+                }
+            ]
+        )
+        == "https://github.com/B0yko"
+    )
 
 
 @pytest.mark.asyncio
@@ -1139,8 +1142,8 @@ async def test_g26_deterministic_fast_paths_record_full_context_and_steps(
             r_shot = await daemon.handle_utterance("take a screenshot", refresh_context=False)
             assert r_shot["status"] == "ok"
 
-            # 2. Camera/wallpaper direct fast path (set_wallpaper)
-            r_wp = await daemon.handle_utterance("use it as wallpaper", refresh_context=False)
+            # 2. Camera/wallpaper direct fast path (open_camera — single wallpaper turns now route via G49 conversation lane)
+            r_wp = await daemon.handle_utterance("open camera", refresh_context=False)
             assert r_wp["status"] == "ok"
 
             # 3. Local screen read fast path ("what is on my screen?")
@@ -1715,4 +1718,374 @@ async def test_wave3_desktop_control_passes_screen_elements_and_offline_via_sign
         finally:
             await daemon.stop()
             telemetry.close()
+
+
+@pytest.mark.asyncio
+async def test_g38_g41_conversation_lane_quiet_default_speech_reason_and_stop_abort(
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """G38-G41: BipDaemon defaults to quiet mode, tags speech_reason in trace, exposes _desktop_control_opts, and aborts on 'stop'."""
+    monkeypatch.delenv("BIP_VOICE_MODE", raising=False)
+    with tempfile.TemporaryDirectory(dir="/tmp", prefix="bip_conv_") as short_dir:
+        sock = pathlib.Path(short_dir) / "ui.sock"
+        trace_path = tmp_path / "traces.jsonl"
+        telemetry = TelemetryStore(db_path=tmp_path / "tel.sqlite3")
+        voice = _FakeVoice()
+        executed: list[tuple[str, dict[str, Any]]] = []
+
+        async def fake_exec(tool: str, args: dict[str, Any]) -> dict[str, Any]:
+            executed.append((tool, dict(args)))
+            return {"ok": True, "detail": f"stub:{tool}"}
+
+        brain = _StubBrain([ParsedToolCall(name="set_volume", arguments={"level": 40})])
+        daemon = BipDaemon(
+            socket_path=sock,
+            telemetry=telemetry,
+            brain=brain,  # type: ignore[arg-type]
+            voice_out=voice,  # type: ignore[arg-type]
+            tool_executor=fake_exec,
+            trace_log_path=trace_path,
+            offline=True,
+        )
+        assert isinstance(daemon._desktop_control_opts, dict)
+        assert daemon.conversation.voice_mode == "quiet"
+        assert daemon.conversation.quiet is True
+
+        await daemon.start()
+        try:
+            # 1. Successful action in quiet mode -> suppressed narration, speech_reason="none"
+            res_quiet = await daemon.handle_utterance("set brightness to 40", refresh_context=False)
+            assert res_quiet["status"] == "ok"
+            assert voice.spoken == []
+            records = [json.loads(line) for line in trace_path.read_text(encoding="utf-8").splitlines() if line.strip()]
+            turn_rec = [r for r in records if r.get("event_type") == "turn"][-1]
+            assert turn_rec["speech_reason"] == "none"
+            assert turn_rec["voice_mode"] == "quiet"
+            assert turn_rec["spoken_ack"] == ""
+
+            # 2. Runtime toggle -> talkative mode speaks action acks; toggle back -> quiet
+            res_talk = await daemon.handle_utterance("talk to me", refresh_context=False)
+            assert res_talk["status"] == "ok"
+            assert daemon.conversation.voice_mode == "talkative"
+            res_loud = await daemon.handle_utterance("set brightness to 40", refresh_context=False)
+            assert res_loud["status"] == "ok"
+            assert len(voice.spoken) == 1
+
+            res_back = await daemon.handle_utterance("be quiet", refresh_context=False)
+            assert res_back["status"] == "ok"
+            assert daemon.conversation.voice_mode == "quiet"
+
+            # 3. Pre-lock "stop" abort while a chain is running ends immediately without queueing
+            daemon.conversation.running = True
+            daemon.conversation.executor.abort.clear()
+            res_abort = await daemon.handle_utterance("stop", refresh_context=False)
+            assert res_abort["status"] == "aborted"
+            assert res_abort["speech_reason"] == "none"
+            assert daemon.conversation.executor.abort.is_set() is True
+            daemon.conversation.running = False
+            daemon.conversation.executor.abort.clear()
+        finally:
+            await daemon.stop()
+            telemetry.close()
+
+
+@pytest.mark.asyncio
+async def test_m20_m38_raw_desktop_intents_bypass_print_center_entity_resolver_mangling(
+    tmp_path: pathlib.Path,
+) -> None:
+    """M20/M38: Even if EntityResolver rewrites 'enter' -> 'Print Center', raw desktop intents preserve 'enter'."""
+    with tempfile.TemporaryDirectory(dir="/tmp", prefix="bip_m20_") as short_dir:
+        sock = pathlib.Path(short_dir) / "ui.sock"
+        trace_path = tmp_path / "m20_traces.jsonl"
+        telemetry = TelemetryStore(db_path=tmp_path / "tel.sqlite3")
+        ep = EpisodicContext(tmp_path / "ep.json")
+        executed: list[tuple[str, dict[str, Any]]] = []
+        captured_clipboard: list[str] = []
+
+        class _ManglingResolver:
+            _entries: dict[str, list[tuple[str, str]]] = {"app": [("Print Center", "print center")]}
+
+            def resolve_command(self, text: str) -> Any:
+                mangled = text.replace("enter", "Print Center").replace("Enter", "Print Center")
+                return type("Res", (), {"resolved_text": mangled, "matches": []})()
+
+            def match_entity(self, name: str, categories: Any = None) -> Any:
+                return None
+
+            def update_screen_labels(self, labels: Any) -> None:
+                pass
+
+        async def fake_exec(tool: str, args: dict[str, Any]) -> dict[str, Any]:
+            executed.append((tool, dict(args)))
+            return {"ok": True, "verified": True, "detail": f"stub:{tool}"}
+
+        def fake_runner(
+            argv: tuple[str, ...],
+            *,
+            timeout: float = 6.0,
+            input_text: str | None = None,
+        ) -> tuple[int, str, str]:
+            if argv and argv[0].endswith("pbcopy") and input_text is not None:
+                captured_clipboard.append(input_text)
+            return (0, "", "")
+
+        daemon = BipDaemon(
+            socket_path=sock,
+            telemetry=telemetry,
+            episodic=ep,
+            entity_resolver=_ManglingResolver(),  # type: ignore[arg-type]
+            tool_executor=fake_exec,
+            trace_log_path=trace_path,
+            enable_pipelines=True,
+            offline=True,
+        )
+        daemon._desktop_control_opts = {"runner": fake_runner}
+        await daemon.start()
+        try:
+            # M20: "press enter" must press Return, NEVER "Print Center" / cmd+p
+            r_enter = await daemon.handle_utterance("press enter", refresh_context=False)
+            assert r_enter["status"] == "ok"
+            assert r_enter["action"] == "shortcut_action"
+            assert ("press_keys", {"keys": "return"}) in executed
+
+            # M38: "type github.com and press enter" must NOT corrupt "enter" to "Print Center"
+            executed.clear()
+            captured_clipboard.clear()
+            daemon.update_context(
+                front_app="Google Chrome",
+                screen_elements=[{"ref": "e1", "role": "textbox", "title": "Address", "focused": True}],
+            )
+            r_type = await daemon.handle_utterance("type github.com and press enter", refresh_context=False)
+            assert r_type["status"] == "ok"
+            assert r_type["action"] == "direct_type"
+            trace_rows = [
+                json.loads(line)
+                for line in trace_path.read_text(encoding="utf-8").splitlines()
+                if line.strip()
+            ]
+            turn_rows = [row for row in trace_rows if row.get("event_type") == "turn"]
+            assert len(turn_rows) >= 2
+            assert turn_rows[-2]["utterance_resolved"] == "press enter"
+            assert turn_rows[-1]["utterance_resolved"] == "type github.com and press enter"
+            step_dump = json.dumps(turn_rows[-1].get("steps", []))
+            assert "Print Center" not in step_dump
+            assert "github.com" in step_dump or any("github.com" in s for s in captured_clipboard)
+            assert all("Print Center" not in s for s in captured_clipboard)
+        finally:
+            await daemon.stop()
+            telemetry.close()
+
+
+@pytest.mark.asyncio
+async def test_r16_web_answer_never_speaks_local_and_surfaces_answer_or_unavailable(
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """R16 (N20): web_answer surfaces AnswerCard text on success and never speaks 'Local.' on error/offline."""
+    monkeypatch.delenv("BIP_VOICE_MODE", raising=False)
+    from core.online import AnswerCardResult
+
+    with tempfile.TemporaryDirectory(dir="/tmp", prefix="bip_r16_") as short_dir:
+        sock = pathlib.Path(short_dir) / "ui.sock"
+        telemetry = TelemetryStore(db_path=tmp_path / "tel.sqlite3")
+        voice = _FakeVoice()
+        next_card: list[AnswerCardResult] = []
+
+        class _StubTavily:
+            async def answer(self, query: str, *, use_active_tab: bool = False, active_url: str = "") -> AnswerCardResult:
+                return next_card.pop(0)
+
+        brain = _StubBrain([ParsedToolCall(name="web_answer", arguments={"query": "weather in Berlin"})])
+        daemon = BipDaemon(
+            socket_path=sock,
+            telemetry=telemetry,
+            brain=brain,  # type: ignore[arg-type]
+            voice_out=voice,  # type: ignore[arg-type]
+            tavily=_StubTavily(),  # type: ignore[arg-type]
+            offline=False,
+        )
+        await daemon.start()
+        try:
+            # 1. Online success -> speaks actual AnswerCard text (in quiet mode too, since utterance is a question)
+            next_card.append(
+                AnswerCardResult(
+                    source="tavily",
+                    text="14 C and sunny in Berlin right now.",
+                    bytes_uploaded=42,
+                )
+            )
+            r_ok = await daemon.handle_utterance("what is the weather in Berlin?", refresh_context=False)
+            assert r_ok["status"] == "ok"
+            assert voice.spoken[-1] == "14 C and sunny in Berlin right now."
+            assert "Local." not in voice.spoken
+
+            # 2. Online Tavily error (source="local", error set) -> NEVER speaks "Local."!
+            voice.spoken.clear()
+            next_card.append(
+                AnswerCardResult(
+                    source="local",
+                    text="Web search unavailable right now.",
+                    bytes_uploaded=0,
+                    error="RuntimeError: TAVILY_API_KEY not set",
+                )
+            )
+            r_err = await daemon.handle_utterance("what is the weather in Berlin?", refresh_context=False)
+            assert r_err["status"] == "error"
+            assert voice.spoken == ["I can't look that up online right now."]
+
+            # 3. Offline uncached fallback (source="local", offline_bypassed=True) -> NEVER speaks "Local."!
+            voice.spoken.clear()
+            next_card.append(
+                AnswerCardResult(
+                    source="local",
+                    text="Offline mode: no cached web answer found for this query.",
+                    bytes_uploaded=0,
+                    offline_bypassed=True,
+                )
+            )
+            r_off = await daemon.handle_utterance("what is the weather in Berlin?", refresh_context=False)
+            assert r_off["status"] == "ok"
+            assert voice.spoken == ["I can't look that up online right now."]
+        finally:
+            await daemon.stop()
+            telemetry.close()
+
+
+@pytest.mark.asyncio
+async def test_g23_execute_tool_arrange_window_retries_on_no_target_application_after_launch(
+    tmp_path: pathlib.Path,
+) -> None:
+    """G23: _execute_tool('arrange_window') polls on 'No target application available' after open_app/open_file, even outside recipes."""
+    with tempfile.TemporaryDirectory(dir="/tmp", prefix="bip_g23a_") as short_dir:
+        sock = pathlib.Path(short_dir) / "ui.sock"
+        telemetry = TelemetryStore(db_path=tmp_path / "tel.sqlite3")
+        attempts = {"arrange": 0}
+        fake_now = [100.0]
+
+        async def fake_exec(tool: str, args: dict[str, Any]) -> dict[str, Any]:
+            if tool in {"open_app", "open_file"}:
+                return {"ok": True, "detail": f"launched:{tool}"}
+            if tool == "arrange_window":
+                attempts["arrange"] += 1
+                if attempts["arrange"] < 3:
+                    return {"ok": False, "detail": "No target application available"}
+                return {"ok": True, "detail": "Snapped TextEdit left_half"}
+            return {"ok": True}
+
+        daemon = BipDaemon(
+            socket_path=sock,
+            telemetry=telemetry,
+            tool_executor=fake_exec,
+            clock=lambda: fake_now[0],
+            offline=True,
+        )
+        daemon._arrange_retry_interval_sec = 0.005
+        daemon._arrange_retry_timeout_sec = 0.5
+        await daemon.start()
+        try:
+            # 1. Without a recent open_app/open_file, arrange_window does NOT waste time retrying
+            res_cold = await daemon._execute_tool(
+                "t0",
+                "arrange_window",
+                {"app": "TextEdit", "layout": "left_half"},
+            )
+            assert res_cold["ok"] is False
+            assert attempts["arrange"] == 1
+
+            # 2. After open_app succeeds, arrange_window retries on "No target application available" until ready
+            attempts["arrange"] = 0
+            r_open = await daemon._execute_tool("t1", "open_app", {"app": "TextEdit"})
+            assert r_open["ok"] is True
+            r_arr = await daemon._execute_tool(
+                "t1",
+                "arrange_window",
+                {"app": "TextEdit", "layout": "left_half"},
+            )
+            assert r_arr["ok"] is True
+            assert attempts["arrange"] == 3
+
+            # 3. Also works after open_file (e.g. launching a .key deck outside recipes)
+            attempts["arrange"] = 0
+            fake_now[0] += 20.0
+            r_file = await daemon._execute_tool("t2", "open_file", {"path": "/tmp/demo.key"})
+            assert r_file["ok"] is True
+            r_arr2 = await daemon._execute_tool(
+                "t2",
+                "arrange_window",
+                {"app": "Keynote", "layout": "left_half"},
+            )
+            assert r_arr2["ok"] is True
+            assert attempts["arrange"] == 3
+        finally:
+            await daemon.stop()
+            telemetry.close()
+
+
+@pytest.mark.asyncio
+async def test_p0_refresh_context_extracts_browser_url_from_ax_and_never_calls_osascript_tell_application(
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """P0 (17176 08:05): Chrome turn path must NEVER run osascript 'tell application', avoiding Automation TCC prompts."""
+    osascript_calls: list[Any] = []
+
+    def _forbidden_subprocess_run(*args: Any, **kwargs: Any) -> Any:
+        cmd = args[0] if args else kwargs.get("args")
+        flat = " ".join(str(x) for x in cmd) if isinstance(cmd, (list, tuple)) else str(cmd)
+        if "tell application" in flat.lower() or "osascript" in flat.lower():
+            osascript_calls.append(flat)
+            raise AssertionError(f"Daemon turn path must NEVER invoke osascript: {flat}")
+        raise AssertionError(f"Unexpected subprocess.run call: {flat}")
+
+    monkeypatch.setattr("core.daemon.subprocess.run", _forbidden_subprocess_run)
+
+    class _FakeChromeNative:
+        async def snapshot(self, *, app: str | None = None, timeout: float = 1.0) -> dict[str, Any]:
+            return {
+                "ok": True,
+                "front_app": "Google Chrome",
+                "window_id": 77,
+                "window_title": "GitHub - Google Chrome",
+                "active_url": "",
+                "elements": [
+                    {
+                        "ref": "e1",
+                        "role": "text_field",
+                        "title": "Address and search bar",
+                        "value": "https://github.com/B0yko/bip",
+                    },
+                    {"ref": "e2", "role": "button", "title": "Reload"},
+                ],
+                "ax_ms": 4.2,
+            }
+
+        async def call(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
+            return {"ok": True}
+
+        async def close(self) -> None:
+            return None
+
+    with tempfile.TemporaryDirectory(dir="/tmp", prefix="bip_no_osa_") as short_dir:
+        sock_path = pathlib.Path(short_dir) / "ui.sock"
+        telemetry = TelemetryStore(db_path=tmp_path / "no_osa.sqlite3")
+        daemon = BipDaemon(
+            socket_path=sock_path,
+            telemetry=telemetry,
+            brain=_StubBrain([]),  # type: ignore[arg-type]
+            native_client=_FakeChromeNative(),  # type: ignore[arg-type]
+            voice_out=_FakeVoice(),  # type: ignore[arg-type]
+            offline=True,
+        )
+        await daemon.start()
+        try:
+            await daemon.refresh_context(timeout=1.0)
+            assert daemon._context.front_app == "Google Chrome"
+            assert daemon._context.active_url == "https://github.com/B0yko/bip"
+            assert osascript_calls == []
+        finally:
+            await daemon.stop()
+            telemetry.close()
+
+
 

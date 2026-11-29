@@ -435,17 +435,20 @@ def test_smart_scroll_up_left_right_and_display_bounds_fallback() -> None:
     assert all(dy == 0 and dx > 0 for dy, dx in driver_l.scrolls)
 
 
-def test_smart_scroll_top_and_bottom_chrome_js_vs_key_chord() -> None:
+def test_smart_scroll_top_and_bottom_uses_key_chord_without_osascript() -> None:
     runner = RecordingRunner(responses={"/usr/bin/osascript": (0, "ok", "")})
+    pressed_chrome: list[str] = []
     res_chrome = perform_smart_scroll(
         "down",
         edge="bottom",
         front_app="Google Chrome",
+        press_keys_fn=pressed_chrome.append,
         runner=runner,
     )
     assert res_chrome["ok"] is True
-    assert res_chrome["method"] == "chrome_js"
-    assert runner.calls[0][0] == "/usr/bin/osascript"
+    assert res_chrome["method"] == "key_chord"
+    assert pressed_chrome == ["cmd+down"]
+    assert runner.calls == []
 
     pressed: list[str] = []
     res_tg = perform_smart_scroll(
@@ -1715,9 +1718,38 @@ async def test_g12_safe_messaging_draft_never_auto_sends(
     assert res["sent"] is False
     assert res["spoken_ack"] == f"Draft ready for {expected_contact} — want me to send it?"
 
-    # Verify exact key sequence: shortcut -> cmd+v -> return (for contact) -> cmd+v (NO return for message!)
+    # With empty screen_elements and type_raw available: shortcut -> type_raw(contact, submit=True) -> type_raw(msg, submit=False)
     key_calls = [args["keys"] for tool, args in tool_calls if tool == "press_keys"]
-    assert key_calls == [expected_shortcut, "cmd+v", "return", "cmd+v"]
+    assert key_calls == [expected_shortcut]
+    raw_calls = [args for tool, args in tool_calls if tool == "type_raw"]
+    assert raw_calls == [
+        {"text": expected_contact, "submit": True},
+        {"text": expected_msg, "submit": False},
+    ]
+    assert copied_payloads == []  # type_raw succeeded; zero pbcopy needed!
+
+    # When type_raw returns ok=False: falls back cleanly to pbcopy + cmd+v (NO return after message!)
+    tool_calls.clear()
+    copied_payloads.clear()
+
+    async def no_type_raw_exec(tool: str, args: dict[str, Any]) -> dict[str, Any]:
+        tool_calls.append((tool, args))
+        if tool == "type_raw":
+            return {"ok": False, "detail": "type_raw unavailable"}
+        return {"ok": True}
+
+    res_fb = await execute_desktop_intent(
+        intent,
+        episodic=ep,
+        execute_tool_fn=no_type_raw_exec,
+        runner=clip_runner,
+        front_app=front_app,
+        sleep_fn=lambda _s: None,
+    )
+    assert res_fb["ok"] is True
+    assert res_fb["sent"] is False
+    fb_keys = [args["keys"] for tool, args in tool_calls if tool == "press_keys"]
+    assert fb_keys == [expected_shortcut, "cmd+v", "return", "cmd+v"]
     assert expected_contact.encode("utf-8") in copied_payloads
     assert expected_msg.encode("utf-8") in copied_payloads
 
@@ -2288,11 +2320,12 @@ async def test_g43_n11_direct_type_detection_and_execution(
         episodic=ep,
         execute_tool_fn=fake_exec,
         front_app="TextEdit",
+        screen_elements=[{"ref": "e1", "role": "AXTextArea", "title": "", "focused": True}],
     )
     assert res["ok"] is True
     assert res["verified"] is True
     assert res["method"] == "type_text"
-    assert tool_calls == [("type_text", {"ref": "focused", "text": expected_text, "submit": False})]
+    assert tool_calls == [("type_text", {"ref": "e1", "text": expected_text, "submit": False})]
 
 
 async def test_g43_direct_type_fallbacks_when_focused_ref_rejected(tmp_path: pathlib.Path) -> None:
@@ -2300,7 +2333,7 @@ async def test_g43_direct_type_fallbacks_when_focused_ref_rejected(tmp_path: pat
     intent = detect_desktop_intent("write a new line saying second line works", episodic=ep, front_app="TextEdit")
     assert intent is not None
 
-    # 1. If `ref="focused"` is rejected by firewall, falls back to focused `eN` ref from screen_elements!
+    # 1. With a focused editable ref -> tries type_text(ref="e4") directly (never ref="focused"!)
     calls: list[tuple[str, dict[str, Any]]] = []
 
     async def firewall_style_exec(tool: str, args: dict[str, Any]) -> dict[str, Any]:
@@ -2316,13 +2349,33 @@ async def test_g43_direct_type_fallbacks_when_focused_ref_rejected(tmp_path: pat
         screen_elements=[{"ref": "e4", "role": "AXTextArea", "title": "Body", "focused": True}],
     )
     assert res_el["ok"] is True
+    assert res_el["method"] == "type_text"
     assert calls == [
-        ("type_text", {"ref": "focused", "text": "\nsecond line works", "submit": False}),
         ("type_text", {"ref": "e4", "text": "\nsecond line works", "submit": False}),
     ]
 
-    # 2. With no screen_elements and `type_text` rejected -> falls back to type_text_direct (pbcopy + cmd+v)!
+    # 2. Empty snapshot (L09) -> tries BipNative `type_raw` FIRST (zero pbcopy!)
     calls.clear()
+    res_raw = await execute_desktop_intent(
+        intent,
+        episodic=ep,
+        execute_tool_fn=firewall_style_exec,
+        screen_elements=[],
+    )
+    assert res_raw["ok"] is True
+    assert res_raw["method"] == "type_raw"
+    assert calls == [
+        ("type_raw", {"text": "\nsecond line works", "submit": False}),
+    ]
+
+    # 3. Only when `type_raw` returns ok=False -> falls back to pbcopy + cmd+v!
+    calls.clear()
+
+    async def type_raw_fails_exec(tool: str, args: dict[str, Any]) -> dict[str, Any]:
+        calls.append((tool, args))
+        if tool in {"type_text", "type_raw"}:
+            return {"ok": False, "detail": f"{tool} failed"}
+        return {"ok": True, "verified": True}
 
     def clip_runner(
         argv: tuple[str, ...],
@@ -2335,12 +2388,13 @@ async def test_g43_direct_type_fallbacks_when_focused_ref_rejected(tmp_path: pat
     res_direct = await execute_desktop_intent(
         intent,
         episodic=ep,
-        execute_tool_fn=firewall_style_exec,
+        execute_tool_fn=type_raw_fails_exec,
         runner=clip_runner,
         sleep_fn=lambda _s: None,
     )
     assert res_direct["ok"] is True
     assert res_direct["method"] == "type_text_direct"
+    assert calls[0] == ("type_raw", {"text": "\nsecond line works", "submit": False})
     assert ("press_keys", {"keys": "cmd+v"}) in calls
 
 
@@ -2504,7 +2558,7 @@ async def test_g36_smart_scroll_prefers_bipnative_scroll_then_falls_back(tmp_pat
     )
     assert res["ok"] is True
     assert res["scroll"]["method"] == "native_scroll"
-    assert tool_calls == [("scroll", {"direction": "up", "amount": 3, "region": "sidebar"})]
+    assert tool_calls == [("scroll", {"direction": "up", "amount": 3})]
     assert driver.scrolls == []  # Python CoreGraphics NOT touched when BipNative succeeds!
 
     # When BipNative `scroll` fails -> falls back cleanly to Python `perform_smart_scroll`
@@ -2547,6 +2601,573 @@ async def test_g36_smart_scroll_prefers_bipnative_scroll_then_falls_back(tmp_pat
     assert res_top["scroll"]["method"] == "key_chord"
     assert edge_calls == [("press_keys", {"keys": "cmd+up"})]
     assert runner.calls == []  # ZERO Chrome Apple-Event JS!
+
+
+# ---------------------------------------------------------------------------
+# 14. Oracle Failure Kills: L09, L16/N04/L23, M38, N20/L24, N29, N30, N32, R19
+# ---------------------------------------------------------------------------
+
+
+async def test_l09_direct_type_prefers_editable_ref_then_type_raw_before_pbcopy(
+    tmp_path: pathlib.Path,
+) -> None:
+    ep = EpisodicContext(tmp_path / "ep.json")
+    intent = detect_desktop_intent("type test", episodic=ep, front_app="Telegram")
+    assert intent is not None
+    assert intent.action == "direct_type"
+    assert intent.params["text"] == "test"
+    assert intent.params["submit"] is False
+
+    # 1. Focused non-editable AXWebArea -> skips type_text, calls BipNative `type_raw` directly!
+    calls: list[tuple[str, dict[str, Any]]] = []
+    clip_calls: list[tuple[str, ...]] = []
+
+    async def fake_exec(tool: str, args: dict[str, Any]) -> dict[str, Any]:
+        calls.append((tool, args))
+        return {"ok": True, "verified": True}
+
+    def clip_runner(argv: tuple[str, ...], **kw: Any) -> tuple[int, bytes, str]:
+        clip_calls.append(tuple(argv))
+        return (0, b"old", "")
+
+    res_web = await execute_desktop_intent(
+        intent,
+        episodic=ep,
+        execute_tool_fn=fake_exec,
+        runner=clip_runner,
+        screen_elements=[{"ref": "e1", "role": "AXWebArea", "title": "Page", "focused": True}],
+    )
+    assert res_web["ok"] is True
+    assert res_web["method"] == "type_raw"
+    assert calls == [("type_raw", {"text": "test", "submit": False})]
+    assert clip_calls == []
+
+    # 2. Empty snapshot (`telegram_empty`) -> calls `type_raw` directly, ZERO pbcopy!
+    calls.clear()
+    res_empty = await execute_desktop_intent(
+        intent,
+        episodic=ep,
+        execute_tool_fn=fake_exec,
+        runner=clip_runner,
+        screen_elements=[],
+    )
+    assert res_empty["ok"] is True
+    assert res_empty["method"] == "type_raw"
+    assert calls == [("type_raw", {"text": "test", "submit": False})]
+    assert clip_calls == []
+
+    # 3. Focused editable AXSearchField / AXComboBox / AXTextField / AXTextArea -> calls `type_text`!
+    for role in ("AXTextField", "AXTextArea", "AXSearchField", "AXComboBox"):
+        calls.clear()
+        res_ed = await execute_desktop_intent(
+            intent,
+            episodic=ep,
+            execute_tool_fn=fake_exec,
+            screen_elements=[{"ref": "e8", "role": role, "title": "Input", "focused": True}],
+        )
+        assert res_ed["ok"] is True
+        assert res_ed["method"] == "type_text"
+        assert calls == [("type_text", {"ref": "e8", "text": "test", "submit": False})]
+
+
+async def test_l16_n04_l23_ax_first_messaging_draft_and_contact_only(
+    tmp_path: pathlib.Path,
+) -> None:
+    ep = EpisodicContext(tmp_path / "ep.json")
+    telegram_els = [
+        {"ref": "e1", "role": "AXTextField", "title": "Search", "focused": False},
+        {"ref": "e2", "role": "AXScrollArea", "title": "Chats", "focused": False},
+        {"ref": "e3", "role": "AXStaticText", "title": "Saved Messages", "focused": False},
+        {"ref": "e4", "role": "AXStaticText", "title": "Mom", "focused": False},
+        {"ref": "e5", "role": "AXStaticText", "title": "Big Berlin Hack", "focused": False},
+        {"ref": "e6", "role": "AXStaticText", "title": "Max", "focused": False},
+        {"ref": "e7", "role": "AXScrollArea", "title": "Messages", "focused": False},
+        {"ref": "e8", "role": "AXTextArea", "title": "Write a message…", "focused": True},
+        {"ref": "e9", "role": "AXButton", "title": "Send", "focused": False},
+    ]
+    telegram_mom_els = [
+        {"ref": "e1", "role": "AXTextField", "title": "Search", "focused": False},
+        {"ref": "e2", "role": "AXScrollArea", "title": "Chats", "focused": False},
+        {"ref": "e3", "role": "AXStaticText", "title": "Saved Messages", "focused": False},
+        {"ref": "e4", "role": "AXStaticText", "title": "Mom", "focused": False},
+        {"ref": "e5", "role": "AXScrollArea", "title": "Messages", "focused": False},
+        {"ref": "e6", "role": "AXTextArea", "title": "Write a message…", "focused": True},
+        {"ref": "e7", "role": "AXButton", "title": "Send", "focused": False},
+    ]
+
+    calls: list[tuple[str, dict[str, Any]]] = []
+
+    async def fake_exec(tool: str, args: dict[str, Any]) -> dict[str, Any]:
+        calls.append((tool, args))
+        return {"ok": True, "verified": True}
+
+    # L16: "write to my mom that im on hackathon" -> clicks e4 ("Mom"), refreshes, types into composer with submit=False!
+    l16 = detect_desktop_intent("write to my mom that im on hackathon", episodic=ep, front_app="Telegram")
+    assert l16 is not None
+    assert l16.action == "draft_message"
+    assert l16.params["contact"] == "mom"
+    assert l16.params["message"] == "im on hackathon"
+
+    res_l16 = await execute_desktop_intent(
+        l16,
+        episodic=ep,
+        execute_tool_fn=fake_exec,
+        front_app="Telegram",
+        screen_elements=telegram_els,
+        refresh_screen_fn=lambda: {"elements": telegram_mom_els},
+        sleep_fn=lambda _s: None,
+    )
+    assert res_l16["ok"] is True
+    assert res_l16["draft_ready"] is True
+    assert res_l16["sent"] is False
+    assert calls == [
+        ("click", {"ref": "e4"}),
+        ("type_text", {"ref": "e6", "text": "im on hackathon", "submit": False}),
+    ]
+
+    # N04: "text max saying i'll be late" -> clicks e6 ("Max"), types into e8 with submit=False, NO Enter!
+    calls.clear()
+    n04 = detect_desktop_intent("text max saying i'll be late", episodic=ep, front_app="Telegram")
+    assert n04 is not None
+    assert n04.action == "draft_message"
+    assert n04.params["contact"] == "max"
+    assert n04.params["message"] == "i'll be late"
+
+    res_n04 = await execute_desktop_intent(
+        n04,
+        episodic=ep,
+        execute_tool_fn=fake_exec,
+        front_app="Telegram",
+        screen_elements=telegram_els,
+        sleep_fn=lambda _s: None,
+    )
+    assert res_n04["ok"] is True
+    assert res_n04["draft_ready"] is True
+    assert res_n04["sent"] is False
+    assert calls == [
+        ("click", {"ref": "e6"}),
+        ("type_text", {"ref": "e8", "text": "i'll be late", "submit": False}),
+    ]
+
+    # L23: "write to saved messages" (contact-only!) -> clicks e3, asks what to write, NEVER types utterance!
+    calls.clear()
+    l23 = detect_desktop_intent("write to saved messages", episodic=ep, front_app="Telegram")
+    assert l23 is not None
+    assert l23.action == "draft_message"
+    assert l23.params["contact"].lower() == "saved messages"
+    assert l23.params["message"] == ""
+
+    res_l23 = await execute_desktop_intent(
+        l23,
+        episodic=ep,
+        execute_tool_fn=fake_exec,
+        front_app="Telegram",
+        screen_elements=telegram_els,
+        sleep_fn=lambda _s: None,
+    )
+    assert res_l23["ok"] is True
+    assert res_l23["needs_message"] is True
+    assert res_l23["sent"] is False
+    assert "?" in res_l23["spoken_ack"]
+    assert "saved messages" in res_l23["spoken_ack"].lower()
+    assert calls == [("click", {"ref": "e3"})]
+
+    # Search-field fallback when contact is NOT in visible chat list -> types into e1 (Search), then e8 composer
+    calls.clear()
+    other = detect_desktop_intent("text Elena saying on my way", episodic=ep, front_app="Telegram")
+    assert other is not None
+    res_search = await execute_desktop_intent(
+        other,
+        episodic=ep,
+        execute_tool_fn=fake_exec,
+        front_app="Telegram",
+        screen_elements=telegram_els,
+        sleep_fn=lambda _s: None,
+    )
+    assert res_search["ok"] is True
+    assert res_search["contact_method"] == "ax_search"
+    assert calls == [
+        ("type_text", {"ref": "e1", "text": "Elena", "submit": True}),
+        ("type_text", {"ref": "e8", "text": "on my way", "submit": False}),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("phrase", "expected_text", "expected_submit"),
+    [
+        ("type github.com and press enter", "github.com", True),
+        ("type github.com and hit return", "github.com", True),
+        ("type berlin hack and submit", "berlin hack", True),
+        ('type "github.com" and press enter', "github.com", True),
+        ('type "hello and press enter"', "hello and press enter", False),
+    ],
+)
+async def test_m38_direct_type_submit_suffix(
+    phrase: str,
+    expected_text: str,
+    expected_submit: bool,
+    tmp_path: pathlib.Path,
+) -> None:
+    ep = EpisodicContext(tmp_path / "ep.json")
+    intent = detect_desktop_intent(phrase, episodic=ep, front_app="Google Chrome")
+    assert intent is not None
+    assert intent.action == "direct_type"
+    assert intent.params["text"] == expected_text
+    assert intent.params["submit"] is expected_submit
+
+    calls: list[tuple[str, dict[str, Any]]] = []
+
+    async def fake_exec(tool: str, args: dict[str, Any]) -> dict[str, Any]:
+        calls.append((tool, args))
+        return {"ok": True, "verified": True}
+
+    res = await execute_desktop_intent(
+        intent,
+        episodic=ep,
+        execute_tool_fn=fake_exec,
+        front_app="Google Chrome",
+        screen_elements=[{"ref": "e1", "role": "AXTextField", "title": "Address and search bar", "focused": True}],
+    )
+    assert res["ok"] is True
+    assert res["submit"] is expected_submit
+    assert calls == [("type_text", {"ref": "e1", "text": expected_text, "submit": expected_submit})]
+
+
+@pytest.mark.parametrize(
+    ("phrase", "expected_kind"),
+    [
+        ("what's the date today", "date"),
+        ("what is today's date", "date"),
+        ("what date is it", "date"),
+        ("what's the day today", "date"),
+        ("what day is it", "date"),
+        ("what day is today", "date"),
+        ("what time is it", "time"),
+        ("what's the time", "time"),
+    ],
+)
+async def test_n20_l24_offline_local_datetime_zero_tools(
+    phrase: str,
+    expected_kind: str,
+    tmp_path: pathlib.Path,
+) -> None:
+    import datetime as dt_mod
+
+    ep = EpisodicContext(tmp_path / "ep.json")
+    intent = detect_desktop_intent(phrase, episodic=ep, front_app="Google Chrome")
+    assert intent is not None, f"Failed to detect local_datetime for {phrase!r}"
+    assert intent.action == "local_datetime"
+    assert intent.sub_action == expected_kind
+
+    calls: list[tuple[str, dict[str, Any]]] = []
+
+    async def fail_if_called(tool: str, args: dict[str, Any]) -> dict[str, Any]:
+        calls.append((tool, args))
+        raise AssertionError("local_datetime must NEVER invoke any tool")
+
+    res = await execute_desktop_intent(intent, episodic=ep, execute_tool_fn=fail_if_called)
+    assert res["ok"] is True
+    assert res["verified"] is True
+    assert res["tools"] == []
+    assert calls == []
+    now = dt_mod.datetime.now()
+    if expected_kind == "date":
+        assert now.strftime("%A") in res["spoken_ack"]
+        assert now.strftime("%B") in res["spoken_ack"]
+        assert str(now.day) in res["spoken_ack"]
+        assert str(now.year) in res["spoken_ack"]
+    else:
+        assert "AM" in res["spoken_ack"] or "PM" in res["spoken_ack"]
+
+    # Timezone queries must NOT be hijacked as local time
+    assert detect_desktop_intent("what time is it in Tokyo", episodic=ep) is None
+
+
+@pytest.mark.parametrize(
+    ("phrase", "expected_sub", "expected_keys"),
+    [
+        ("switch to the next tab", "next_tab", "ctrl+tab"),
+        ("go to the next tab", "next_tab", "ctrl+tab"),
+        ("switch to the previous tab", "prev_tab", "ctrl+shift+tab"),
+        ("go to the prev tab", "prev_tab", "ctrl+shift+tab"),
+    ],
+)
+async def test_n29_switch_to_the_next_and_previous_tab(
+    phrase: str,
+    expected_sub: str,
+    expected_keys: str,
+    tmp_path: pathlib.Path,
+) -> None:
+    ep = EpisodicContext(tmp_path / "ep.json")
+    intent = detect_desktop_intent(phrase, episodic=ep, front_app="Google Chrome")
+    assert intent is not None
+    assert intent.action == "browser_nav"
+    assert intent.sub_action == expected_sub
+    assert intent.params["keys"] == expected_keys
+
+    calls: list[tuple[str, dict[str, Any]]] = []
+
+    async def fake_exec(tool: str, args: dict[str, Any]) -> dict[str, Any]:
+        calls.append((tool, args))
+        return {"ok": True}
+
+    res = await execute_desktop_intent(intent, episodic=ep, execute_tool_fn=fake_exec)
+    assert res["ok"] is True
+    assert calls == [("press_keys", {"keys": expected_keys})]
+
+
+@pytest.mark.parametrize(
+    ("phrase", "expected_sub", "expected_keys"),
+    [
+        ("make the text bigger", "text_bigger", "cmd+="),
+        ("make text larger", "text_bigger", "cmd+="),
+        ("make the font bigger", "text_bigger", "cmd+="),
+        ("increase the text size", "text_bigger", "cmd+="),
+        ("increase font size", "text_bigger", "cmd+="),
+        ("larger text", "text_bigger", "cmd+="),
+        ("bigger font", "text_bigger", "cmd+="),
+        ("make the text smaller", "text_smaller", "cmd+-"),
+        ("make font smaller", "text_smaller", "cmd+-"),
+        ("decrease the text size", "text_smaller", "cmd+-"),
+        ("decrease font size", "text_smaller", "cmd+-"),
+        ("smaller text", "text_smaller", "cmd+-"),
+        ("smaller font", "text_smaller", "cmd+-"),
+    ],
+)
+async def test_n30_text_and_font_size_shortcuts(
+    phrase: str,
+    expected_sub: str,
+    expected_keys: str,
+    tmp_path: pathlib.Path,
+) -> None:
+    ep = EpisodicContext(tmp_path / "ep.json")
+    intent = detect_desktop_intent(phrase, episodic=ep, front_app="Notes")
+    assert intent is not None, f"Failed to detect shortcut_action for {phrase!r}"
+    assert intent.action == "shortcut_action"
+    assert intent.sub_action == expected_sub
+    assert intent.params["keys"] == expected_keys
+
+    calls: list[tuple[str, dict[str, Any]]] = []
+
+    async def fake_exec(tool: str, args: dict[str, Any]) -> dict[str, Any]:
+        calls.append((tool, args))
+        return {"ok": True}
+
+    res = await execute_desktop_intent(intent, episodic=ep, execute_tool_fn=fake_exec, front_app="Notes")
+    assert res["ok"] is True
+    assert calls == [("press_keys", {"keys": expected_keys})]
+
+
+async def test_n32_close_all_windows_activates_named_app_and_never_quits(
+    tmp_path: pathlib.Path,
+) -> None:
+    ep = EpisodicContext(tmp_path / "ep.json")
+    calls: list[tuple[str, dict[str, Any]]] = []
+
+    async def fake_exec(tool: str, args: dict[str, Any]) -> dict[str, Any]:
+        calls.append((tool, args))
+        return {"ok": True}
+
+    # 1. "close all finder windows" while Finder is front -> cmd+alt+w directly, NEVER quit_app!
+    it1 = detect_desktop_intent("close all finder windows", episodic=ep, front_app="Finder")
+    assert it1 is not None
+    assert it1.action == "shortcut_action"
+    assert it1.sub_action == "close_all_windows"
+    assert it1.params["app"] == "Finder"
+    res1 = await execute_desktop_intent(
+        it1,
+        episodic=ep,
+        execute_tool_fn=fake_exec,
+        front_app="Finder",
+        sleep_fn=lambda _s: None,
+    )
+    assert res1["ok"] is True
+    assert calls == [("press_keys", {"keys": "cmd+alt+w"})]
+
+    # 2. "close all finder windows" while Chrome is front -> open_app("Finder") then cmd+alt+w!
+    calls.clear()
+    res2 = await execute_desktop_intent(
+        it1,
+        episodic=ep,
+        execute_tool_fn=fake_exec,
+        front_app="Google Chrome",
+        sleep_fn=lambda _s: None,
+    )
+    assert res2["ok"] is True
+    assert calls == [
+        ("open_app", {"app": "Finder"}),
+        ("press_keys", {"keys": "cmd+alt+w"}),
+    ]
+
+    # 3. Generic "close all windows" / "close every window" / "close every safari window"
+    for phrase, expected_app in (
+        ("close all windows", ""),
+        ("close every window", ""),
+        ("close every safari window", "Safari"),
+    ):
+        it = detect_desktop_intent(phrase, episodic=ep, front_app="Finder")
+        assert it is not None
+        assert it.action == "shortcut_action"
+        assert it.sub_action == "close_all_windows"
+        assert it.params["app"] == expected_app
+
+
+async def test_r19_switch_back_app_and_exclusions(tmp_path: pathlib.Path) -> None:
+    ep = EpisodicContext(tmp_path / "ep.json")
+    calls: list[tuple[str, dict[str, Any]]] = []
+
+    async def fake_exec(tool: str, args: dict[str, Any]) -> dict[str, Any]:
+        calls.append((tool, args))
+        return {"ok": True}
+
+    for phrase, expected_app in (
+        ("Go back to Slack.", "Slack"),
+        ("switch back to telegram", "Telegram"),
+        ("return to chrome", "Google Chrome"),
+        ("back to notes", "Notes"),
+        ("go back to vs code", "Visual Studio Code"),
+    ):
+        calls.clear()
+        intent = detect_desktop_intent(phrase, episodic=ep, front_app="Telegram")
+        assert intent is not None, f"Failed to detect switch_back_app for {phrase!r}"
+        assert intent.action == "switch_back_app"
+        assert intent.params["app"] == expected_app
+        res = await execute_desktop_intent(intent, episodic=ep, execute_tool_fn=fake_exec)
+        assert res["ok"] is True
+        assert calls == [("open_app", {"app": expected_app})]
+
+    # Must NEVER hijack folders, navigation words, or wallpaper!
+    for excluded in (
+        "go back to downloads",
+        "go back to trash",
+        "go back to desktop",
+        "go back to documents",
+        "go back to previous page",
+        "go back to the top",
+        "go back to the previous tab",
+        "go back to my old wallpaper",
+    ):
+        res_ex = detect_desktop_intent(excluded, episodic=ep, front_app="Google Chrome")
+        assert res_ex is None or res_ex.action != "switch_back_app", (
+            f"Incorrectly matched switch_back_app for {excluded!r}: {res_ex!r}"
+        )
+
+
+@pytest.mark.asyncio
+async def test_g46_tab_verbs_refused_outside_browser_and_scroll_edges_never_run_chrome_applescript(
+    tmp_path: pathlib.Path,
+) -> None:
+    """G46 + P0 TCC safety: tab verbs never send cmd+w/cmd+t into Terminal/Finder; edge scroll never runs Chrome AppleScript."""
+    ep = EpisodicContext(tmp_path / "ep.json")
+    calls: list[tuple[str, dict[str, Any]]] = []
+
+    async def fake_exec(tool: str, args: dict[str, Any]) -> dict[str, Any]:
+        calls.append((tool, args))
+        return {"ok": True}
+
+    for non_browser in ("Finder", "Terminal", "Telegram", "Slack"):
+        for phrase in ("close the tab", "open a new tab", "switch to the next tab"):
+            calls.clear()
+            intent = detect_desktop_intent(phrase, episodic=ep, front_app=non_browser)
+            assert intent is not None and intent.action == "browser_nav"
+            res = await execute_desktop_intent(
+                intent,
+                episodic=ep,
+                execute_tool_fn=fake_exec,
+                front_app=non_browser,
+            )
+            assert res["ok"] is False
+            assert res["verified"] is False
+            assert "no browser tab open" in str(res["spoken_ack"]).lower()
+            assert calls == [], f"Must NOT emit press_keys into {non_browser} for {phrase!r}: {calls}"
+
+    # Verify Chrome edge scroll uses press_keys_fn and NEVER runs osascript 'tell application "Google Chrome"'
+    pressed: list[str] = []
+
+    def _forbid_osascript(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError(f"perform_smart_scroll must NEVER call osascript: {args}")
+
+    res_top = perform_smart_scroll(
+        "up",
+        edge="top",
+        front_app="Google Chrome",
+        press_keys_fn=lambda chord: pressed.append(chord),
+        runner=_forbid_osascript,
+    )
+    assert res_top["ok"] is True
+    assert res_top["method"] == "key_chord"
+    assert pressed == ["cmd+up"]
+
+
+@pytest.mark.asyncio
+async def test_g61_desktop_control_tool_args_pass_security_firewall_without_alert(
+    tmp_path: pathlib.Path,
+) -> None:
+    """G61: Every tool arg dict emitted by desktop_control passes SecurityFirewall with zero schema alerts."""
+    from core.security import SafetyTier, ScreenElement, SecurityFirewall
+
+    fw = SecurityFirewall()
+    ep = EpisodicContext(tmp_path / "ep.json")
+    screen_els = [
+        {"ref": "e1", "role": "text_field", "title": "Search", "value": "", "focused": True, "enabled": True},
+        {"ref": "e2", "role": "button", "title": "Submit"},
+    ]
+    fw_els = [
+        ScreenElement(ref="e1", role="text_field", title="Search"),
+        ScreenElement(ref="e2", role="button", title="Submit"),
+    ]
+    emitted: list[tuple[str, dict[str, Any]]] = []
+
+    async def checked_exec(tool: str, args: dict[str, Any]) -> dict[str, Any]:
+        emitted.append((tool, dict(args)))
+        if tool == "type_raw":
+            assert isinstance(args.get("text"), str) and args["text"]
+            assert isinstance(args.get("submit", False), bool)
+            return {"ok": True, "verified": True}
+        val, decision = fw.check_tool_call(
+            tool,
+            args,
+            active_app="Google Chrome",
+            window_title="Test",
+            screen_elements=fw_els,
+            enforce_snapshot_refs=bool(tool in {"click", "type_text"}),
+        )
+        assert val.ok, f"Firewall schema rejected desktop_control args {tool}({args!r}): {val.reason}"
+        assert decision.tier in {SafetyTier.READ_ONLY, SafetyTier.REVERSIBLE}, (
+            f"Firewall policy non-safe for {tool}({args!r}): {decision.tier} / {decision.reason}"
+        )
+        assert not decision.alerts, f"Unexpected SecurityAlert on {tool}({args!r}): {decision.alerts}"
+        return {"ok": True, "verified": True}
+
+    for phrase, front in (
+        ("scroll down", "Google Chrome"),
+        ("scroll down a lot", "Google Chrome"),
+        ("type hello world and press enter", "Google Chrome"),
+        ("switch to the next tab", "Google Chrome"),
+        ("make the text bigger", "Google Chrome"),
+        ("go back to Slack", "Telegram"),
+    ):
+        intent = detect_desktop_intent(phrase, episodic=ep, front_app=front)
+        assert intent is not None, f"Failed to detect {phrase!r}"
+        res = await execute_desktop_intent(
+            intent,
+            episodic=ep,
+            execute_tool_fn=checked_exec,
+            front_app=front,
+            screen_elements=screen_els,
+        )
+        assert res["ok"] is True, f"Failed executing {phrase!r}: {res!r}"
+
+    # Verify scroll never passed 'region' and type_text never passed ref='focused'
+    for tool, args in emitted:
+        if tool == "scroll":
+            assert "region" not in args
+            assert 1 <= int(args["amount"]) <= 5
+        if tool == "type_text":
+            assert args.get("ref") != "focused"
+
+
+
 
 
 

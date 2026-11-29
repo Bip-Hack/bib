@@ -1007,6 +1007,16 @@ private struct SwitchbackMascotPainter {
             guardWeight = 0.0
         }
 
+        // G38: silent action-success micro-nod + cheerful blink (< 300 ms), suppressed on blocked.
+        let ack = Self.clamp(context.silentAckPulse, 0.0, 1.0) * (1.0 - guardWeight)
+        let ackOffsetY = -2.6 * ack
+        let ackRotDeg = 2.4 * ack
+        let ackScaleX = 1.0 - 0.032 * ack
+        let ackScaleY = 1.0 + 0.045 * ack
+        let ackEarDeg = -7.0 * ack
+        let ackEyeScale = 1.0 - 0.85 * ack
+        let ackShadowScale = 1.0 - 0.08 * ack
+
         let talkWeight = max(context.blend { $0 == .speaking ? 1.0 : 0.0 }, behavior.yawnOpen * (1.0 - guardWeight))
         let talkOpen = behavior.yawnOpen > 0.05
             ? (0.45 + behavior.yawnOpen * 0.75)
@@ -1016,8 +1026,8 @@ private struct SwitchbackMascotPainter {
         drawSoftEllipse(
             in: &graphics,
             center: CGPoint(x: 48.0, y: 97.0),
-            rx: 34.0 * behavior.shadowScale,
-            ry: 4.5 * behavior.shadowScale,
+            rx: 34.0 * behavior.shadowScale * ackShadowScale,
+            ry: 4.5 * behavior.shadowScale * ackShadowScale,
             innerColor: Color.black.opacity(0.42 * behavior.shadowAlpha),
             outerColor: Color.black.opacity(0.0)
         )
@@ -1025,13 +1035,13 @@ private struct SwitchbackMascotPainter {
         // 2. Body transform group around (48, 90), with optional 360° spin around center (48, 60)
         var body = graphics
         if abs(behavior.spinDeg) > 0.01 {
-            body.translateBy(x: 48.0, y: 60.0 + pose.bodyY + behavior.offsetY)
+            body.translateBy(x: 48.0, y: 60.0 + pose.bodyY + behavior.offsetY + ackOffsetY)
             body.rotate(by: .degrees(behavior.spinDeg))
-            body.translateBy(x: -48.0, y: -(60.0 + pose.bodyY + behavior.offsetY))
+            body.translateBy(x: -48.0, y: -(60.0 + pose.bodyY + behavior.offsetY + ackOffsetY))
         }
-        body.translateBy(x: 48.0, y: 90.0 + pose.bodyY + behavior.offsetY)
-        body.rotate(by: .degrees(pose.rotDeg + behavior.extraRotDeg))
-        body.scaleBy(x: pose.sx * behavior.scaleX * behavior.flipX, y: pose.sy * behavior.scaleY)
+        body.translateBy(x: 48.0, y: 90.0 + pose.bodyY + behavior.offsetY + ackOffsetY)
+        body.rotate(by: .degrees(pose.rotDeg + behavior.extraRotDeg + ackRotDeg))
+        body.scaleBy(x: pose.sx * behavior.scaleX * ackScaleX * behavior.flipX, y: pose.sy * behavior.scaleY * ackScaleY)
         body.translateBy(x: -48.0, y: -90.0)
 
         // 2a. Body fill
@@ -1061,7 +1071,7 @@ private struct SwitchbackMascotPainter {
         // 3. Crooked folded ear (independent rigid pivot at (38, 35))
         var earCtx = body
         earCtx.translateBy(x: 38.0, y: 35.0)
-        earCtx.rotate(by: .degrees(pose.earDeg + behavior.extraEarDeg))
+        earCtx.rotate(by: .degrees(pose.earDeg + behavior.extraEarDeg + ackEarDeg))
         earCtx.translateBy(x: -38.0, y: -35.0)
 
         earCtx.fill(geometry.earOutline, with: furShading(in: geometry.earBounds))
@@ -1163,7 +1173,7 @@ private struct SwitchbackMascotPainter {
         // Bead eyes with white glint, blinking naturally except on blocked
         let rawBlink = Self.blinkFactor(at: t)
         let blink = rawBlink + (1.0 - rawBlink) * guardWeight
-        let eyeScale = max(0.06, pose.eyeScaleY * behavior.eyeScaleMultiplier * blink)
+        let eyeScale = max(0.06, pose.eyeScaleY * behavior.eyeScaleMultiplier * blink * ackEyeScale)
 
         var leftEyeCtx = faceCtx
         leftEyeCtx.translateBy(x: 34.0, y: 53.0)

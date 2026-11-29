@@ -63,6 +63,8 @@ struct MascotRenderContext: Equatable {
     public var shakeIntensity: Double = 0.0
     /// Decaying screen-edge bonk impact pulse in `0...1`.
     public var bonkImpulse: Double = 0.0
+    /// Silent action-success micro-cue envelope in `0...1` (G38, settles in `< 300 ms`).
+    public var silentAckPulse: Double = 0.0
 
     init(
         mood: MascotMood,
@@ -81,7 +83,8 @@ struct MascotRenderContext: Equatable {
         facing: Double = 0,
         velocity: CGVector = .zero,
         shakeIntensity: Double = 0.0,
-        bonkImpulse: Double = 0.0
+        bonkImpulse: Double = 0.0,
+        silentAckPulse: Double = 0.0
     ) {
         self.mood = mood
         self.previousMood = previousMood
@@ -100,6 +103,7 @@ struct MascotRenderContext: Equatable {
         self.velocity = velocity
         self.shakeIntensity = shakeIntensity
         self.bonkImpulse = bonkImpulse
+        self.silentAckPulse = silentAckPulse
     }
 
     /// Crossfades three palette entries by the smoothed accent weights.
@@ -224,6 +228,13 @@ final class MascotMotionSmoother {
         let linear = min(1.0, moodAge / 0.34)
         let eased = 1.0 - pow(1.0 - linear, 3.0)
 
+        let silentAckPulse: Double
+        if let startedAt = state.silentAckStartedAt {
+            silentAckPulse = state.silentAckPulse(at: max(date, startedAt))
+        } else {
+            silentAckPulse = state.silentAckPulse
+        }
+
         return MascotRenderContext(
             mood: state.mood,
             previousMood: state.previousMood,
@@ -241,7 +252,8 @@ final class MascotMotionSmoother {
             facing: facing,
             velocity: velocity,
             shakeIntensity: shakeIntensity,
-            bonkImpulse: bonkImpulse
+            bonkImpulse: bonkImpulse,
+            silentAckPulse: silentAckPulse
         )
     }
 }
@@ -264,6 +276,9 @@ struct BipMascotView: View {
     @State private var motion = MascotMotionSmoother()
 
     private var frameInterval: TimeInterval {
+        if state.isSilentAckActive {
+            return 1.0 / 60.0
+        }
         switch behavior {
         case .walking, .lookingAround, .celebrating, .yawning, .dragged, .flung, .dizzy, .landing, .spinning:
             return 1.0 / 60.0

@@ -45,7 +45,8 @@ private final class DotMotionBox {
             facing: facing,
             velocity: velocity,
             shakeIntensity: context.shakeIntensity,
-            bonkImpulse: context.bonkImpulse
+            bonkImpulse: context.bonkImpulse,
+            silentAckPulse: context.silentAckPulse
         )
         let pose = model.advance(to: date.timeIntervalSinceReferenceDate, input: input)
         return (pose, model.isAtRest)

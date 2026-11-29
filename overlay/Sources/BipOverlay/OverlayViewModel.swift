@@ -610,7 +610,7 @@ final class OverlayViewModel {
                         || (self.hudPillEnabled && hasLiveTimer)
                 }
                 let intervalNs: UInt64
-                if self.behaviorEngine.needsHighFrameRate {
+                if self.behaviorEngine.needsHighFrameRate || self.mascot.isSilentAckActive {
                     intervalNs = 16_666_667
                 } else if needsHighRate {
                     intervalNs = 33_000_000

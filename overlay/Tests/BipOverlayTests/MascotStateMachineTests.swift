@@ -549,4 +549,117 @@ final class MascotStateMachineTests: XCTestCase {
         let malformed = try parser.parseLine(#"{"type":"status","state":"acting","say":42}"#).get()
         XCTAssertEqual(malformed, .status(StatusEvent(state: .acting)))
     }
+
+    // MARK: G38 Silent Micro-Cue & Zero Empty Bubbles
+
+    func testSilentActingToIdleAndWakeArmedEmitsSub300msAckCueWithNoBubble() {
+        func at(_ seconds: TimeInterval) -> Date { t0.addingTimeInterval(seconds) }
+
+        for terminalState in [AgentState.idle, AgentState.wakeArmed] {
+            var rig = makeRig()
+            rig.send(status(.acting), at: at(0.0))
+            XCTAssertEqual(rig.mascot.mood, .acting)
+            XCTAssertNil(rig.mascot.bubble)
+            XCTAssertEqual(rig.mascot.silentAckPulse, 0.0, accuracy: 1e-9)
+
+            // Silent completion (no `say`, no error/blocked/confirm): immediate pulse, no bubble, no 900 ms dwell stall.
+            rig.send(status(terminalState), at: at(0.12))
+            XCTAssertEqual(rig.mascot.mood, .idle, "\(terminalState)")
+            XCTAssertNil(rig.mascot.bubble, "\(terminalState): silent action must never pop a bubble")
+            XCTAssertTrue(rig.mascot.isSilentAckActive, "\(terminalState)")
+            XCTAssertGreaterThan(rig.mascot.silentAckPulse, 0.0, "\(terminalState): pulse starts immediately")
+            XCTAssertLessThanOrEqual(rig.mascot.silentAckPulse, 1.0, "\(terminalState)")
+
+            // Near peak (~48 ms into the 240 ms envelope).
+            rig.tick(at: at(0.168))
+            XCTAssertGreaterThan(rig.mascot.silentAckPulse, 0.9, "\(terminalState)")
+            XCTAssertNil(rig.mascot.bubble)
+
+            // Strictly settles back to 0.0 in < 0.30 s (default 0.24 s).
+            rig.tick(at: at(0.12 + 0.25))
+            XCTAssertEqual(rig.mascot.silentAckPulse, 0.0, accuracy: 1e-9, "\(terminalState)")
+            XCTAssertFalse(rig.mascot.isSilentAckActive, "\(terminalState)")
+            XCTAssertNil(rig.mascot.silentAckStartedAt, "\(terminalState)")
+            XCTAssertNil(rig.mascot.bubble, "\(terminalState)")
+        }
+
+        // Rapid-fire 3 actions in < 1.5 s (with tool events): each action clears transient bubble and fires a crisp < 300 ms ack.
+        var rapid = makeRig()
+        for step in 0..<3 {
+            let start = Double(step) * 0.45
+            rapid.send(status(.acting), at: at(start))
+            rapid.send(.toolEvent(ToolEvent(turnId: "q\(step)", tool: "hotkey", status: "ok", ms: 12)), at: at(start + 0.04))
+            rapid.send(status(.wakeArmed), at: at(start + 0.12))
+            XCTAssertEqual(rapid.mascot.mood, .idle, "action \(step)")
+            XCTAssertNil(rapid.mascot.bubble, "action \(step) leaves no text bubble")
+            XCTAssertGreaterThan(rapid.mascot.silentAckPulse, 0.0, "action \(step) triggers silent ack")
+
+            rapid.tick(at: at(start + 0.12 + 0.28))
+            XCTAssertEqual(rapid.mascot.silentAckPulse, 0.0, accuracy: 1e-9, "action \(step) settles < 300 ms")
+        }
+
+        // Non-silent, failed, error, and blocked turns must NOT emit the silent success ack.
+        var spoken = makeRig()
+        spoken.send(status(.acting), at: at(0.0))
+        spoken.send(status(.speaking, say: "Buy milk."), at: at(0.10))
+        spoken.send(status(.wakeArmed), at: at(0.20))
+        XCTAssertEqual(spoken.mascot.silentAckPulse, 0.0, accuracy: 1e-9)
+        XCTAssertEqual(spoken.mascot.bubble?.text, "Buy milk.")
+
+        var failedTool = makeRig()
+        failedTool.send(status(.acting), at: at(0.0))
+        failedTool.send(.toolEvent(ToolEvent(turnId: "e1", tool: "close_tab", status: "error")), at: at(0.05))
+        failedTool.send(status(.idle), at: at(0.12))
+        XCTAssertEqual(failedTool.mascot.silentAckPulse, 0.0, accuracy: 1e-9)
+        XCTAssertNotNil(failedTool.mascot.bubble, "failure keeps its error cue")
+
+        var errored = makeRig()
+        errored.send(status(.acting), at: at(0.0))
+        errored.send(status(.error), at: at(0.08))
+        errored.send(status(.idle), at: at(0.16))
+        XCTAssertEqual(errored.mascot.silentAckPulse, 0.0, accuracy: 1e-9)
+
+        var blocked = makeRig()
+        blocked.send(status(.acting), at: at(0.0))
+        blocked.send(.securityAlert(SecurityAlertEvent(rule: "ax_prompt_injection", summary: "blocked")), at: at(0.05))
+        blocked.send(status(.wakeArmed), at: at(0.10))
+        XCTAssertEqual(blocked.mascot.silentAckPulse, 0.0, accuracy: 1e-9)
+        XCTAssertEqual(blocked.mascot.bubble?.tone, .blocked)
+    }
+
+    func testWhitespaceOnlySayNeverCreatesOrRetainsVisibleBubble() {
+        func at(_ seconds: TimeInterval) -> Date { t0.addingTimeInterval(seconds) }
+
+        XCTAssertFalse(MascotBubble(text: "", tone: .speaking, shownAt: t0, expiresAt: nil).hasVisibleText)
+        XCTAssertFalse(MascotBubble(text: "  \t\n  ", tone: .speaking, shownAt: t0, expiresAt: nil).hasVisibleText)
+        XCTAssertTrue(MascotBubble(text: "Done", tone: .speaking, shownAt: t0, expiresAt: nil).hasVisibleText)
+
+        // Explicit whitespace-only `say` on `.speaking` must neither create a fake summary bubble nor retain an old bubble.
+        var rig = makeRig()
+        rig.send(status(.listening), at: at(0.0))
+        XCTAssertNotNil(rig.mascot.bubble)
+        rig.send(.toolEvent(ToolEvent(turnId: "t_ws", tool: "set_volume", args: ["level": .int(30)], status: "ok", ms: 10)), at: at(0.10))
+        XCTAssertNotNil(rig.mascot.bubble)
+        rig.send(status(.speaking, say: "   \n\t  "), at: at(0.20))
+        XCTAssertNil(rig.mascot.bubble, "whitespace-only say must clear and never synthesize a bubble")
+
+        // Also clears an existing `.speaking` bubble if a later speaking status sends an empty `say`.
+        rig.send(status(.speaking, say: "Hello"), at: at(0.30))
+        XCTAssertEqual(rig.mascot.bubble?.text, "Hello")
+        rig.send(status(.speaking, say: ""), at: at(0.40))
+        XCTAssertNil(rig.mascot.bubble)
+
+        // Whitespace-only `say` on `.wakeArmed` after `.acting` still triggers the silent micro-cue with `bubble == nil`.
+        var quiet = makeRig()
+        quiet.send(status(.acting), at: at(0.0))
+        quiet.send(status(.wakeArmed, say: "   \n "), at: at(0.10))
+        XCTAssertNil(quiet.mascot.bubble)
+        XCTAssertGreaterThan(quiet.mascot.silentAckPulse, 0.0)
+
+        // Crimson Lock defense bubble stays protected even if a whitespace `say` arrives mid-lock.
+        var locked = makeRig()
+        locked.send(.securityAlert(SecurityAlertEvent(rule: "ax_prompt_injection", summary: "blocked")), at: at(0.0))
+        locked.send(status(.speaking, say: "   "), at: at(0.10))
+        XCTAssertEqual(locked.mascot.bubble?.tone, .blocked)
+    }
 }

@@ -722,6 +722,11 @@ def _should_skip_scan_subdir(name: str) -> bool:
     return low.endswith(_SKIP_SCAN_DIR_SUFFIXES)
 
 
+def _is_screenshot_filename(name: str) -> bool:
+    """Return True when a filename is a macOS screenshot (e.g. `Screenshot 2026-...png`)."""
+    return pathlib.Path(str(name or "")).name.lower().startswith("screenshot")
+
+
 def _is_dir_eperm(path: pathlib.Path) -> bool:
     """Return True if scanning `path` fails with macOS TCC `PermissionError`."""
     try:
@@ -1696,6 +1701,8 @@ class WallpaperManager:
         *,
         since_mtime: float = 0.0,
         spotlight_dirs: Sequence[pathlib.Path] | None = None,
+        prefer_non_screenshots: bool = False,
+        prefer_screenshots: bool = False,
     ) -> pathlib.Path | None:
         """Spotlight fallback strictly scoped to ~/Pictures, ~/Desktop, ~/Downloads."""
         dirs = (
@@ -1705,6 +1712,10 @@ class WallpaperManager:
         )
         best_path: pathlib.Path | None = None
         best_mtime: float = float(since_mtime)
+        best_non_ss_path: pathlib.Path | None = None
+        best_non_ss_mtime: float = float(since_mtime)
+        best_ss_path: pathlib.Path | None = None
+        best_ss_mtime: float = float(since_mtime)
 
         for directory in dirs:
             try:
@@ -1768,7 +1779,19 @@ class WallpaperManager:
                 if best_path is None or st.st_mtime > best_mtime:
                     best_path = safe_file
                     best_mtime = st.st_mtime
+                if _is_screenshot_filename(safe_file.name):
+                    if best_ss_path is None or st.st_mtime > best_ss_mtime:
+                        best_ss_path = safe_file
+                        best_ss_mtime = st.st_mtime
+                else:
+                    if best_non_ss_path is None or st.st_mtime > best_non_ss_mtime:
+                        best_non_ss_path = safe_file
+                        best_non_ss_mtime = st.st_mtime
 
+        if prefer_non_screenshots and best_non_ss_path is not None:
+            return best_non_ss_path
+        if prefer_screenshots and best_ss_path is not None:
+            return best_ss_path
         return best_path
 
     def find_newest_photo(
@@ -1778,12 +1801,18 @@ class WallpaperManager:
         since_mtime: float = 0.0,
         max_depth: int = MAX_SCAN_DEPTH,
         use_spotlight: bool = True,
+        prefer_non_screenshots: bool = False,
+        prefer_screenshots: bool = False,
     ) -> pathlib.Path | None:
         """Scan photo directories (bounded up to depth 2, TCC-safe) for newest allowed image."""
         dirs = tuple(search_dirs) if search_dirs is not None else default_photo_search_dirs()
         depth_limit = max(0, int(max_depth))
         best_path: pathlib.Path | None = None
         best_mtime: float = float(since_mtime)
+        best_non_ss_path: pathlib.Path | None = None
+        best_non_ss_mtime: float = float(since_mtime)
+        best_ss_path: pathlib.Path | None = None
+        best_ss_mtime: float = float(since_mtime)
 
         for directory in dirs:
             try:
@@ -1832,18 +1861,40 @@ class WallpaperManager:
                             if best_path is None or st.st_mtime > best_mtime:
                                 best_path = safe_file
                                 best_mtime = st.st_mtime
+                            if _is_screenshot_filename(safe_file.name):
+                                if best_ss_path is None or st.st_mtime > best_ss_mtime:
+                                    best_ss_path = safe_file
+                                    best_ss_mtime = st.st_mtime
+                            else:
+                                if best_non_ss_path is None or st.st_mtime > best_non_ss_mtime:
+                                    best_non_ss_path = safe_file
+                                    best_non_ss_mtime = st.st_mtime
                 except (PermissionError, OSError):
                     continue
 
+        chosen: pathlib.Path | None
+        if prefer_non_screenshots:
+            chosen = best_non_ss_path
+        elif prefer_screenshots:
+            chosen = best_ss_path
+        else:
+            chosen = best_path
+
         if (
-            best_path is None
+            chosen is None
             and use_spotlight
             and self._runner is None
             and search_dirs is None
         ):
-            best_path = self._find_newest_photo_via_spotlight(since_mtime=since_mtime)
+            spot = self._find_newest_photo_via_spotlight(
+                since_mtime=since_mtime,
+                prefer_non_screenshots=prefer_non_screenshots,
+                prefer_screenshots=prefer_screenshots,
+            )
+            if spot is not None:
+                chosen = spot
 
-        return best_path
+        return chosen if chosen is not None else best_path
 
 
 # ---------------------------------------------------------------------------
@@ -2269,11 +2320,38 @@ async def execute_camera_wallpaper_intent(
         }
 
     if action == "open_photo":
-        photo_path = wm.load_last_photo()
-        if photo_path is None:
-            photo_path = wm.find_newest_photo(search_dirs=photo_search_dirs)
-            if photo_path is not None:
-                photo_path = wm.save_last_photo(photo_path)
+        asked_screenshot = "screenshot" in intent.normalized_utterance
+        last_photo = wm.load_last_photo()
+        photo_path: pathlib.Path | None = None
+
+        if not asked_screenshot:
+            if last_photo is not None and not _is_screenshot_filename(last_photo.name):
+                photo_path = last_photo
+            else:
+                found_photo = wm.find_newest_photo(
+                    search_dirs=photo_search_dirs,
+                    prefer_non_screenshots=True,
+                )
+                if found_photo is not None and not _is_screenshot_filename(found_photo.name):
+                    photo_path = wm.save_last_photo(found_photo)
+                elif last_photo is not None:
+                    photo_path = last_photo
+                elif found_photo is not None:
+                    photo_path = wm.save_last_photo(found_photo)
+        else:
+            if last_photo is not None and _is_screenshot_filename(last_photo.name):
+                photo_path = last_photo
+            else:
+                found_ss = wm.find_newest_photo(
+                    search_dirs=photo_search_dirs,
+                    prefer_screenshots=True,
+                )
+                if found_ss is not None and _is_screenshot_filename(found_ss.name):
+                    photo_path = wm.save_last_photo(found_ss)
+                elif last_photo is not None:
+                    photo_path = last_photo
+                elif found_ss is not None:
+                    photo_path = wm.save_last_photo(found_ss)
 
         if photo_path is None:
             pb_front = False

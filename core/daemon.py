@@ -205,31 +205,43 @@ _PRONOUN_APP_ACTION_RE = re.compile(
 _INTRA_TURN_UI_TOOLS: frozenset[str] = frozenset(
     {"click", "type_text", "press_keys", "scroll", "escalate", "invoke_menu"}
 )
+_RAW_DESKTOP_INTENT_ACTIONS: frozenset[str] = frozenset(
+    {
+        "shortcut_action",
+        "direct_type",
+        "browser_nav",
+        "open_folder",
+        "take_screenshot",
+        "recover_trash",
+        "reopen_app",
+        "undo_last",
+        "relative_volume",
+        "local_datetime",
+        "draft_message",
+        "smart_scroll",
+    }
+)
 _BIP_OVERLAY_FRONT_APPS: frozenset[str] = frozenset(
     {"bipoverlay", "bipnative", "biplauncher", "bip"}
 )
-_BROWSER_ACTIVE_URL_OSASCRIPTS: dict[str, tuple[str, ...]] = {
-    "google chrome": (
-        "/usr/bin/osascript",
-        "-e",
-        'tell application "Google Chrome" to get URL of active tab of front window',
-    ),
-    "safari": (
-        "/usr/bin/osascript",
-        "-e",
-        'tell application "Safari" to get URL of current tab of front window',
-    ),
-    "arc": (
-        "/usr/bin/osascript",
-        "-e",
-        'tell application "Arc" to get URL of active tab of front window',
-    ),
-    "brave browser": (
-        "/usr/bin/osascript",
-        "-e",
-        'tell application "Brave Browser" to get URL of active tab of front window',
-    ),
-}
+_BROWSER_APP_NAMES_LOWER: frozenset[str] = frozenset(
+    {
+        "google chrome",
+        "chrome",
+        "safari",
+        "arc",
+        "brave browser",
+        "firefox",
+        "microsoft edge",
+        "orion",
+        "dia",
+        "zen",
+    }
+)
+_URL_DOMAIN_CANDIDATE_RE = re.compile(
+    r"^(?:https?://)?[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+(?::\d+)?(?:/[^\s]*)?$",
+    re.IGNORECASE,
+)
 _CONTINUATION_WINDOW_SEC = 30.0
 _CONTINUATION_FRAGMENT_RE = re.compile(
     r"^(?:(?:hey\s+bip|bip)[\s,]+)?(?P<prep>on|in|with|at|via)\s+(?P<target>.+?)\s*[.!?]*$",
@@ -422,30 +434,44 @@ def _parse_confirmation_intent(text: str) -> bool | None:
     return None
 
 
-def _fetch_browser_active_url_sync(app_name: str, *, timeout: float = 0.12) -> str:
-    """Fetch active tab URL for supported browsers using a static osascript (<120 ms, zero interpolation)."""
-    cmd = _BROWSER_ACTIVE_URL_OSASCRIPTS.get(str(app_name or "").strip().lower())
-    if cmd is None:
+def _extract_url_from_ax_elements(elements: Sequence[Mapping[str, Any]] | None) -> str:
+    """Extract active browser URL purely from AX snapshot elements (ZERO osascript / ZERO TCC prompt)."""
+    if not elements:
         return ""
-    try:
-        proc = subprocess.run(
-            cmd,
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-            check=False,
+    fallback = ""
+    for el in elements:
+        if not isinstance(el, Mapping):
+            continue
+        role = str(el.get("role") or "").strip().lower()
+        title = str(el.get("title") or "").strip()
+        value = str(el.get("value") or "").strip()
+        role_is_address = role in {"text_field", "axtextfield", "combobox", "axcombobox", "search_field", "axsearchfield"}
+        title_is_address = any(
+            kw in title.lower()
+            for kw in ("address", "search bar", "omnibox", "url", "location")
         )
-    except (subprocess.SubprocessError, OSError):
-        return ""
-    if proc.returncode != 0:
-        return ""
-    raw = (proc.stdout or "").strip().splitlines()[0].strip() if (proc.stdout or "").strip() else ""
-    if not raw or len(raw) > 512:
-        return ""
-    parsed = urlparse(raw)
-    if parsed.scheme.lower() not in {"http", "https"} or not parsed.netloc:
-        return ""
-    return raw
+        for cand_raw in (value, title):
+            cand = cand_raw.strip()
+            if not cand or len(cand) > 512 or " " in cand:
+                continue
+            low = cand.lower()
+            if low.startswith(("http://", "https://")):
+                parsed = urlparse(cand)
+                if parsed.netloc:
+                    if role_is_address or title_is_address:
+                        return cand
+                    if not fallback:
+                        fallback = cand
+            elif (role_is_address or title_is_address) and _URL_DOMAIN_CANDIDATE_RE.match(cand):
+                if not fallback:
+                    fallback = f"https://{cand}"
+    return fallback
+
+
+def _fetch_browser_active_url_sync(app_name: str, *, timeout: float = 0.12) -> str:
+    """No-op safe stub: never runs osascript 'tell application' (avoids Automation TCC prompts on Bip.app)."""
+    _ = (app_name, timeout)
+    return ""
 
 
 def _format_unverified_ack(
@@ -1306,15 +1332,7 @@ class BipDaemon:
                 else None
             )
         )
-        self._browser_url_fn: Callable[[str], str] | None = (
-            browser_url_fn
-            if browser_url_fn is not None
-            else (
-                _fetch_browser_active_url_sync
-                if self._real_front_app_fn is detect_real_frontmost_app
-                else None
-            )
-        )
+        self._browser_url_fn: Callable[[str], str] | None = browser_url_fn
         self._confirm_harmless_quit = bool(confirm_harmless_quit)
         self._list_running_apps_fn = list_running_apps_fn
         self._last_running_apps_sync_ts: float = 0.0
@@ -1325,6 +1343,9 @@ class BipDaemon:
         self._desktop_control_opts: dict[str, Any] = {}
         self._window_poll_interval_sec = 0.02
         self._window_poll_timeout_sec = 2.0
+        self._last_launch_ts: float | None = None
+        self._arrange_retry_interval_sec = 0.05
+        self._arrange_retry_timeout_sec = 2.0
         self._enable_pipelines = bool(enable_pipelines)
         self._non_blocking_tts = bool(non_blocking_tts)
         self._max_agent_iterations = max(1, int(max_agent_iterations))
@@ -1928,10 +1949,12 @@ class BipDaemon:
             )
             raw_rect = snap.get("window_rect") or snap.get("window_frame") or real_rect
 
-        # G16: Populate active browser tab URL via fast (<120ms) static osascript on live macOS when AX omits it.
+        # G16 / P0 TCC safety: extract active browser URL purely from AX snapshot (never shell out osascript).
+        if not snap_active_url and effective_front_app.lower() in _BROWSER_APP_NAMES_LOWER:
+            snap_active_url = _extract_url_from_ax_elements(snap_elements)
         if (
             not snap_active_url
-            and effective_front_app.lower() in _BROWSER_ACTIVE_URL_OSASCRIPTS
+            and effective_front_app.lower() in _BROWSER_APP_NAMES_LOWER
             and self._browser_url_fn is not None
         ):
             try:
@@ -2160,9 +2183,11 @@ class BipDaemon:
                     if isinstance(snap, Mapping) and snap.get("ok", False) and isinstance(snap.get("elements"), list):
                         snap_front = str(snap.get("front_app") or explicit_front_app).strip()
                         snap_url = str(snap.get("active_url") or "").strip()
+                        if not snap_url and snap_front.lower() in _BROWSER_APP_NAMES_LOWER:
+                            snap_url = _extract_url_from_ax_elements(snap["elements"])
                         if (
                             not snap_url
-                            and snap_front.lower() in _BROWSER_ACTIVE_URL_OSASCRIPTS
+                            and snap_front.lower() in _BROWSER_APP_NAMES_LOWER
                             and self._browser_url_fn is not None
                         ):
                             try:
@@ -2767,19 +2792,32 @@ class BipDaemon:
         # app reopen, YouTube/Google result & video controls, smooth scroll, browser nav,
         # undo stack, episodic queries, confirmation-gated Trash moves).
         # Runs AFTER prompt-injection quarantine shield so Stage Command #6 is never hijacked.
+        # Check raw `command_text` first for unambiguous keyboard/typing/folder/tab/date/trash/
+        # scroll/messaging intents so EntityResolver can never mangle e.g. "enter" -> "Print Center".
         if self._enable_pipelines:
-            dc_intent = detect_desktop_intent(
-                clean_command,
+            raw_dc_intent = detect_desktop_intent(
+                command_text,
                 episodic=self.episodic,
                 front_app=self._context.front_app,
                 active_url=self._context.active_url,
             )
+            if raw_dc_intent is not None and raw_dc_intent.action in _RAW_DESKTOP_INTENT_ACTIONS:
+                dc_intent = raw_dc_intent
+                dc_clean_command = command_text.strip() or clean_command
+            else:
+                dc_intent = detect_desktop_intent(
+                    clean_command,
+                    episodic=self.episodic,
+                    front_app=self._context.front_app,
+                    active_url=self._context.active_url,
+                )
+                dc_clean_command = clean_command
             if dc_intent is not None:
                 return await self._run_desktop_control_turn(
                     turn_id=turn_id,
                     t_start=t_start,
                     command_text=command_text,
-                    clean_command=clean_command,
+                    clean_command=dc_clean_command,
                     stt_ms=stt_ms,
                     intent=dc_intent,
                 )
@@ -2974,6 +3012,7 @@ class BipDaemon:
                     window_title=self._context.window_title,
                     screen_elements=self._context.screen_elements,
                     turn_id=turn_id,
+                    utterance=clean_command,  # G50: quit only what the user's words asked for
                     enforce_snapshot_refs=bool(self._context.screen_elements),
                 )
                 effective_rect = decision.target_rect or self._resolve_ref_rect(call_args)
@@ -3444,6 +3483,17 @@ class BipDaemon:
         elif unrecovered_failures:
             if len(tool_calls) == 1 and tool_calls[0].name == "escalate" and self.breaker.offline:
                 spoken_ack = "I'm offline right now, so I can't escalate to Gemini."
+            elif unrecovered_failures[-1].tool in {"web_answer", "web_search"}:
+                raw_fail = " ".join(str(unrecovered_failures[-1].detail or "").strip().split())
+                if not raw_fail or raw_fail.lower() in {
+                    "local",
+                    "local.",
+                    "web search unavailable right now.",
+                    "web search unavailable right now",
+                }:
+                    spoken_ack = "I can't look that up online right now."
+                else:
+                    spoken_ack = raw_fail if raw_fail.endswith((".", "!", "?")) else f"{raw_fail}."
             else:
                 spoken_ack = format_honest_outcome(
                     clean_command,
@@ -3467,11 +3517,23 @@ class BipDaemon:
             )
         elif len(ok_calls) == 1:
             t_name, t_args, t_res, t_ms = ok_calls[0]
-            if t_name in {"web_answer", "web_search"} and t_res.get("detail") == "tavily_cache":
+            if t_name == "web_answer":
+                ans_text = " ".join(str(t_res.get("answer_text") or "").strip().split())
+                src_low = str(t_res.get("source") or t_res.get("detail") or "").strip().lower()
+                if t_res.get("detail") == "tavily_cache" or src_low == "tavily_cache":
+                    cache_ms = float(t_res.get("cache_ms") if t_res.get("cache_ms") is not None else t_ms)
+                    spoken_ack = format_cache_replay_ack(cache_ms, persona=self.voice_persona)
+                elif t_res.get("offline_fallback") or src_low == "local":
+                    spoken_ack = "I can't look that up online right now."
+                elif ans_text and ans_text.lower() not in {"local", "local."}:
+                    spoken_ack = ans_text
+                else:
+                    spoken_ack = format_tool_ack(t_name, t_args, persona=self.voice_persona)
+            elif t_name == "web_search" and t_res.get("detail") == "tavily_cache":
                 cache_ms = float(t_res.get("cache_ms") if t_res.get("cache_ms") is not None else t_ms)
                 spoken_ack = format_cache_replay_ack(cache_ms, persona=self.voice_persona)
-            elif t_name in {"web_answer", "web_search"} and t_res.get("offline_fallback"):
-                spoken_ack = "I'm offline right now, and I don't have a cached answer for that yet."
+            elif t_name == "web_search" and t_res.get("offline_fallback"):
+                spoken_ack = "I can't look that up online right now."
             elif t_name == "escalate":
                 spoken_ack = format_escalate_ack(
                     int(t_res.get("redacted_pii_boxes", 0) or 0),
@@ -3482,6 +3544,8 @@ class BipDaemon:
         elif tool_calls and turn_status == "error":
             if len(tool_calls) == 1 and tool_calls[0].name == "escalate" and self.breaker.offline:
                 spoken_ack = "I'm offline right now, so I can't escalate to Gemini."
+            elif tool_calls[-1].name in {"web_answer", "web_search"}:
+                spoken_ack = "I can't look that up online right now."
             else:
                 spoken_ack = format_honest_outcome(
                     clean_command,
@@ -3626,6 +3690,7 @@ class BipDaemon:
                 window_title=self._context.window_title,
                 screen_elements=self._context.screen_elements,
                 turn_id=turn_id,
+                utterance=clean_command,  # G50: quit only what the user's words asked for
                 enforce_snapshot_refs=bool(self._context.screen_elements and tool in {"click", "type_text"}),
             )
             effective_rect = decision.target_rect or self._resolve_ref_rect(call_args)
@@ -3919,6 +3984,7 @@ class BipDaemon:
                 window_title=self._context.window_title,
                 screen_elements=self._context.screen_elements,
                 turn_id=turn_id,
+                utterance=clean_command,  # G50: quit only what the user's words asked for
                 enforce_snapshot_refs=bool(self._context.screen_elements and tool in {"click", "type_text"}),
             )
             effective_rect = decision.target_rect or self._resolve_ref_rect(call_args)
@@ -4108,6 +4174,50 @@ class BipDaemon:
             step_num = step_counter[0]
             call_args = dict(args)
             executed_tools.append(tool)
+            if tool == "type_raw":
+                raw_text = call_args.get("text")
+                raw_submit = call_args.get("submit", False)
+                if (
+                    not isinstance(raw_text, str)
+                    or not raw_text
+                    or len(raw_text) > 2000
+                    or not isinstance(raw_submit, bool)
+                ):
+                    reason = "Invalid type_raw arguments"
+                    trace_steps.append(
+                        {
+                            "step": step_num,
+                            "tool": tool,
+                            "args": call_args,
+                            "outcome": "denied",
+                            "verified": False,
+                            "exec_ms": 0.0,
+                            "detail": reason,
+                        }
+                    )
+                    return {"ok": False, "status": "denied", "detail": reason}
+                st0 = time.perf_counter()
+                step_res = await self._execute_tool(
+                    turn_id,
+                    "type_raw",
+                    {"text": raw_text, "submit": raw_submit},
+                    step=step_num,
+                )
+                sms = round((time.perf_counter() - st0) * 1000.0, 2)
+                ok = bool(step_res.get("ok", True))
+                verified = bool(step_res.get("verified", ok)) if ok else False
+                trace_steps.append(
+                    {
+                        "step": step_num,
+                        "tool": tool,
+                        "args": {"text": raw_text, "submit": raw_submit},
+                        "outcome": "ok" if ok else "error",
+                        "verified": verified,
+                        "exec_ms": sms,
+                        "detail": str(step_res.get("detail", "")),
+                    }
+                )
+                return step_res
             validation, decision = self.firewall.check_tool_call(
                 tool,
                 call_args,
@@ -4115,6 +4225,7 @@ class BipDaemon:
                 window_title=self._context.window_title,
                 screen_elements=self._context.screen_elements,
                 turn_id=turn_id,
+                utterance=clean_command,  # G50: quit only what the user's words asked for
                 enforce_snapshot_refs=bool(
                     self._context.screen_elements and tool in {"click", "type_text"}
                 ),
@@ -4163,6 +4274,16 @@ class BipDaemon:
             )
             return step_res
 
+        async def _refresh_screen() -> dict[str, Any]:
+            if self.native_client is not None:
+                await self.refresh_context(timeout=1.0)
+            return {
+                "front_app": self._context.front_app,
+                "window_title": self._context.window_title,
+                "active_url": self._context.active_url,
+                "elements": list(self._context.screen_elements),
+            }
+
         dc_kwargs: dict[str, Any] = {
             "episodic": self.episodic,
             "execute_tool_fn": _guarded_exec,
@@ -4182,6 +4303,8 @@ class BipDaemon:
                 dc_kwargs.setdefault("screen_elements", list(self._context.screen_elements))
             if "offline" in dc_params or accepts_var_kw:
                 dc_kwargs.setdefault("offline", bool(self.breaker.offline))
+            if "refresh_screen_fn" in dc_params or accepts_var_kw:
+                dc_kwargs.setdefault("refresh_screen_fn", _refresh_screen)
         except (TypeError, ValueError):
             pass
 
@@ -4925,12 +5048,24 @@ class BipDaemon:
             )
             ans_ms = round((time.perf_counter() - t_ans) * 1000.0, 2)
             await self.ipc.broadcast(card.to_ipc_event(turn_id))
+            card_text = " ".join(str(card.text or "").strip().split())
+            is_offline_fallback = bool(card.offline_bypassed and card.source == "local")
+            if card.error or is_offline_fallback:
+                detail = (
+                    card_text
+                    if card_text and card_text.lower() not in {"local", "local."}
+                    else "I can't look that up online right now."
+                )
+            else:
+                detail = card.source
             return {
                 "ok": not bool(card.error),
-                "detail": card.source,
+                "detail": detail,
+                "source": card.source,
+                "answer_text": card_text,
                 "bytes_uploaded": card.bytes_uploaded,
                 "cache_ms": ans_ms if card.source == "tavily_cache" else None,
-                "offline_fallback": bool(card.offline_bypassed and card.source == "local"),
+                "offline_fallback": is_offline_fallback,
             }
 
         # Auto Online/Offline web_search: live Tavily when online (caches to chDB); instant chDB replay or clean offline fallback when offline
@@ -4939,11 +5074,14 @@ class BipDaemon:
             query_str = str(args.get("query", ""))
             card = await self.tavily.answer(query_str, use_active_tab=False, active_url="")
             srch_ms = round((time.perf_counter() - t_srch) * 1000.0, 2)
+            card_text = " ".join(str(card.text or "").strip().split())
             if card.source in {"tavily", "tavily_cache"}:
                 await self.ipc.broadcast(card.to_ipc_event(turn_id))
                 out_res = {
                     "ok": True,
                     "detail": card.source,
+                    "source": card.source,
+                    "answer_text": card_text,
                     "bytes_uploaded": card.bytes_uploaded,
                     "cache_ms": srch_ms if card.source == "tavily_cache" else None,
                     "offline_fallback": False,
@@ -4957,7 +5095,13 @@ class BipDaemon:
             await self.ipc.broadcast(card.to_ipc_event(turn_id))
             return {
                 "ok": True if card.offline_bypassed else not bool(card.error),
-                "detail": card.source,
+                "detail": (
+                    card_text
+                    if card_text and card_text.lower() not in {"local", "local."}
+                    else "I can't look that up online right now."
+                ),
+                "source": card.source,
+                "answer_text": card_text,
                 "bytes_uploaded": 0,
                 "cache_ms": None,
                 "offline_fallback": True,
@@ -5148,6 +5292,29 @@ class BipDaemon:
         # Delegate native macOS tools to injected executor or NativeUDSClient
         res = await self._dispatch_native_tool(tool, args)
 
+        # G23: A cold-launched app (via open_app or open_file) may not be arrangeable yet for
+        # ~0.5-1.5 s ("No target application available") -> poll every 50 ms for up to 2.0 s.
+        if (
+            tool == "arrange_window"
+            and not bool(res.get("ok", True))
+            and self._last_launch_ts is not None
+            and 0.0 <= (self._clock() - self._last_launch_ts) <= 10.0
+        ):
+            err_text = f"{res.get('detail', '')} {res.get('error', '')}".lower()
+            if "no target application" in err_text:
+                step_sec = max(0.001, float(self._arrange_retry_interval_sec))
+                cap_sec = max(step_sec, float(self._arrange_retry_timeout_sec))
+                deadline = time.perf_counter() + cap_sec
+                while time.perf_counter() < deadline and not bool(res.get("ok", True)):
+                    remaining = deadline - time.perf_counter()
+                    await asyncio.sleep(min(step_sec, max(0.0, remaining)))
+                    res = await self._dispatch_native_tool(tool, args)
+                    if bool(res.get("ok", False)):
+                        break
+                    next_err = f"{res.get('detail', '')} {res.get('error', '')}".lower()
+                    if "no target application" not in next_err:
+                        break
+
         # G34: When invoke_menu fails with a menu-not-found error, check the tight static map of
         # standard macOS menu-leaf shortcuts and retry ONCE via press_keys (never invent shortcuts).
         if tool == "invoke_menu" and not bool(res.get("ok", True)):
@@ -5291,6 +5458,9 @@ class BipDaemon:
         # G1: Invalidate cached snapshot_id / window_id / elements after open_app succeeds.
         if tool == "open_app" and bool(res.get("ok", False)):
             self._invalidate_stale_snapshot_after_app_switch()
+
+        if tool in {"open_app", "open_file"} and bool(res.get("ok", False)):
+            self._last_launch_ts = self._clock()
 
         self._record_episodic_tool(tool, args, res)
         return res

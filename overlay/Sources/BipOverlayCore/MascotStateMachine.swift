@@ -105,6 +105,11 @@ public struct MascotBubble: Sendable, Equatable {
         self.shownAt = shownAt
         self.expiresAt = expiresAt
     }
+
+    /// True only when `text` contains non-whitespace characters (guard against empty bubbles).
+    public var hasVisibleText: Bool {
+        !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
 }
 
 // MARK: - Bottom-Right Dock Geometry
@@ -336,6 +341,8 @@ public struct MascotStateMachine: Sendable, Equatable {
         public var idlePointerLookStrength: Double = 0.65
         /// How long the pose started by `beginLocalListening` lasts when the core never answers.
         public var localListeningTimeout: TimeInterval = 4.0
+        /// Duration of the G38 silent action-success micro-cue (strictly under 300 ms).
+        public var silentAckDuration: TimeInterval = 0.24
 
         public init() {}
     }
@@ -362,9 +369,15 @@ public struct MascotStateMachine: Sendable, Equatable {
     public private(set) var blockedFraction: Double?
     /// Deadline of the optimistic listening pose shown on `⌥B` before the core confirms it.
     public private(set) var localListeningUntil: Date?
+    /// Start timestamp of an active G38 silent action-success micro-cue (`nil` when settled).
+    public private(set) var silentAckStartedAt: Date?
+    /// Instantaneous `0...1` envelope of the G38 silent micro-cue, settling to `0.0` in `< 0.30 s`.
+    public private(set) var silentAckPulse: Double
 
     private var speakingDwell: TimeInterval
     private var turnActionLabels: [String]
+    private var lastAgentState: AgentState
+    private var actingHadFailure: Bool
     private let badgeFormatter = BadgeTextFormatter()
 
     public init(eyeOrigin: PointPayload? = nil, timing: Timing = Timing(), now: Date = Date()) {
@@ -381,13 +394,40 @@ public struct MascotStateMachine: Sendable, Equatable {
         self.accent = .local
         self.blockedFraction = nil
         self.localListeningUntil = nil
+        self.silentAckStartedAt = nil
+        self.silentAckPulse = 0.0
         self.speakingDwell = timing.speakingMinDwell
         self.turnActionLabels = []
+        self.lastAgentState = .idle
+        self.actingHadFailure = false
     }
 
     /// True while a queued mood is waiting out a dwell timer (callers may tick faster to stay crisp).
     public var hasPendingTransitions: Bool {
         !pendingMoods.isEmpty
+    }
+
+    /// True while the G38 silent action-success micro-cue (`< 300 ms`) is actively playing.
+    public var isSilentAckActive: Bool {
+        silentAckStartedAt != nil && silentAckPulse > 0.0
+    }
+
+    /// Evaluates the G38 silent micro-cue envelope (`0...1`) at `now`.
+    /// Immediately `> 0` on the transition frame (`elapsed == 0`), peaks near 20% (~48 ms),
+    /// and settles cleanly back to `0.0` strictly before `0.30 s` (default `0.24 s`).
+    public func silentAckPulse(at now: Date) -> Double {
+        guard let startedAt = silentAckStartedAt else { return 0.0 }
+        let duration = min(max(timing.silentAckDuration, 0.05), 0.29)
+        let elapsed = now.timeIntervalSince(startedAt)
+        guard elapsed >= 0.0, elapsed < duration else { return 0.0 }
+        let u = elapsed / duration
+        if u < 0.20 {
+            let t = u / 0.20
+            let smooth = t * t * (3.0 - 2.0 * t)
+            return 0.55 + 0.45 * smooth
+        }
+        let t = (u - 0.20) / 0.80
+        return max(0.0, min(1.0, 0.5 * (1.0 + cos(.pi * t))))
     }
 
     /// Where an idle mascot glances when the user moves their own mouse pointer (overlay-local coordinates).
@@ -404,8 +444,57 @@ public struct MascotStateMachine: Sendable, Equatable {
         if case .status = event {
             localListeningUntil = nil // the core has spoken: its state is the truth from here on
         }
+
+        let completedSilently: Bool
+        if case let .status(status) = event {
+            let trimmedSay = status.say?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            completedSilently = (status.state == .idle || status.state == .wakeArmed)
+                && lastAgentState == .acting
+                && trimmedSay.isEmpty
+                && !actingHadFailure
+                && !engine.activeEffect.isCrimsonLock
+                && engine.activeConfirm == nil
+        } else {
+            completedSilently = false
+        }
+
         updateBubble(for: event, engine: engine, now: now)
+
+        if completedSilently {
+            // G38: silent action success -> zero text bubble and a snappy < 300 ms nod/blink micro-cue.
+            turnActionLabels.removeAll()
+            bubble = nil
+            pendingMoods.removeAll()
+            if mood != .idle {
+                transition(to: .idle, now: now)
+            }
+            triggerSilentAck(now: now)
+        } else {
+            switch event {
+            case let .status(status):
+                switch status.state {
+                case .listening, .prefilling, .thinking, .acting, .speaking, .confirm, .error:
+                    clearSilentAck()
+                case .idle, .wakeArmed:
+                    break
+                }
+                if status.state == .acting || status.state == .listening || status.state == .prefilling || status.state == .thinking {
+                    actingHadFailure = false
+                }
+            case .securityAlert, .confirmRequest, .toolEvent:
+                clearSilentAck()
+            case .transcript, .answerCard, .latency, .timerUpdate, .telemetrySnapshot, .alwaysListenState:
+                break
+            }
+        }
+
+        if case let .status(status) = event, (status.state == .idle || status.state == .wakeArmed) {
+            actingHadFailure = false
+        }
+
         reconcile(engine: engine, now: now)
+        refreshSilentAck(now: now)
+        lastAgentState = engine.agentState
     }
 
     /// `⌥B` / "Listen Now": shows the listening pose at once, before the core confirms it on `ui.sock`.
@@ -414,6 +503,7 @@ public struct MascotStateMachine: Sendable, Equatable {
     public mutating func beginLocalListening(engine: ChoreographyEngine, now: Date) {
         localListeningUntil = now.addingTimeInterval(timing.localListeningTimeout)
         if effectiveRawMood(for: engine) == .listening {
+            clearSilentAck()
             turnActionLabels.removeAll()
             showBubble("I'm listening…", tone: .hearing, ttl: nil, now: now)
         }
@@ -424,6 +514,31 @@ public struct MascotStateMachine: Sendable, Equatable {
     public mutating func tick(engine: ChoreographyEngine, now: Date) {
         reconcile(engine: engine, now: now)
         expireBubble(engine: engine, now: now)
+        refreshSilentAck(now: now)
+        lastAgentState = engine.agentState
+    }
+
+    private mutating func triggerSilentAck(now: Date) {
+        silentAckStartedAt = now
+        silentAckPulse = silentAckPulse(at: now)
+    }
+
+    private mutating func clearSilentAck() {
+        silentAckStartedAt = nil
+        silentAckPulse = 0.0
+    }
+
+    private mutating func refreshSilentAck(now: Date) {
+        guard let startedAt = silentAckStartedAt else {
+            silentAckPulse = 0.0
+            return
+        }
+        let duration = min(max(timing.silentAckDuration, 0.05), 0.29)
+        if now.timeIntervalSince(startedAt) >= duration {
+            clearSilentAck()
+        } else {
+            silentAckPulse = silentAckPulse(at: now)
+        }
     }
 
     // MARK: Mood Mapping
@@ -564,7 +679,9 @@ public struct MascotStateMachine: Sendable, Equatable {
         case let .toolEvent(toolEvent):
             let label = badgeFormatter.badge(for: toolEvent)
             let failed = ["denied", "error"].contains(toolEvent.status.lowercased())
-            if !failed, turnActionLabels.last != label {
+            if failed {
+                actingHadFailure = true
+            } else if turnActionLabels.last != label {
                 turnActionLabels.append(label)
             }
             showBubble(
@@ -612,9 +729,18 @@ public struct MascotStateMachine: Sendable, Equatable {
             }
 
         case .speaking:
-            if let spoken = status.say?.trimmingCharacters(in: .whitespacesAndNewlines), !spoken.isEmpty {
-                // Verbatim line from the core (additive `say` field).
-                showSpeech(spoken, engine: engine, now: now)
+            if let rawSay = status.say {
+                let spoken = rawSay.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !spoken.isEmpty {
+                    // Verbatim line from the core (additive `say` field).
+                    showSpeech(spoken, engine: engine, now: now)
+                } else {
+                    // Explicit empty/whitespace `say`: never create or retain a non-blocked bubble.
+                    if bubble?.tone != .blocked {
+                        bubble = nil
+                    }
+                    speakingDwell = timing.speakingMinDwell
+                }
             } else if bubble?.tone == .speaking {
                 break // an answer card is already on screen; keep it and its dwell
             } else if bubble?.tone != .blocked, let summary = Self.turnSummary(for: turnActionLabels) {
@@ -624,7 +750,11 @@ public struct MascotStateMachine: Sendable, Equatable {
             }
 
         case .idle, .wakeArmed, .thinking, .acting, .confirm, .error:
-            break
+            if let rawSay = status.say, rawSay.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                if bubble?.tone != .blocked {
+                    bubble = nil
+                }
+            }
         }
     }
 
@@ -635,6 +765,13 @@ public struct MascotStateMachine: Sendable, Equatable {
         now: Date
     ) {
         let clipped = Self.clip(text)
+        guard !clipped.isEmpty else {
+            if bubble?.tone != .blocked {
+                bubble = nil
+            }
+            speakingDwell = timing.speakingMinDwell
+            return
+        }
         speakingDwell = min(
             timing.speakingMaxDwell,
             max(timing.speakingMinDwell, Double(clipped.count) * timing.speakingSecondsPerCharacter)
@@ -660,8 +797,15 @@ public struct MascotStateMachine: Sendable, Equatable {
         ttl: TimeInterval?,
         now: Date
     ) {
+        let clipped = Self.clip(text)
+        guard !clipped.isEmpty else {
+            if bubble?.tone != .blocked {
+                bubble = nil
+            }
+            return
+        }
         bubble = MascotBubble(
-            text: Self.clip(text),
+            text: clipped,
             tone: tone,
             caption: caption,
             shownAt: now,

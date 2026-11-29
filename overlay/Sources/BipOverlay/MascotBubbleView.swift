@@ -63,49 +63,52 @@ struct MascotBubbleView: View {
     var tailFromLeading: Bool = false
 
     var body: some View {
-        HStack(alignment: .top, spacing: 8) {
-            Image(systemName: symbol)
-                .font(.system(size: 13, weight: .bold))
-                .foregroundStyle(accent)
-                .frame(width: 17, height: 19)
+        let trimmedText = bubble.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedText.isEmpty {
+            HStack(alignment: .top, spacing: 8) {
+                Image(systemName: symbol)
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundStyle(accent)
+                    .frame(width: 17, height: 19)
 
-            VStack(alignment: .leading, spacing: 4) {
-                Text(bubble.text)
-                    .font(.system(size: 14, weight: .semibold, design: .rounded))
-                    .foregroundStyle(BipTheme.textPrimary)
-                    .lineSpacing(1.5)
-                    .lineLimit(4)
-                    .truncationMode(.tail)
-                    .multilineTextAlignment(.leading)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .layoutPriority(1)
-
-                if let caption = bubble.caption, !caption.isEmpty {
-                    Text(caption)
-                        .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                        .monospacedDigit()
-                        .foregroundStyle(accent)
-                        .lineLimit(1)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(trimmedText)
+                        .font(.system(size: 14, weight: .semibold, design: .rounded))
+                        .foregroundStyle(BipTheme.textPrimary)
+                        .lineSpacing(1.5)
+                        .lineLimit(4)
                         .truncationMode(.tail)
+                        .multilineTextAlignment(.leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .layoutPriority(1)
+
+                    if let caption = bubble.caption?.trimmingCharacters(in: .whitespacesAndNewlines), !caption.isEmpty {
+                        Text(caption)
+                            .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                            .monospacedDigit()
+                            .foregroundStyle(accent)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
                 }
             }
+            .padding(.horizontal, 12)
+            .padding(.top, 10)
+            .padding(.bottom, 18)
+            .background(
+                MascotBubbleShape(tailInset: tailInset, tailFromLeading: tailFromLeading)
+                    .fill(BipTheme.glassFill)
+            )
+            .overlay(
+                MascotBubbleShape(tailInset: tailInset, tailFromLeading: tailFromLeading)
+                    .stroke(accent.opacity(bubble.tone == .blocked ? 0.95 : 0.55), lineWidth: bubble.tone == .blocked ? 1.8 : 1.2)
+            )
+            .shadow(color: (bubble.tone == .blocked ? BipTheme.crimson : Color.black).opacity(0.45), radius: 10, y: 3)
+            // Hugs short lines and wraps long ones strictly within `maxWidth`, aligned with the mascot.
+            .frame(maxWidth: maxWidth, alignment: tailFromLeading ? .leading : .trailing)
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel("Bip: \(trimmedText)")
         }
-        .padding(.horizontal, 12)
-        .padding(.top, 10)
-        .padding(.bottom, 18)
-        .background(
-            MascotBubbleShape(tailInset: tailInset, tailFromLeading: tailFromLeading)
-                .fill(BipTheme.glassFill)
-        )
-        .overlay(
-            MascotBubbleShape(tailInset: tailInset, tailFromLeading: tailFromLeading)
-                .stroke(accent.opacity(bubble.tone == .blocked ? 0.95 : 0.55), lineWidth: bubble.tone == .blocked ? 1.8 : 1.2)
-        )
-        .shadow(color: (bubble.tone == .blocked ? BipTheme.crimson : Color.black).opacity(0.45), radius: 10, y: 3)
-        // Hugs short lines and wraps long ones strictly within `maxWidth`, aligned with the mascot.
-        .frame(maxWidth: maxWidth, alignment: tailFromLeading ? .leading : .trailing)
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel("Bip: \(bubble.text)")
     }
 
     private var accent: Color {
