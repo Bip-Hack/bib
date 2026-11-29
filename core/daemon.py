@@ -97,6 +97,7 @@ from core.security import (
     sanitize_screen_elements,
     validate_tool_call,
 )
+from core import conversation as _conversation
 from core.telemetry import (
     AgentRunRecord,
     SecurityEventRecord,
@@ -1349,6 +1350,8 @@ class BipDaemon:
         self._skip_next_auto_refresh = False
         self._turn_lock: asyncio.Lock | None = None
         self._turn_lock_loop: asyncio.AbstractEventLoop | None = None
+        # G38-G41 conversation lane: quiet gate on speech/cards/traces, grammar chains, working memory.
+        self.conversation = _conversation.install(self)
 
     @property
     def voice(self) -> VoiceOut | None:
@@ -2322,6 +2325,9 @@ class BipDaemon:
           2. Live BipNative AX context refresh before inference (when not preceded by an explicit snapshot).
           3. Full EntityResolver -> MLXBrain -> SecurityFirewall -> Tool execution -> VoiceOut turn.
         """
+        aborted = _conversation.try_abort(self.conversation, command_text)
+        if aborted is not None:  # "stop" / "cancel" / "wait" ends a running chain without queueing
+            return aborted
         async with self._get_turn_lock():
             if self._pending_turn_meta:
                 confirm_intent = _parse_confirmation_intent(command_text)
@@ -2344,6 +2350,10 @@ class BipDaemon:
                         "bytes_uploaded": 0,
                         "redacted_pii_boxes": 0,
                     }
+
+            conv_res = await _conversation.handle_turn(self, self.conversation, command_text, stt_ms=stt_ms)
+            if conv_res is not None:  # grammar chain ran (0 model calls for parsed segments)
+                return conv_res
 
             if self._skip_next_auto_refresh:
                 self._skip_next_auto_refresh = False
