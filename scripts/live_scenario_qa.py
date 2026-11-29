@@ -67,12 +67,45 @@ _CAPTURE_APPLESCRIPT = (
     "on run argv\n"
     "  set rawPng to item 1 of argv\n"
     "  set outJpg to item 2 of argv\n"
-    "  set cmd to \"/usr/sbin/screencapture -x \" & quoted form of rawPng "
+    "  set cmd to \"sleep 0.35; /usr/sbin/screencapture -x \" & quoted form of rawPng "
     "& \" && /usr/bin/sips -Z 1280 -s format jpeg -s formatOptions 80 \" & quoted form of rawPng "
     "& \" --out \" & quoted form of outJpg & \" >/dev/null 2>&1 && /bin/rm -f \" "
     "& quoted form of rawPng & \"; exit\"\n"
-    "  tell application \"Terminal\" to do script cmd\n"
+    "  tell application \"Terminal\"\n"
+    "    do script cmd\n"
+    "    set winId to id of front window\n"
+    "    try\n"
+    "      set visible of (first window whose id is winId) to false\n"
+    "    end try\n"
+    "    delay 1.8\n"
+    "    try\n"
+    "      close (first window whose id is winId) saving no\n"
+    "    end try\n"
+    "  end tell\n"
     "end run"
+)
+
+_HIDE_WINDOWS_FOR_WALLPAPER_AS = (
+    'tell application "System Events"\n'
+    '  repeat with p in (every process whose visible is true)\n'
+    '    set n to name of p\n'
+    '    if n is not "Finder" and n is not "BipOverlay" and n is not "BipNative" then\n'
+    "      try\n"
+    "        set visible of p to false\n"
+    "      end try\n"
+    "    end if\n"
+    "  end repeat\n"
+    "end tell"
+)
+
+_CLOSE_QA_TERMINAL_WINDOWS_AS = (
+    'tell application "Terminal"\n'
+    "  repeat with w in (every window)\n"
+    "    try\n"
+    "      if not (busy of w) then close w saving no\n"
+    "    end try\n"
+    "  end repeat\n"
+    "end tell"
 )
 
 
@@ -169,6 +202,16 @@ def _clean_desktop_teardown() -> None:
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             timeout=2.0,
+            check=False,
+        )
+    except Exception:
+        pass
+    try:
+        subprocess.run(
+            ["/usr/bin/osascript", "-e", _CLOSE_QA_TERMINAL_WINDOWS_AS],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=3.0,
             check=False,
         )
     except Exception:
@@ -758,6 +801,19 @@ async def run_suite(
             )
             current_offline_override = sc.offline_override
             await asyncio.sleep(0.12)
+
+        if sc.id == "S29_wallpaper_set_demo":
+            try:
+                subprocess.run(
+                    ["/usr/bin/osascript", "-e", _HIDE_WINDOWS_FOR_WALLPAPER_AS],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=3.0,
+                    check=False,
+                )
+                await asyncio.sleep(0.3)
+            except Exception:
+                pass
 
         if sc.id == "S14_invoice_due_offline":
             try:

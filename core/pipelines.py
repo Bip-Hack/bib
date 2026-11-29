@@ -2397,16 +2397,15 @@ async def execute_pipeline(
             escalations.append(decision)
 
         # EU Google Consent Wall recovery (`consent.google.com`):
-        # Scroll down if Accept/Reject button is below the fold, click it, and re-settle.
+        # Press PageDown twice (works regardless of mouse cursor position) + scroll if
+        # Accept/Reject button is below the fold, click it, and re-settle off consent.google.com.
         if _is_google_consent_snapshot(settle.snapshot):
             consent_elements = settle.snapshot.get("elements", ())
             consent_ref = find_google_consent_ref(consent_elements)
             if consent_ref is None:
-                await _invoke_tool(
-                    execute_tool_fn,
-                    "scroll",
-                    {"direction": "down", "amount": 10},
-                )
+                await _invoke_tool(execute_tool_fn, "press_keys", {"keys": "page_down"})
+                await sleep_fn(0.25)
+                await _invoke_tool(execute_tool_fn, "press_keys", {"keys": "page_down"})
                 await sleep_fn(0.35)
                 scrolled_snap = await _get_snapshot()
                 consent_elements = scrolled_snap.get("elements", ())
@@ -2414,8 +2413,8 @@ async def execute_pipeline(
                 if consent_ref is None:
                     await _invoke_tool(
                         execute_tool_fn,
-                        "press_keys",
-                        {"keys": "end"},
+                        "scroll",
+                        {"direction": "down", "amount": 10},
                     )
                     await sleep_fn(0.35)
                     scrolled_snap = await _get_snapshot()
