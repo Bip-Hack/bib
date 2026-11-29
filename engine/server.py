@@ -1085,7 +1085,9 @@ async def generate_local_answer(
     payload: dict[str, Any] = {
         "model": "local",
         "temperature": 0.0 if effective_safety else (0.15 if is_factual else 0.6),
-        "max_tokens": 220 if use_factual_thinking else 72,
+        "top_p": 0.9,
+        "top_k": 20,
+        "max_tokens": 220 if use_factual_thinking else 96,
         "stream": False,
         "cache_prompt": True,
         "chat_template_kwargs": {"enable_thinking": use_factual_thinking},
@@ -1110,7 +1112,6 @@ async def generate_local_answer(
     return content, elapsed_ms
 
 
-_GERMAN_LANGUAGE_HINT = "[Antwortsprache: Deutsch]"
 _ENGLISH_LANGUAGE_HINT = "[reply language: English]"
 
 
@@ -1121,21 +1122,25 @@ def build_chat_messages(
     screen_context: str | None = None,
     spicy_mode: bool = True,
     safety_override: bool = False,
+    roast_level: int | None = None,
 ) -> list[dict[str, str]]:
-    """Bib persona chat messages: static system + few-shot prefix (KV-cache friendly), then the turn.
+    """BIP persona chat messages: static English-only system + few-shot prefix, then the turn.
 
-    Screen context is attached only when the user refers to their screen; otherwise German
-    window titles drag a 2B model into answering English questions in German.
+    Screen context is attached only when the user refers to their screen.
     """
     cleaned = strip_wake_name(prompt).strip() or prompt.strip()
     context = screen_context
     if context is None and ax_data is not None and needs_screen_context(cleaned):
         context = _build_answer_context_summary(ax_data)
-    language_hint = _GERMAN_LANGUAGE_HINT if detect_language(cleaned) == "de" else _ENGLISH_LANGUAGE_HINT
-    user_content = f"{cleaned}\n{language_hint}"
+    user_content = f"{cleaned}\n{_ENGLISH_LANGUAGE_HINT}"
     if context:
         user_content = f"[What is on my screen: {context}]\n{user_content}"
-    messages = persona_chat_messages(spicy_mode=spicy_mode, safety_override=safety_override)
+    effective_roast = persona_state.roast_level if roast_level is None else roast_level
+    messages = persona_chat_messages(
+        spicy_mode=spicy_mode,
+        safety_override=safety_override,
+        roast_level=effective_roast,
+    )
     messages.append({"role": "user", "content": user_content})
     return messages
 
@@ -1149,6 +1154,7 @@ def clean_spoken_reply(text: str) -> str:
     cleaned = re.sub(r"\s*\((?:id|ID)\s*[:=]?\s*\d+\)", "", cleaned)
     cleaned = re.sub(r"\b(?:id|ID)\s*[:=]?\s*\d+\b", "", cleaned)
     cleaned = re.sub(r"\bAX(?:Button|Row|Cell|StaticText|TextField|TextArea|MenuButton|Link|Image|SearchField)\b", "control", cleaned)
+    cleaned = re.sub(r"\s*(?:->|>)\s*", ", then ", cleaned)
     cleaned = re.sub(r"\s*[\u2014\u2013]\s*", ", ", cleaned)
     cleaned = re.sub(r"\s+([.,!?])", r"\1", cleaned)
     cleaned = cleaned.strip().strip('"').strip()
@@ -1165,12 +1171,14 @@ async def iter_local_voice_tokens(
     safety_override: bool = False,
     base_url: str | None = None,
 ):
-    """Stream Bib persona tokens 100% locally from warm llama-server (`stream: true`)."""
+    """Stream BIP persona tokens 100% locally from warm llama-server (`stream: true`)."""
     effective_spicy = persona_state.spicy_mode if spicy_mode is None else bool(spicy_mode)
     effective_safety = bool(safety_override or is_safety_context(prompt))
     payload: dict[str, Any] = {
         "model": "local",
         "temperature": 0.0 if effective_safety else 0.6,
+        "top_p": 0.9,
+        "top_k": 20,
         "max_tokens": max_tokens,
         "stream": True,
         "cache_prompt": True,
