@@ -15,16 +15,19 @@ enum BipSnapshotRunner {
         let directory = URL(fileURLWithPath: outputPath, isDirectory: true)
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let renderer = BipSnapshotRenderer(directory: directory)
-        // `--bip-snapshots <dir> answer` renders only the notch-answer set.
+        // `--bip-snapshots <dir> answer` renders only the notch-answer set, `polish` the notch at
+        // real MacBook Air 15" geometry (cutout outlined), `room` only the control room.
         let extra = arguments.dropFirst(flagIndex + 2)
         if extra.contains("answer") {
             renderer.renderNotchAnswers()
         } else if extra.contains("polish") {
-            // `--bip-snapshots <dir> polish`: real MacBook Air 15" geometry, cutout outlined.
             renderer.renderPolish()
+        } else if extra.contains("room") {
+            renderer.renderControlRoom()
         } else {
             renderer.renderAll()
             renderer.renderNotchAnswers()
+            renderer.renderControlRoom()
         }
         return true
     }
@@ -154,6 +157,13 @@ private struct BipSnapshotRenderer {
         state.isGlassPanelOpen = false
         state.isNotchAnswerVisible = false
         state.activeModelTier = "2B"
+        state.safetyHold = nil
+        state.lastSearchSources = []
+        state.lastCloudBytes = 0
+        state.lastEventAction = ""
+        state.teachSession = nil
+        state.compareScoreboard = .empty
+        state.isApprovalExecuting = false
     }
 
     // MARK: Answers out of the notch
@@ -674,3 +684,232 @@ private struct BipSnapshotBackdrop<Content: View>: View {
         .frame(width: size.width, height: size.height)
     }
 }
+
+// MARK: - Control room
+
+extension BipSnapshotRenderer {
+    private static let roomSize = CGSize(width: 1180, height: 760)
+
+    /// Engine-shaped `/api/stats` sample, parsed through the real parser.
+    private static var sampleStats: BipLocalStats {
+        BipLocalStats.parse([
+            "total_actions": 37,
+            "actions_today": 12,
+            "seconds_saved_today": 204,
+            "saved_summary": "Bib saved you 3.4 min today",
+            "online_actions": 2,
+            "offline_actions": 35,
+            "p50_ms": 231.4,
+            "cloud_baseline_ms": 3000,
+            "speedup_x": 12.96,
+            "total_bytes_sent_cloud": 4_210,
+            "blocked_high_risk": 3,
+            "engine": "chDB",
+            "top_apps": [
+                ["app_name": "Figma", "actions": 14, "share_pct": 37.8, "top_action": "point"],
+                ["app_name": "Safari", "actions": 11, "share_pct": 29.7, "top_action": "click"],
+                ["app_name": "Finder", "actions": 7, "share_pct": 18.9, "top_action": "teach"],
+                ["app_name": "Logic Pro", "actions": 5, "share_pct": 13.5, "top_action": "midi_cue"]
+            ],
+            "recent_actions": [
+                ["ts": "2026-11-29T10:41:02", "app_name": "Figma", "prompt": "Highlight the Export PNG button in the inspector", "action": "point", "total_ms": 224.0, "bytes_sent_cloud": 0],
+                ["ts": "2026-11-29T10:38:40", "app_name": "Safari", "prompt": "Who won the 2018 World Cup?", "action": "answer", "total_ms": 1840.0, "bytes_sent_cloud": 2105],
+                ["ts": "2026-11-29T10:31:12", "app_name": "Finder", "prompt": "Show me how to make a new folder", "action": "teach", "total_ms": 612.0, "bytes_sent_cloud": 0]
+            ]
+        ])
+    }
+
+    private func seedRoom(_ model: BipControlRoomModel, turns: [(you: String, bip: String)], error: Bool = false) {
+        for (index, turn) in turns.enumerated() {
+            state.panelSession.beginExchange()
+            state.panelSession.setUserText(turn.you, live: false)
+            if !turn.bip.isEmpty {
+                state.panelSession.setBibText(turn.bip, isError: error && index == turns.count - 1, revealInstantly: true)
+                state.panelSession.finishBibTurn()
+            }
+        }
+        model.mirror(state.panelSession.turns, latencyMs: state.latencyMs)
+    }
+
+    func renderControlRoom() {
+        typealias Scene = (name: String, theme: BipEyeTheme, size: CGSize, settings: BibSettings, configure: (PlovAppState, BipControlRoomModel) -> Void)
+        var defaults = BibSettings()
+        defaults.dryRun = false
+        var researchOn = defaults
+        researchOn.tavilyEnabled = true
+        var dryRun = defaults
+        dryRun.dryRun = true
+
+        let scenes: [Scene] = [
+            ("r01-empty-preview", .porcelain, Self.roomSize, defaults, { state, model in
+                state.connectionState = .disconnected
+                state.modelName = nil
+                model.stats = .empty
+            }),
+            ("r02-empty-connected", .porcelain, Self.roomSize, defaults, { state, model in
+                state.modelName = "Qwen3.5-2B-Q4_K_M.gguf"
+                model.stats = Self.sampleStats
+            }),
+            ("r03-answer", .porcelain, Self.roomSize, defaults, { state, model in
+                state.latencyMs = 231
+                state.modelName = "Qwen3.5-2B-Q4_K_M.gguf"
+                state.beamMode = .done
+                state.lastEventAction = "point"
+                self.seedRoom(model, turns: [("Where is the export button?", "Top right, in the inspector. I'm pointing at it.")])
+                model.stats = Self.sampleStats
+            }),
+            ("r04-answer-online", .porcelain, Self.roomSize, researchOn, { state, model in
+                state.latencyMs = 1840
+                state.modelName = "Qwen3.5-2B"
+                state.isTavilyConfigured = true
+                state.lastAnswerWasOnline = true
+                state.lastSearchSources = [
+                    BipResearchSource(title: "2018 FIFA World Cup final", url: "https://en.wikipedia.org/wiki/2018_FIFA_World_Cup_final", domain: "en.wikipedia.org"),
+                    BipResearchSource(title: "France 4-2 Croatia", url: "https://www.fifa.com/", domain: "fifa.com")
+                ]
+                state.lastCloudBytes = 2105
+                self.seedRoom(model, turns: [(
+                    "Who won the 2018 World Cup and how?",
+                    "France won, beating Croatia 4-2 in the final in Moscow on 15 July 2018.\n\nMario Mandžukić's own goal opened it, Perišić equalised, then Griezmann's penalty, Pogba and Mbappé put it away before Mandžukić pulled one back. It was France's second title, twenty years after 1998."
+                )])
+                model.stats = Self.sampleStats
+            }),
+            ("r05-conversation", .porcelain, Self.roomSize, defaults, { state, model in
+                state.latencyMs = 288
+                state.modelName = "Qwen3.5-2B"
+                self.seedRoom(model, turns: [
+                    ("Hey, what's up?", "Not much. Hanging out in your notch. What are we working on?"),
+                    ("Open my Downloads folder", "Done. Downloads is open."),
+                    ("What's the biggest file in there?", "Xcode_17.xip, 9.1 GB. I'd delete it, but you'd have to ask nicely."),
+                    ("Make this slide pop", "It already pops. Like a spreadsheet. Cut the second bullet and make the number bigger.")
+                ])
+                model.stats = Self.sampleStats
+            }),
+            ("r06-thinking", .porcelain, Self.roomSize, defaults, { state, model in
+                state.panelSession.setUserText("Analyze the board and point to the best fork on f7", live: false)
+                state.panelSession.beginAwaitingAnswer()
+                state.isCommandSubmitting = true
+                state.buddyState = .working
+                model.mirror(state.panelSession.turns, latencyMs: nil)
+                model.stats = Self.sampleStats
+            }),
+            ("r07-listening", .ice, Self.roomSize, defaults, { state, model in
+                state.isVoiceListening = true
+                state.liveTranscript = "Cue a warm jazz chord progression in"
+                state.voiceInputLevel.update(rms: 0.1)
+                BibAudioLevelMeter.shared.push(rms: 0.08)
+                model.stats = Self.sampleStats
+            }),
+            ("r08-approval", .porcelain, Self.roomSize, defaults, { state, model in
+                self.seedRoom(model, turns: [("Export this as a PDF", "I found Export PDF in the File menu. Press it?")])
+                state.pendingApproval = Self.sampleApproval(requiresConfirmation: false)
+                state.beamMode = .active
+                state.targetRect = TargetRect(x: 600, y: 320, width: 180, height: 36)
+                model.stats = Self.sampleStats
+            }),
+            ("r09-hold-intro", .porcelain, Self.roomSize, defaults, { state, model in
+                self.seedRoom(model, turns: [("Pay the invoice from Studio North", "This moves money. Confirm with the code sent to your phone.")])
+                state.pendingApproval = Self.sampleApproval(requiresConfirmation: true)
+                state.beamMode = .alert
+                model.syncHold(key: "snapshot", approval: state.pendingApproval)
+                model.stats = Self.sampleStats
+            }),
+            ("r10-hold-code", .porcelain, Self.roomSize, defaults, { state, model in
+                self.seedRoom(model, turns: [("Delete old build artifacts and empty Trash", "Hold on. That one needs your code first.")])
+                state.connectionState = .disconnected
+                state.safetyHold = BipSafetyHold(
+                    prompt: "Delete old build artifacts and empty Trash",
+                    reason: BipOfflinePreview.holdReason(for: "Delete old build artifacts"),
+                    action: "confirm_required",
+                    actionId: nil,
+                    isPreview: true
+                )
+                model.syncHold(key: "prompt:Delete old build artifacts and empty Trash", approval: nil)
+                model.hold.stage = .entering
+                model.hold.code = "281"
+                model.hold.challenge = PlovEngineHTTPClient.TwoFAStart(
+                    requestId: "local-preview",
+                    destination: "Engine offline: use the preview code",
+                    sandboxHint: BipSafetyCode.previewCode,
+                    isLive: false
+                )
+            }),
+            ("r11-hold-wrong", .porcelain, Self.roomSize, defaults, { state, model in
+                self.seedRoom(model, turns: [("Pay the invoice from Studio North", "This moves money. Confirm with the code sent to your phone.")])
+                state.pendingApproval = Self.sampleApproval(requiresConfirmation: true)
+                state.beamMode = .alert
+                model.syncHold(key: "snapshot", approval: state.pendingApproval)
+                model.hold.stage = .entering
+                model.hold.error = "That code doesn't match."
+                model.hold.challenge = PlovEngineHTTPClient.TwoFAStart(
+                    requestId: "sandbox-1",
+                    destination: "Sandbox: Vonage keys aren't set, so the engine made the code",
+                    sandboxHint: "604213",
+                    isLive: true
+                )
+                model.stats = Self.sampleStats
+            }),
+            ("r12-compare", .porcelain, Self.roomSize, defaults, { state, model in
+                state.isTrainedModelAvailable = true
+                state.isTrainedFallbackToBase = false
+                state.startDemoComparePreview()
+                state.compareScoreboard = CompareScoreboard(
+                    rounds: 6, baseCorrect: 3, baseIncorrect: 3, bibCorrect: 6, bibIncorrect: 0,
+                    baseAccuracyPct: 50, bibAccuracyPct: 100, baseAvgMs: 342, bibAvgMs: 184,
+                    bibWins: 3, baseWins: 0, ties: 3
+                )
+                self.seedRoom(model, turns: [("Export canvas as PNG", "Base missed 'Cancel' (342 ms). BIP hit 'Export PNG' (184 ms).")])
+                model.stats = Self.sampleStats
+            }),
+            ("r13-teach", .ember, Self.roomSize, dryRun, { state, model in
+                self.seedRoom(model, turns: [("Show me how to export this as a PDF", "Three steps. First, click File to open the document menu.")])
+                let frame = CGRect(x: 0, y: 0, width: 1440, height: 900)
+                let steps = [
+                    TeachStep(step: 1, title: "Click File", instruction: "Open the File menu to start exporting.", action: "click", targetId: 1, targetLabel: "File", rect: TargetRect(x: 120, y: 10, width: 40, height: 22), status: .completed, kind: .ring),
+                    TeachStep(step: 2, title: "Choose Export as PDF", instruction: "It's near the bottom of the menu.", action: "click", targetId: 2, targetLabel: "Export as PDF", rect: TargetRect(x: 140, y: 300, width: 160, height: 24), status: .active, kind: .spotlight),
+                    TeachStep(step: 3, title: "Click Save", instruction: "Pick a folder, then Save.", action: "click", targetId: 3, targetLabel: "Save", rect: TargetRect(x: frame.width * 0.6, y: 500, width: 80, height: 30), status: .upcoming, kind: .ring)
+                ]
+                state.teachSession = TeachSessionState(sessionId: "snapshot-teach", goal: "Export as PDF", steps: steps, activeStepIndex: 1)
+                state.beamMode = .active
+                model.stats = Self.sampleStats
+            }),
+            ("r14-settings-stats-tall", .ice, CGSize(width: 1180, height: 1480), researchOn, { state, model in
+                state.isVoiceOnlineConfigured = true
+                state.isTavilyConfigured = true
+                state.isSpicyMode = false
+                state.isCompareModeEnabled = true
+                state.modelName = "Qwen3.5-2B-Q4_K_M.gguf"
+                model.stats = Self.sampleStats
+            }),
+            ("r15-nap", .porcelain, Self.roomSize, defaults, { state, model in
+                state.isPaused = true
+                state.buddyState = .sleeping
+                model.stats = Self.sampleStats
+            }),
+            ("r16-compact-error", .ember, CGSize(width: 1000, height: 640), defaults, { state, model in
+                state.connectionState = .disconnected
+                self.seedRoom(model, turns: [
+                    ("Find the export button", BipOfflinePreview.engineOffReply)
+                ])
+                model.stats = model.offlineEstimate
+                model.copiedStartCommand = true
+            })
+        ]
+
+        for scene in scenes {
+            reset(dockState: .collapsed, theme: scene.theme)
+            let model = BipControlRoomModel()
+            scene.configure(state, model)
+            let settings = scene.settings
+            let view = BipControlRoomView(
+                state: state,
+                session: state.panelSession,
+                settings: { settings },
+                model: model,
+                actions: BipControlRoomActions()
+            )
+            save(view, size: scene.size, name: scene.name)
+        }
+    }
+}
+

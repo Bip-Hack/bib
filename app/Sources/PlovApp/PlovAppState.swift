@@ -32,6 +32,19 @@ public struct PendingApproval: Sendable, Equatable {
     }
 }
 
+/// A risky step frozen until a 6-digit code arrives (Vonage Verify, or the preview code offline).
+/// Built from a pending approval that needs confirmation, or from a hold the engine raised with
+/// nothing to press yet (then the prompt is re-sent as confirmed once the code checks out).
+public struct BipSafetyHold: Sendable, Equatable {
+    public var prompt: String
+    public var reason: String
+    public var action: String
+    /// Set when the hold guards a pending action; approving it releases the hold.
+    public var actionId: String?
+    /// Raised by the control room's offline preview: verified locally, never executed.
+    public var isPreview: Bool = false
+}
+
 /// Conversational reply or local answer displayed inside the native Ask Plovik HUD.
 public struct CommandAnswer: Sendable, Equatable {
     public var prompt: String
@@ -122,6 +135,19 @@ final class PlovAppState {
     var activeComparison: CompareResult?
     var compareScoreboard: CompareScoreboard = .empty
     var isPaused: Bool = false
+    /// A hold the engine raised without a pending action (see `activeSafetyHold`).
+    var safetyHold: BipSafetyHold?
+    /// Tavily sources and outbound bytes behind the latest answer (empty for local answers).
+    var lastSearchSources: [BipResearchSource] = []
+    var lastCloudBytes: Int = 0
+    /// Lowercased action of the latest engine result ("answer", "memory", "point", ...).
+    var lastEventAction: String = ""
+    /// Engine capabilities read from `/api/health`, shown as rows in the control room.
+    var isVoiceOnlineConfigured: Bool = false
+    var isTavilyConfigured: Bool = false
+    /// The native control room window is key: it owns the conversation, so the glass panel
+    /// stays closed for voice turns and approvals instead of opening on top of it.
+    var isControlRoomKey: Bool = false
     var lastSourceMode: String = "local"
     var lastSourceLabel: String?
     var lastAnswerWasOnline: Bool = false
@@ -153,6 +179,32 @@ final class PlovAppState {
             hasPendingApproval: pendingApproval != nil,
             approvalRequiresConfirmation: pendingApproval?.requiresConfirmation ?? false
         )
+    }
+
+    /// The hold the control room shows: a pending approval that needs confirmation wins.
+    var activeSafetyHold: BipSafetyHold? {
+        if let approval = pendingApproval, approval.requiresConfirmation {
+            let reason = approval.safetyReason.flatMap { $0.isEmpty ? nil : $0 } ?? approval.speech
+            return BipSafetyHold(
+                prompt: approval.targetLabel.isEmpty ? approval.speech : approval.targetLabel,
+                reason: reason,
+                action: approval.action,
+                actionId: approval.actionId
+            )
+        }
+        return safetyHold
+    }
+
+    /// Napping on or off (the control room's Nap row), without touching an active action.
+    func setPaused(_ paused: Bool) {
+        isPaused = paused
+        if paused {
+            isVoiceListening = false
+        }
+        if buddyState != .working {
+            buddyState = paused ? .sleeping : .default
+        }
+        syncNotchActivity()
     }
 
     var spicyStatusPillText: String {
@@ -587,6 +639,16 @@ final class PlovAppState {
         if let srcLabel = event.sourceLabel {
             lastSourceLabel = srcLabel
         }
+        if event.eventType != "connected" {
+            if !event.searchSources.isEmpty || event.sourceMode != nil || event.eventType == "result" {
+                lastSearchSources = event.searchSources
+                lastCloudBytes = event.bytesSentCloud ?? 0
+            }
+            if let rawAction = event.action?.trimmingCharacters(in: .whitespacesAndNewlines), !rawAction.isEmpty,
+               event.eventType != "twofa" {
+                lastEventAction = rawAction.lowercased()
+            }
+        }
         if event.eventType == "result" || event.action == "answer" || event.action == "web_search" {
             let isOnline = event.cloudUsed == true
                 || event.sourceMode == "online"
@@ -638,6 +700,21 @@ final class PlovAppState {
             progressiveBeatTimerTask?.cancel()
             teachSession = nil
             standaloneAnnotations = []
+        }
+
+        // A risky step with nothing to press yet (multi-step plan, no target): hold it until the
+        // code checks out, then the control room re-sends the prompt as confirmed.
+        if event.requiresConfirmation, event.eventType != "connected", event.eventType != "twofa",
+           !(event.requiresApproval && (event.actionId?.isEmpty == false)) {
+            isCommandSubmitting = false
+            safetyHold = BipSafetyHold(
+                prompt: event.prompt ?? commandAnswer?.prompt ?? "",
+                reason: event.speech ?? event.safetyReason ?? "This can't be undone. BIP needs a code from your phone first.",
+                action: event.action ?? "confirm_required",
+                actionId: nil
+            )
+            syncNotchActivity()
+            return
         }
 
         // The engine's `connected` greeting repeats its last event, which can be
@@ -693,6 +770,9 @@ final class PlovAppState {
         if event.beam == .done || event.beam == .idle || event.action == "cancelled" {
             isApprovalExecuting = false
             pendingApproval = nil
+            if safetyHold?.isPreview != true {
+                safetyHold = nil
+            }
             if event.beam == .done {
                 let fadeMs = (activeComparison != nil)
                     ? 6500
@@ -718,6 +798,7 @@ final class PlovAppState {
         speech = nil
         lastDelivery = nil
         pendingApproval = nil
+        safetyHold = nil
         commandAnswer = nil
         teachSession = nil
         standaloneAnnotations = []

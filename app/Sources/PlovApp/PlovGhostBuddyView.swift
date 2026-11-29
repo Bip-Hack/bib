@@ -112,6 +112,13 @@ struct PlovGhostBuddyView: View {
     var tracksGlobalCursor: Bool = false
     var animateContinuously: Bool = true
     var blinkSeed: Double = 0.37
+    /// The exact eye state to show (the control room passes the resolved app mood, so smug,
+    /// approval and danger read precisely). `nil` derives it from `posture`.
+    var moodOverride: BipMood? = nil
+    /// Live voice level for the listening eyes (lock-protected meter, read once per frame).
+    var levelProvider: (() -> Double)? = nil
+    /// AppKit global point the eyes sit at, so idle eyes drift toward the cursor.
+    var cursorAnchor: CGPoint? = nil
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -120,7 +127,7 @@ struct PlovGhostBuddyView: View {
     /// The full buddy: the founder's "Loaf" cat, the same fur as the website's live cat, carrying
     /// BIP's lidded warm eyes. Every caller keeps this API.
     var body: some View {
-        let mood = Self.mood(for: posture)
+        let mood = moodOverride ?? Self.mood(for: posture)
         let offset = explicitEyeOffset ?? .zero
         // The real Loaf (the website cat's fur plate) with BIP's live eyes on it.
         BipLoafPortrait(
@@ -128,11 +135,13 @@ struct PlovGhostBuddyView: View {
             mood: mood,
             eyeOffset: CGVector(dx: CGFloat(offset.dx), dy: CGFloat(offset.dy)),
             tracksCursor: tracksGlobalCursor,
+            cursorAnchor: cursorAnchor,
+            levelProvider: levelProvider,
             isLive: animateContinuously && !reduceMotion
         )
         .frame(width: size, height: size)
         .accessibilityElement()
-        .accessibilityLabel("BIP, \(posture.rawValue)")
+        .accessibilityLabel("BIP, \((moodOverride?.rawValue) ?? posture.rawValue)")
     }
 
     static func mood(for posture: PlovGhostPosture) -> BipMood {

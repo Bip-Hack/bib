@@ -105,6 +105,9 @@ final class BibGlassPanelController {
     var notchHostsAnswers: @MainActor () -> Bool = { false }
     /// Clear what BIP is showing (the notch's Clear, inside the panel).
     var onClear: @MainActor () -> Void = {}
+    /// True while the native control room is the key window: it shows voice turns and
+    /// approvals itself, so the panel never opens on top of it.
+    var controlRoomOwnsConversation: @MainActor () -> Bool = { false }
     /// A push-to-talk turn whose answer should grow out of the notch while it stays short.
     private var voiceRoutesToNotch = false
 
@@ -151,6 +154,12 @@ final class BibGlassPanelController {
     /// Opens (or keeps open) the panel for a push-to-talk turn without stealing keyboard focus.
     func presentForVoice() {
         session.beginExchange()
+        if !isShown && controlRoomOwnsConversation() {
+            session.isKeyboardActive = false
+            voiceRoutesToNotch = false
+            state.isNotchAnswerVisible = false
+            return
+        }
         if !isShown && notchHostsAnswers() {
             // The notch listens and, if the answer stays short, answers in place. The panel
             // only opens if the answer outgrows the notch or needs approval.
@@ -231,7 +240,7 @@ final class BibGlassPanelController {
             session.setBibText(Self.approvalSentence(for: approval))
             session.finishBibTurn()
         }
-        if approvalIsDockedInNotch() {
+        if approvalIsDockedInNotch() || (!isShown && controlRoomOwnsConversation()) {
             return
         }
         present(focusInput: false)
@@ -516,7 +525,13 @@ final class BibGlassPanelController {
 
     // MARK: - Typed command flow
 
-    private func submitPrompt(_ prompt: String) {
+    /// Asks BIP from another surface (the control room) through the same typed-command path,
+    /// without opening the panel. `confirmed` re-sends a prompt after a safety hold cleared.
+    func ask(_ prompt: String, confirmed: Bool = false) {
+        submitPrompt(prompt, confirmed: confirmed)
+    }
+
+    private func submitPrompt(_ prompt: String, confirmed: Bool = false) {
         guard !prompt.isEmpty, !state.isCommandSubmitting else { return }
         autoDismissTask?.cancel()
 
@@ -550,7 +565,8 @@ final class BibGlassPanelController {
                         prompt: prompt,
                         pid: targetPID,
                         requireApproval: true,
-                        compare: compareEnabled
+                        compare: compareEnabled,
+                        confirmed: confirmed
                     )
                 }
                 self.state.isCommandSubmitting = false
@@ -607,6 +623,13 @@ final class BibGlassPanelController {
 
     func approvePending() {
         guard let approval = state.pendingApproval, !state.isApprovalExecuting else { return }
+        approve(approval)
+    }
+
+    /// Runs an approved action. Takes the approval explicitly so a safety hold can release it
+    /// after its code checked out, even if the engine's 2FA broadcast already cleared the card.
+    func approve(_ approval: PendingApproval, twofaRequestId: String? = nil) {
+        guard !state.isApprovalExecuting else { return }
         if approval.actionId.hasPrefix("demo-") {
             state.pendingApproval = nil
             session.beginExchange()
@@ -625,7 +648,8 @@ final class BibGlassPanelController {
                 let event = try await PlovEngineHTTPClient.approveAction(
                     baseURL: baseURL,
                     actionId: approval.actionId,
-                    confirmed: true
+                    confirmed: true,
+                    twofaRequestId: twofaRequestId
                 )
                 self.state.isApprovalExecuting = false
                 self.state.pendingApproval = nil
@@ -661,6 +685,8 @@ final class BibGlassPanelController {
     /// Gets out of the way after an action completed, unless the user starts something new.
     private func scheduleAutoDismiss(afterSeconds seconds: Double) {
         autoDismissTask?.cancel()
+        // The control room keeps the finished exchange on screen; nothing to fold away.
+        guard isShown || !controlRoomOwnsConversation() else { return }
         let turnCount = session.turns.count
         autoDismissTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .seconds(seconds))

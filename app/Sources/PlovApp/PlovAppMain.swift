@@ -38,6 +38,7 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
     private var speechInputController: SpeechInputController?
     private var settingsStore: BibSettingsStore?
     private var settingsWindowController: BibSettingsWindowController?
+    private var controlRoomController: BipControlRoomWindowController?
     private var dictationController: DictationController?
     private var dictationModelObserver: NSObjectProtocol?
     private var engineClient: PlovEngineClient?
@@ -246,6 +247,29 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
         )
         self.settingsWindowController = settingsWindowController
 
+        // The control room: the native window that replaced the browser "Full HUD".
+        let controlRoomController = BipControlRoomWindowController(
+            state: state,
+            settingsStore: settingsStore,
+            glassPanel: glassPanelController,
+            hooks: BipControlRoomWindowController.Hooks(
+                toggleVoiceOutput: { [weak self] in self?.toggleVoiceOutputAndSync() },
+                toggleSpicyMode: { [weak self] in self?.toggleSpicyModeAndSync() },
+                toggleCompareMode: { [weak self] in self?.toggleCompareModeAndSync() },
+                previewCompare: { [weak self] in self?.previewCompareAndSync() },
+                resetCompareScoreboard: { [weak self] in self?.resetCompareScoreboardAndSync() },
+                tapMic: { [weak self] in
+                    self?.dictationController?.cancel()
+                    self?.speechInputController?.handleMicButtonTap()
+                },
+                openSettings: { [weak self] tab in self?.openSettings(tab: tab) }
+            )
+        )
+        self.controlRoomController = controlRoomController
+        glassPanelController.controlRoomOwnsConversation = { [weak controlRoomController] in
+            controlRoomController?.ownsConversation ?? false
+        }
+
         settingsStore.onPlacementChanged = { [weak self] placement in
             self?.applyPlacementSetting(placement)
         }
@@ -363,6 +387,9 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
             onOpenFullHUD: { [weak self] in
                 self?.openFullHUD()
             },
+            onOpenWebHUD: { [weak self] in
+                self?.openWebHUD()
+            },
             onOpenSettings: { [weak self] in
                 self?.openSettings()
             },
@@ -415,6 +442,14 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
             }
         }
 
+        // `BIB_OPEN_CONTROL_ROOM=1` opens the control room on launch (live review).
+        if ProcessInfo.processInfo.environment["BIB_OPEN_CONTROL_ROOM"] == "1" {
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(400))
+                self?.openFullHUD()
+            }
+        }
+
         if let runner = NotchProofRunner(
                state: state,
                controller: notchController,
@@ -454,6 +489,9 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
                 self.state.connectionState = connectionState
                 if connectionState == .connected {
                     self.refreshVoiceStateFromEngine()
+                    if self.controlRoomController?.isVisible == true {
+                        self.controlRoomController?.refreshEngineCapabilities()
+                    }
                     Task { @MainActor [weak self] in
                         await self?.settingsStore?.syncEverythingToEngine()
                     }
@@ -483,6 +521,7 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
             self.dictationModelObserver = nil
         }
         settingsWindowController?.stop()
+        controlRoomController?.stop()
         settingsStore?.stop()
         engineClient?.stop()
         dictationController?.stop()
@@ -788,7 +827,18 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    /// "Full HUD" is the native control room now. `BIB_WEB_HUD=1` brings back the browser
+    /// version (developer fallback, also in the menu while holding Shift).
     private func openFullHUD() {
+        if ProcessInfo.processInfo.environment["BIB_WEB_HUD"] == "1" {
+            openWebHUD()
+            return
+        }
+        controlRoomController?.show()
+    }
+
+    /// Developer fallback: the web control room served by `buddy-ui` on 127.0.0.1:5173.
+    private func openWebHUD() {
         NSWorkspace.shared.open(state.fullHUDURL)
     }
 
