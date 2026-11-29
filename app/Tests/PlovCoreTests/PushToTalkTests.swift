@@ -180,4 +180,13 @@ struct PushToTalkTests {
         #expect(VoicePermissionIssue.microphone.detail(isRunningFromAppBundle: false).contains("BIP"))
         #expect(VoicePermissionIssue.microphone.detail(isRunningFromAppBundle: true).contains("Microphone"))
     }
+
+    @Test("Accessibility is a permission the notch can ask for, pointing at its own pane")
+    func accessibilityPermissionIssue() {
+        let issue = VoicePermissionIssue.accessibility
+        #expect(issue.settingsURLString.hasSuffix("Privacy_Accessibility"))
+        #expect(issue.paneName == "Accessibility")
+        #expect(issue.detail(isRunningFromAppBundle: true).contains("Accessibility"))
+        #expect(VoicePermissionIssue.microphone.paneName == "Microphone")
+    }
 }

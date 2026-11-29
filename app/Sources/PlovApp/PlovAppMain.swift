@@ -506,6 +506,8 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
 
         // `BIB_OPEN_SETTINGS=general|voice|models|personality|safety|privacyPartners|history|info`
         // opens Settings on launch for visual verification and demo screenshots.
+        scheduleAccessibilityCheck()
+
         if let settingsFlag = ProcessInfo.processInfo.environment["BIB_OPEN_SETTINGS"], !settingsFlag.isEmpty {
             let tab = BibSettingsTab(rawValue: settingsFlag) ?? .general
             let snapshotPath = ProcessInfo.processInfo.environment["BIB_SETTINGS_SNAPSHOT_PATH"]
@@ -791,6 +793,23 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
                     scoreboard: health.compare_scoreboard
                 )
             }
+        }
+    }
+
+    /// Without Accessibility BIP can answer but never click, which reads as "nothing happens".
+    /// Say so in the notch, with an Allow button, shortly after launch. Scripted proof runs
+    /// skip it so their stills stay deterministic.
+    private func scheduleAccessibilityCheck() {
+        let environment = ProcessInfo.processInfo.environment
+        let isScriptedRun = environment["BIP_LIVE_VERIFY_DIR"] != nil
+            || environment["PLOV_NOTCH_PROOF_DIR"] != nil
+            || environment["BIB_OPEN_SETTINGS"] != nil
+        guard !isScriptedRun else { return }
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(2))
+            guard let self, !AXIsProcessTrusted(), self.state.voicePermissionIssue == nil else { return }
+            self.state.voicePermissionIssue = .accessibility
+            self.state.syncNotchActivity()
         }
     }
 

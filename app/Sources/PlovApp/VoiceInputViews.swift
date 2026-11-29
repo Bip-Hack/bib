@@ -119,7 +119,7 @@ struct VoicePermissionBanner: View {
                 }
                 .buttonStyle(BipCapsuleButtonStyle(kind: .primary))
                 .padding(.top, 6)
-                .help("Opens System Settings > Privacy & Security > \(issue == .microphone ? "Microphone" : "Speech Recognition") with BIP's switch")
+                .help("Opens System Settings > Privacy & Security > \(issue.paneName) with BIP's switch")
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 
@@ -151,6 +151,11 @@ struct VoicePermissionBanner: View {
     }
 
     private func openSettings() {
+        if issue == .accessibility {
+            // Lists BIP in the Accessibility pane (macOS only adds apps that asked).
+            let prompt = "AXTrustedCheckOptionPrompt" as CFString
+            _ = AXIsProcessTrustedWithOptions([prompt: true] as CFDictionary)
+        }
         guard let url = URL(string: issue.settingsURLString) else { return }
         NSWorkspace.shared.open(url)
     }
@@ -182,6 +187,8 @@ struct VoicePermissionBanner: View {
             AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
         case .speechRecognition:
             SFSpeechRecognizer.authorizationStatus() == .authorized
+        case .accessibility:
+            AXIsProcessTrusted()
         }
     }
 }

@@ -107,10 +107,21 @@ public struct SpeechPermissionState: Sendable, Equatable {
     }
 }
 
-/// A macOS privacy permission the user must turn on before Bib can listen.
+/// A macOS privacy permission the user must turn on before Bib can listen or act.
 public enum VoicePermissionIssue: String, Sendable, Equatable {
     case microphone
     case speechRecognition
+    /// Reading the screen and pressing buttons for the user.
+    case accessibility
+
+    /// The System Settings > Privacy & Security pane that holds BIP's switch.
+    public var paneName: String {
+        switch self {
+        case .microphone: "Microphone"
+        case .speechRecognition: "Speech Recognition"
+        case .accessibility: "Accessibility"
+        }
+    }
 
     /// Deep link into the matching System Settings > Privacy & Security pane.
     public var settingsURLString: String {
@@ -119,6 +130,8 @@ public enum VoicePermissionIssue: String, Sendable, Equatable {
             "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone"
         case .speechRecognition:
             "x-apple.systempreferences:com.apple.preference.security?Privacy_SpeechRecognition"
+        case .accessibility:
+            "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
         }
     }
 
@@ -126,6 +139,7 @@ public enum VoicePermissionIssue: String, Sendable, Equatable {
         switch self {
         case .microphone: "mic.slash.fill"
         case .speechRecognition: "waveform.badge.exclamationmark"
+        case .accessibility: "hand.tap"
         }
     }
 
@@ -133,6 +147,7 @@ public enum VoicePermissionIssue: String, Sendable, Equatable {
         switch self {
         case .microphone: "BIP can't hear you yet"
         case .speechRecognition: "Speech Recognition is off"
+        case .accessibility: "BIP can't press buttons yet"
         }
     }
 
@@ -140,13 +155,15 @@ public enum VoicePermissionIssue: String, Sendable, Equatable {
     /// TCC prompt of its own: macOS attributes the request to the launching terminal.
     public func detail(isRunningFromAppBundle: Bool) -> String {
         guard isRunningFromAppBundle else {
-            return "macOS can only ask BIP for the mic when launched as an app bundle, not a raw binary. Quit and relaunch with start-sample.sh."
+            return "macOS can only ask BIP for this when launched as an app bundle, not a raw binary. Quit and relaunch with start-sample.sh."
         }
         switch self {
         case .microphone:
             return "Turn on BIP in Privacy & Security > Microphone, then tap the mic again."
         case .speechRecognition:
             return "Turn on BIP in Privacy & Security > Speech Recognition so BIP can transcribe on-device."
+        case .accessibility:
+            return "Turn on BIP in Privacy & Security > Accessibility so it can read your screen and click for you."
         }
     }
 }

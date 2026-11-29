@@ -474,6 +474,9 @@ final class BipLiveVerifyRunner {
             state.syncNotchActivity()
             try? await Task.sleep(for: .milliseconds(800))
             captureStills(prefix: "listen-\(theme.rawValue)-4-mic-blocked")
+            state.voicePermissionIssue = .accessibility
+            try? await Task.sleep(for: .milliseconds(500))
+            captureStills(prefix: "listen-\(theme.rawValue)-5-accessibility-blocked")
             state.voicePermissionIssue = nil
         }
         resetScene(simulateNotch: false, edge: .top)
