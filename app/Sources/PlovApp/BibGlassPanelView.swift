@@ -88,14 +88,15 @@ struct BibGlassPanelView: View {
                 actions.panelFrameChanged(frame)
             }
             // Attached to the notch, the black flows down out of it (a growing reveal from the
-            // top seam); floating, it materializes.
+            // top seam); floating, it materializes. Keep the open mask wide and tall enough so
+            // neither tall answers nor the soft drop shadow are ever clipped into a rectangle.
             .mask(alignment: .top) {
                 Rectangle()
                     .frame(
-                        width: width + 80,
-                        height: isAttached && !visible && !reduceMotion ? 18 : height + 120
+                        width: width + 220,
+                        height: isAttached && !visible && !reduceMotion ? 18 : max(height + 420, 2200)
                     )
-                    .offset(y: -40)
+                    .offset(y: -80)
             }
             .scaleEffect(visible || reduceMotion || isAttached ? 1 : 0.92, anchor: .top)
             .offset(y: visible || reduceMotion || isAttached ? 0 : -10)
@@ -223,7 +224,7 @@ struct BibGlassPanelView: View {
         .background(shape.fill(BipInk.ink0))
         .overlay(BibGlassRim(shape: shape, isDanger: isDangerApproval, fadesTop: isAttached))
         .compositingGroup()
-        .shadow(color: .black.opacity(0.32), radius: 28, y: 16)
+        .shadow(color: .black.opacity(0.30), radius: 24, y: 12)
         .shadow(color: .black.opacity(0.18), radius: 3, y: 1)
         .animation(reduceMotion ? BibPanelMotion.reduced : .easeInOut(duration: 0.35), value: phase.showsWaveform)
     }
@@ -508,6 +509,19 @@ struct BibGlassPanelView: View {
 
     private static func shortModelName(_ raw: String) -> String {
         let base = raw.split(separator: "/").last.map(String.init) ?? raw
+        let lower = base.lowercased()
+        if lower.contains("distil") && lower.contains("2b") {
+            return "Bib 2B · Distil"
+        }
+        if lower.contains("distil") && lower.contains("8b") {
+            return "Bib 8B · Distil"
+        }
+        if lower.contains("distil") && lower.contains("4b") {
+            return "Bib 4B · Distil"
+        }
+        if lower.contains("distil") && lower.contains("0.8b") {
+            return "Bib 0.8B · Distil"
+        }
         let stripped = base
             .replacingOccurrences(of: ".gguf", with: "")
             .replacingOccurrences(of: "-Q4_K_M", with: "")
@@ -517,7 +531,7 @@ struct BibGlassPanelView: View {
     private func approvalActions(_ approval: PendingApproval) -> some View {
         HStack(spacing: 10) {
             Button(action: actions.declineApproval) {
-                Text("Nah")
+                Text(approval.requiresConfirmation ? "Cancel" : "Nah")
                     .frame(minWidth: 64)
             }
             .buttonStyle(BibGlassCapsuleButtonStyle(isPrimary: false))

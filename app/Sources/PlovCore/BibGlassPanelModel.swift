@@ -252,7 +252,7 @@ public struct BibGlassPanelMetrics: Sendable, Equatable {
     public var expandedMaxHeight: CGFloat = 760
     /// Transparent margin around the panel inside its window, so shadows and the waveform
     /// glow are never clipped by the window edge.
-    public var windowMargin: CGFloat = 36
+    public var windowMargin: CGFloat = 48
     /// Gap between the top of the visible screen area (below menu bar / notch) and the panel.
     public var topGap: CGFloat = 10
 
