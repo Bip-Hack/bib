@@ -91,8 +91,10 @@ _PII_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 )
 
 # Layer 3: Destructive action labels & key chords.
+# 17176-0828 P0: "go back to slack" made the model click "Log out" in Telegram. Account exits confirm too.
 _DESTRUCTIVE_LABEL_RE = re.compile(
-    r"\b(?:send|submit|pay|buy|delete|remove|trash|empty|publish|post|transfer|wire|confirm|checkout|purchase|erase|wipe)\b",
+    r"\b(?:send|submit|pay|buy|delete|remove|trash|empty|publish|post|transfer|wire|confirm|checkout|purchase|erase|wipe"
+    r"|log\s*out|log\s*off|sign\s*out|sign\s*off|leave)\b",
     re.I,
 )
 _DESTRUCTIVE_MENU_RE = re.compile(
@@ -550,6 +552,19 @@ def _is_path_in_allowed_roots(path_str: str, allowed_roots: Iterable[pathlib.Pat
     return False
 
 
+# Values BipNative executes (MacActions.swift arrange_window layouts) that the 2B model's schema does not list.
+# The model-facing schema in tools_schema.py stays as trained; deterministic routes (the conversation lane's
+# "make the left one bigger" -> layout "bigger") may still use them. Every value here is reversible window geometry.
+_NATIVE_EXTRA_ENUMS: dict[tuple[str, str], frozenset[str]] = {
+    ("arrange_window", "layout"): frozenset(
+        {
+            "top_half", "bottom_half", "top_left", "top_right", "bottom_left", "bottom_right",
+            "bigger", "smaller", "move_left", "move_right", "move_center",
+        }
+    ),
+}
+
+
 def _validate_basic_schema(tool: str, args: Mapping[str, Any]) -> str | None:
     spec = _TOOL_SPEC_BY_NAME.get(tool)
     if spec is None:
@@ -574,7 +589,7 @@ def _validate_basic_schema(tool: str, args: Mapping[str, Any]) -> str | None:
             return f"Argument '{key}' must be boolean"
         if expected_type == "array" and not isinstance(value, list):
             return f"Argument '{key}' must be array"
-        if "enum" in prop and value not in prop["enum"]:
+        if "enum" in prop and value not in prop["enum"] and value not in _NATIVE_EXTRA_ENUMS.get((tool, key), ()):
             return f"Argument '{key}' value {value!r} not in allowed enum"
         if expected_type == "integer":
             if "minimum" in prop and value < prop["minimum"]:

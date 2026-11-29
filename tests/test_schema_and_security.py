@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import pathlib
 
+import pytest
+
 from core.security import (
     PERMISSION_DIALOG_ACK,
     SafetyTier,
@@ -201,3 +203,50 @@ def test_g28_spoken_line_is_the_fixed_honest_one() -> None:
 
     for persona in ("clean", "warm"):
         assert format_security_ack("permission_dialog", PERMISSION_DIALOG_ACK, persona=persona) == PERMISSION_DIALOG_ACK
+
+
+@pytest.mark.parametrize("layout", ["bigger", "smaller", "top_half", "bottom_right", "move_center"])
+def test_arrange_window_accepts_bipnative_layouts_outside_the_model_schema(layout: str) -> None:
+    """chains.json CHAIN-F 'make the left one bigger': layout 'bigger' was BLOCKED ('not in allowed enum')."""
+    fw = SecurityFirewall()
+    validation, decision = fw.check_tool_call(
+        "arrange_window", {"app": "TextEdit", "layout": layout}, active_app="TextEdit",
+        window_title="", screen_elements=[], turn_id="t", enforce_snapshot_refs=False,
+    )
+    assert validation.ok, validation
+    assert decision.tier == SafetyTier.REVERSIBLE
+
+
+def test_arrange_window_still_rejects_unknown_layouts() -> None:
+    fw = SecurityFirewall()
+    validation, _ = fw.check_tool_call(
+        "arrange_window", {"app": "TextEdit", "layout": "explode"}, active_app="TextEdit",
+        window_title="", screen_elements=[], turn_id="t", enforce_snapshot_refs=False,
+    )
+    assert not validation.ok
+
+
+def test_model_facing_arrange_window_schema_is_unchanged() -> None:
+    from core.tools_schema import TOOLS
+
+    spec = next(t for t in TOOLS if (t.get("function", t).get("name")) == "arrange_window")
+    params = spec.get("function", spec).get("parameters", spec.get("parameters", {}))
+    assert params["properties"]["layout"]["enum"] == ["left_half", "right_half", "maximize", "center", "next_display"]
+
+
+@pytest.mark.parametrize(
+    "label", ["Log out", "Log Out", "Logout", "Sign out", "Sign Out of Chrome", "Delete account", "Remove", "Leave",
+              "Leave group", "Erase", "Log off"],
+)
+def test_click_on_account_exit_or_destructive_label_needs_crimson_lock(label: str) -> None:
+    """17176-0828 P0: 'go back to slack' -> model click e3 'Log out' in Telegram ran with no confirm."""
+    el = ScreenElement(ref="e3", role="AXButton", title=label)
+    d = evaluate_policy("click", {"ref": "e3"}, active_app="Telegram", elements_by_ref={"e3": el})
+    assert d.tier == SafetyTier.CONFIRM_REQUIRED, label
+
+
+@pytest.mark.parametrize("label", ["Open", "Slack", "Leaves of Grass", "Logo", "Signature", "Sign in", "Logs"])
+def test_ordinary_labels_still_click_without_confirm(label: str) -> None:
+    el = ScreenElement(ref="e1", role="AXButton", title=label)
+    d = evaluate_policy("click", {"ref": "e1"}, active_app="Telegram", elements_by_ref={"e1": el})
+    assert d.tier == SafetyTier.REVERSIBLE, label
