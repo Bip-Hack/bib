@@ -155,6 +155,7 @@ The trained 2B student beats its own teacher on this test set.
 
 Hardware for the local rows: Windows 11 laptop, NVIDIA RTX 4060 Laptop GPU (8 GB), llama.cpp `llama-server` build 12843 (CUDA), `-ngl 99 -fa on`, temperature 0, one request at a time.
 The local trained model is the base `Qwen3.5-2B-Q4_K_M.gguf` plus the Distil LoRA adapter converted to GGUF with [`distil/lora_to_gguf.py`](distil/lora_to_gguf.py) and loaded with `--lora`.
+To run it in the Mac app next to the base model (⌥⌘C toggles Base vs BIP), follow [Run the trained model on a Mac](distil/README.md#run-the-trained-model-on-a-mac).
 
 How the model was built: 991 seed rows generated and verified by Gemini 4 Neon, expanded by Distil synthetic generation, filtered back to the engine's exact input contract, then distilled from `zai.glm-5.3-low-thinking` into Qwen3.5-2B on Distil Labs ([`distil/README.md`](distil/README.md)).
 The test set was also written by Gemini, so Gemini-family teachers score close to 100% on it; GLM-5.3, the distillation teacher, is the fairer reference.

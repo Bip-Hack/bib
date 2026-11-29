@@ -1,0 +1,14 @@
+# Gitleaks config for CI (.github/workflows/aikido-security.yml passes it with --config).
+# Keeps every default rule; the only exception is the synthetic Distil datasets below.
+
+title = "Bib gitleaks config"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Synthetic Distil training/eval rows. Their AX screens hold made-up tokens (for example a fake ghp_ token) on purpose, to teach redaction and refusal. No real credentials."
+# gitleaks reports paths as <source>/distil/data/..., so match from a path separator, not from ^.
+paths = [
+  '''(?:^|/)distil/data/[^/]+\.jsonl$''',
+]

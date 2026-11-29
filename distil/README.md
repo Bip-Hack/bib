@@ -5,6 +5,7 @@ This folder holds the seed data, the held-out test set, the configs, the scripts
 
 - Results: [`results/RESULTS.md`](results/RESULTS.md)
 - Every Distil job id, with costs: [`results/distil_runs/RUN_LOG.md`](results/distil_runs/RUN_LOG.md)
+- Run the trained model in the Mac app: [Run the trained model on a Mac](#run-the-trained-model-on-a-mac)
 
 | On the 100 held-out rows | Base Qwen3.5-2B | Bib: Distil-trained Qwen3.5-2B |
 |---|---:|---:|
@@ -150,28 +151,65 @@ python distil/eval_models.py --test-file distil/data/test.jsonl --job-descriptio
   --trained-predictions <slm_id>-slm-predictions.jsonl --trained-model Qwen3.5-2B --out-dir <out_dir>
 ```
 
-## Next step for a teammate's Mac: run the trained adapter on Apple Silicon
+## Run the trained model on a Mac
 
-`distil slm download <slm_id>` returns `model.tar` with a PEFT LoRA adapter (`model-adapter/`) for vLLM, not a GGUF.
-[`lora_to_gguf.py`](lora_to_gguf.py) converts it to a llama.cpp LoRA GGUF with only numpy and llama.cpp's `gguf-py` (no PyTorch). It checks every tensor name and shape against the base GGUF.
-The conversion was verified on the Windows machine: the converted adapter scores the same rows right and wrong as Distil's bf16 predictions.
-It has not been run on Apple Silicon yet. To do that on a Mac:
+The trained Bib model is the base `Qwen3.5-2B-Q4_K_M.gguf` plus the Distil LoRA adapter, converted to a llama.cpp LoRA GGUF with [`lora_to_gguf.py`](lora_to_gguf.py).
+Bib serves it in compare mode: `start-sample.sh` keeps the base model on `127.0.0.1:8080`, and the engine starts a second `llama-server` with `--lora` on `127.0.0.1:8082` the first time compare mode is on.
+The conversion was verified on Windows (the converted adapter scores the same rows right and wrong as Distil's bf16 predictions). It has not been run on Apple Silicon yet.
+
+What you need: the Distil CLI (`distil`, 0.43 was used) logged in to the account that ran the training, `brew install llama.cpp`, and Python 3.9 or newer (the macOS `python3` is enough).
+
+**1. Base model and adapter.** The SLM id is the Qwen3.5-2B run in [`results/distil_runs/RUN_LOG.md`](results/distil_runs/RUN_LOG.md).
 
 ```bash
+mkdir -p ~/.cache/plov-models
+curl -fL -o ~/.cache/plov-models/Qwen3.5-2B-Q4_K_M.gguf \
+  https://huggingface.co/unsloth/Qwen3.5-2B-GGUF/resolve/main/Qwen3.5-2B-Q4_K_M.gguf
 distil slm download -d slm-out/qwen35-2b 390ec30e-68dd-4cb9-93e5-90d1343e3581
 tar -xf slm-out/qwen35-2b/model.tar -C slm-out/qwen35-2b
-PYTHONPATH=<llama.cpp>/gguf-py python3 distil/lora_to_gguf.py \
+find slm-out/qwen35-2b -name adapter_config.json   # its folder is the --adapter-dir below
+```
+
+**2. Convert the adapter on the Mac** (numpy and `gguf` only, no PyTorch, a few seconds):
+
+```bash
+python3 -m venv ~/.cache/bib-lora-venv   # outside the repo, so it is never committed
+~/.cache/bib-lora-venv/bin/pip install numpy gguf
+~/.cache/bib-lora-venv/bin/python distil/lora_to_gguf.py \
   --adapter-dir slm-out/qwen35-2b/model-adapter \
   --base-gguf ~/.cache/plov-models/Qwen3.5-2B-Q4_K_M.gguf \
-  --out ~/.cache/plov-models/bib-qwen35-2b-lora-f16.gguf
+  --out ~/.cache/plov-models/bib-distil-qwen35-2b-lora-f16.gguf
+```
 
-# Base on :8090, trained on :8091 (Metal)
+It prints `wrote ... | arch=qwen35 r=64 ...` and writes an 87 MB file. Any tensor name or shape that does not fit the base GGUF stops it with an error.
+If the PyPI `gguf` package cannot read the base GGUF, use llama.cpp's own copy instead: `git clone --depth 1 https://github.com/ggml-org/llama.cpp`, then run the same command with `PYTHONPATH=llama.cpp/gguf-py python3 distil/lora_to_gguf.py ...`.
+
+**3. Start Bib with the trained model.**
+
+```bash
+PLOV_MODEL_PATH="$HOME/.cache/plov-models/Qwen3.5-2B-Q4_K_M.gguf" \
+BIB_TRAINED_LORA_PATH="$HOME/.cache/plov-models/bib-distil-qwen35-2b-lora-f16.gguf" \
+./start-sample.sh --compare
+```
+
+- Pin `PLOV_MODEL_PATH` to the 2B base: the adapter only fits Qwen3.5-2B, and the trained server reuses that base file.
+- `--compare` turns compare mode on at launch. Without it, Bib starts on the base model alone and the trained server starts when compare mode is switched on.
+- `start-sample.sh` never picks a `*lora*` or `*adapter*` GGUF as the base model, so the adapter can live in `~/.cache/plov-models/`.
+- A merged trained GGUF works too: set `BIB_TRAINED_MODEL_PATH` instead of `BIB_TRAINED_LORA_PATH`.
+
+**4. Toggle Base vs Bib.** Press **⌥⌘C**, use the **Compare** switch in the Control Room, or use the menu bar item **Compare Mode: Base vs BIP (⌥⌘C)**.
+With compare on, every command runs on the base model (`:8080`) and on the trained model (`:8082`) with the same screen, and the **Base vs BIP** section keeps a running score. **Demo** runs a sample round.
+The badge next to the score reads **Trained model** once `:8082` answers. **Base fallback** means the trained server did not start: check the path in `BIB_TRAINED_LORA_PATH` and read `/tmp/bib-llama-trained.log`.
+Turning compare off leaves Bib on the base model. The fast tier itself does not load the adapter: it was trained for the one-step action JSON, not for chat answers.
+
+**Optional: score the 100 held-out rows on the Mac.** Stop Bib first, then run base and trained side by side:
+
+```bash
 llama-server -m ~/.cache/plov-models/Qwen3.5-2B-Q4_K_M.gguf -ngl 99 -fa on -c 8192 -np 1 --host 127.0.0.1 --port 8090 --offline
-llama-server -m ~/.cache/plov-models/Qwen3.5-2B-Q4_K_M.gguf --lora ~/.cache/plov-models/bib-qwen35-2b-lora-f16.gguf \
+llama-server -m ~/.cache/plov-models/Qwen3.5-2B-Q4_K_M.gguf --lora ~/.cache/plov-models/bib-distil-qwen35-2b-lora-f16.gguf \
   -ngl 99 -fa on -c 8192 -np 1 --host 127.0.0.1 --port 8091 --offline
-
 python3 distil/eval_models.py --base-endpoint http://127.0.0.1:8090/v1 --eval-base-schema \
-  --trained-endpoint http://127.0.0.1:8091/v1 --trained-model bib-qwen35-2b-lora \
+  --trained-endpoint http://127.0.0.1:8091/v1 --trained-model bib-distil-qwen35-2b-lora \
   --test-file distil/data/test.jsonl --job-description distil/data/job_description.json --out-dir distil/results/mac
 ```
 
