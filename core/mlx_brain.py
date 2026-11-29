@@ -11,10 +11,11 @@ import copy
 import json
 import math
 import os
+import pathlib
 import re
 import time
 import weakref
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -37,6 +38,53 @@ except Exception:  # pragma: no cover - optional in non-GPU CI/dev environments
     _make_prompt_cache = None
     _make_sampler = None
     HAS_MLX = False
+
+
+DEFAULT_DISTIL_MODEL_CANDIDATES: tuple[str, ...] = (
+    "models/distil_iter5_qwen35_2b/mlx/q8-g64",
+    "models/distil_iter3_qwen35_2b/mlx/q8-g64",
+    "models/distil_iter3_qwen35_4b/mlx/q8-g64",
+    "models/distil_iter3_qwen3_1_7b/mlx/q8-g64",
+    "models/distil_iter2_qwen35_2b/mlx/q8-g64",
+    "models/distil_iter2_qwen3_1_7b/mlx/q8-g64",
+    "models/distil_iter1_qwen3_1_7b/mlx/q8-g64",
+    "models/distil_iter3_qwen35_2b/mlx/q4-g64",
+    "models/distil_iter3_qwen35_4b/mlx/q4-g64",
+    "models/distil_iter3_qwen3_1_7b/mlx/q4-g64",
+    "models/distil_iter2_qwen35_2b/mlx/q4-g64",
+    "models/distil_iter2_qwen3_1_7b/mlx/q4-g64",
+    "models/distil_iter1_qwen3_1_7b/mlx/q4-g64",
+)
+
+
+def resolve_default_model_path(
+    repo_root: str | pathlib.Path | None = None,
+    *,
+    env: Mapping[str, str] | None = None,
+) -> str:
+    """Resolve the default local Distil MLX model directory.
+
+    Precedence:
+      1. Explicit `BIP_MODEL_DIR` or `BIP_MODEL_PATH` env override.
+      2. Auto-discovery in `DEFAULT_DISTIL_MODEL_CANDIDATES` order
+         (`distil_iter5_qwen35_2b/mlx/q8-g64` #1 -> `distil_iter3_qwen35_2b/mlx/q8-g64` #2 fallback).
+    """
+    env_map = os.environ if env is None else env
+    for key in ("BIP_MODEL_DIR", "BIP_MODEL_PATH"):
+        override = str(env_map.get(key, "") or "").strip()
+        if override:
+            return override
+
+    root = (
+        pathlib.Path(repo_root).expanduser().resolve()
+        if repo_root is not None
+        else pathlib.Path(__file__).resolve().parent.parent
+    )
+    for rel in DEFAULT_DISTIL_MODEL_CANDIDATES:
+        candidate = root / rel
+        if (candidate / "config.json").is_file():
+            return str(candidate)
+    return ""
 
 
 _TOOL_PARAM_TYPES: dict[str, dict[str, str]] = {

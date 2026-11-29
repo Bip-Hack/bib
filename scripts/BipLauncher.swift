@@ -350,15 +350,18 @@ private func locateBipRoot(executableURL: URL, homeDir: URL, env: [String: Strin
 
 private func discoverBestDistilModel(bipRoot: URL, homeDir: URL, env: [String: String]) -> String? {
     let fm = FileManager.default
-    if let override = env["BIP_MODEL_PATH"]?.trimmingCharacters(in: .whitespacesAndNewlines), !override.isEmpty {
-        if let safeModel = validateSafeOwnedPath(override, homeDir: homeDir, requireDirectory: false),
-           fm.fileExists(atPath: safeModel.path) {
-            return safeModel.path
+    for envKey in ["BIP_MODEL_DIR", "BIP_MODEL_PATH"] {
+        if let override = env[envKey]?.trimmingCharacters(in: .whitespacesAndNewlines), !override.isEmpty {
+            if let safeModel = validateSafeOwnedPath(override, homeDir: homeDir, requireDirectory: false),
+               fm.fileExists(atPath: safeModel.path) {
+                return safeModel.path
+            }
         }
     }
 
     let modelsDir = bipRoot.appendingPathComponent("models")
     let candidates = [
+        "distil_iter5_qwen35_2b/mlx/q8-g64",
         "distil_iter3_qwen35_2b/mlx/q8-g64",
         "distil_iter3_qwen35_4b/mlx/q8-g64",
         "distil_iter3_qwen3_1_7b/mlx/q8-g64",

@@ -4016,6 +4016,26 @@ def test_daemon_gmail_handsfree_pronoun_and_camera() -> None:
     asyncio.run(_run())
 
 
+def test_resolve_default_model_path_iter5_first_iter3_fallback(tmp_path: pathlib.Path) -> None:
+    from core.mlx_brain import resolve_default_model_path
+
+    # 1. Explicit BIP_MODEL_DIR override takes precedence over everything
+    assert resolve_default_model_path(tmp_path, env={"BIP_MODEL_DIR": "/custom/model"}) == "/custom/model"
+    assert resolve_default_model_path(tmp_path, env={"BIP_MODEL_PATH": "/legacy/model"}) == "/legacy/model"
+
+    # 2. Only Iter 3 present -> resolves to Iter 3 fallback
+    iter3 = tmp_path / "models" / "distil_iter3_qwen35_2b" / "mlx" / "q8-g64"
+    iter3.mkdir(parents=True)
+    (iter3 / "config.json").write_text("{}", encoding="utf-8")
+    assert resolve_default_model_path(tmp_path, env={}) == str(iter3.resolve())
+
+    # 3. Both Iter 5 & Iter 3 present -> Iter 5 Q8 wins as #1 preference
+    iter5 = tmp_path / "models" / "distil_iter5_qwen35_2b" / "mlx" / "q8-g64"
+    iter5.mkdir(parents=True)
+    (iter5 / "config.json").write_text("{}", encoding="utf-8")
+    assert resolve_default_model_path(tmp_path, env={}) == str(iter5.resolve())
+
+
 def test_aikido_check_secrets_zero_findings() -> None:
     root = pathlib.Path(__file__).resolve().parent.parent
     assert scan_repo(root) == []

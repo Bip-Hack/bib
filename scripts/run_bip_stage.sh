@@ -354,11 +354,12 @@ sys.exit(0 if present >= 140 else 1)
   return 0
 }
 
-# Auto-discover highest-ranked Distil-Labs MLX checkpoint on disk (Q8 > Q4, Iter 3 > Iter 2 > Iter 1)
+# Auto-discover highest-ranked Distil-Labs MLX checkpoint on disk (Iter 5 Q8 > Iter 3 Q8 > older)
 discover_best_distil_model() {
   local models_dir="${BIP_ROOT}/models"
   local rel=""
   local -a candidates=(
+    "distil_iter5_qwen35_2b/mlx/q8-g64"
     "distil_iter3_qwen35_2b/mlx/q8-g64"
     "distil_iter3_qwen35_4b/mlx/q8-g64"
     "distil_iter3_qwen3_1_7b/mlx/q8-g64"
@@ -381,6 +382,9 @@ discover_best_distil_model() {
   return 1
 }
 
+if [[ -z "${MODEL_PATH}" && -n "${BIP_MODEL_DIR:-}" ]]; then
+  MODEL_PATH="${BIP_MODEL_DIR}"
+fi
 if [[ -z "${MODEL_PATH}" && -n "${BIP_MODEL_PATH:-}" ]]; then
   MODEL_PATH="${BIP_MODEL_PATH}"
 fi

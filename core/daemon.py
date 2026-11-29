@@ -66,7 +66,7 @@ from core.memory import (
     is_incomplete_utterance,
     suggest_recovery,
 )
-from core.mlx_brain import MLXBrain, ParsedToolCall
+from core.mlx_brain import MLXBrain, ParsedToolCall, resolve_default_model_path
 from core.pipelines import (
     PipelineProgress,
     StrategyEscalator,
@@ -3938,7 +3938,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
         or os.environ.get("BIP_NATIVE_SOCKET")
         or str(DEFAULT_NATIVE_SOCKET_PATH)
     )
-    default_model = os.environ.get("BIP_MODEL_PATH") or ""
+    default_model = resolve_default_model_path()
     default_voice = os.environ.get("BIP_VOICE_ID") or DEFAULT_GRADIUM_VOICE_ID
 
     parser = argparse.ArgumentParser(description="Bip offline-first macOS voice agent daemon")
@@ -3952,7 +3952,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--model",
         default=default_model,
-        help="Local Distil MLX model directory path (default: $BIP_MODEL_PATH)",
+        help="Local Distil MLX model directory path (default: $BIP_MODEL_DIR / $BIP_MODEL_PATH / auto-discover)",
     )
     parser.add_argument(
         "--offline",

@@ -263,12 +263,16 @@ private final class AppStackSupervisor: @unchecked Sendable {
     }
 
     private func discoverBestModel(bipRoot: String) -> String? {
-        if let envModel = ProcessInfo.processInfo.environment["BIP_MODEL_PATH"],
-           let validated = validatedUserOwnedDirectory(envModel)
-        {
-            return validated
+        let env = ProcessInfo.processInfo.environment
+        for envKey in ["BIP_MODEL_DIR", "BIP_MODEL_PATH"] {
+            if let envModel = env[envKey],
+               let validated = validatedUserOwnedDirectory(envModel)
+            {
+                return validated
+            }
         }
         let candidates = [
+            "models/distil_iter5_qwen35_2b/mlx/q8-g64",
             "models/distil_iter3_qwen35_2b/mlx/q8-g64",
             "models/distil_iter3_qwen35_4b/mlx/q8-g64",
             "models/distil_iter3_qwen3_1_7b/mlx/q8-g64",
