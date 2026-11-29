@@ -210,7 +210,7 @@
        "line": "",
        "speech_reason": "none",
        "tools": [
-        "take_screenshot({\"path\": \"/Users/andriiboiko/Desktop/Screenshot 2026-11-29 a)=ok"
+        "take_screenshot({\"path\": \"~/Desktop/Screenshot 2026-11-29 a)=ok"
        ]
       },
       {
@@ -223,7 +223,7 @@
        "line": "",
        "speech_reason": "none",
        "tools": [
-        "open_file({\"path\": \"/Users/andriiboiko/Desktop/Screenshot 2026-11-29 a)=ok"
+        "open_file({\"path\": \"~/Desktop/Screenshot 2026-11-29 a)=ok"
        ]
       },
       {
@@ -249,7 +249,7 @@
        "line": "",
        "speech_reason": "none",
        "tools": [
-        "set_wallpaper({\"path\": \"/Users/andriiboiko/Desktop/Screenshot 2026-11-29 a)=ok"
+        "set_wallpaper({\"path\": \"~/Desktop/Screenshot 2026-11-29 a)=ok"
        ]
       },
       {
@@ -861,10 +861,10 @@
         "open_after": false,
         "window_only": false,
         "sub_action": "capture",
-        "photo_path": "/Users/andriiboiko/Desktop/Screenshot 2026-11-29 at 08.58.08.png"
+        "photo_path": "~/Desktop/Screenshot 2026-11-29 at 08.58.08.png"
        },
        "outcome": "ok",
-       "detail": "/Users/andriiboiko/Desktop/Screenshot 2026-11-29 at 08.58.08.png"
+       "detail": "~/Desktop/Screenshot 2026-11-29 at 08.58.08.png"
       }
      ],
      "spoken": "",
@@ -911,7 +911,7 @@
        "line": "",
        "speech_reason": "none",
        "tools": [
-        "open_file({\"path\": \"/Users/andriiboiko/Desktop/Screenshot 2026-11-29 a)=ok"
+        "open_file({\"path\": \"~/Desktop/Screenshot 2026-11-29 a)=ok"
        ]
       }
      ],
@@ -991,7 +991,7 @@
        "line": "",
        "speech_reason": "none",
        "tools": [
-        "set_wallpaper({\"path\": \"/Users/andriiboiko/Desktop/Screenshot 2026-11-29 a)=ok"
+        "set_wallpaper({\"path\": \"~/Desktop/Screenshot 2026-11-29 a)=ok"
        ]
       }
      ],

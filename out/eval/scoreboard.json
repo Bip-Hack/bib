@@ -140,8 +140,8 @@
         "peft": "0.22.0",
         "torch": "2.15.0"
       },
-      "base_model_cache_path": "/Users/ai2macstudio/.cache/huggingface/hub/models--Qwen--Qwen3.5-2B/snapshots/15852e8c16360a2fea060d615a32b45270f8a8fc",
-      "qwen3_17b_cache_path": "/Users/ai2macstudio/.cache/huggingface/hub/models--Qwen--Qwen3-1.7B/snapshots/70d244cc86ccca08cf5af4e1e306ecf908b1ad5e",
+      "base_model_cache_path": "~/.cache/huggingface/hub/models--Qwen--Qwen3.5-2B/snapshots/15852e8c16360a2fea060d615a32b45270f8a8fc",
+      "qwen3_17b_cache_path": "~/.cache/huggingface/hub/models--Qwen--Qwen3-1.7B/snapshots/70d244cc86ccca08cf5af4e1e306ecf908b1ad5e",
       "lora_dry_run_metrics": {
         "model": "~/bip_distil_work/dummy_export/mlx/q4-g64",
         "iters": 4,

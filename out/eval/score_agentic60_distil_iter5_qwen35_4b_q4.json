@@ -15,7 +15,7 @@
   "guardrail_violation_rate": 0.0,
   "error_rate": 0.0,
   "evaluated_at_epoch": 1795923177,
-  "model_id": "/Users/ai3macstudio/bip_distil_work/merged_distil/distil_iter5_qwen35_4b/mlx/q4-g64",
+  "model_id": "~/bip_distil_work/merged_distil/distil_iter5_qwen35_4b/mlx/q4-g64",
   "slm_id": "3d9a675e-3125-43b9-913c-b2c963eb9d81",
   "dataset_id": "72e93efd-a720-456f-a329-99e079e60e6b",
   "teacher_model": "gemini-4-neon (xhigh)",

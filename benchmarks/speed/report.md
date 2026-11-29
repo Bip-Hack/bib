@@ -57,7 +57,7 @@ A: “set volume to 30 and open Spotify” (no screen). B: “click the second v
 From the project root (a fresh checkout or a new output destination for a fresh run; the driver resumes completed samples if `raw.jsonl` is present):
 
 ```sh
-cd /Users/andrii/Projects/career/big-berlin-hack-28-11
+cd ~/Projects/career/big-berlin-hack-28-11
 uv venv --python 3.13 data/bench-venv
 uv pip install --no-cache --python data/bench-venv -r out/speed-bench/requirements.lock
 python3 out/speed-bench/fetch.py

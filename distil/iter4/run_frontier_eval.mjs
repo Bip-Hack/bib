@@ -25,7 +25,7 @@ import { execFileSync } from "node:child_process";
 const PI_ROOT =
   "/opt/homebrew/lib/pi/1.6.0/lib/node_modules/@earendil-works/pi-coding-agent";
 const TETHER_EXT =
-  "/Users/andrii/.pi/agent/npm/node_modules/pi-claude-tether/index.ts";
+  `${process.env.HOME}/.pi/agent/npm/node_modules/pi-claude-tether/index.ts`;
 
 function parseArgs(argv) {
   const opts = {

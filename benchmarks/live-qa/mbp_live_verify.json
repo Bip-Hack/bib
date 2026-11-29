@@ -49,7 +49,7 @@
     "ok": true,
     "offline_verified": true,
     "model_id": "mlx-community/whisper-large-v3-turbo",
-    "load_target": "/Users/andriiboiko/Projects/bip/models/whisper-large-v3-turbo",
+    "load_target": "~/Projects/bip/models/whisper-large-v3-turbo",
     "load_ms": 209.57,
     "audio_duration_sec": 3.12,
     "initial_prompt_tokens": 30,
@@ -66,9 +66,9 @@
   },
   "sherpa_kws": {
     "ok": true,
-    "model_dir": "/Users/andriiboiko/Projects/bip/models/sherpa-onnx-kws-zipformer-zh-en-3M-2025-12-20",
+    "model_dir": "~/Projects/bip/models/sherpa-onnx-kws-zipformer-zh-en-3M-2025-12-20",
     "encoder": "encoder-epoch-13-avg-2-chunk-8-left-64.onnx",
-    "keywords_file": "/Users/andriiboiko/Projects/bip/models/sherpa-onnx-kws-zipformer-zh-en-3M-2025-12-20/keywords.txt",
+    "keywords_file": "~/Projects/bip/models/sherpa-onnx-kws-zipformer-zh-en-3M-2025-12-20/keywords.txt",
     "keywords_configured": [
       "HH EY1 B IH1 P :1.5 #0.35 @HEY_BIP",
       "OW1 K EY1 B IH1 P :1.5 #0.35 @OK_BIP"

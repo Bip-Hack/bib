@@ -7,8 +7,8 @@ Installed versions:
 - transformers==5.24.1, peft==0.22.0, torch==2.15.0, accelerate==1.16.0
 
 [1] Pre-cached HuggingFace Base Models on ai2
-- Qwen/Qwen3.5-2B: /Users/ai2macstudio/.cache/huggingface/hub/models--Qwen--Qwen3.5-2B/snapshots/15852e8c16360a2fea060d615a32b45270f8a8fc
-- Qwen/Qwen3-1.7B: /Users/ai2macstudio/.cache/huggingface/hub/models--Qwen--Qwen3-1.7B/snapshots/70d244cc86ccca08cf5af4e1e306ecf908b1ad5e
+- Qwen/Qwen3.5-2B: ~/.cache/huggingface/hub/models--Qwen--Qwen3.5-2B/snapshots/15852e8c16360a2fea060d615a32b45270f8a8fc
+- Qwen/Qwen3-1.7B: ~/.cache/huggingface/hub/models--Qwen--Qwen3-1.7B/snapshots/70d244cc86ccca08cf5af4e1e306ecf908b1ad5e
 
 [2] Qwen/Qwen3.5-2B PEFT AutoModelForImageTextToText Merge -> MLX Q4 & Q8 Convert + Verify
 - Base architecture: Qwen3_5ForConditionalGeneration (VLM architecture)
