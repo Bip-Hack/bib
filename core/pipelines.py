@@ -1228,7 +1228,7 @@ _SPOTIFY_GENERIC_QUERY_WORDS: frozenset[str] = frozenset(
     }
 )
 _SPOTIFY_OPEN_AND_PLAY_RE = re.compile(
-    r"^(?:open|launch|start)\s+spotify(?:[\s,]+and|\s*,)\s+"
+    r"^(?:open|launch|start)\s+spotify(?:[\s,]+and\s+|\s*,\s*|\s+)"
     r"(?:play|put\s+on|start\s+playing|search(?:\s+for)?\s+and\s+play)\s+"
     r"(?P<query>.+?)$",
     re.IGNORECASE,
@@ -1237,6 +1237,11 @@ _SPOTIFY_PLAY_ON_RE = re.compile(
     r"^(?:play|put\s+on|start\s+playing)\s+(?P<query>.+?)\s+(?:on|in)\s+spotify$",
     re.IGNORECASE,
 )
+# Spoken nicknames Spotify's search does not resolve to the song itself (29.11 demo: "play rickroll").
+_SPOTIFY_QUERY_ALIASES_RE = re.compile(
+    r"^(?:a\s+|the\s+)?rick[\s-]*?(?:roll|role|rolled|rolling)(?:\s+song)?$", re.IGNORECASE
+)
+_SPOTIFY_RICKROLL_QUERY = "Never Gonna Give You Up Rick Astley"
 _SPOTIFY_LEADING_FILLER_RE = re.compile(
     r"^(?:some|the\s+song|the\s+track|the\s+album|the\s+playlist|a\s+little)\s+",
     re.IGNORECASE,
@@ -1369,6 +1374,8 @@ def _detect_spotify_search_pipeline(clean_case: str) -> PipelineSpec | None:
     if stripped_filler.lower() in _SPOTIFY_GENERIC_QUERY_WORDS:
         return None
     query = stripped_filler or query
+    if _SPOTIFY_QUERY_ALIASES_RE.match(query):
+        query = _SPOTIFY_RICKROLL_QUERY
     if not query or len(query) < 2:
         return None
 

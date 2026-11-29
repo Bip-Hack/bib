@@ -1199,3 +1199,28 @@ def test_pipeline_step_enforces_frozen_tool_names_and_security_validation() -> N
             assert step.tool in TOOL_NAMES
             assert validate_tool_call(step.tool, step.args).ok is True
     assert seen_names == PIPELINE_NAMES
+
+
+@pytest.mark.parametrize(
+    "utterance",
+    [
+        "open spotify and play rickroll",
+        "Open Spotify and play Rickroll.",
+        "can you open spotify and play rick roll",
+        "open spotify play rickroll",
+        "open spotify, play a rick roll",
+        "play rickroll on spotify",
+    ],
+)
+def test_spotify_rickroll_plays_the_song_not_the_word(utterance: str) -> None:
+    spec = detect_computer_use_pipeline(utterance)
+    assert spec is not None and spec.name == "spotify_search_play"
+    assert spec.metadata["search_query"] == "Never Gonna Give You Up Rick Astley"
+
+
+def test_spotify_open_without_and_still_needs_a_play_verb() -> None:
+    assert detect_computer_use_pipeline("open spotify settings") is None or (
+        detect_computer_use_pipeline("open spotify settings").name != "spotify_search_play"
+    )
+    spec = detect_computer_use_pipeline("open spotify play daft punk")
+    assert spec is not None and spec.metadata["search_query"] == "daft punk"
