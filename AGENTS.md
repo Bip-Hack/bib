@@ -11,7 +11,7 @@ It adapts the clean menu bar companion pattern of [HeyClicky](https://github.com
 - **Buddy UI (`buddy-ui/`)**: React + Vite + TypeScript UI using `bot-avatars` (with live Outfit Studio) and `border-beam` (state-coded Ocean/Amber/Crimson/Emerald), supporting both `:5173` full preview and `?mode=overlay`.
 - **Local Engine (`engine/` + `start-sample.sh`)**: Persistent Python 3.12 daemon (`127.0.0.1:8765`) + compiled Swift `ax_helper.swift` (`plov-ax`) hosting local Metal `llama-server` (`:8080`, strict JSON schema), open `skills/*.json` plugin loader, embedded `chDB`, hybrid Gradium Voice, and Vonage Verify v2 2FA gating.
 - **Distil Pipeline (`distil/`)**: Distil Labs fine-tuning (`visual_task: false`, `task: question-answering`, `output_is_json: true`), PEFT LoRA -> GGUF / merged GGUF conversion, and reproducible held-out evals comparing Base vs. Distilled models.
-- **Web (`web/`)**: Demo showcase page. The 2-minute submission video plan is in `docs/notes/DEMO_VIDEO.md`.
+- **Web (`web/`)**: Demo showcase page.
 
 Phase 2 / stretch only: iPhone `MultipeerConnectivity` remote. Keep Desktop rock-solid first.
 
@@ -62,7 +62,7 @@ Phase 2 / stretch only: iPhone `MultipeerConnectivity` remote. Keep Desktop rock
 
 ## Build Plan and Rules for Coding Agents
 
-- Read [`docs/BUILD_PLAN.md`](docs/BUILD_PLAN.md) before starting any task. It sets scope, owners, the frozen model contract and checkpoints.
+- Read [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) before starting any task. It documents the architecture, the frozen model contract, and runtime endpoints.
 - The model contract is frozen: one pruner (60 elements max) and one serializer, shared by `distil/` data and `engine/` runtime, with input order system, then Screen, then Question. Changing either requires regenerating the data.
 - Model output is one JSON object (`action`, `target_id`, `text`, `keys`, `query`, `risk`). Speech and mood come from templates in code, not from the model.
 - Serve with a JSON schema grammar in `llama-server`; do not use `--jinja` tool calling.
@@ -74,17 +74,14 @@ Phase 2 / stretch only: iPhone `MultipeerConnectivity` remote. Keep Desktop rock
 
 ## Key Documentation
 
-- [`docs/BUILD_PLAN.md`](docs/BUILD_PLAN.md) — Source of truth: scope, model contract, owners, checkpoints, Gemini rules
-- [`README.md`](README.md) — Overview, architecture, partner matrix, quickstart
-- [`docs/notes/TEAM_WORKFLOW.md`](docs/notes/TEAM_WORKFLOW.md) — Open 5-person + agent workflow, `skills/*.json` plugins, and local preview run steps
-- [`docs/notes/VERIFIER_AUDIT.md`](docs/notes/VERIFIER_AUDIT.md) — Audited build choice (Option B-Gated) and 4 critical build-trap fixes
-- [`docs/notes/CLICKY_ARCHITECTURE.md`](docs/notes/CLICKY_ARCHITECTURE.md) — HeyClicky adaptation blueprint + Liquid Glass & `BorderBeamKit` UI spec
-- [`docs/notes/CHESS_COACH.md`](docs/notes/CHESS_COACH.md) — Plov Chess MVP plan, Stockfish + Distil schema & programmatic eval
-- [`docs/notes/CREATIVE_TASKS.md`](docs/notes/CREATIVE_TASKS.md) — 15 creative offline macOS buddy tasks & shortlist
-- [`docs/notes/JUDGING.md`](docs/notes/JUDGING.md) — Exact Big Berlin Hack rules, tracks, prizes, and deadlines
-- [`docs/notes/FEASIBILITY.md`](docs/notes/FEASIBILITY.md) — Live M1 Max benchmarks and verified pitfalls
-- [`docs/notes/IDEAS_50.md`](docs/notes/IDEAS_50.md) — Researched offline use cases and shortlist
-- [`docs/notes/USE_CASES.md`](docs/notes/USE_CASES.md) — 60 demo use cases for the 2-minute pitch + suggested pitch shape
+- [`README.md`](README.md) — Overview, benchmarks, shipped features, partner matrix, quickstart
+- [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — Complete system architecture, frozen Contract v2, endpoints, and privacy guarantees
+- [`docs/demo-readiness.md`](docs/demo-readiness.md) — 70/70 end-to-end demo readiness verification report
+- [`docs/BROWSER_MODE.md`](docs/BROWSER_MODE.md) — Safari & Chrome Accessibility browser mode
+- [`docs/partners.md`](docs/partners.md) — Partner integrations, offline fallbacks, and tests
+- [`docs/COVERAGE.md`](docs/COVERAGE.md) — Contract v2 training seed coverage report
+- [`docs/aikido.md`](docs/aikido.md) — Repository security policy and CI scan setup
+- [`distil/results/BENCHMARK_TABLE.md`](distil/results/BENCHMARK_TABLE.md) — Full 4-tier Distil benchmark & billing ledger
 
 ## Keeping This File Current
 

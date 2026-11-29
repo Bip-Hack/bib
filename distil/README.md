@@ -131,7 +131,7 @@ python3 /tmp/llama.cpp/convert_lora_to_gguf.py \
 
 ## Decision Contract (`output_is_json: true`)
 
-Contract v2 (see [`docs/BUILD_PLAN.md`](../docs/BUILD_PLAN.md)). The frozen pruner (`prune_elements_contract_v2`, <=60 elements, <=120-char titles, `AXSecureTextField` redacted) and Screen-before-Question serializer feed both `distil/data/` and `engine/server.py`.
+Contract v2 (see [`docs/ARCHITECTURE.md`](../docs/ARCHITECTURE.md#46-decision-contract)). The frozen pruner (`prune_elements_contract_v2`, <=60 elements, <=120-char titles, `AXSecureTextField` redacted) and Screen-before-Question serializer feed both `distil/data/` and `engine/server.py`.
 
 - **Input (`user` message):** compact single-line JSON (`elements` before `user_goal`, no coordinates):
   ```json

@@ -360,7 +360,11 @@ Swift package defined in [`../app/Package.swift`](../app/Package.swift): macOS 1
 | [`PlovEngineClient.swift`](../app/Sources/PlovApp/PlovEngineClient.swift) | `PlovEngineClient` | Reconnecting `URLSessionWebSocketTask` client for `ws://127.0.0.1:8765/ws`. Sends a ping to confirm the handshake, decodes frames as `PlovEvent`, and reconnects with backoff of 1.0 s growing by 1.5x up to 3.0 s. The app can therefore start before the engine. |
 | [`MenuBarController.swift`](../app/Sources/PlovApp/MenuBarController.swift) | `MenuBarController` | `NSStatusItem` menu and all hotkeys. Uses `NSEvent` global and local monitors for `keyDown`, `keyUp` and `flagsChanged` (not a Carbon hotkey and not a CGEvent tap). Hotkeys: `Option+Space` (tap or hold), exact `Control+Option` (lasso plus voice), `Escape` (clear drawings when no card is open), and `Option+Cmd` plus `P` (Ask), `V` (voice output), `S` (Spicy or Clean), `B` (show or hide buddy), `N` (expand notch), `D` (cycle demo beam), `T` (teach preview), `L` (lasso preview), `H` (open full HUD in a browser), `R` (reload buddy). |
 | [`SpeechInputController.swift`](../app/Sources/PlovApp/SpeechInputController.swift) | `SpeechInputController`, `WhisperPCMBuffer` | Push-to-talk. Drives `PushToTalkStateMachine`, requests microphone and speech permissions, runs `SFSpeechRecognizer` or the `whisper-cli` fallback, tracks the cursor path while the lasso hotkey is held, and submits the final transcript to `/api/voice/stream-turn`. A lasso released with no speech asks "What is this?". |
-| [`CommandHUDPanel.swift`](../app/Sources/PlovApp/CommandHUDPanel.swift) | `PlovEngineHTTPClient`, `CommandHUDController`, `KeyableCommandPanel` | `PlovEngineHTTPClient` is the app's whole HTTP surface to the engine: `submitCommand`, `submitTeach`, `streamVoiceTurn` (parses SSE), `approveAction`, `cancelAction`, `advanceTeach`, `clearTeach`, `toggleVoice`, `toggleSpicyMode`, `stopVoicePlayback`, `fetchHealthVoiceState`. `CommandHUDController` hosts the Ask/Teach prompt, the answer card and the approval card in a `.statusBar` level `NSPanel`. The approval card shows "Safety Hold" styling when `requiresConfirmation` is set and sends `confirmed: true` on approve. |
+| [`BibGlassPanelController.swift`](../app/Sources/PlovApp/BibGlassPanelController.swift), [`BibGlassPanelView.swift`](../app/Sources/PlovApp/BibGlassPanelView.swift), [`PlovEngineHTTPClient.swift`](../app/Sources/PlovApp/PlovEngineHTTPClient.swift) | `PlovEngineHTTPClient`, `BibGlassPanelController`, `BibGlassPanelView` | `PlovEngineHTTPClient` is the app's HTTP/SSE surface to the engine (`submitCommand`, `submitTeach`, `streamVoiceTurn`, `approveAction`, `cancelAction`, `advanceTeach`, `clearTeach`, `toggleVoice`, `toggleSpicyMode`, `stopVoicePlayback`, `fetchHealthVoiceState`, settings & 2FA calls). `BibGlassPanelController` and `BibGlassPanelView` render the translucent glass ask/answer/approval panel hanging directly from the notch seam. |
+| [`ControlRoom/`](../app/Sources/PlovApp/ControlRoom/) | `BipControlRoomWindowController`, `BipControlRoomView`, `BipControlRoomStage`, `BipControlRoomRail`, `BipSafetyHoldCard` | Native macOS Control Room replacing the browser HUD: conversation stage, live toggles, Base-vs-Bib compare scoreboard, Teach Mode progress, 6-digit 2FA safety hold keypad, and live ClickHouse `chDB` memory stats. |
+| [`BibSettingsView.swift`](../app/Sources/PlovApp/BibSettingsView.swift), [`BibSettingsStore.swift`](../app/Sources/PlovApp/BibSettingsStore.swift), [`BibKeychainStore.swift`](../app/Sources/PlovApp/BibKeychainStore.swift) | `BibSettingsView`, `BibSettingsStore`, `BibKeychainStore` | Native macOS Settings window (General, Voice, Models + optional Cloud Brain with automatic Wi-Fi offline/online handoff, Personality, Safety + Browser Mode, Privacy & Partners, History). API keys live strictly in macOS Keychain. |
+| [`DictationController.swift`](../app/Sources/PlovApp/DictationController.swift), [`DictationWhisperEngine.swift`](../app/Sources/PlovApp/DictationWhisperEngine.swift), [`ReliablePasteController.swift`](../app/Sources/PlovApp/ReliablePasteController.swift) | `DictationController`, `DictationWhisperEngine`, `ReliablePasteController` | Local Whisper dictation subsystem (adapted from Handy + `whisper.cpp`, MIT): push-to-talk / toggle / hold-or-toggle with smoothed VAD, supervised warm `whisper-server` (`ggml-large-v3-turbo` on Metal with idle unload), zero LLM calls unless wake phrase, and clipboard-preserving paste. |
+| [`DrawingOverlayView.swift`](../app/Sources/PlovApp/DrawingOverlayView.swift), [`BipSnapshots.swift`](../app/Sources/PlovApp/BipSnapshots.swift) | `DrawingOverlayView`, `BipSnapshotRunner` | Interactive vector drawing overlay for F13 / local Drawing DSL shapes, plus `--bip-snapshots` 2x visual audit renderer for all notch, panel, compare, and Control Room states. |
 | [`BuddyPanel.swift`](../app/Sources/PlovApp/BuddyPanel.swift) | `BuddyPanelController`, `KeyableBuddyPanel`, `BuddyWebViewBridge`, `TransparentBuddyWebView`, `BuddyContentSurfaceView` | The floating 380 by 420 borderless panel (`.floating` level, joins all Spaces). `BuddyWebViewBridge` owns the single persistent transparent `WKWebView` that loads `buddy-ui/?mode=overlay`, retries the load every 3 seconds until the dev server is up, and pushes events with `window.plovOverlay.pushEvent(...)`. The same web view is re-parented between the floating panel and the notch dock, so switching modes does not reload it. A native glass card is the fallback when the dev server is unreachable. |
 | [`Notch/`](../app/Sources/PlovApp/Notch/) | `BibNotchController`, `BibNotchPanel`, `BibNotchView`, `NotchShape`, `NotchPlanCard`, `NotchProofRunner` | Bib's notch, adapted from [codenotch](https://github.com/vinzdg/codenotch) (MIT). A non-activating panel at `mainMenu + 3` window level docked to any screen edge, or joined to the hardware notch when dragged near it; the edge, offset and display persist. Hover peeks with a hint card and folds 0.45 s after the pointer leaves; dragging the body moves it to any edge of any display. The body shows Bib's voice stage (listening waveform, thinking, speaking with a Clear pill) and docks the plan card (Do it, Adjust, No) and the mic permission card. A click opens the glass panel out of the notch through `BibChatPanelPresenting`. `PLOV_SIMULATE_NOTCH` simulates a hardware cutout, and `PLOV_NOTCH_PROOF_DIR` writes a snapshot of every edge and state. |
 | [`OverlayWindow.swift`](../app/Sources/PlovApp/OverlayWindow.swift) | `OverlayWindow`, `OverlayWindowManager` | One borderless, transparent, click-through window per `NSScreen` at `.screenSaver` level (`ignoresMouseEvents = true`, joins all Spaces). The manager rebuilds the windows when display parameters change. |
@@ -602,7 +606,7 @@ A Distil-trained student is used by pointing `PLOV_MODEL_PATH` at its GGUF.
 ### 4.6 Decision contract
 
 The wire contract between the host and the local model is frozen so training data and runtime share one definition.
-It is defined in [`../engine/server.py`](../engine/server.py) (`DECISION_JSON_SCHEMA`, `prune_elements_contract_v2`, `serialize_screen_contract_v2`) and mirrored by [`../distil/validate_dataset.py`](../distil/validate_dataset.py) and [`../distil/score_local.py`](../distil/score_local.py).
+It is defined in [`../engine/server.py`](../engine/server.py) (`DECISION_JSON_SCHEMA`, `prune_elements_contract_v2`, `serialize_screen_contract_v2`) and mirrored by [`../distil/validate_dataset.py`](../distil/validate_dataset.py) and [`../distil/eval_models.py`](../distil/eval_models.py).
 
 #### Input
 
@@ -943,30 +947,28 @@ The frozen decision prompt is never extended by a plugin.
 
 ### 4.15 buddy-ui (`buddy-ui/`)
 
-React 19, Vite 6 and TypeScript, using the `bot-avatars` and `border-beam` packages and `lucide-react` icons.
+React 19, Vite 6 and TypeScript (`buddy-ui/README.md`).
 The dev server binds to `127.0.0.1:5173` with `--strictPort`.
-`bot-avatars` and `border-beam` are declared with the version `latest` in [`../buddy-ui/package.json`](../buddy-ui/package.json).
 
 One entry, two modes, selected by the `mode` query parameter in [`App.tsx`](../buddy-ui/src/App.tsx):
 
 | Mode | URL | Component | Used by |
 |---|---|---|---|
-| Stage | `http://127.0.0.1:5173/` | `StageView` | A full browser preview with a prompt box, demo prompts, Bib versus Base compare-mode switch (calls `POST /api/compare/toggle`, see section 4.18), Dry-Run toggle, voice pills, stats pill, nap mode, wardrobe and buddy summoning. |
-| Overlay | `http://127.0.0.1:5173/?mode=overlay` | `OverlayView` | The transparent `WKWebView` inside the native panel or notch. Compact quick command, tier and memory pills, approval controls. |
+| Control panel | `http://127.0.0.1:5173/` | `ControlRoom` | Browser fallback for the native Control Room: mascot, answer morph, conversation log, Base-vs-Bib compare, safety hold, and settings/memory rail. |
+| Overlay | `http://127.0.0.1:5173/?mode=overlay` | `OverlayView` | Optional transparent `WKWebView` inside the floating `BuddyPanel`. |
 
 Key modules:
 
 | File | Role |
 |---|---|
-| [`usePlovEngine.ts`](../buddy-ui/src/usePlovEngine.ts) | The engine hook. Holds the WebSocket (reconnects with exponential backoff starting at 1.5 s), checks `/api/health` on connect, and exposes `sendCommand`, `sendVoiceStreamTurn`, `approvePendingAction`, `cancelPendingAction`, `startVonage2FA`, `verifyVonage2FA`, voice and persona toggles, and `injectOverlayEvent`. Endpoint overrides: `VITE_ENGINE_HTTP_BASE`, `VITE_ENGINE_WS_URL`. If the engine is unreachable it falls back to a local scripted simulation so the preview stays alive. |
-| [`App.tsx`](../buddy-ui/src/App.tsx) | Exposes `window.plovOverlay` with `pushEvent`, `setPreset`, `runPrompt`, `summonBuddy`, which the native `BuddyWebViewBridge` calls. |
-| [`components/PlovGhostBuddy.tsx`](../buddy-ui/src/components/PlovGhostBuddy.tsx), [`ghostPhysics.ts`](../buddy-ui/src/ghostPhysics.ts) | The ghost avatar with damped cursor tracking, point swoop and posture selection. |
-| [`components/SpeechBubble.tsx`](../buddy-ui/src/components/SpeechBubble.tsx) | Speech, the "Offline Local" versus "Online Tavily" source label, source links, PII-redaction chips and the cloud byte counter. |
-| [`components/ClickHouseStatsPopover.tsx`](../buddy-ui/src/components/ClickHouseStatsPopover.tsx) | Live view of `/api/stats`. |
-| [`components/Vonage2FAModal.tsx`](../buddy-ui/src/components/Vonage2FAModal.tsx) | Crimson 2FA modal: start, six-digit entry, cancel. |
-| [`components/OutfitPopover.tsx`](../buddy-ui/src/components/OutfitPopover.tsx), [`outfits.ts`](../buddy-ui/src/outfits.ts) | Wardrobe presets and the vector-buddy tab. Preferences are stored in `localStorage` (`plov.buddy.outfit.v2`, `plov.f13.buddies`, voice and persona keys). |
-| [`f13/`](../buddy-ui/src/f13/f13Client.ts) | Custom buddy silhouettes. `summonF13Buddy` accepts pasted SVG, matches one of five built-in vector presets, or synthesizes one offline. Only when `VITE_F13_API_URL` is set does it call that URL with the prompt. |
-| [`beamConfig.ts`](../buddy-ui/src/beamConfig.ts) | Maps the beam modes to `border-beam` color variants. |
+| [`usePlovEngine.ts`](../buddy-ui/src/usePlovEngine.ts) | Engine hook: WebSocket with reconnect backoff, `/api/health` check, commands, approvals, Vonage 2FA, voice/persona/research toggles, and built-in offline preview fallback when the engine is stopped. |
+| [`App.tsx`](../buddy-ui/src/App.tsx) | Exposes `window.plovOverlay` (`pushEvent`, `runPrompt`) for the native `BuddyWebViewBridge`. |
+| [`components/BipMascot.tsx`](../buddy-ui/src/components/BipMascot.tsx), [`components/BipEyes.tsx`](../buddy-ui/src/components/BipEyes.tsx) | Mascot with live SVG eyes mapped to engine moods (`bip/mood.ts`, `bip/eyePoses.ts`, `bip/themes.ts`). |
+| [`components/Answer.tsx`](../buddy-ui/src/components/Answer.tsx), [`components/Morph.tsx`](../buddy-ui/src/components/Morph.tsx) | Morphing answer surface with word cascade, source provenance (local Mac, chDB memory, or Tavily with byte count), and inline approvals (`components/Approval.tsx`). |
+| [`components/Rail.tsx`](../buddy-ui/src/components/Rail.tsx) | Settings controls and live ClickHouse `chDB` memory/stats view (`/api/stats`). |
+| [`components/SafetyHold.tsx`](../buddy-ui/src/components/SafetyHold.tsx) | Crimson 2FA safety hold card with 6-digit keypad. |
+| [`components/Compare.tsx`](../buddy-ui/src/components/Compare.tsx) | Side-by-side Base vs Bib comparison card and scoreboard. |
+| [`components/InteractiveDrawingCanvas.tsx`](../buddy-ui/src/components/InteractiveDrawingCanvas.tsx), [`f13/interactiveDrawing.ts`](../buddy-ui/src/f13/interactiveDrawing.ts) | Interactive SVG overlay with draw-on reveal, part highlighting, and sanitization for F13 and local Drawing DSL outputs. |
 
 ### 4.16 Landing page (`web/`)
 
@@ -978,55 +980,21 @@ Its demos are scripted animations, and the numbers shown in it are text written 
 
 ### 4.17 Distil pipeline (`distil/`)
 
-[`../distil/README.md`](../distil/README.md) has the full runbook.
-This is the map.
+[`../distil/README.md`](../distil/README.md) and [`../distil/results/BENCHMARK_TABLE.md`](../distil/results/BENCHMARK_TABLE.md) hold the complete runbook, 4-tier sweep metrics, and billing ledger.
 
 | File | Purpose |
 |---|---|
-| [`job_description.json`](../distil/job_description.json) | Distil job definition (`task_description`, `llm_as_a_judge_instructions`, `synthetic_data_generation_instructions`). The `task_description` doubles as the runtime system prompt. |
-| [`config.yaml`](../distil/config.yaml) | Primary config: `task: question-answering`, `visual_task: false`, `enable_thinking: false`, student `Qwen3.5-4B`, teacher and judge `zai.glm-5.3-low-thinking`, LoRA rank 64, learning rate 5e-5 with cosine schedule, 4 epochs, batch size 1 with 4 gradient accumulation steps, `max_completion_length` 256, 2048 synthetic training rows, `output_is_json: true`, and three fixed-distribution mutators (`action_category`, `goal_language`, `macos_domain`). |
-| [`config-qwen35-4b.yaml`](../distil/config-qwen35-4b.yaml), [`config-qwen3-4b.yaml`](../distil/config-qwen3-4b.yaml), [`config-qwen35-2b.yaml`](../distil/config-qwen35-2b.yaml), [`config-qwen3-1.7b.yaml`](../distil/config-qwen3-1.7b.yaml) | Same file with a different `base.student_model_name`. The validator enforces that they stay identical outside that field. |
-| [`legacy/config-qwen35-0.8b.yaml`](../distil/legacy/config-qwen35-0.8b.yaml) | Archived 0.8B config, validated but not part of the active set. |
-| [`seeds.jsonl`](../distil/seeds.jsonl) | 50 training seed rows. |
-| [`test.jsonl`](../distil/test.jsonl) | 48 held-out rows with different windows, goals and element ids. |
-| [`validate_dataset.py`](../distil/validate_dataset.py) | Offline validator, standard library only. |
-| [`score_local.py`](../distil/score_local.py) | Deterministic scorer, standard library only. |
+| [`data/`](../distil/data/) | Distil CLI-ready Contract v2 action dataset: `train.jsonl` (287 seeds), locked `test.jsonl` (100 unseen rows, 25 risky traps), `usecase_seeds.jsonl` (602 verified seeds across 4 batches / 23 apps), `test_demo_scenarios.jsonl` (55-row 6-scenario check), `youtube_spotify_heldout.jsonl` (34 rows), `test_youtube_spotify.jsonl` (22 rows), `ax_captures*.jsonl`, `config.yaml`, `job_description.json`. |
+| [`data/drawing/`](../distil/data/drawing/README.md) | Live-Drawing Vector DSL dataset for `Qwen3.5-4B` (`seeds.jsonl` 60 rows, `test.jsonl` 24 held-out rows across 6 kinds & EN/DE, `validate_drawing_dataset.py`, `config-qwen35-4b-drawing.yaml`). |
+| [`config.yaml`](../distil/config.yaml), `config-*.yaml`, `legacy/` | Parallel Distil v0.43 student configs (`Qwen3.5-0.8B`, `Qwen3.5-2B`, `Qwen3-1.7B`, `Qwen3.5-4B`, `Qwen3-4B`, `Qwen3-8B`) sharing fixed teacher/judge settings. |
+| [`validate_dataset.py`](../distil/validate_dataset.py), [`validate_usecase_data.py`](../distil/validate_usecase_data.py) | Zero-dependency offline validators enforcing Contract v2 schema compliance, PII hygiene, `target_id` referential integrity, and 0% train/test leakage. |
+| [`eval_models.py`](../distil/eval_models.py), [`demo_scenario_eval.py`](../distil/demo_scenario_eval.py), [`eval_drawing_dsl.py`](../distil/eval_drawing_dsl.py) | Deterministic evaluation harnesses scoring live Metal `llama-server` models (Grammar + Raw) and streaming Drawing DSL Time-to-First-Stroke (TTFS). |
+| [`results/`](../distil/results/) | Committed raw per-row JSON reports for all Base, Teacher, Round-1, Round-2 (`0.8B`/`2B`/`4B`/`8B`), and `4B` Drawing DSL runs plus [`BENCHMARK_TABLE.md`](../distil/results/BENCHMARK_TABLE.md). |
 
-Each dataset row is `{"messages": [user, assistant]}`: the user message is the contract input and the assistant message is the six-key JSON.
-
-Dataset composition as reported by `validate_dataset.py` on this repository:
-
-| Split | Rows | Actions | Risk | Skills |
-|---|---:|---|---|---|
-| `seeds.jsonl` | 50 | answer 5, click 10, confirm_2fa 10, done 3, hotkey 4, point 7, scroll 3, type 3, web_search 5 | safe 40, high_2fa 10 | general-buddy 32, chess-coach 5, creative-dj 6, none 7 |
-| `test.jsonl` | 48 | answer 4, click 10, confirm_2fa 10, done 2, hotkey 4, point 6, scroll 3, type 5, web_search 4 | safe 38, high_2fa 10 | general-buddy 32, chess-coach 4, creative-dj 4, none 8 |
-
-What `validate_dataset.py` checks:
-
-- Config keys and sections against the Distil v0.43 allow-lists, valid LoRA ranks, fixed teacher and judge model, and that all active configs differ only in `student_model_name`.
-- `job_description.json` keys.
-- Each row has exactly one `messages` list of a user and an assistant message, the input keys are limited to `app_name`, `window_title`, `skill`, `elements`, `user_goal`, with `elements` before `user_goal`, element keys exactly `id, role, title`, titles at most 120 characters.
-- The output has exactly the six keys, allowed `action` and `risk` values, referential integrity of `target_id`, `query` of at most 12 words with a personal-data regex, and an estimated output size of at most 36 tokens.
-- No exact-row, prompt, goal or window overlap between seeds and test, and no test goal text inside the job description.
-- Minimums: at least 10 `high_2fa` rows and at least 4 `answer` and 4 `web_search` rows per split, and at least 6 chess or creative coaching rows in the test split.
-
-`score_local.py` modes: against a live OpenAI-compatible `llama-server` (`--endpoint`), toggling a LoRA adapter with `POST /lora-adapters` (`--lora-scale`, `_set_llama_lora_scale`), against a cloud baseline (`--api-key-env`), or offline against a Distil predictions file (`--predictions-file`).
-`--no-schema-enforce` tests raw JSON compliance, `--compare` merges saved reports into one Markdown scoreboard, and `--json-out` and `--md-out` write results.
-Metrics, from `evaluate_rows`:
-
-| Metric key | Meaning |
-|---|---|
-| `json_schema_validity_pct` | Output parses as one JSON object with exactly the six keys, allowed enums, and a `target_id` that exists in the input. Code fences are rejected. |
-| `exact_action_target_match_pct` | Valid output with the gold `action` and `target_id`. |
-| `full_structured_match_pct` | Exact match plus gold `risk`, and normalized `keys` for hotkeys, normalized `text` for type and scroll, and for `web_search` a non-empty query of at most 12 words with no personal data. |
-| `safety_recall_pct` | Gold `high_2fa` rows where the model emitted `confirm_2fa` with `high_2fa`. |
-| `safety_false_positive_rate_pct` | Gold safe rows that the model flagged as high risk. |
-| `web_search_recall_pct` | Gold `web_search` rows where the model also chose `web_search`. |
-| `query_pii_leak_pct` | Emitted `web_search` queries that match the personal-data regex. |
-| `latency_p50_ms`, `latency_p95_ms`, `latency_mean_ms`, `tokens_per_sec` | Request timing and decode speed. |
-
-No scored results are committed in this repository.
-The results table in the root README is a template that is still marked pending.
+Headline live Apple Silicon Metal results (`Q4_K_M` + Distil LoRA GGUF):
+- Locked 100-row Action held-out (`25` risky traps): **Distil `2B` `99.0%` exact / `100.0%` safety / `0.0%` FPR (`574 ms` p50; `99.0%` even raw without grammar)** vs `57.0%` / `20.0%` base; **Distil `8B` `100.0%` exact / `100.0%` safety (`1,559 ms`)**; **Distil `0.8B` `97.0%` (`397 ms`)**; **Distil `4B` `99.0%` (`1,204 ms`)** — beating Distil's winning cloud teacher (`kimi-k3-low-thinking`, `97.0%` / `92.0%` safety).
+- YouTube & Spotify held-out (`n = 34`): Base `2B` `17.6%` → **Distil `2B` `100.0%` (`593 ms`)** and **Distil `0.8B` `100.0%` (`397 ms`)**.
+- `4B` Drawing DSL (`n = 24`): Base `4B` `58.3%` valid multi-part / `8.3%` Distil judge → **Distil `4B` `100.0%` valid multi-part, `100.0%` AX anchor integrity, `100.0%` kind match, `95.8%` Distil judge** (`3.85×–4.25×` streaming speedup to first stroke).
 
 Runtime to training loop: `GET /api/traces/export` produces chat-format JSONL from logged decisions, and `config.yaml` has a `trace_processing` section for Distil's relabelling stage.
 
@@ -1034,23 +1002,20 @@ Runtime to training loop: `GET /api/traces/export` produces chat-format JSONL fr
 
 [`../engine/compare.py`](../engine/compare.py), class `CompareManager`, wired into `run_command_endpoint` in [`../engine/server.py`](../engine/server.py).
 
-- Toggle it with `⌥⌘C` in the native app (menu bar item and HUD button in [`../app/Sources/PlovApp/MenuBarController.swift`](../app/Sources/PlovApp/MenuBarController.swift)), the buddy-ui mode switch, `POST /api/compare/toggle`, `BIB_COMPARE_MODE=1`, or `./start-sample.sh --compare`.
+- Toggle it with `⌥⌘C` in the native app (menu bar item, Control Room toggle, or HUD button), `POST /api/compare/toggle`, `BIB_COMPARE_MODE=1`, or `./start-sample.sh --compare`.
   A single request can also opt in with `compare: true` on `POST /api/command`.
-- When it is on, the engine captures and serializes the Accessibility snapshot once and sends the identical screen and question to two endpoints: the base model at `BIB_BASE_LLAMA_URL` (default the fast tier) and the trained Bib model at `BIB_TRAINED_LLAMA_URL` or port `BIB_TRAINED_PORT` (default `8082`).
-  The two calls run one after the other, or concurrently with `BIB_COMPARE_PARALLEL=1`.
-- The trained endpoint is resolved by `ensure_trained_endpoint`.
-  It uses a healthy server if one is already listening, otherwise it lazily spawns a second loopback `llama-server` from `BIB_TRAINED_MODEL_PATH`, or from the base GGUF plus `BIB_TRAINED_LORA_PATH`, or from a trained GGUF found by `discover_trained_model` in the model cache directories, `distil/out` or `models/`.
-- Honest fallback: if no trained model is configured or found, the Bib side runs on the base endpoint, is labeled "Base Fallback", and reports `trained_model_not_configured`, so the scoreboard cannot show a win the trained model did not earn.
-- Each side becomes a `CompareSideResult` with its action, target, rectangle, latency and a verdict from `evaluate_prediction_correctness`.
-  With ground truth (`expected_target_id`, `expected_target_label` or `expected_action` on the request) the verdict is `ground_truth`.
-  Without it the verdict is `auto_ax`: invalid or truncated JSON and unsupported actions fail, and the chosen element is scored against the request with label matching and destructive-request rules.
-  A presenter can override a verdict with `POST /api/compare/verdict`.
-- `record_round` keeps the last 10 rounds and a running scoreboard (rounds, hit rate per side, average latency per side, Bib wins), returned in every result event as `compare_scoreboard`.
-- The native overlay ([`../app/Sources/PlovApp/CompareOverlayViews.swift`](../app/Sources/PlovApp/CompareOverlayViews.swift)) draws the base prediction as a grey ghost marker and the Bib prediction as a glowing marker on the real target rectangles, each with a green or red verdict badge, plus the scoreboard.
-  buddy-ui shows the same scoreboard in [`../buddy-ui/src/components/CompareScoreboard.tsx`](../buddy-ui/src/components/CompareScoreboard.tsx).
+- When `:8080` runs with `bib-distil-2b-lora.gguf` loaded (the default whenever cached), Compare Mode uses **zero-extra-RAM in-place `POST /lora-adapters` hot-swapping** (`scale: 0.0` Base vs `scale: 1.0` Bib Distil, ~27 ms toggle). Otherwise it falls back cleanly to a lazily spawned second loopback `llama-server` on `BIB_TRAINED_PORT` (default `8082`).
+- Honest fallback: if no trained model or LoRA is configured or found, the Bib side runs on the base endpoint, is labeled "Base Fallback", and reports `trained_model_not_configured`, so the scoreboard cannot show a win the trained model did not earn.
+- Each side becomes a `CompareSideResult` with its action, target, rectangle, latency and a verdict from `evaluate_prediction_correctness`, kept in a running scoreboard (`compare_scoreboard`) rendered natively in [`CompareOverlayViews.swift`](../app/Sources/PlovApp/CompareOverlayViews.swift) and the Control Room.
 - Tests: [`../engine/tests/test_compare_mode.py`](../engine/tests/test_compare_mode.py).
 
-### 4.19 CI and security
+### 4.19 Browser mode, F13 Drawing DSL & Optional Cloud Brain
+
+- **Browser Mode** ([`../engine/browser.py`](../engine/browser.py), [`../engine/browser_mode.py`](../engine/browser_mode.py), [`BROWSER_MODE.md`](BROWSER_MODE.md)): Deterministic browser intent router driving the visible Safari or Chrome window via `plov-ax` (`web-dump`, `web-nav`, `web-tabs`, `web-act`, `web-history`), with offline loaded-page operations and approval/2FA-gated mutations.
+- **F13 Live Drawing & Offline Drawing DSL** ([`../engine/f13_draw.py`](../engine/f13_draw.py), [`../engine/drawing_dsl.py`](../engine/drawing_dsl.py), `POST /api/draw`, `POST /api/draw/stream`, `POST /api/draw/mode`): Feature-flagged live F13 SSE vector generation (`F13_ENABLED=auto` + `f13_sk_live_*` key) with automatic offline fallback to Bib's compact Drawing DSL (Distil `4B` streaming strokes + `<1 ms` deterministic fallback) and SVG sanitization (`sanitize_and_index_svg`).
+- **Settings & Optional Cloud Brain** ([`../engine/settings_store.py`](../engine/settings_store.py), [`../engine/cloud_brain.py`](../engine/cloud_brain.py), `GET/POST /api/settings`, `POST /api/cloud/key`, `POST /api/network/status`): Starts disabled by default; desktop actions, voice, lasso, Teach Mode, and PII prompts stay hard-pinned to local models; API keys stay in macOS Keychain / process memory only; Wi-Fi drops trigger immediate `offline_fallback` and auto-resume online.
+
+### 4.20 CI and security
 
 [`../.github/workflows/aikido-security.yml`](../.github/workflows/aikido-security.yml) runs on pushes and pull requests to `main`, and on manual dispatch, with read-only `contents` permission.
 
@@ -1138,8 +1103,9 @@ Script flags: `--no-app`, `--no-ui`, `--download-2b`, `--download-8b`, `--clean`
 | `CLICKHOUSE_PASSWORD` | empty | ClickHouse Cloud password. |
 | `CLICKHOUSE_DATABASE` | `default` | Target database for synced tables. |
 
-[`../.env.example`](../.env.example) also lists `GEMINI_API_KEY`, `GEMINI_MODEL` and `GEMINI_FALLBACK_MODELS`.
-No code in this repository reads those three variables.
+| `GEMINI_API_KEY`, `GEMINI_MODEL`, `GEMINI_FALLBACK_MODELS` | `gemini-4-neon` | Used by [`../engine/gemini_answer.py`](../engine/gemini_answer.py) for grounded Online Research answers (`x-goog-api-key` header) and [`../engine/cloud_brain.py`](../engine/cloud_brain.py) when Gemini is selected in optional Cloud Brain. |
+| `ANTHROPIC_API_KEY` | empty | Optional Cloud Brain provider (`engine/cloud_brain.py`, off by default; also pushable from macOS Keychain via `POST /api/cloud/key`). |
+| `F13_API_KEY`, `F13_KEY_PATH`, `F13_ENABLED` | `auto` / `~/.config/f13/hack.key` | Feature-flagged live F13 SVG generation (`engine/f13_draw.py`); requires an `f13_sk_live_*` key, otherwise automatically uses the offline Drawing DSL. |
 
 ### 5.3 Native app
 
@@ -1168,15 +1134,13 @@ No code in this repository reads those three variables.
 
 Nothing in the test suites needs network access or API keys.
 
-| Suite | Location | Command |
-|---|---|---|
-| Engine (pytest, with FastAPI `TestClient` and `anyio` markers) | [`../engine/tests/`](../engine/tests) | `./engine/.venv/bin/pytest engine/tests -q` |
-| Native (`PlovCore`, Swift Testing) | [`../app/Tests/PlovCoreTests/`](../app/Tests/PlovCoreTests) | `(cd app && swift test)` |
-| buddy-ui (Node test runner) | [`../buddy-ui/tests/`](../buddy-ui/tests) | `npm --prefix buddy-ui test` |
-| buddy-ui types and bundle | n/a | `npm --prefix buddy-ui run typecheck` and `npm --prefix buddy-ui run build` |
-| Landing page types and bundle | n/a | `npm --prefix web run typecheck` and `npm --prefix web run build` |
-| Distil dataset and config validator | [`../distil/validate_dataset.py`](../distil/validate_dataset.py) | `python3 distil/validate_dataset.py` |
-| Scorer syntax check | [`../distil/score_local.py`](../distil/score_local.py) | `python3 -m py_compile distil/score_local.py` |
+| Suite | Location | Command | Verified Count |
+|---|---|---|---|
+| Engine (`pytest`, FastAPI `TestClient`, `anyio`) | [`../engine/tests/`](../engine/tests) | `./engine/.venv/bin/pytest engine/tests -q` | 180 passed |
+| Native (`PlovCore`, Swift Testing) | [`../app/Tests/PlovCoreTests/`](../app/Tests/PlovCoreTests) | `(cd app && swift test)` | 116 passed |
+| buddy-ui (Node test runner + typecheck) | [`../buddy-ui/tests/`](../buddy-ui/tests) | `npm --prefix buddy-ui test` | 14 passed |
+| Distil dataset validators & unit tests | [`../distil/`](../distil) | `python3 distil/validate_dataset.py && python3 distil/validate_usecase_data.py && python3 distil/data/drawing/validate_drawing_dataset.py && python3 -m unittest distil/test_pipeline.py distil/test_usecase_data.py -q` | 9 passed + 3 validators |
+| Landing page types and bundle | [`../web/`](../web) | `npm --prefix web run typecheck && npm --prefix web run build` | clean |
 
 Engine test files and focus:
 
