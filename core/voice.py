@@ -14,6 +14,7 @@ Components:
 from __future__ import annotations
 
 import asyncio
+import inspect
 import difflib
 import hashlib
 import json
@@ -3987,8 +3988,21 @@ class LiveAudioController:
         silent_mic_warn_sec: float = 2.0,
         clock: Callable[[], float] | None = None,
         input_stream_factory: Callable[..., Any] | None = None,
+        open_timeout_sec: float = 3.0,
+        retry_interval_sec: float = 5.0,
+        on_mic_ready: Callable[[], Awaitable[Any] | Any] | None = None,
     ) -> None:
         self.wake_engine = wake_engine
+        # v1.0.2: Pa_OpenStream blocks in CoreAudio while the macOS Microphone prompt is pending; it never runs on the
+        # event loop (that froze text_command, the Command Bar and ui.sock). It runs on a daemon thread with a timeout,
+        # then retries in the background until the mic opens; `on_mic_ready` fires once when it does.
+        self.open_timeout_sec = max(0.05, float(open_timeout_sec))
+        self.retry_interval_sec = max(0.01, float(retry_interval_sec))
+        self._on_mic_ready = on_mic_ready
+        self._open_future: asyncio.Future[Any] | None = None
+        self._retry_task: asyncio.Task[Any] | None = None
+        self._waiting_logged = False
+        self._stopped = False
         self.stt = stt
         self._on_transcript = on_transcript
         self._on_status = on_status
@@ -4364,11 +4378,120 @@ class LiveAudioController:
         except asyncio.CancelledError:
             pass
 
+    def _open_off_loop(self, factory: Callable[..., Any], callback: Callable[..., None]) -> asyncio.Future[Any]:
+        """Open + start the InputStream on a daemon thread (never the event loop); the future gets the stream.
+
+        A daemon thread, not the default executor: a CoreAudio open stuck on the permission prompt must not hold up
+        the executor shutdown at exit.
+        """
+        loop = asyncio.get_running_loop()
+        fut: asyncio.Future[Any] = loop.create_future()
+
+        def _set(setter: Callable[[Any], None], value: Any) -> None:
+            if not fut.done():
+                setter(value)
+
+        def _worker() -> None:
+            try:
+                stream = factory(
+                    samplerate=self.sample_rate,
+                    channels=1,
+                    dtype="float32",
+                    blocksize=self.frame_samples,
+                    callback=callback,
+                )
+                stream.start()
+            except BaseException as exc:  # noqa: BLE001 - reported to the loop
+                try:
+                    loop.call_soon_threadsafe(_set, fut.set_exception, exc)
+                except RuntimeError:
+                    pass
+                return
+            try:
+                loop.call_soon_threadsafe(_set, fut.set_result, stream)
+            except RuntimeError:  # loop already closed: release the late stream
+                try:
+                    stream.close()
+                except Exception:
+                    pass
+
+        threading.Thread(target=_worker, name="bip-mic-open", daemon=True).start()
+        return fut
+
+    def _activate_stream(self, stream: Any) -> None:
+        self._stream = stream
+        self._consecutive_zero_frames = 0
+        self._saw_nonzero_audio = False
+        self._silent_mic_warned = False
+        self._running = True
+        self.mic_active = True
+        self.unavailable_reason = ""
+        self._consumer_task = asyncio.create_task(self._consumer_loop())
+
+    async def _await_open(self, fut: asyncio.Future[Any]) -> Any | None:
+        """The stream, or None on timeout (the open keeps running) or error (logged once as waiting)."""
+        try:
+            return await asyncio.wait_for(asyncio.shield(fut), timeout=self.open_timeout_sec)
+        except TimeoutError:
+            reason = "waiting for permission"
+        except Exception as exc:
+            reason = str(exc) or exc.__class__.__name__
+        self.unavailable_reason = reason
+        if not self._waiting_logged:
+            self._waiting_logged = True
+            self._log(
+                f"[mic] waiting for permission ({reason}); text commands, the Command Bar and ui.sock keep working; "
+                f"retrying every {self.retry_interval_sec:g} s"
+            )
+        return None
+
+    async def _mic_retry_loop(self, factory: Callable[..., Any], callback: Callable[..., None]) -> None:
+        try:
+            while not self._stopped and not self._running:
+                fut = self._open_future
+                if fut is not None and not fut.done():
+                    # The previous open is still blocked (prompt pending): wait for it, never stack opens.
+                    try:
+                        stream = await asyncio.shield(fut)
+                    except Exception:
+                        stream = None
+                else:
+                    await asyncio.sleep(self.retry_interval_sec)
+                    if self._stopped:
+                        return
+                    self._open_future = self._open_off_loop(factory, callback)
+                    stream = await self._await_open(self._open_future)
+                if stream is None:
+                    continue
+                if self._stopped:
+                    try:
+                        stream.close()
+                    except Exception:
+                        pass
+                    return
+                self._activate_stream(stream)
+                self._log("[mic] Microphone is open")
+                if self._on_mic_ready is not None:
+                    try:
+                        res = self._on_mic_ready()
+                        if inspect.isawaitable(res):
+                            await res
+                    except Exception as exc:
+                        self._log(f"[mic] ready handler failed: {exc}")
+                return
+        except asyncio.CancelledError:
+            pass
+
     async def start(self) -> bool:
-        """Open sounddevice InputStream and start async frame consumer. Returns False on graceful degrade."""
+        """Open the sounddevice InputStream OFF the event loop and start the frame consumer.
+
+        Returns False on graceful degrade (no sounddevice, an error, or an open still blocked after
+        `open_timeout_sec`, e.g. on the Microphone TCC prompt); the mic then keeps retrying in the background.
+        """
         if self._running:
             return self.mic_active
         self._loop = asyncio.get_running_loop()
+        self._stopped = False
 
         factory = self._input_stream_factory
         if factory is None:
@@ -4396,37 +4519,47 @@ class LiveAudioController:
             except Exception:
                 pass
 
+        if self._retry_task is not None and not self._retry_task.done():
+            return False  # a background open is already in progress
+        self._open_future = self._open_off_loop(factory, _audio_callback)
         try:
-            stream = factory(
-                samplerate=self.sample_rate,
-                channels=1,
-                dtype="float32",
-                blocksize=self.frame_samples,
-                callback=_audio_callback,
+            stream = await asyncio.wait_for(asyncio.shield(self._open_future), timeout=self.open_timeout_sec)
+        except TimeoutError:
+            stream = None
+            self.unavailable_reason = "waiting for permission"
+            self._waiting_logged = True
+            self._log(
+                "[mic] waiting for permission (the microphone did not open within "
+                f"{self.open_timeout_sec:g} s); text commands, the Command Bar and ui.sock keep working; "
+                f"retrying every {self.retry_interval_sec:g} s"
             )
-            stream.start()
         except Exception as exc:
+            stream = None
             self.unavailable_reason = str(exc) or exc.__class__.__name__
-            self.mic_active = False
             self._log(
                 f"[mic] Unavailable ({self.unavailable_reason}); "
                 "interactive Terminal text input remains active"
             )
+        if stream is None:
+            self.mic_active = False
+            self._retry_task = asyncio.create_task(self._mic_retry_loop(factory, _audio_callback))
             return False
 
-        self._stream = stream
-        self._consecutive_zero_frames = 0
-        self._saw_nonzero_audio = False
-        self._silent_mic_warned = False
-        self._running = True
-        self.mic_active = True
-        self._consumer_task = asyncio.create_task(self._consumer_loop())
+        self._activate_stream(stream)
         return True
 
     async def stop(self) -> None:
         """Stop microphone stream and async audio consumer cleanly."""
+        self._stopped = True
         self._running = False
         self.mic_active = False
+        if self._retry_task is not None:
+            self._retry_task.cancel()
+            try:
+                await self._retry_task
+            except asyncio.CancelledError:
+                pass
+            self._retry_task = None
         if self._stream is not None:
             try:
                 self._stream.stop()

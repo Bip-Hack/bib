@@ -5956,8 +5956,9 @@ async def _run_daemon_forever(
             vad_fn=vad_fn,
             vad_reset_fn=vad_reset_fn,
         )
-        mic_ok = await audio_controller.start()
-        if mic_ok:
+
+        async def _on_mic_ready() -> None:
+            # v1.0.2: the mic may open later (after the TCC Allow); arm PTT and wake word then.
             daemon.set_trigger_listen_handler(
                 lambda: audio_controller.trigger_ptt(source="ipc", emit_status=False)
             )
@@ -5966,6 +5967,11 @@ async def _run_daemon_forever(
                 '[mic] Listening for "Hey Bip" / "Hey Beep" / "OK Bip" — '
                 "press Opt+B, Ctrl+Opt+Space, or [Enter] for push-to-talk, or type any command:"
             )
+
+        audio_controller._on_mic_ready = _on_mic_ready
+        mic_ok = await audio_controller.start()  # never blocks the loop longer than its open timeout (~3 s)
+        if mic_ok:
+            await _on_mic_ready()
         else:
             daemon.set_trigger_listen_handler(None)
 
