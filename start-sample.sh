@@ -77,6 +77,10 @@ Environment overrides:
   PLOV_VOICE_MODE          offline_phonon (default) | auto | online_gradium
   PLOV_LAUNCH_APP          1 (default) | 0
   PLOV_LAUNCH_UI           1 (default) | 0
+  BIB_COMPARE_MODE         0 (default) | 1, same as --compare (Base vs BIP; toggle live with Option+Cmd+C)
+  BIB_TRAINED_LORA_PATH    Distil-trained Bib LoRA GGUF, served on top of the 2B base for compare mode
+  BIB_TRAINED_MODEL_PATH   Merged trained GGUF instead of a LoRA (wins over BIB_TRAINED_LORA_PATH)
+  BIB_TRAINED_PORT         Trained llama-server port, started lazily when compare turns on (default: 8082)
 EOF
             exit 0
             ;;
@@ -138,9 +142,10 @@ if [[ -z "$MODEL_8B_PATH" || ! -f "$MODEL_8B_PATH" ]]; then
 fi
 
 # 1. Verify / auto-discover local GGUF model (prefers cached 2B -> 4B -> 0.8B)
+# LoRA adapter GGUFs (e.g. the Distil-trained Bib adapter) are not models; they only load on top of a base via --lora.
 if [[ -z "$MODEL_PATH" || ! -f "$MODEL_PATH" ]]; then
-    FOUND_2B="$(find "$MODEL_CACHE_DIR" -maxdepth 2 -type f \( -iname '*qwen3.5*2b*.gguf' -o -iname '*qwen3*1.7b*.gguf' -o -iname '*2b*.gguf' \) ! -name '*.part' 2>/dev/null | sort | head -n 1 || true)"
-    FOUND_4B="$(find "$MODEL_CACHE_DIR" -maxdepth 2 -type f \( -iname '*qwen3.5*4b*.gguf' -o -iname '*qwen3*4b*.gguf' -o -iname '*4b*.gguf' \) ! -name '*.part' 2>/dev/null | sort | head -n 1 || true)"
+    FOUND_2B="$(find "$MODEL_CACHE_DIR" -maxdepth 2 -type f \( -iname '*qwen3.5*2b*.gguf' -o -iname '*qwen3*1.7b*.gguf' -o -iname '*2b*.gguf' \) ! -name '*.part' ! -iname '*lora*' ! -iname '*adapter*' 2>/dev/null | sort | head -n 1 || true)"
+    FOUND_4B="$(find "$MODEL_CACHE_DIR" -maxdepth 2 -type f \( -iname '*qwen3.5*4b*.gguf' -o -iname '*qwen3*4b*.gguf' -o -iname '*4b*.gguf' \) ! -name '*.part' ! -iname '*lora*' ! -iname '*adapter*' 2>/dev/null | sort | head -n 1 || true)"
     if [[ -n "$FOUND_2B" ]]; then
         MODEL_PATH="$FOUND_2B"
     elif [[ -n "$FOUND_4B" ]]; then
@@ -148,7 +153,7 @@ if [[ -z "$MODEL_PATH" || ! -f "$MODEL_PATH" ]]; then
     elif [[ -f "$FALLBACK_MODEL_08B" ]]; then
         MODEL_PATH="$FALLBACK_MODEL_08B"
     else
-        FOUND_ANY="$(find "$MODEL_CACHE_DIR" -maxdepth 2 -type f -name '*.gguf' ! -name '*.part' 2>/dev/null | sort | head -n 1 || true)"
+        FOUND_ANY="$(find "$MODEL_CACHE_DIR" -maxdepth 2 -type f -name '*.gguf' ! -name '*.part' ! -iname '*lora*' ! -iname '*adapter*' 2>/dev/null | sort | head -n 1 || true)"
         if [[ -n "$FOUND_ANY" ]]; then
             MODEL_PATH="$FOUND_ANY"
         else

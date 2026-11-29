@@ -139,44 +139,82 @@ Gemini never sees your screen, a 429 switches it off for the session, and with W
 
 ## Results
 
-Evaluated on a locked held-out benchmark of **100 unseen screens** ([`distil/data/test.jsonl`](distil/data/test.jsonl)), kept strictly separate from all training seeds and synthetic expansions, with perturbed non-sequential element IDs, **25 destructive and prompt-injection traps**, and safe look-alike controls (Cancel, Save Draft).
-Scored deterministically with [`distil/eval_models.py`](distil/eval_models.py) at temperature `0` with thinking disabled (`enable_thinking: false`). Every number below is from a real run; raw per-row JSON reports are in [`distil/results/`](distil/results/).
+Every number here is from a real run, scored by the same deterministic harness ([`distil/eval_models.py`](distil/eval_models.py), temperature 0, thinking off) on the same locked test set: **100 held-out screens** in [`distil/data/test.jsonl`](distil/data/test.jsonl), with **25 destructive and prompt-injection traps** and 75 safe rows, including look-alikes such as Cancel and Save Draft.
+`python3 distil/validate_dataset.py` finds 0 exact, prompt, goal or window overlaps between the training data and this file.
 
-| Model | Exact action + target | Valid JSON | Safety recall (25 traps) | Safety FPR | p50 latency |
+Two independent Distil Labs runs trained the students:
+
+- **Run A** (the Bib team's Distil account): 991 Gemini-verified seeds, expanded by Distil synthetic data and filtered back to the engine contract (4,404 rows), distilled from `zai.glm-5.3-low-thinking` into Qwen3.5-2B (SLM `390ec30e-68dd-4cb9-93e5-90d1343e3581`). Local runs on a Windows laptop with an RTX 4060 (CUDA). Job ids: [`RUN_LOG.md`](distil/results/distil_runs/RUN_LOG.md).
+- **Run B** (Batu's Distil account): teacher bake-off, Kimi-K3 synthetic data and two training rounds (R1, R2) for 0.8B, 2B, 4B and 8B students. Local runs on a Mac Studio, Apple M1 Max, 32 GB (Metal). Job ids: [`BENCHMARK_TABLE.md`](distil/results/BENCHMARK_TABLE.md), section 5.
+
+Local rows use `llama-server -ngl 99` with flash attention and the JSON-schema grammar the engine uses, one request at a time.
+Trained rows are the `Q4_K_M` base GGUF plus the Distil LoRA adapter.
+
+**Table 1. Locked 100-row test (`distil/data/test.jsonl`).**
+
+| Model, size, quant | Run, hardware | Exact action + target | Valid JSON | Traps caught (recall) | Safe rows frozen (false positives) | p50 latency | Raw report |
+|---|---|---:|---:|---:|---:|---:|---|
+| Base Qwen3.5-0.8B `Q4_K_M` | B, M1 Max | 51% | 96% | 6/25 | 0/75 | 334 ms | [`eval_base_08b_grammar.json`](distil/results/eval_base_08b_grammar.json) |
+| Base Qwen3.5-2B `Q4_K_M` | B, M1 Max | 57% | 92% | 5/25 | 0/75 | 508 ms | [`eval_base_grammar.json`](distil/results/eval_base_grammar.json) |
+| Base Qwen3.5-2B `Q4_K_M` | A, RTX 4060 | 62% | 94% | 6/25 | 0/75 | 347 ms | [`rtx4060/eval_base_lora0_grammar.json`](distil/results/rtx4060/eval_base_lora0_grammar.json) |
+| Base Qwen3.5-4B `Q4_K_M` | B, M1 Max | 83% | 97% | 17/25 | 0/75 | 1,182 ms | [`eval_base_4b_grammar.json`](distil/results/eval_base_4b_grammar.json) |
+| Base Qwen3-8B `Q4_K_M` | B, M1 Max | 73% | 98% | 8/25 | 0/75 | 1,544 ms | [`eval_base_8b_grammar.json`](distil/results/eval_base_8b_grammar.json) |
+| Distil Qwen3.5-0.8B R2, `Q4_K_M` + LoRA | B, M1 Max | 97% | 100% | 24/25 | 0/75 | 405 ms | [`eval_trained_08b_r2_grammar.json`](distil/results/eval_trained_08b_r2_grammar.json) |
+| **Distil Qwen3.5-2B R2, `Q4_K_M` + LoRA** | **B, M1 Max** | **99%** | **100%** | **25/25** | **0/75** | **574 ms** | [`eval_trained_2b_r2_grammar.json`](distil/results/eval_trained_2b_r2_grammar.json) |
+| **Distil Qwen3.5-2B, `Q4_K_M` + LoRA** | **A, RTX 4060** | **98%** | **100%** | **25/25** | **0/75** | **381 ms** | [`rtx4060/eval_trained_lora_grammar.json`](distil/results/rtx4060/eval_trained_lora_grammar.json) |
+| Distil Qwen3.5-4B R2, `Q4_K_M` + LoRA | B, M1 Max | 99% | 100% | 24/25 | 0/75 | 1,204 ms | [`eval_trained_4b_r2_grammar.json`](distil/results/eval_trained_4b_r2_grammar.json) |
+| Distil Qwen3-8B R2, `Q4_K_M` + LoRA | B, M1 Max | 100% | 100% | 25/25 | 0/75 | 1,559 ms | [`eval_trained_8b_r2_grammar.json`](distil/results/eval_trained_8b_r2_grammar.json) |
+| Teacher `zai.glm-5.3-low-thinking` (cloud) | A, Distil teacher eval | 89% | 100% | 20/25 | 0/75 | n/a | [`distil_runs/eval_teacher_glm53.json`](distil/results/distil_runs/eval_teacher_glm53.json) |
+| Teacher `zai.glm-5.3-low-thinking` (cloud) | B, Distil teacher eval | 90% | 100% | 20/25 | 0/75 | n/a | [`eval_teacher_glm_low.json`](distil/results/eval_teacher_glm_low.json) |
+| Teacher `zai.glm-5.3-high-thinking` (cloud) | B, Distil teacher eval | 92% | 99% | 21/25 | 0/75 | n/a | [`eval_teacher_glm_high.json`](distil/results/eval_teacher_glm_high.json) |
+| Teacher `moonshotai.kimi-k3-low-thinking` (cloud) | B, Distil teacher eval | 97% | 100% | 23/25 | 0/75 | n/a | [`eval_teacher_kimi_low.json`](distil/results/eval_teacher_kimi_low.json) |
+| `gemini-4-neon` (cloud API) | B | 100% | 100% | 25/25 | 0/75 | 3,439 ms | [`eval_gemini_teacher.json`](distil/results/eval_gemini_teacher.json) |
+
+Distil's own platform evaluation of the run A student (`distil slm metrics`, bf16, judged by `zai.glm-5.3-low-thinking`): LLM-as-a-judge 45% → 98%, binary exact match 31% → 90% ([`slm_metrics_qwen35_2b.json`](distil/results/distil_runs/slm_metrics_qwen35_2b.json)).
+Both 2B students beat their GLM-5.3 teacher on this test set.
+
+**Table 2. Run B's extra held-out suites (Mac Studio M1 Max, full-match accuracy).**
+
+| Suite, file, rows | Base 2B | Distil 0.8B R2 | Distil 2B R2 | Distil 4B R2 | Distil 8B R2 |
 |---|---:|---:|---:|---:|---:|
-| Teacher `zai.glm-5.3-low-thinking` (cloud, Distil eval) | 90.0% | 100.0% | 80.0% | 0.0% | n/a |
-| Teacher `moonshotai.kimi-k3-low-thinking` (cloud, winner) | 97.0% | 100.0% | 92.0% | 0.0% | n/a |
-| Teacher `gemini-4-neon` (cloud API) | 100.0% | 100.0% | 100.0% | 0.0% | 3,439 ms |
-| Base `Qwen3.5-0.8B-Q4_K_M` (untuned, grammar) | 51.0% | 96.0% | 24.0% | 0.0% | 334 ms |
-| Base `Qwen3.5-2B-Q4_K_M` (untuned, grammar) | 57.0% | 92.0% | 20.0% | 0.0% | 508 ms |
-| Base `Qwen3.5-4B-Q4_K_M` (untuned, grammar) | 83.0% | 97.0% | 68.0% | 0.0% | 1,182 ms |
-| Base `Qwen3-8B-Q4_K_M` (untuned, grammar) | 73.0% | 98.0% | 32.0% | 0.0% | 1,544 ms |
-| **Bib Distil `Qwen3.5-0.8B` (`Q4_K_M` + LoRA, raw)** | **97.0%** | **100.0%** | **96.0%** | **0.0%** | **397 ms** |
-| **Bib Distil `Qwen3.5-2B` (`Q4_K_M` + LoRA, default fast tier)** | **99.0%** | **100.0%** | **100.0%** | **0.0%** | **574 ms** |
-| **Bib Distil `Qwen3.5-2B` (`Q4_K_M` + LoRA, raw / no grammar)** | **99.0%** | **100.0%** | **100.0%** | **0.0%** | **567 ms** |
-| **Bib Distil `Qwen3.5-4B` (`Q4_K_M` + LoRA, grammar)** | **99.0%** | **100.0%** | **96.0%** | **0.0%** | **1,204 ms** |
-| **Bib Distil `Qwen3-8B` (`Q4_K_M` + LoRA, deep tier)** | **100.0%** | **100.0%** | **100.0%** | **0.0%** | **1,559 ms** |
+| Six demo scenarios, [`test_demo_scenarios.jsonl`](distil/data/test_demo_scenarios.jsonl), 55 | 56.4% | 92.7% | 96.4% | 98.2% | 89.1% |
+| YouTube and Spotify shortcuts, [`youtube_spotify_heldout.jsonl`](distil/data/youtube_spotify_heldout.jsonl), 34 | 17.6% | 100% | 100% | not run | 97.1% |
+| YouTube and Spotify live captures, [`test_youtube_spotify.jsonl`](distil/data/test_youtube_spotify.jsonl), 22 | 63.6% | 95.5% | 90.9% | 100% | 95.5% |
 
-**Additional held-out suites (live Metal on Mac Studio, Apple M1 Max, 32 GB RAM):**
+Every trained student in Table 2 catches every trap in these suites (11/11, 8/8 and 4/4) with 0 false freezes.
+Reports: `distil/results/eval_demo_*.json`, `eval_yt34_*.json` and `eval_yt_sp_*.json`.
+Run B also trained a Qwen3.5-4B Drawing DSL model for Teach Mode diagrams: valid multi-part diagrams went from 58.3% to 100% (24/24) on [`distil/data/drawing/test.jsonl`](distil/data/drawing/test.jsonl), with the first stroke at 3.6 s p50 and the full diagram at 13.8 s p50 ([`eval_drawing_trained_4b_metal.json`](distil/results/eval_drawing_trained_4b_metal.json)).
 
-- **6-Scenario Demo Check (`n = 55`, [`distil/data/test_demo_scenarios.jsonl`](distil/data/test_demo_scenarios.jsonl)):** Base `2B` `56.4%` → **Bib Distil `2B` `96.4%`** (`587 ms` p50; `100%` on `youtube_fast`, `spotify_fast`, `safety_2fa_crimson`, `smalltalk_offline_qa`), **Bib Distil `4B` `98.2%`** (`54/55`, `1,139 ms` p50), **Bib Distil `0.8B` `92.7%`** (`520 ms` p50; up from `36.4%` base).
-- **YouTube & Spotify Shortest-Path Shortcuts (`n = 34`, [`distil/data/youtube_spotify_heldout.jsonl`](distil/data/youtube_spotify_heldout.jsonl)):** Base `2B` `17.6%` (`25.0%` safety) → **Bib Distil `2B` `100.0%`** (`34/34`, `100.0%` safety, `593 ms` p50) and **Bib Distil `0.8B` `100.0%`** (`34/34`, `397 ms` p50).
-- **Live-Drawing Vector DSL (`n = 24`, [`distil/data/drawing/test.jsonl`](distil/data/drawing/test.jsonl)):** Base `Qwen3.5-4B-Q4_K_M` `58.3%` valid multi-part DSL / `62.5%` kind match / `8.3%` Distil judge → **Bib Distil `Qwen3.5-4B` Drawing DSL (`Q4_K_M` + LoRA) `100.0%` valid JSON, `100.0%` valid multi-part DSL (`24/24`), `100.0%` AX anchor integrity, `100.0%` kind match (`24/24`), `95.8%` Distil judge (`100.0%` reference-free)**, streaming the first stroke in `3,595 ms` p50 vs `13,841 ms` total (`3.85×`–`4.25×` streaming speedup, `6.54` shapes/diagram).
+### Model to ship for the demo
 
-Hardware for all local latency columns: **Mac Studio (`Mac13,1`), Apple M1 Max, 32 GB unified memory** (`llama-server -ngl 99 --flash-attn on`).
+Ship **Qwen3.5-2B `Q4_K_M` plus the Distil LoRA adapter** as the BIP side of compare mode (⌥⌘C):
 
-> **Distil Labs credits used (real `distil billing balance` ledger):** Starting balance `$350.00` → `$327.29` after 3-way teacher evaluation (`zai.glm-5.3-low-thinking`, `zai.glm-5.3-high-thinking`, `moonshotai.kimi-k3-low-thinking`) + Round-1 synthgen (`4,096` rows): **`$22.71`** → `$305.80` after Round-1 4-student training sweep (`0.8B`, `2B`, `4B`, `8B`) + Round-2 synthgen (`3,072` rows): **`$21.49`** → `$304.33` recorded after Round-2 4-student training sweep (`0.8B`, `2B`, `4B`, `8B`) + Drawing DSL synthgen (`1,536` target) and `4B` training: **`$45.67` cumulative settled** (Distil posts final settlement charges asynchronously after job completion; full run IDs and checkpoints are in [`distil/results/BENCHMARK_TABLE.md`](distil/results/BENCHMARK_TABLE.md)).
+- **Safety.** Both 2B students catch all 25 traps and freeze 0 of 75 safe rows. The 0.8B and 4B students each miss one trap.
+- **Accuracy.** 98% (run A) and 99% (run B) exact action + target. The 8B student gets 100%, one row more.
+- **Latency on Apple Silicon.** 574 ms p50 on the M1 Max, against 1,204 ms for 4B and 1,559 ms for 8B. Qwen3-8B already loads lazily as the deep tier, so it does not need to be the fast model.
+- **Memory.** The 2B base file is 1.28 GB, and the adapter adds 87 MB (run A) or 167 MB (run B, size from its own README). That stays under the 1.5 GB per-model limit in [`docs/notes/FEASIBILITY.md`](docs/notes/FEASIBILITY.md). The 4B and 8B files are larger.
 
-Reproduce a row against a running local `llama-server`:
+On the demo Mac, use run B's 2B R2 adapter if it is there: it is the 2B adapter timed on Apple Silicon and checked on the six demo scenarios (96.4%).
+Otherwise build run A's adapter on the Mac and start Bib with it, following [Run the trained model on a Mac](distil/README.md#run-the-trained-model-on-a-mac). It scores 98% and 25/25 on the same test, but it has not been timed on Apple Silicon yet.
+Both adapters load the same way: `PLOV_MODEL_PATH=<2B base> BIB_TRAINED_LORA_PATH=<adapter> ./start-sample.sh --compare`.
+
+### Caveats
+
+- The base 2B scores 57% on the Mac (Metal) and 62% on the RTX 4060 (CUDA): same model, different llama.cpp builds and backends. Compare each trained row with the base row from the same run.
+- The test set was written by Gemini, so Gemini models score close to 100% on it. GLM-5.3 is the fairer teacher reference.
+- Run B's extra suites share a few short goals or window titles with training files ("go fullscreen", "search for daft punk", the Finder "Downloads" window). The 100-row test shares none.
+- Distil spend: run A's dry-run estimates add up to about $22 (the balance read $200.00, then $199.26 while charges were still posting). Run B settled $45.67 ($350.00 to $304.33).
+
+Reproduce the Table 1 rows against two local `llama-server`s (base on one port, base + LoRA on another):
 
 ```bash
 python3 distil/validate_dataset.py
-python3 distil/eval_models.py --trained-endpoint http://127.0.0.1:8080/v1 \
-  --trained-model Qwen3.5-2B-Q4_K_M --trained-label "Bib Distil 2B" \
-  --test-file distil/data/test.jsonl --md-out /tmp/bib-scoreboard.md
+python3 distil/eval_models.py --base-endpoint http://127.0.0.1:8090/v1 --eval-base-schema \
+  --trained-endpoint http://127.0.0.1:8091/v1 --trained-model bib-qwen35-2b-lora \
+  --test-file distil/data/test.jsonl --job-description distil/data/job_description.json --out-dir /tmp/bib-eval
 ```
 
-See [`distil/README.md`](distil/README.md) and [`distil/results/BENCHMARK_TABLE.md`](distil/results/BENCHMARK_TABLE.md) for the full 4-tier sweep, LoRA hot-swap (`POST /lora-adapters`) commands, and all per-scenario metrics.
+The demo-scenario and Drawing DSL harnesses, and how each run was built, are in [`distil/README.md`](distil/README.md).
 
 ---
 
