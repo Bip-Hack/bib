@@ -38,7 +38,8 @@ function Invoke-Engine([string]$Path, $Body = $null, [string]$ContentType = "app
     $params = @{ Uri = "$EngineUrl$Path"; TimeoutSec = $Timeout; UseBasicParsing = $true }
     if ($null -ne $Body) {
         $params.Method = "Post"; $params.ContentType = $ContentType
-        $params.Body = if ($Body -is [byte[]]) { $Body } else { ($Body | ConvertTo-Json -Compress) }
+        # Assign inside the branches: an `if` used as an expression unrolls byte[] into object[].
+        if ($Body -is [byte[]]) { $params.Body = $Body } else { $params.Body = ($Body | ConvertTo-Json -Compress) }
     }
     return (Invoke-WebRequest @params).Content | ConvertFrom-Json
 }
