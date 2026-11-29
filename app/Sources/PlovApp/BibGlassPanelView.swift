@@ -14,6 +14,10 @@ final class BibPanelPresentation {
     var focusRequest: Int = 0
     /// Text in the type-to-Bib field (owned here so the host can prefill or clear it).
     var draft: String = ""
+    /// The panel hangs from the notch (top edge): no gap, concave top corners, no second eyes.
+    var isAttachedToNotch: Bool = false
+    /// The notch is on screen and already shows BIP's eyes, so the panel never draws a second pair.
+    var notchCarriesEyes: Bool = false
 }
 
 /// Actions the panel can trigger. The host wires these to the engine.
@@ -26,6 +30,8 @@ struct BibGlassPanelActions {
     var toggleCompare: @MainActor () -> Void
     var tapMic: @MainActor () -> Void
     var panelFrameChanged: @MainActor (CGRect) -> Void
+    /// Takes away what BIP is showing on screen or saying (the notch's Clear, moved inside).
+    var clear: @MainActor () -> Void = {}
 }
 
 /// Motion tokens for the glass panel, measured from the Apple Intelligence reference and tuned
@@ -42,11 +48,11 @@ enum BibPanelMotion {
     static let reduced: Animation = .easeOut(duration: 0.18)
 }
 
-/// Bib's Apple-Intelligence-style glass answer panel: a tall frosted panel with round glass
-/// controls, the question as a dark bubble, the answer as large white text directly on the
-/// glass, a source chip, and a luminous waveform along the bottom edge while Bib listens,
-/// thinks or speaks. Before the first question it is a compact type-to-Bib bar and morphs
-/// into the conversation panel in place.
+/// BIP's answer panel in the BIP language: one liquid black body (the same black as the notch)
+/// with a hairline rim, BIP's lidded eyes as the one light, the question as an ink bubble, the
+/// answer as large porcelain text, a quiet source line, and an eye-colored waveform along the
+/// bottom edge while BIP listens, thinks or speaks. Before the first question it is a compact
+/// "Ask BIP" pill that morphs into the conversation panel in place.
 ///
 /// Reusable: the view fills its container and hangs the panel from the top center, so any
 /// transparent host (floating panel, notch expansion) can embed it.
@@ -60,6 +66,8 @@ struct BibGlassPanelView: View {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    /// Offscreen snapshots: AppKit-backed scroll views and text fields cannot render there.
+    @Environment(\.bipSnapshotTime) private var snapshotTime
     @State private var contentHeight: CGFloat = 0
     @FocusState private var isInputFocused: Bool
 
@@ -70,15 +78,27 @@ struct BibGlassPanelView: View {
         let visible = presentation.isVisible
 
         panelBody(radius: radius)
-            .frame(width: width, height: height)
+            .frame(width: width, height: snapshotTime == nil || isBarMode ? height : nil)
+            .frame(minHeight: snapshotTime != nil && !isBarMode ? metrics.minConversationHeight : nil)
+            .fixedSize(horizontal: false, vertical: snapshotTime != nil && !isBarMode)
             .animation(reduceMotion ? BibPanelMotion.reduced : BibPanelMotion.morph, value: height)
             .animation(reduceMotion ? BibPanelMotion.reduced : BibPanelMotion.morph, value: width)
             .animation(reduceMotion ? BibPanelMotion.reduced : BibPanelMotion.morph, value: isBarMode)
             .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }) { frame in
                 actions.panelFrameChanged(frame)
             }
-            .scaleEffect(visible || reduceMotion ? 1 : 0.92, anchor: .top)
-            .offset(y: visible || reduceMotion ? 0 : -10)
+            // Attached to the notch, the black flows down out of it (a growing reveal from the
+            // top seam); floating, it materializes.
+            .mask(alignment: .top) {
+                Rectangle()
+                    .frame(
+                        width: width + 80,
+                        height: isAttached && !visible && !reduceMotion ? 18 : height + 120
+                    )
+                    .offset(y: -40)
+            }
+            .scaleEffect(visible || reduceMotion || isAttached ? 1 : 0.92, anchor: .top)
+            .offset(y: visible || reduceMotion || isAttached ? 0 : -10)
             .opacity(visible ? 1 : 0)
             .padding(.top, metrics.windowMargin)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -88,6 +108,7 @@ struct BibGlassPanelView: View {
             .onAppear {
                 isInputFocused = true
             }
+            .environment(\.bipEyeTheme, state.eyeTheme)
     }
 
     // MARK: - Derived state
@@ -122,27 +143,69 @@ struct BibGlassPanelView: View {
         )
     }
 
-    private var ghostPosture: PlovGhostPosture {
+    /// BIP's eyes for the current phase (eye vocabulary from `design/BIP_DESIGN.md`).
+    private var eyeMood: BipMood {
         switch phase {
-        case .ready, .answering: .idle
+        case .ready: .idle
+        case .answering: state.isSpicyMode ? .smug : .idle
         case .listening: .listening
         case .thinking: .thinking
         case .speaking: .speaking
-        case .approval: .point
-        case .error: .alert
+        case .approval: isDangerApproval ? .danger : .approval
+        case .error: .sleeping
         }
+    }
+
+    /// A risky step held for confirmation: crimson rim, red bars, nothing moves.
+    private var isDangerApproval: Bool {
+        state.pendingApproval?.requiresConfirmation == true
     }
 
     // MARK: - Panel shell
 
+    private var isAttached: Bool { presentation.isAttachedToNotch }
+    private var hidesEyes: Bool { presentation.isAttachedToNotch || presentation.notchCarriesEyes }
+
     @ViewBuilder
     private func panelBody(radius: CGFloat) -> some View {
-        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        let shape = BipPanelShape(cornerRadius: radius, ear: isAttached ? 12 : 0)
         ZStack {
             BibGlassBackground(reduceTransparency: reduceTransparency)
 
             if phase.showsWaveform && !isBarMode {
+                // Kept clear of the rounded corners and faded at both ends, so the glow never
+                // runs into (and gets cut by) the corner curve.
+                // Live test: hugging the bottom edge, the glow was cut flat by the panel's edge.
+                // It now floats between the speaker and keyboard buttons and fades out top and
+                // bottom, so nothing touches an edge.
                 BibEdgeWaveformView(phase: phase, reduceMotion: reduceMotion)
+                    .frame(height: 44)
+                    .mask(
+                        LinearGradient(
+                            stops: [
+                                .init(color: .clear, location: 0),
+                                .init(color: .black, location: 0.2),
+                                .init(color: .black, location: 0.86),
+                                .init(color: .clear, location: 1)
+                            ],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    )
+                    .padding(.horizontal, max(radius * 0.7, 64))
+                    .mask(
+                        LinearGradient(
+                            stops: [
+                                .init(color: .clear, location: 0),
+                                .init(color: .black, location: 0.18),
+                                .init(color: .black, location: 0.82),
+                                .init(color: .clear, location: 1)
+                            ],
+                            startPoint: .leading,
+                            endPoint: .trailing
+                        )
+                    )
+                    .padding(.bottom, 14)
                     .frame(maxHeight: .infinity, alignment: .bottom)
                     .transition(.opacity)
             }
@@ -156,7 +219,9 @@ struct BibGlassPanelView: View {
             }
         }
         .clipShape(shape)
-        .overlay(BibGlassRim(shape: shape))
+        // The flared top corners sit outside the frame; fill them with the same black.
+        .background(shape.fill(BipInk.ink0))
+        .overlay(BibGlassRim(shape: shape, isDanger: isDangerApproval, fadesTop: isAttached))
         .compositingGroup()
         .shadow(color: .black.opacity(0.32), radius: 28, y: 16)
         .shadow(color: .black.opacity(0.18), radius: 3, y: 1)
@@ -167,13 +232,18 @@ struct BibGlassPanelView: View {
 
     private var typeBar: some View {
         HStack(spacing: 12) {
-            Button(action: actions.tapMic) {
-                BibPanelAvatar(posture: ghostPosture, size: 34, reduceMotion: reduceMotion)
+            if hidesEyes {
+                // The notch carries BIP's eyes; the bar's own mic button sits on the right.
+                Color.clear.frame(width: 10, height: 1)
+            } else {
+                Button(action: actions.tapMic) {
+                    BibPanelAvatar(mood: eyeMood, size: 30, reduceMotion: reduceMotion)
+                }
+                .buttonStyle(.plain)
+                .help("Talk to BIP (or hold ⌥Space)")
             }
-            .buttonStyle(.plain)
-            .help("Talk to Bib (or hold ⌥Space)")
 
-            inputField(placeholder: state.isTeachModeEnabled ? "Ask Bib how to do something" : "Ask Bib anything", fontSize: 17)
+            inputField(placeholder: state.isTeachModeEnabled ? "Ask BIP how to do something" : "Ask BIP", fontSize: 18)
 
             compareToggle
 
@@ -187,7 +257,7 @@ struct BibGlassPanelView: View {
                 .frame(width: 0, height: 0)
                 .opacity(0)
         }
-        .padding(.leading, 12)
+        .padding(.leading, 6)
         .padding(.trailing, 11)
     }
 
@@ -196,13 +266,13 @@ struct BibGlassPanelView: View {
         Button(action: actions.toggleCompare) {
             Image(systemName: "arrow.left.arrow.right")
                 .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(.white.opacity(state.isCompareModeEnabled ? 0.95 : 0.55))
+                .foregroundStyle(state.isCompareModeEnabled ? state.eyeTheme.accent : BipInk.mute)
                 .frame(width: 28, height: 28)
-                .background(Circle().fill(.white.opacity(state.isCompareModeEnabled ? 0.16 : 0.0)))
+                .background(Circle().fill(state.isCompareModeEnabled ? state.eyeTheme.accent.opacity(0.14) : Color.clear))
                 .contentShape(Circle())
         }
-        .buttonStyle(.plain)
-        .help(state.isCompareModeEnabled ? "Compare mode on: Base vs Bib (⌥⌘C)" : "Compare Base vs Bib (⌥⌘C)")
+        .buttonStyle(BipPressStyle())
+        .help(state.isCompareModeEnabled ? "Compare mode on: Base vs BIP (⌥⌘C)" : "Compare Base vs BIP (⌥⌘C)")
     }
 
     private var teachToggle: some View {
@@ -211,13 +281,13 @@ struct BibGlassPanelView: View {
         } label: {
             Image(systemName: state.isTeachModeEnabled ? "pencil.and.outline" : "cursorarrow.rays")
                 .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(.white.opacity(state.isTeachModeEnabled ? 0.95 : 0.55))
+                .foregroundStyle(state.isTeachModeEnabled ? state.eyeTheme.accent : BipInk.mute)
                 .frame(width: 28, height: 28)
-                .background(Circle().fill(.white.opacity(state.isTeachModeEnabled ? 0.16 : 0.0)))
+                .background(Circle().fill(state.isTeachModeEnabled ? state.eyeTheme.accent.opacity(0.14) : Color.clear))
                 .contentShape(Circle())
         }
-        .buttonStyle(.plain)
-        .help(state.isTeachModeEnabled ? "Teach mode: Bib draws steps on screen" : "Ask mode: Bib answers or points")
+        .buttonStyle(BipPressStyle())
+        .help(state.isTeachModeEnabled ? "Teach mode: BIP draws steps on screen" : "Ask mode: BIP answers or points")
     }
 
     // MARK: - Conversation layout
@@ -227,28 +297,33 @@ struct BibGlassPanelView: View {
             header
                 .frame(height: metrics.headerHeight)
 
-            ScrollView(.vertical) {
+            if snapshotTime != nil {
                 conversationContent
-                    .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { height in
-                        contentHeight = height
-                    }
-            }
-            .scrollIndicators(.never)
-            // Pin to the newest line only once the panel stops growing; while it can still
-            // grow, a bottom anchor would make earlier lines bob up and down.
-            .defaultScrollAnchor(isContentOverflowing ? .bottom : .top)
-            .mask(
-                LinearGradient(
-                    stops: [
-                        .init(color: .clear, location: 0),
-                        .init(color: .black, location: 0.05),
-                        .init(color: .black, location: 0.93),
-                        .init(color: .clear, location: 1)
-                    ],
-                    startPoint: .top,
-                    endPoint: .bottom
+                    .frame(minHeight: metrics.minConversationHeight - metrics.headerHeight - metrics.footerHeight, alignment: .top)
+            } else {
+                ScrollView(.vertical) {
+                    conversationContent
+                        .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { height in
+                            contentHeight = height
+                        }
+                }
+                .scrollIndicators(.never)
+                // Pin to the newest line only once the panel stops growing; while it can still
+                // grow, a bottom anchor would make earlier lines bob up and down.
+                .defaultScrollAnchor(isContentOverflowing ? .bottom : .top)
+                .mask(
+                    LinearGradient(
+                        stops: [
+                            .init(color: .clear, location: 0),
+                            .init(color: .black, location: 0.05),
+                            .init(color: .black, location: 0.93),
+                            .init(color: .clear, location: 1)
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
                 )
-            )
+            }
 
             footer
                 .frame(height: metrics.footerHeight)
@@ -266,14 +341,40 @@ struct BibGlassPanelView: View {
 
             Spacer(minLength: 0)
 
-            Button(action: actions.tapMic) {
-                BibPanelAvatar(posture: ghostPosture, size: 36, reduceMotion: reduceMotion)
-            }
-            .buttonStyle(.plain)
-            .help(state.isVoiceListening ? "Stop listening" : "Talk to Bib")
-            .padding(.top, 1)
+            if !hidesEyes {
+                Button(action: actions.tapMic) {
+                    BibPanelAvatar(mood: eyeMood, size: 36, reduceMotion: reduceMotion)
+                }
+                .buttonStyle(.plain)
+                .help(state.isVoiceListening ? "Stop listening" : "Talk to BIP")
 
-            Spacer(minLength: 0)
+                Spacer(minLength: 0)
+            }
+
+            if BibNotchScene.hasClearable(state: state) {
+                // Clear lives inside the panel (never half over its edge).
+                Button(action: actions.clear) {
+                    HStack(spacing: 5) {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 9, weight: .bold))
+                        Text("Clear")
+                            .font(.system(size: 12, weight: .semibold))
+                    }
+                    .foregroundStyle(BipInk.bone.opacity(0.9))
+                    .padding(.horizontal, 12)
+                    .frame(height: metrics.controlDiameter - 8)
+                    .background(
+                        Capsule(style: .continuous)
+                            .fill(BipInk.ink2)
+                            .overlay(Capsule(style: .continuous).strokeBorder(BipInk.line, lineWidth: 0.5))
+                    )
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(BipPressStyle())
+                .padding(.top, 4)
+                .padding(.trailing, 8)
+                .help("Clear what BIP is showing")
+            }
 
             Button {
                 withAnimation(reduceMotion ? BibPanelMotion.reduced : BibPanelMotion.morph) {
@@ -364,22 +465,45 @@ struct BibGlassPanelView: View {
 
     private var sourceChip: some View {
         let model = state.modelName.flatMap { $0.isEmpty ? nil : Self.shortModelName($0) } ?? "Qwen3.5-\(state.activeModelTier)"
+        let isOnline = state.lastAnswerWasOnline
+        let isOfflineFallback = !isOnline && state.lastCloudFallback
+        let labelText: String = {
+            if isOnline {
+                if let custom = state.lastSourceLabel, !custom.isEmpty {
+                    return custom
+                }
+                return "Online · \(model)"
+            }
+            if isOfflineFallback {
+                return "On this Mac · \(model) · Offline fallback"
+            }
+            return "On this Mac · \(model)"
+        }()
+        let iconName = isOnline ? "cloud.fill" : (isOfflineFallback ? "wifi.slash" : "lock.fill")
+        // BIP language: local answers stay quiet, online ones read brighter, an offline fallback is amber.
+        let tintColor: Color = isOnline ? BipInk.bone : (isOfflineFallback ? BipInk.think : BipInk.mute)
+        let bgColor: Color = isOfflineFallback ? BipInk.think.opacity(0.10) : BipInk.ink2
+
         return HStack(spacing: 6) {
-            Image(systemName: "lock.fill")
-                .font(.system(size: 9.5, weight: .bold))
-            Text(verbatim: "On this Mac · \(model)")
-                .font(.system(size: 12.5, weight: .semibold))
+            Image(systemName: iconName)
+                .font(.system(size: 9, weight: .bold))
+            Text(verbatim: labelText)
+                .font(.system(size: 12))
+                .lineLimit(1)
             if let latency = state.latencyMs {
                 Text(verbatim: BibAnswerText.latencyLabel(milliseconds: latency))
-                    .font(.system(size: 12.5, weight: .semibold))
-                    .monospacedDigit()
-                    .foregroundStyle(.white.opacity(0.34))
+                    .font(.system(size: 11.5, weight: .medium, design: .monospaced))
+                    .foregroundStyle(BipInk.faint)
             }
         }
-        .foregroundStyle(.white.opacity(0.50))
+        .foregroundStyle(tintColor)
         .padding(.horizontal, 11)
         .frame(height: 26)
-        .background(Capsule(style: .continuous).fill(.white.opacity(0.075)))
+        .background(
+            Capsule(style: .continuous)
+                .fill(bgColor)
+                .overlay(Capsule(style: .continuous).strokeBorder(BipInk.line, lineWidth: 0.5))
+        )
     }
 
     private static func shortModelName(_ raw: String) -> String {
@@ -404,13 +528,13 @@ struct BibGlassPanelView: View {
                     if state.isApprovalExecuting {
                         ProgressView()
                             .controlSize(.mini)
-                            .tint(.black)
+                            .tint(approval.requiresConfirmation ? .white : .black)
                     }
                     Text(approval.requiresConfirmation ? "Confirm" : "Do it")
                 }
                 .frame(minWidth: 72)
             }
-            .buttonStyle(BibGlassCapsuleButtonStyle(isPrimary: true))
+            .buttonStyle(BibGlassCapsuleButtonStyle(isPrimary: true, isDanger: approval.requiresConfirmation))
             .keyboardShortcut(.defaultAction)
             .disabled(state.isApprovalExecuting)
 
@@ -427,7 +551,7 @@ struct BibGlassPanelView: View {
                     .contentTransition(.symbolEffect(.replace))
             }
             .buttonStyle(BibGlassCircleButtonStyle(diameter: metrics.controlDiameter, isDimmed: !state.isVoiceEnabled))
-            .help(state.isVoiceEnabled ? "Mute Bib's voice" : "Unmute Bib's voice")
+            .help(state.isVoiceEnabled ? "Mute BIP's voice" : "Unmute BIP's voice")
 
             if session.isKeyboardActive && state.pendingApproval == nil {
                 HStack(spacing: 6) {
@@ -439,8 +563,8 @@ struct BibGlassPanelView: View {
                 .frame(height: metrics.controlDiameter)
                 .background(
                     Capsule(style: .continuous)
-                        .fill(.black.opacity(0.22))
-                        .overlay(Capsule(style: .continuous).strokeBorder(.white.opacity(0.10), lineWidth: 0.8))
+                        .fill(BipInk.ink2)
+                        .overlay(Capsule(style: .continuous).strokeBorder(BipInk.line, lineWidth: 0.5))
                 )
                 .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .trailing)))
             } else {
@@ -458,7 +582,7 @@ struct BibGlassPanelView: View {
                 Image(systemName: "keyboard")
             }
             .buttonStyle(BibGlassCircleButtonStyle(diameter: metrics.controlDiameter, isActive: session.isKeyboardActive))
-            .help(session.isKeyboardActive ? "Hide keyboard" : "Type to Bib")
+            .help(session.isKeyboardActive ? "Hide keyboard" : "Type to BIP")
         }
         .padding(.horizontal, metrics.controlInset)
         .padding(.bottom, metrics.controlInset)
@@ -467,16 +591,31 @@ struct BibGlassPanelView: View {
 
     // MARK: - Shared input
 
+    @ViewBuilder
     private func inputField(placeholder: String, fontSize: CGFloat) -> some View {
+        if snapshotTime != nil {
+            Text(presentation.draft.isEmpty ? placeholder : presentation.draft)
+                .font(.system(size: fontSize, weight: .regular))
+                .tracking(-0.2)
+                .foregroundStyle(presentation.draft.isEmpty ? BipInk.mute : BipInk.bone)
+                .lineLimit(1)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        } else {
+            liveInputField(placeholder: placeholder, fontSize: fontSize)
+        }
+    }
+
+    private func liveInputField(placeholder: String, fontSize: CGFloat) -> some View {
         TextField(
             "",
             text: Binding(get: { presentation.draft }, set: { presentation.draft = $0 }),
-            prompt: Text(placeholder).foregroundStyle(.white.opacity(0.42))
+            prompt: Text(placeholder).foregroundStyle(BipInk.mute)
         )
         .textFieldStyle(.plain)
         .font(.system(size: fontSize, weight: .regular))
-        .foregroundStyle(.white)
-        .tint(.white)
+        .tracking(-0.2)
+        .foregroundStyle(BipInk.bone)
+        .tint(state.eyeTheme.accent)
         .focused($isInputFocused)
         .onSubmit(submitDraft)
     }
@@ -490,18 +629,18 @@ struct BibGlassPanelView: View {
                 actions.tapMic()
             }
         } label: {
-            Image(systemName: hasDraft ? "arrow.up" : (state.isVoiceListening ? "waveform" : "mic.fill"))
+            Image(systemName: hasDraft ? "arrow.up" : (state.isVoiceListening ? "waveform" : "mic"))
                 .font(.system(size: diameter * 0.40, weight: .bold))
-                .foregroundStyle(hasDraft ? Color.black : Color.white.opacity(0.9))
+                .foregroundStyle(hasDraft ? state.eyeTheme.onAccent : (state.isVoiceListening ? state.eyeTheme.accent : BipInk.bone.opacity(0.85)))
                 .frame(width: diameter, height: diameter)
-                .background(Circle().fill(hasDraft ? Color.white : Color.white.opacity(0.12)))
+                .background(Circle().fill(hasDraft ? state.eyeTheme.accent : BipInk.ink3))
                 .contentShape(Circle())
                 .contentTransition(.symbolEffect(.replace))
                 .animation(BibPanelMotion.control, value: hasDraft)
         }
         .buttonStyle(.plain)
         .disabled(state.isCommandSubmitting)
-        .help(hasDraft ? "Send" : "Talk to Bib")
+        .help(hasDraft ? "Send" : "Talk to BIP")
     }
 
     private func submitDraft() {
@@ -512,9 +651,72 @@ struct BibGlassPanelView: View {
     }
 }
 
-// MARK: - Glass material
+// MARK: - Panel shape
 
-/// Behind-window blur for the panel body (deep frosted glass with light bleeding through).
+/// The panel body: a continuous rounded rectangle, or, when it hangs from the notch, a flat top
+/// whose corners flare outward (concave, like the notch's own) so notch and panel are one shape.
+struct BipPanelShape: InsettableShape {
+    var cornerRadius: CGFloat
+    /// Concave flare at the top corners; 0 means an ordinary rounded rectangle.
+    var ear: CGFloat = 0
+    var insetAmount: CGFloat = 0
+
+    var animatableData: AnimatablePair<CGFloat, CGFloat> {
+        get { AnimatablePair(cornerRadius, ear) }
+        set {
+            cornerRadius = newValue.first
+            ear = newValue.second
+        }
+    }
+
+    func path(in rect: CGRect) -> Path {
+        let r = rect.insetBy(dx: insetAmount, dy: insetAmount)
+        let corner = max(0, min(cornerRadius, r.width / 2, r.height / 2))
+        guard ear > 0.5 else {
+            return RoundedRectangle(cornerRadius: corner, style: .continuous).path(in: r)
+        }
+        let flare = min(ear, r.height / 3)
+        let handle = corner * 0.45
+        var path = Path()
+        path.move(to: CGPoint(x: r.minX - flare, y: r.minY))
+        path.addLine(to: CGPoint(x: r.maxX + flare, y: r.minY))
+        path.addCurve(
+            to: CGPoint(x: r.maxX, y: r.minY + flare),
+            control1: CGPoint(x: r.maxX + flare * 0.38, y: r.minY),
+            control2: CGPoint(x: r.maxX, y: r.minY + flare * 0.62)
+        )
+        path.addLine(to: CGPoint(x: r.maxX, y: r.maxY - corner))
+        path.addCurve(
+            to: CGPoint(x: r.maxX - corner, y: r.maxY),
+            control1: CGPoint(x: r.maxX, y: r.maxY - handle),
+            control2: CGPoint(x: r.maxX - handle, y: r.maxY)
+        )
+        path.addLine(to: CGPoint(x: r.minX + corner, y: r.maxY))
+        path.addCurve(
+            to: CGPoint(x: r.minX, y: r.maxY - corner),
+            control1: CGPoint(x: r.minX + handle, y: r.maxY),
+            control2: CGPoint(x: r.minX, y: r.maxY - handle)
+        )
+        path.addLine(to: CGPoint(x: r.minX, y: r.minY + flare))
+        path.addCurve(
+            to: CGPoint(x: r.minX - flare, y: r.minY),
+            control1: CGPoint(x: r.minX, y: r.minY + flare * 0.62),
+            control2: CGPoint(x: r.minX - flare * 0.38, y: r.minY)
+        )
+        path.closeSubpath()
+        return path
+    }
+
+    func inset(by amount: CGFloat) -> BipPanelShape {
+        var shape = self
+        shape.insetAmount += amount
+        return shape
+    }
+}
+
+// MARK: - Liquid black material
+
+/// Kept for hosts that still want a behind-window blur; the BIP panel itself is solid black.
 struct BibGlassMaterialView: NSViewRepresentable {
     func makeNSView(context: Context) -> NSVisualEffectView {
         let view = NSVisualEffectView()
@@ -528,64 +730,46 @@ struct BibGlassMaterialView: NSViewRepresentable {
     func updateNSView(_ nsView: NSVisualEffectView, context: Context) {}
 }
 
-/// Layered glass: blur, a top-heavy smoke tint so white text stays legible while the lower
-/// half lets the desktop glow through, and a soft inner light bleed along the edges.
+/// BIP's one material: liquid black, the same black as the notch. No frost, no gradients;
+/// light comes only from BIP's eyes.
 struct BibGlassBackground: View {
     var reduceTransparency: Bool = false
 
     var body: some View {
-        ZStack {
-            if reduceTransparency {
-                Color(red: 0.11, green: 0.11, blue: 0.12)
-            } else {
-                BibGlassMaterialView()
-                LinearGradient(
-                    stops: [
-                        .init(color: .black.opacity(0.46), location: 0),
-                        .init(color: .black.opacity(0.30), location: 0.45),
-                        .init(color: .black.opacity(0.12), location: 1)
-                    ],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
-            }
-        }
+        BipInk.ink0
     }
 }
 
-/// Directional specular rim: bright where overhead light catches the top edge, faint on the
-/// sides, a soft bounce at the bottom, plus a blurred inner bleed.
+/// Hairline light rim: a touch brighter at the top edge, almost gone at the bottom.
+/// A held risky step turns it crimson and still.
 struct BibGlassRim<S: InsettableShape>: View {
     let shape: S
+    var isDanger: Bool = false
+    /// Attached to the notch: no rim along the top seam, so notch and panel read as one shape.
+    var fadesTop: Bool = false
 
     var body: some View {
-        ZStack {
-            shape
-                .strokeBorder(.white.opacity(0.07), lineWidth: 6)
-                .blur(radius: 6)
-                .clipShape(shape)
-            shape
-                .strokeBorder(
-                    LinearGradient(
-                        stops: [
-                            .init(color: .white.opacity(0.32), location: 0),
-                            .init(color: .white.opacity(0.08), location: 0.35),
-                            .init(color: .white.opacity(0.06), location: 0.7),
-                            .init(color: .white.opacity(0.18), location: 1)
-                        ],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    ),
-                    lineWidth: 1
-                )
-        }
-        .allowsHitTesting(false)
+        shape
+            .strokeBorder(
+                LinearGradient(
+                    colors: isDanger
+                        ? [BipInk.danger.opacity(fadesTop ? 0 : 0.9), BipInk.danger.opacity(0.75)]
+                        : (fadesTop
+                            ? [Color.white.opacity(0), Color.white.opacity(0.10)]
+                            : [Color.white.opacity(0.15), Color.white.opacity(0.05)]),
+                    startPoint: .top,
+                    endPoint: .bottom
+                ),
+                lineWidth: isDanger ? 1 : 0.75
+            )
+            .allowsHitTesting(false)
     }
 }
 
 // MARK: - Controls
 
-/// Round frosted glass control (close, expand, mute, keyboard).
+/// Quiet round control (close, expand, mute, keyboard): ink fill, hairline, porcelain glyph;
+/// lit in BIP's eye color when active.
 struct BibGlassCircleButtonStyle: ButtonStyle {
     var diameter: CGFloat = 36
     var isActive: Bool = false
@@ -611,115 +795,104 @@ private struct BibGlassCircleBody<Label: View>: View {
 
     @State private var isHovered = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.bipEyeTheme) private var theme
 
     var body: some View {
-        let fill: Double = isPressed ? 0.24 : (isActive ? 0.20 : (isHovered ? 0.17 : 0.115))
         label
-            .font(.system(size: diameter * 0.40, weight: .semibold))
-            .foregroundStyle(.white.opacity(isDimmed ? 0.55 : 0.92))
+            .font(.system(size: diameter * 0.36, weight: .semibold))
+            .foregroundStyle(glyphColor)
             .frame(width: diameter, height: diameter)
             .background(
                 Circle()
-                    .fill(.white.opacity(fill))
-                    .overlay(
-                        Circle().strokeBorder(
-                            LinearGradient(
-                                colors: [.white.opacity(0.30), .white.opacity(0.05), .white.opacity(0.12)],
-                                startPoint: .top,
-                                endPoint: .bottom
-                            ),
-                            lineWidth: 0.8
-                        )
-                    )
-                    .shadow(color: .black.opacity(0.22), radius: 6, y: 2)
+                    .fill(fillColor)
+                    .overlay(Circle().strokeBorder(isActive ? theme.accent.opacity(0.45) : BipInk.line, lineWidth: 0.5))
             )
             .contentShape(Circle())
-            .scaleEffect(isPressed && !reduceMotion ? 0.90 : 1)
-            .animation(BibPanelMotion.control, value: isPressed)
+            .scaleEffect(isPressed && !reduceMotion ? 0.92 : 1)
+            .animation(BipMotion.micro, value: isPressed)
             .animation(.easeOut(duration: 0.15), value: isHovered)
             .onHover { isHovered = $0 }
     }
+
+    private var glyphColor: Color {
+        if isActive { return theme.accent }
+        if isDimmed { return BipInk.mute }
+        return BipInk.bone.opacity(isHovered ? 1 : 0.82)
+    }
+
+    private var fillColor: Color {
+        if isActive { return theme.accent.opacity(0.14) }
+        if isPressed { return BipInk.ink3 }
+        return isHovered ? BipInk.ink3 : BipInk.ink2
+    }
 }
 
-/// Capsule action button for approvals: primary is solid white with dark text.
+/// Capsule action button for approvals: primary is the one light (eye color, dark text),
+/// a confirmed risky step is crimson, secondary is quiet ink.
 struct BibGlassCapsuleButtonStyle: ButtonStyle {
     var isPrimary: Bool
+    var isDanger: Bool = false
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
+            .modifier(BibCapsuleLook(isPrimary: isPrimary, isDanger: isDanger, isPressed: configuration.isPressed))
+    }
+}
+
+private struct BibCapsuleLook: ViewModifier {
+    let isPrimary: Bool
+    let isDanger: Bool
+    let isPressed: Bool
+
+    @Environment(\.bipEyeTheme) private var theme
+
+    func body(content: Content) -> some View {
+        content
             .font(.system(size: 14, weight: .semibold))
-            .foregroundStyle(isPrimary ? Color.black.opacity(0.88) : Color.white.opacity(0.92))
+            .foregroundStyle(foreground)
             .padding(.horizontal, 16)
             .frame(height: 34)
             .background(
                 Capsule(style: .continuous)
-                    .fill(isPrimary ? Color.white.opacity(configuration.isPressed ? 0.78 : 0.94) : Color.white.opacity(configuration.isPressed ? 0.22 : 0.12))
+                    .fill(fill.opacity(isPressed ? 0.82 : 1))
                     .overlay(
                         Capsule(style: .continuous)
-                            .strokeBorder(.white.opacity(isPrimary ? 0 : 0.14), lineWidth: 0.8)
+                            .strokeBorder(isPrimary ? Color.white.opacity(0.16) : BipInk.lineStrong, lineWidth: 0.5)
                     )
             )
-            .scaleEffect(configuration.isPressed ? 0.96 : 1)
-            .animation(BibPanelMotion.control, value: configuration.isPressed)
+            .scaleEffect(isPressed ? 0.96 : 1)
+            .animation(BipMotion.micro, value: isPressed)
+    }
+
+    private var fill: Color {
+        if !isPrimary { return BipInk.ink2 }
+        return isDanger ? BipInk.danger : theme.accent
+    }
+
+    private var foreground: Color {
+        if !isPrimary { return BipInk.bone.opacity(0.9) }
+        return isDanger ? .white : theme.onAccent
     }
 }
 
 // MARK: - Avatar
 
-/// Bib's ghost living at the top of the panel with a soft phase-tinted halo.
-/// While listening it swells gently with the live microphone level.
+/// BIP's lidded eyes at the top of the panel. The panel is the same black as the notch, so
+/// only the eyes show; while listening they follow the live microphone level.
 struct BibPanelAvatar: View {
-    let posture: PlovGhostPosture
+    let mood: BipMood
     let size: CGFloat
     let reduceMotion: Bool
 
     var body: some View {
-        ZStack {
-            Circle()
-                .fill(
-                    RadialGradient(
-                        colors: [haloColor.opacity(0.34), haloColor.opacity(0)],
-                        center: .center,
-                        startRadius: 2,
-                        endRadius: size * 0.85
-                    )
-                )
-                .frame(width: size * 1.7, height: size * 1.7)
-                .animation(.easeInOut(duration: 0.4), value: posture)
-
-            if posture == .listening && !reduceMotion {
-                TimelineView(.animation) { _ in
-                    let level = BibAudioLevelMeter.shared.level()
-                    ghost
-                        .scaleEffect(1 + level * 0.14)
-                }
-            } else {
-                ghost
-            }
-        }
-        .frame(width: size, height: size)
-        .contentShape(Circle())
-    }
-
-    private var ghost: some View {
-        PlovGhostBuddyView(
-            size: size,
-            posture: posture,
-            explicitEyeOffset: posture == .listening ? GhostEyeOffset(dx: 0.35, dy: 0.45) : nil,
-            tracksGlobalCursor: false,
-            animateContinuously: !reduceMotion
+        BipEyes(
+            mood: mood,
+            eyeHeight: size * 0.46,
+            levelProvider: mood == .listening ? { BibAudioLevelMeter.shared.level() } : nil,
+            isLive: !reduceMotion
         )
-    }
-
-    private var haloColor: Color {
-        switch posture {
-        case .listening: Color(red: 0.55, green: 0.80, blue: 1.0)
-        case .thinking: Color(red: 0.74, green: 0.66, blue: 1.0)
-        case .speaking: Color(red: 0.90, green: 0.93, blue: 1.0)
-        case .alert: Color(red: 1.0, green: 0.45, blue: 0.42)
-        case .point: Color(red: 0.55, green: 0.86, blue: 1.0)
-        default: Color.white
-        }
+        .frame(width: size * 1.8, height: size)
+        .contentShape(Rectangle())
     }
 }
 
@@ -734,10 +907,10 @@ struct BibUserBubble: View {
         Group {
             if isLive {
                 Text("Listening…")
-                    .foregroundStyle(.white.opacity(0.48))
+                    .foregroundStyle(BipInk.mute)
             } else {
                 Text(text)
-                    .foregroundStyle(.white.opacity(0.96))
+                    .foregroundStyle(BipInk.bone)
             }
         }
         .font(.system(size: 15, weight: .medium))
@@ -748,7 +921,7 @@ struct BibUserBubble: View {
         .padding(.vertical, 10)
         .background(
             BibBubbleShape()
-                .fill(Color(red: 0.13, green: 0.13, blue: 0.14).opacity(0.82))
+                .fill(BipInk.ink2)
         )
         .contentTransition(.opacity)
         .animation(.easeOut(duration: 0.16), value: text)
@@ -864,7 +1037,7 @@ struct BibRevealingText: View {
     }
 
     private var textColor: Color {
-        isError ? Color(red: 1.0, green: 0.74, blue: 0.72) : Color.white.opacity(0.97)
+        isError ? Color(bipHex: 0xFF8A93) : BipInk.bone
     }
 
     private func attributed(_ paragraph: Paragraph, at now: TimeInterval) -> AttributedString {
@@ -881,24 +1054,25 @@ struct BibRevealingText: View {
 /// "Thinking" label with a soft light sweep travelling across it.
 struct BibThinkingLabel: View {
     let reduceMotion: Bool
+    @Environment(\.bipEyeTheme) private var theme
 
     var body: some View {
         let label = Text("Thinking")
             .font(.system(size: 16.5, weight: .regular))
             .kerning(-0.15)
         if reduceMotion {
-            label.foregroundStyle(.white.opacity(0.5))
+            label.foregroundStyle(BipInk.mute)
         } else {
             TimelineView(.animation) { context in
                 let t = context.date.timeIntervalSinceReferenceDate
                 let sweep = CGFloat((t * 0.75).truncatingRemainder(dividingBy: 1.0))
                 label
-                    .foregroundStyle(.white.opacity(0.32))
+                    .foregroundStyle(BipInk.faint)
                     .overlay(
                         LinearGradient(
                             stops: [
                                 .init(color: .clear, location: max(0, sweep * 1.6 - 0.5)),
-                                .init(color: .white.opacity(0.95), location: max(0.001, min(0.999, sweep * 1.6 - 0.3))),
+                                .init(color: theme.core, location: max(0.001, min(0.999, sweep * 1.6 - 0.3))),
                                 .init(color: .clear, location: min(1, max(0.002, sweep * 1.6 - 0.1)))
                             ],
                             startPoint: .leading,
@@ -919,6 +1093,7 @@ struct BibThinkingLabel: View {
 struct BibEdgeWaveformView: View {
     let phase: BibPanelPhase
     let reduceMotion: Bool
+    @Environment(\.bipEyeTheme) private var theme
 
     private let sampleCount = 72
 
@@ -978,12 +1153,13 @@ struct BibEdgeWaveformView: View {
         fill.addLine(to: CGPoint(x: 0, y: size.height))
         fill.closeSubpath()
 
+        // One light: the crest glows in BIP's eye color only.
         let tint = Gradient(colors: [
-            Color(red: 0.70, green: 0.82, blue: 1.0),
-            Color.white,
-            Color(red: 0.86, green: 0.78, blue: 1.0),
-            Color.white,
-            Color(red: 0.72, green: 0.90, blue: 1.0)
+            theme.glow.opacity(0.0),
+            theme.glow,
+            theme.core,
+            theme.glow,
+            theme.glow.opacity(0.0)
         ])
         let shift = CGFloat((time * 0.06).truncatingRemainder(dividingBy: 1.0)) * size.width
 
@@ -993,7 +1169,7 @@ struct BibEdgeWaveformView: View {
         canvas.fill(
             fill,
             with: .linearGradient(
-                Gradient(colors: [Color.white.opacity(0.42), Color.white.opacity(0.0)]),
+                Gradient(colors: [theme.glow.opacity(0.22), theme.glow.opacity(0.0)]),
                 startPoint: CGPoint(x: 0, y: size.height),
                 endPoint: CGPoint(x: 0, y: size.height - maxRise)
             )
@@ -1004,15 +1180,19 @@ struct BibEdgeWaveformView: View {
         glow.addFilter(.blur(radius: 9))
         glow.stroke(
             crest,
-            with: .linearGradient(tint, startPoint: CGPoint(x: -shift, y: 0), endPoint: CGPoint(x: size.width * 2 - shift, y: 0)),
-            style: StrokeStyle(lineWidth: 7, lineCap: .round, lineJoin: .round)
+            with: .linearGradient(tint, startPoint: CGPoint(x: -shift * 0.2, y: 0), endPoint: CGPoint(x: size.width - shift * 0.2, y: 0)),
+            style: StrokeStyle(lineWidth: 6, lineCap: .round, lineJoin: .round)
         )
 
         // Crisp bright crest line.
         canvas.stroke(
             crest,
-            with: .color(.white.opacity(0.95)),
-            style: StrokeStyle(lineWidth: 1.6, lineCap: .round, lineJoin: .round)
+            with: .linearGradient(
+                Gradient(colors: [theme.core.opacity(0), theme.core.opacity(0.9), theme.core.opacity(0)]),
+                startPoint: .zero,
+                endPoint: CGPoint(x: size.width, y: 0)
+            ),
+            style: StrokeStyle(lineWidth: 1.4, lineCap: .round, lineJoin: .round)
         )
     }
 }
@@ -1022,10 +1202,11 @@ struct BibAppearAfter<Content: View>: View {
     let time: TimeInterval
     @ViewBuilder let content: () -> Content
     @State private var isShown = false
+    @Environment(\.bipSnapshotTime) private var snapshotTime
 
     var body: some View {
         content()
-            .opacity(isShown ? 1 : 0)
+            .opacity(isShown || snapshotTime != nil ? 1 : 0)
             .task(id: time) {
                 let delay = time - ProcessInfo.processInfo.systemUptime
                 if delay > 0 {

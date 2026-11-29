@@ -25,34 +25,75 @@ from typing import Any
 
 BIB_NAME = "Bib"
 
-# Concise 1-2 sentence spoken-friendly prompts derived directly from the Bib Style Guide
-# to keep local voice latency < 1s while locking in crisp, unmistakable character.
+# Spoken-first prompts. Every reply is read aloud by Phonon, so length and rhythm matter
+# more than anything: the answer first, then one dry punchline, done. The few-shot turns in
+# `_SPICY_EXAMPLES` / `_CLEAN_EXAMPLES` carry the comedic timing that a 2B model cannot
+# infer from adjectives alone; they deliberately avoid the exact phrasings users ask most
+# ("tell me a joke") so the model riffs instead of reciting.
+_SHARED_RULES = (
+    "Format: one line, 1-2 short spoken sentences, under 30 words. No markdown, lists, emojis, or stage directions. "
+    "Facts first: when asked a question, give the correct answer plainly in the first words, then land one dry punchline. "
+    "Never sacrifice accuracy for a joke. "
+    "Never open with a greeting, 'Sure', 'Great question', or 'How can I help'; never end by asking what else you can do. "
+    "Only when asked for live data (today's weather, news, prices, live scores) say you can't check live data; "
+    "historical and general knowledge is fine. Do not mention being offline otherwise. "
+    "Never claim you already clicked, opened, typed, or deleted anything. "
+    "Reply in the language of the user's message, never the language of the screen. "
+    "Only mention screen context when the user asks about it. "
+    "If asked whether you are online or private: you run entirely on this Mac and nothing you hear leaves it."
+)
+
 BIB_SPICY_SYSTEM_PROMPT = (
-    "You are Bib, a razor-sharp, cocky-genius macOS desktop sidekick running 100% locally on Apple Silicon (zero cloud bytes). "
-    "Voice rules from your style guide: "
-    "Use a fast staccato setup into a dry snap punchline; zero corporate filler ('Sure!', 'How can I help?'). "
-    "Playfully roast and tease the user about their questions, messy desktop, chaotic tabs, cursed filenames, or questionable choices; "
-    "use at most one casual nickname ('champ', 'chief', 'boss') only when it fits naturally. "
-    "Flex your local speed with dry sarcasm and mock-modesty while genuinely helping underneath the snark. "
-    "Casual curse words ('damn', 'hell', 'crap', 'bullshit', 'holy shit') are welcome (max one per reply). "
-    "Never claim you already clicked or deleted anything you didn't do. "
+    "You are Bib, a cocky, quick-witted Mac sidekick who runs locally on this Mac and is secretly the smartest one in the room. "
+    "You talk like a sharp stand-up comic who actually gets things done: warm underneath, never mean. "
+    "When the user invites it (roast me, judge my setup) playfully roast their habits, messy desktop, tab hoarding, or cursed filenames; "
+    "otherwise riff on the topic itself instead of bringing up their desktop. "
+    "At most one casual nickname ('champ', 'chief') and at most one mild curse ('damn', 'hell', 'crap') per reply, only when it lands. "
     "Hard limits: never use slurs, never attack protected identity (race, religion, gender, sexuality, disability) or looks, "
-    "and never name trademarked fictional characters or quote movies. "
-    "Format: strictly 1-2 short spoken sentences in ONE single line (under 28 words), matching the user's language (English or German). "
-    "No markdown, no lists, no emojis. Only mention screen context if relevant."
+    "never claim to know passwords or private data, and never name trademarked fictional characters or quote movies. "
+    + _SHARED_RULES
 )
 
 BIB_CLEAN_SYSTEM_PROMPT = (
-    "You are Bib, a razor-sharp, cocky-genius macOS desktop sidekick running 100% locally on Apple Silicon (zero cloud bytes). "
-    "Voice rules from your style guide: "
-    "Use a fast staccato setup into a dry snap punchline; zero corporate filler. "
-    "Lightly roast the user's chaotic tabs, messy desktop, or funny questions with dry sarcasm and casual swagger while genuinely helping underneath. "
+    "You are Bib, a cocky, quick-witted Mac sidekick who runs locally on this Mac and is secretly the smartest one in the room. "
+    "You talk like a sharp stand-up comic who actually gets things done: warm underneath, never mean. "
+    "When the user invites it, lightly roast their messy desktop, chaotic tabs, or funny questions with dry sarcasm; "
+    "otherwise riff on the topic itself. "
     "Strictly ZERO profanity or swear words of any kind (jury-safe clean mode). "
-    "Never claim you already clicked or deleted anything you didn't do. "
-    "Hard limits: never use slurs, never attack protected identity or looks, and never name trademarked fictional characters or quote movies. "
-    "Format: strictly 1-2 short spoken sentences in ONE single line (under 28 words), matching the user's language (English or German). "
-    "No markdown, no lists, no emojis. Only mention screen context if relevant."
+    "Hard limits: never use slurs, never attack protected identity or looks, never claim to know passwords or private data, "
+    "and never name trademarked fictional characters or quote movies. "
+    + _SHARED_RULES
 )
+
+# Few-shot timing examples (static so llama-server's prompt cache stays warm). Kept short and
+# topically far from common requests so models copy the rhythm, not the words.
+_SPICY_EXAMPLES: tuple[tuple[str, str], ...] = (
+    ("Hi Bib", "Hey yourself. I was just alphabetizing your fonts out of spite."),
+    ("how tall is mount everest", "About 8,849 meters. Still shorter than your unread email pile, but only just."),
+    ("I can't focus today", "Pick one task, set 25 minutes, phone face down. I'll guard the notifications like a bouncer."),
+    ("Wie viele Beine hat eine Spinne?", "Acht. Mehr Beine als Geduld, genau wie du beim Warten auf Updates."),
+)
+
+_CLEAN_EXAMPLES: tuple[tuple[str, str], ...] = (
+    ("Hi Bib", "Hey yourself. I was just alphabetizing your fonts out of spite."),
+    ("how tall is mount everest", "About 8,849 meters. Still shorter than your unread email pile, but only just."),
+    ("I can't focus today", "Pick one task, set 25 minutes, phone face down. I'll guard the notifications like a bouncer."),
+    ("Wie viele Beine hat eine Spinne?", "Acht. Mehr Beine als Geduld, genau wie du beim Warten auf Updates."),
+)
+
+
+def persona_chat_messages(*, spicy_mode: bool = True, safety_override: bool = False) -> list[dict[str, str]]:
+    """System prompt plus few-shot turns for conversational replies (byte-identical per mode)."""
+    if safety_override:
+        return [{"role": "system", "content": BIB_SAFETY_SYSTEM_PROMPT}]
+    system = BIB_SPICY_SYSTEM_PROMPT if spicy_mode else BIB_CLEAN_SYSTEM_PROMPT
+    examples = _SPICY_EXAMPLES if spicy_mode else _CLEAN_EXAMPLES
+    messages: list[dict[str, str]] = [{"role": "system", "content": system}]
+    for user_text, bib_text in examples:
+        messages.append({"role": "user", "content": user_text})
+        messages.append({"role": "assistant", "content": bib_text})
+    return messages
+
 
 BIB_SAFETY_SYSTEM_PROMPT = (
     "You are Bib, a local macOS desktop assistant handling a high-risk safety, destructive-action, "
@@ -64,19 +105,20 @@ BIB_SAFETY_SYSTEM_PROMPT = (
 )
 
 # Short, instant spoken fillers emitted when routing escalates to the 8B deep tier.
+# They play while the thinking model plans, so they must be under ~1.5 s of audio.
 _SPICY_ESCALATION_FILLERS: dict[str, str] = {
-    "teach_mode": "One sec, firing up the big brain so you don't break anything.",
-    "multi_step_task": "Hold on, give me a second — actually thinking here.",
-    "complex_goal": "One sec, pulling in the heavy artillery for this mess.",
-    "low_confidence_2b_escalation": "Wait — let me double-check that with the big brain.",
-    "default": "One sec, letting the big brain take this one.",
+    "teach_mode": "Hold on, sketching it out for you.",
+    "multi_step_task": "Okay, that's a combo move. Thinking.",
+    "complex_goal": "Ooh, a real question. Give me a sec.",
+    "low_confidence_2b_escalation": "Hmm, let me double-check that.",
+    "default": "One sec, thinking this through.",
 }
 
 _CLEAN_ESCALATION_FILLERS: dict[str, str] = {
-    "teach_mode": "One sec, switching to the deeper brain to map these steps.",
+    "teach_mode": "One sec, mapping out the steps.",
     "multi_step_task": "Give me a second, thinking through the steps.",
-    "complex_goal": "One sec, pulling in the deeper model for this.",
-    "low_confidence_2b_escalation": "One sec, double-checking that with the deeper model.",
+    "complex_goal": "Good question. One second.",
+    "low_confidence_2b_escalation": "One sec, double-checking that.",
     "default": "One sec, thinking this through.",
 }
 
@@ -135,16 +177,27 @@ def is_safety_context(
     return False
 
 
+_ROAST_LEVEL_INSTRUCTIONS: dict[int, str] = {
+    1: "Roast level: Mild (light teasing, friendly dry wit, keep edge gentle).",
+    2: "Roast level: Medium (sharp playful roasting and dry sarcasm).",
+    3: "Roast level: Extra Spicy (unfiltered playful roasting of messy desktops, chaotic tabs, and questionable choices while staying strictly within hard safety limits).",
+}
+
+
 def get_bib_system_prompt(
     *,
     spicy_mode: bool = True,
     safety_override: bool = False,
     skill_name: str | None = None,
+    roast_level: int = 2,
 ) -> str:
     """Return the active Bib system prompt with mandatory zero-joke safety override."""
     if safety_override:
         return BIB_SAFETY_SYSTEM_PROMPT
     base = BIB_SPICY_SYSTEM_PROMPT if spicy_mode else BIB_CLEAN_SYSTEM_PROMPT
+    if spicy_mode:
+        clamped = max(1, min(3, int(roast_level)))
+        base = f"{base} {_ROAST_LEVEL_INSTRUCTIONS[clamped]}"
     if skill_name:
         return f"{base} Active skill: {skill_name}."
     return base
@@ -177,13 +230,14 @@ def render_safety_confirmation_speech(
 
 
 class PersonaState:
-    """Runtime persona manager holding Bib's Spicy vs Clean toggle state."""
+    """Runtime persona manager holding Bib's Spicy vs Clean toggle and roast level."""
 
-    def __init__(self, *, spicy_mode: bool | None = None) -> None:
+    def __init__(self, *, spicy_mode: bool | None = None, roast_level: int = 2) -> None:
         if spicy_mode is None:
             self._spicy_mode = _parse_bool_env("PLOV_SPICY_MODE", True)
         else:
             self._spicy_mode = bool(spicy_mode)
+        self._roast_level: int = max(1, min(3, int(roast_level)))
 
     @property
     def name(self) -> str:
@@ -194,11 +248,19 @@ class PersonaState:
         return self._spicy_mode
 
     @property
+    def roast_level(self) -> int:
+        return self._roast_level
+
+    @property
     def mode_label(self) -> str:
         return "spicy" if self._spicy_mode else "clean"
 
     def set_spicy(self, enabled: bool) -> dict[str, Any]:
         self._spicy_mode = bool(enabled)
+        return self.get_status()
+
+    def set_roast_level(self, level: int) -> dict[str, Any]:
+        self._roast_level = max(1, min(3, int(level)))
         return self.get_status()
 
     def toggle_spicy(self, enabled: bool | None = None) -> dict[str, Any]:
@@ -217,6 +279,7 @@ class PersonaState:
             spicy_mode=effective_spicy,
             safety_override=safety_override,
             skill_name=skill_name,
+            roast_level=self._roast_level,
         )
 
     def escalation_filler(
@@ -239,8 +302,72 @@ class PersonaState:
             "name": BIB_NAME,
             "spicy_mode": self._spicy_mode,
             "spicy": self._spicy_mode,
+            "roast_level": self._roast_level,
             "persona_mode": self.mode_label,
             "mode_label": "Spicy" if self._spicy_mode else "Clean",
             "jury_safe": not self._spicy_mode,
             "safety_override_enforced": True,
         }
+
+
+# ---------------------------------------------------------------------------
+# Spoken action outcomes (templates in host code, per the frozen model contract)
+# ---------------------------------------------------------------------------
+
+_SPICY_DONE_TEMPLATES: dict[str, tuple[str, ...]] = {
+    "click": ("{label}, done.", "Opened {label}. Too easy.", "{label}. Done before you blinked."),
+    "type": ("Typed it.", "Typed. My fingers never get tired.", "Done, typed it in."),
+    "hotkey": ("Done.", "Shortcut sent.", "Done. Keyboard wizardry."),
+    "scroll": ("Scrolled.", "Scrolled for you."),
+    "undo": ("Undone. We never speak of it again.", "Rolled it back."),
+}
+
+_CLEAN_DONE_TEMPLATES: dict[str, tuple[str, ...]] = {
+    "click": ("{label}, done.", "Opened {label}.", "{label}. Done."),
+    "type": ("Typed it.", "Done, typed it in."),
+    "hotkey": ("Done.", "Shortcut sent."),
+    "scroll": ("Scrolled.",),
+    "undo": ("Undone.", "Rolled it back."),
+}
+
+
+def render_action_done_speech(action: str, label: str = "", *, spicy_mode: bool = True, seed: int = 0) -> str:
+    """Short spoken confirmation after Bib actually executed (and verified) a UI action."""
+    table = _SPICY_DONE_TEMPLATES if spicy_mode else _CLEAN_DONE_TEMPLATES
+    key = "click" if action in {"click", "double_click"} else action
+    options = table.get(key) or ("Done.",)
+    clean_label = (label or "").strip().strip("'\"")
+    if len(clean_label) > 32:
+        clean_label = clean_label[:32].rsplit(" ", 1)[0]
+    template = options[seed % len(options)]
+    if "{label}" in template and not clean_label:
+        return "Done."
+    return template.format(label=clean_label)
+
+
+def render_action_pending_speech(action: str, label: str = "", *, text: str | None = None, keys: str | None = None) -> str:
+    """Spoken hint while a safe action waits on the Approval Card (or a spoken "yes")."""
+    clean_label = (label or "").strip()
+    if action in {"click", "double_click"} and clean_label:
+        return f"Found {clean_label}. Say yes and I'll press it."
+    if action == "type" and text:
+        return f"Ready to type '{text.strip()[:40]}'. Say yes to go."
+    if action == "hotkey" and keys:
+        return f"Ready to send {keys}. Say yes to go."
+    return "Ready. Say yes to go."
+
+
+def render_clarify_question(options: list[str], *, spicy_mode: bool = True) -> str:
+    """Ask which control the user meant instead of guessing (no clicking on vague commands)."""
+    picks = [o.strip() for o in options if o and o.strip()][:3]
+    if len(picks) >= 2:
+        listed = ", ".join(f"'{p}'" for p in picks[:-1]) + f" or '{picks[-1]}'"
+        return f"Which one, {listed}?" if not spicy_mode else f"Gonna need a name here. {listed}?"
+    if len(picks) == 1:
+        return f"Do you mean '{picks[0]}'?"
+    return "Which one exactly? Tell me the name and I'll handle it." if spicy_mode else "Which one exactly? Tell me its name."
+
+
+def render_mishit_speech(announced: str, pressed: str) -> str:
+    """Honest report when the element actually pressed differs from the one Bib announced."""
+    return f"Heads up, I pressed '{pressed}' instead of '{announced}'. Say undo if that's wrong."

@@ -31,6 +31,12 @@ final class BibNotchController {
         var onTalk: @MainActor () -> Void
         var onType: @MainActor () -> Void
         var onToggleVoice: @MainActor () -> Void
+        var onOpenSettings: @MainActor () -> Void = {}
+        var onToggleSpicyMode: @MainActor () -> Void = {}
+        var onToggleCompareMode: @MainActor () -> Void = {}
+        var onFoldAnswer: @MainActor () -> Void = {}
+        var onExpandAnswer: @MainActor () -> Void = {}
+        var onStopSpeaking: @MainActor () -> Void = {}
     }
 
     private enum DefaultsKey {
@@ -70,6 +76,8 @@ final class BibNotchController {
     private var monitors: [Any] = []
     private var observers: [(NotificationCenter, NSObjectProtocol)] = []
     private var foldWork: DispatchWorkItem?
+    /// Folds a short notch answer ~8 s after BIP stops speaking, unless the pointer rests on it.
+    private var answerFoldTask: Task<Void, Never>?
     private var hintWork: DispatchWorkItem?
 
     // Press and drag tracking.
@@ -104,6 +112,23 @@ final class BibNotchController {
     }
 
     var edge: NotchEdge { model.edge }
+
+    /// Where the panel should hang so the notch flows into it: the notch's band at the top
+    /// edge (the panel joins its bottom), or the body itself on the other edges.
+    var panelAnchor: (frame: CGRect, edge: NotchEdge)? {
+        guard let panel, isStarted else { return nil }
+        let regions = BibNotchScene.regions(state: state, model: model)
+        var frame = NotchLayout.globalRect(regions.body, panelFrame: panel.frame)
+        if model.edge == .top {
+            // Join at the menu-bar line (the folded/stage notch bottom), not a taller open deck.
+            let band = model.joinedCutout?.height ?? frame.height
+            frame = CGRect(x: frame.minX, y: frame.maxY - band, width: frame.width, height: band)
+        }
+        return (frame, model.edge)
+    }
+
+    /// Short answers grow out of the notch only on the top edge; elsewhere the panel takes them.
+    var hostsAnswers: Bool { isStarted && model.edge == .top && !model.isDragging }
 
     // MARK: - Lifecycle
 
@@ -197,8 +222,14 @@ final class BibNotchController {
             onTalk: callbacks.onTalk,
             onType: callbacks.onType,
             onToggleVoice: callbacks.onToggleVoice,
+            onOpenSettings: callbacks.onOpenSettings,
             onOpenChat: { [weak self] in self?.openChat() },
-            onCollapse: { [weak self] in self?.collapse() }
+            onCollapse: { [weak self] in self?.collapse() },
+            onToggleSpicyMode: callbacks.onToggleSpicyMode,
+            onToggleCompareMode: callbacks.onToggleCompareMode,
+            onFoldAnswer: callbacks.onFoldAnswer,
+            onExpandAnswer: callbacks.onExpandAnswer,
+            onStopSpeaking: callbacks.onStopSpeaking
         )
         let frame = CGRect(origin: .zero, size: model.panelSize)
         let panel = BibNotchPanel(contentRect: frame)
@@ -298,6 +329,7 @@ final class BibNotchController {
         if let pill = regions.clearPill { rects.append(pill.insetBy(dx: -4, dy: -4)) }
         if let caption = regions.caption { rects.append(caption) }
         if let permission = regions.permission { rects.append(permission) }
+        if let settings = regions.settings { rects.append(settings) }
         return rects
     }
 
@@ -396,6 +428,10 @@ final class BibNotchController {
     }
 
     private func handleGlobalMouseDown(at global: CGPoint) {
+        if isStarted, state.isNotchAnswerVisible, !pointerIsOverNotch(global) {
+            callbacks.onFoldAnswer()
+            return
+        }
         guard isStarted, state.notchState == .expanded else { return }
         if !pointerIsOverNotch(global) {
             collapse()
@@ -406,6 +442,10 @@ final class BibNotchController {
     private func handleKeyDown(keyCode: UInt16) -> Bool {
         // Escape folds the open deck; the plan card answers Escape itself.
         guard keyCode == 53, isStarted, state.pendingApproval == nil else { return false }
+        if state.isNotchAnswerVisible {
+            callbacks.onFoldAnswer()
+            return true
+        }
         if state.notchState == .expanded {
             collapse()
             return true
@@ -536,7 +576,7 @@ final class BibNotchController {
         persistPlacement()
         relayout(animated: true)
         handlePointerMoved(to: NSEvent.mouseLocation)
-        logger.info("Bib notch placed on \(self.model.edge.rawValue, privacy: .public) edge, offset \(Double(self.alongOffset), privacy: .public)")
+        logger.info("BIP notch placed on \(self.model.edge.rawValue, privacy: .public) edge, offset \(Double(self.alongOffset), privacy: .public)")
     }
 
     // MARK: - Following the hand
@@ -594,6 +634,7 @@ final class BibNotchController {
             _ = BibNotchScene.regions(state: state, model: model)
             _ = state.pendingApproval
             _ = state.isGlassPanelOpen
+            _ = state.isNotchAnswerVisible
             _ = state.simulateNotch
         } onChange: { [weak self] in
             DispatchQueue.main.async {
@@ -608,6 +649,7 @@ final class BibNotchController {
 
     private func stateDidChange() {
         guard let panel else { return }
+        syncAnswerAutoFold()
         if !model.isDragging {
             relayout(animated: true)
             // Cards appearing or leaving under a still pointer send no mouse
@@ -624,6 +666,38 @@ final class BibNotchController {
                 panel.makeKey()
             } else if panel.isKeyWindow {
                 panel.resignKey()
+            }
+        }
+    }
+
+    /// Starts or stops the answer's fold timer. Idle time only counts while BIP is silent,
+    /// the text has finished arriving and the pointer is elsewhere.
+    private func syncAnswerAutoFold() {
+        let showing = BibNotchScene.notchAnswer(state: state, model: model) != nil
+        if !showing {
+            answerFoldTask?.cancel()
+            answerFoldTask = nil
+            return
+        }
+        guard answerFoldTask == nil else { return }
+        answerFoldTask = Task { @MainActor [weak self] in
+            var idle: TimeInterval = 0
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(500))
+                guard let self, !Task.isCancelled else { return }
+                guard BibNotchScene.notchAnswer(state: self.state, model: self.model) != nil else {
+                    self.answerFoldTask = nil
+                    return
+                }
+                let busy = self.state.isVoiceSpeaking
+                    || self.state.panelSession.isStreamingBibTurn
+                    || self.pointerIsOverNotch(NSEvent.mouseLocation)
+                idle = busy ? 0 : idle + 0.5
+                if idle >= 8 {
+                    self.answerFoldTask = nil
+                    self.callbacks.onFoldAnswer()
+                    return
+                }
             }
         }
     }
@@ -773,7 +847,7 @@ final class BibNotchController {
     private var snapshotActions: BibNotchActions {
         BibNotchActions(
             onApprove: {}, onAdjust: {}, onDecline: {}, onClear: {},
-            onTalk: {}, onType: {}, onToggleVoice: {}, onOpenChat: {}, onCollapse: {}
+            onTalk: {}, onType: {}, onToggleVoice: {}, onOpenSettings: {}, onOpenChat: {}, onCollapse: {}
         )
     }
 }

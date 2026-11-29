@@ -6,11 +6,13 @@ Every partner technology in **Bib** plays a concrete, user-visible role in the d
 
 | Partner | Real Role in Bib | Default / Offline Behavior | Online Behavior | Key Code & Endpoints |
 |---|---|---|---|---|
-| **Distil Labs** | Fine-tuned on-device `AX tree → 6-key JSON` decision SLM + reproducible held-out eval vs. base model | 100% offline via local Metal `llama-server` (`:8080`) + strict JSON schema grammar | Distil CLI synthgen / training / eval (human-gated) | [`distil/`](../distil/README.md), [`engine/server.py`](../engine/server.py) (`prune_elements_contract_v2`, `DECISION_JSON_SCHEMA`, `GET /api/traces/export`) |
+| **Distil Labs** | Fine-tuned on-device `AX tree → 6-key JSON` decision SLM, Drawing DSL dataset for `Qwen3.5-4B`, and reproducible held-out eval vs. base model | 100% offline via local Metal `llama-server` (`:8080`) + strict JSON schema grammar | Distil CLI synthgen / training / eval (human-gated) | [`distil/`](../distil/README.md), [`distil/data/drawing/`](../distil/data/drawing/README.md), [`engine/server.py`](../engine/server.py) (`prune_elements_contract_v2`, `DECISION_JSON_SCHEMA`, `GET /api/traces/export`) |
+| **F13** | Live interactive SVG explanations (ER tables, spending charts, code flows, lasso breakdowns) with animated draw-on reveal, hover/click part highlighting, and Bib pointing while speaking + SVG-to-3D buddy silhouettes | Fast offline **Bib Drawing DSL** streaming per-shape strokes from local Qwen (`IncrementalPartParser`, 0 cloud bytes) + <1 ms deterministic DSL fallback | Streams editable SVGs from `POST https://api.f13.com/v1/generations` (`Authorization: Bearer f13_sk_live_*`) consuming SSE `delta`, `diagram.parts`, `saved`, `done` frames | [`engine/f13_draw.py`](../engine/f13_draw.py), [`engine/drawing_dsl.py`](../engine/drawing_dsl.py), `POST /api/draw`, `POST /api/draw/stream`, [`InteractiveDrawingCanvas.tsx`](../buddy-ui/src/components/InteractiveDrawingCanvas.tsx) |
 | **ClickHouse (`chDB`)** | Embedded local SQL action memory, time-saved analytics, top-apps insights, latency telemetry, 2FA audit log, and Distil trace store | 100% offline in-process `chdb` (`MergeTree`) in `engine/` (~2–5 ms queries) | Optional batch sync to ClickHouse Cloud (`POST /api/stats/sync`) | [`engine/telemetry.py`](../engine/telemetry.py), `GET /api/stats`, `GET /api/memory`, [`ClickHouseStatsPopover.tsx`](../buddy-ui/src/components/ClickHouseStatsPopover.tsx) |
 | **Gradium** | Hybrid voice output & push-to-talk speech loop | 100% offline local **Phonon 31M** (`ptts`, `gradium/phonon-31m-en`) with sentence-chunked streaming playback | Optional Gradium Realtime WS TTS & ASR (`GRADIUM_API_KEY`), auto-falls back to Phonon | [`engine/voice.py`](../engine/voice.py), `POST /api/voice/stream-turn`, `/api/voice/speak`, `/api/voice/mode`, `/api/voice/toggle` |
 | **Vonage** | Verify v2 2FA safety circuit-breaker for high-risk / destructive desktop actions | Offline Airplane Mode 6-digit sandbox gate (still blocks mutation until verified) | Live Vonage Verify v2 SMS OTP (`POST https://api.nexmo.com/v2/verify`) via `VONAGE_API_KEY` + `VONAGE_API_SECRET` | [`engine/vonage_2fa.py`](../engine/vonage_2fa.py), `POST /api/2fa/start`, `POST /api/2fa/verify`, [`Vonage2FAModal.tsx`](../buddy-ui/src/components/Vonage2FAModal.tsx) |
 | **Tavily** | Opt-in **Online Research Mode** for factual / current-info questions with PII scrubbing and source citations | **Offline stays default** (`online_research_enabled = false`, 0 bytes sent); falls back cleanly to local Qwen if Wi-Fi drops | Searches `POST https://api.tavily.com/search` (`TAVILY_API_KEY`), labels answer unmistakably as **`ONLINE · TAVILY`** with clickable sources & byte counter | [`engine/tavily_search.py`](../engine/tavily_search.py), `GET /api/research/status`, `POST /api/research/mode`, `POST /api/research/search`, [`SpeechBubble.tsx`](../buddy-ui/src/components/SpeechBubble.tsx) |
+| **Google Gemini** | Writes Bib's spoken answer in Online Research mode, grounded only on the Tavily sources | Never called offline or with Online Research off (0 bytes); Tavily's own answer or local Qwen is used instead | `POST .../v1beta/models/{GEMINI_MODEL}:generateContent` (`x-goog-api-key` header), 503 fallback chain, 429 turns it off for the session, labelled **`ONLINE · TAVILY + GEMINI`** | [`engine/gemini_answer.py`](../engine/gemini_answer.py), `GET /api/research/status` (`gemini` block), [`BUILT_WITH_GEMINI.md`](notes/BUILT_WITH_GEMINI.md) |
 | **Aikido Security** | Continuous repo SAST / SCA / secret hygiene & PR gating | `.aikido` repo policy + local secret/loopback/dependency pre-scans verified clean | Aikido GitHub App PR gating + CI `aikido-local-scanner` job when `AIKIDO_API_KEY` is set + free `@aikidosec/safe-chain` | [`.aikido`](../.aikido), [`.github/workflows/aikido-security.yml`](../.github/workflows/aikido-security.yml), [`docs/aikido.md`](aikido.md) |
 
 ---
@@ -68,13 +70,39 @@ Every partner technology in **Bib** plays a concrete, user-visible role in the d
 
 ---
 
-## 6. Aikido Security — Continuous Code & Secret Hygiene
+## 6. Google Gemini — Grounded Spoken Answers (Online Research)
+
+- **Where it runs:** [`engine/gemini_answer.py`](../engine/gemini_answer.py), called from `POST /api/command` right after a successful Tavily search, both when Bib pre-routes a factual question and when the local model emits `web_search`.
+- **What it does:** turns the Tavily snippets into a short answer (at most two sentences, no markdown or URLs) that Bib speaks through Gradium. If the sources do not answer the question, Gemini says so instead of guessing.
+- **What leaves the Mac:** only the PII-scrubbed query (after `scrub_query_pii()`) and the public Tavily snippets. Screen contents, AX trees and local files are never sent. Request bytes are added to `bytes_sent_cloud` in chDB.
+- **Models and limits:** the model is read from `GEMINI_MODEL` (default `gemini-4-neon`), and on `503` the client tries `GEMINI_FALLBACK_MODELS` in order. On `429` the project spend cap was hit: Gemini answers turn off for the session, `GET /api/research/status` reports `gemini.spend_cap_hit: true`, and Bib keeps using Tavily's answer. There are no retry loops.
+- **Keys:** `GEMINI_API_KEY` comes from the local `.env` only and is sent as the `x-goog-api-key` header, never in a URL or a log. Set `PLOV_GEMINI_ANSWERS=0` to switch Gemini off.
+- **Offline:** with Online Research off (the default) or the network down, Gemini is never called and Bib's answers stay 100% local.
+- **Tests:** [`engine/tests/test_gemini_answer.py`](../engine/tests/test_gemini_answer.py) covers the header-only key, grounded prompt, 503 fallback, 429 shutoff and offline degrade with a mocked transport (no paid calls).
+
+---
+
+## 7. Aikido Security — Continuous Code & Secret Hygiene
 
 - **What it does:** Protects the repository against leaked partner API keys, unsafe network binds, and vulnerable dependencies.
 - **In-repo setup:**
   - [`.aikido`](../.aikido) excludes only local build/venv/model caches while keeping all Python, TypeScript, and Swift source code scanned.
   - [`.github/workflows/aikido-security.yml`](../.github/workflows/aikido-security.yml) runs automated secret scanning, loopback/bind checks, npm audit, and (once `AIKIDO_API_KEY` is added) `aikidosecurity/local-scanner`.
   - [`docs/aikido.md`](aikido.md) documents the 2-minute free Developer plan setup, Docker CLI scan command, free no-token `@aikidosec/safe-chain` install shield, and local pre-scan results (0 real secrets in HEAD, 0 unsafe `0.0.0.0` binds, 0 prod npm vulnerabilities in `buddy-ui/`).
+
+---
+
+## 7. F13 — Interactive Vector Graphics & Fast Local Drawing DSL
+
+- **What it does:** Lets Bib draw live, editable vector diagrams (`schema`, `chart`, `flow`, `callout`, `annotate`, `diagram`) directly inside the glass answer panel and click-through macOS overlay — with animated stroke draw-on reveal, hover/click part highlighting, one-click Copy SVG, and Bib pointing at each part while narrating.
+- **Official F13 Developer API (`https://docs.f13.com`):**
+  - Endpoint: `POST https://api.f13.com/v1/generations` (`Content-Type: application/json`, `Idempotency-Key: <uuid>`) returning `text/event-stream` (`delta` SVG chunks, `diagram` metadata with named `parts`, `saved` asset, `done`, `error`).
+  - **Required key type:** `https://api.f13.com` requires a workspace bearer key in **`f13_sk_live_<43 chars>`** format (`Authorization: Bearer f13_sk_live_...`, loaded at runtime via `F13_API_KEY` or `F13_KEY_PATH`, default `~/.config/f13/hack.key`; never logged or committed). Keys with an `f13_esp_*` prefix are rejected with `401 Invalid or expired access token` on `https://api.f13.com` unless pointed at a custom ESP endpoint via `F13_API_BASE_URL`.
+  - **Feature flag:** `F13_ENABLED=auto` (default) automatically switches live F13 on as soon as a compatible `f13_sk_live_*` key (or custom `F13_API_BASE_URL`) is present; `POST /api/draw/mode` switches between `auto`, `f13`, and `local` at runtime.
+- **Offline fallback & speed optimization:**
+  - When offline, unconfigured, or on any F13 error/timeout, Bib falls back automatically to its compact **Drawing DSL** (`engine/drawing_dsl.py`), streaming individual shapes (`IncrementalPartParser`) from local Apple Silicon `llama-server` (`0 bytes` cloud egress, **3–5× faster Time-to-First-Stroke** than waiting for full JSON) with a **<1 ms** deterministic instant fallback.
+  - Both F13 SVGs and compiled DSL SVGs pass through `sanitize_and_index_svg()` (stripping `<script>`, `<foreignObject>`, `on*`, and `javascript:` URIs) and share the same interactive `[data-part-id]` layer in `buddy-ui` and native Swift `app/`.
+  - Training handoff for a dedicated fast **`Qwen3.5-4B`** drawing student lives in [`distil/data/drawing/`](../distil/data/drawing/README.md) (`60` seeds + `24` held-out test rows, validated with zero leakage).
 
 ---
 

@@ -15,7 +15,7 @@ struct OverlayCanvasView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var shouldRenderOverlay: Bool {
-        state.beamMode.isVisible || state.isVoiceListening || state.lassoSession.isVisible || state.activeComparison != nil
+        state.beamMode.isVisible || state.isVoiceListening || state.lassoSession.isVisible || state.activeComparison != nil || state.drawingOverlay.isVisible
     }
 
     private var effectiveBeamMode: BeamMode {
@@ -69,7 +69,9 @@ struct OverlayCanvasView: View {
             Color.clear
 
             if shouldRenderOverlay {
-                if !panelOwnsGlow {
+                // The notch is BIP's signal for listening, thinking and done. The window/screen
+                // edge beam stays only for the safety freeze, where a still red edge means stop.
+                if !panelOwnsGlow && state.beamMode == .alert {
                     perimeterOrWindowBeam
                         .transition(.opacity)
                 }
@@ -155,7 +157,7 @@ struct OverlayCanvasView: View {
                 }
             }
 
-            // Rank #1: Flying Bib cursor buddy along quadratic Bezier arc + Boreal Aurora glow trail,
+            // Rank #1: Flying BIP cursor buddy along quadratic Bezier arc + Boreal Aurora glow trail,
             // seamlessly shared across single-target pointing, lasso match, and progressive Teach Mode.
             if let flightTarget = flyingTargetLocalRect,
                (state.beamMode.isVisible || state.hasActiveAnnotations) {
@@ -184,15 +186,19 @@ struct OverlayCanvasView: View {
                 .transition(.opacity)
             }
 
-            if let panelRect = localPanelRect {
-                BibActivationGlowView(
-                    activationCount: state.panelSession.activationCount,
-                    panelRect: panelRect,
-                    screenSize: screenFrame.size
-                )
+            if isPrimaryScreen && state.drawingOverlay.isVisible {
+                DrawingOverlayCardView(drawingState: state.drawingOverlay)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+                    .padding(.top, max(54, topSafeInset + 22))
+                    .padding(.trailing, 24)
+                    .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .topTrailing)))
             }
+
+            // No screen-edge activation glow: the notch itself is BIP's signal, and a light
+            // sweeping in from the screen border read as a glitch in live use.
         }
         .frame(width: screenFrame.width, height: screenFrame.height)
+        .environment(\.bipEyeTheme, state.eyeTheme)
         .animation(reduceMotion ? PlovMotion.reducedFade : PlovMotion.glassSettle, value: state.beamMode)
         .animation(reduceMotion ? PlovMotion.reducedFade : PlovMotion.glassSettle, value: state.isVoiceListening)
         .animation(reduceMotion ? PlovMotion.reducedFade : PlovMotion.glassSettle, value: state.teachSession?.activeStepIndex)
@@ -250,7 +256,7 @@ struct OverlayCanvasView: View {
 
     private var stageStatusPill: some View {
         let palette = BeamPalette.forMode(effectiveBeamMode)
-        let titleText = state.beamMode.isVisible ? state.beamMode.label : "Bib Listening"
+        let titleText = state.beamMode.isVisible ? state.beamMode.label : "BIP Listening"
 
         return HStack(spacing: 8) {
             Circle()

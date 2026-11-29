@@ -112,7 +112,7 @@ public struct PlanPreview: Sendable, Equatable {
 
         if isSerious {
             headline = "This step needs your confirmation"
-            detail = Self.readableSafetyReason(safetyReason) ?? "Bib will not act until you confirm"
+            detail = Self.readableSafetyReason(safetyReason) ?? "BIP will not act until you confirm"
 
         }
 
@@ -136,16 +136,16 @@ public struct PlanPreview: Sendable, Equatable {
         let quoted = keyword.isEmpty ? "this" : "“\(keyword)”"
         switch kind {
         case "destructive_target":
-            return "\(quoted.prefix(1).uppercased() + quoted.dropFirst()) may not be undoable, so Bib waits for you"
+            return "\(quoted.prefix(1).uppercased() + quoted.dropFirst()) may not be undoable, so BIP waits for you"
         case "destructive_prompt":
-            return "The request mentions \(quoted), so Bib waits for you"
+            return "The request mentions \(quoted), so BIP waits for you"
         case "destructive_hotkey":
-            return "\(keyword.isEmpty ? "This shortcut" : keyword) can change things, so Bib waits for you"
+            return "\(keyword.isEmpty ? "This shortcut" : keyword) can change things, so BIP waits for you"
         case "destructive_text":
-            return "The text includes \(quoted), so Bib waits for you"
+            return "The text includes \(quoted), so BIP waits for you"
         default:
             // Already a sentence, or a code we do not know: show it as is.
-            return reason.contains("_") && !reason.contains(" ") ? "Bib will not act until you confirm" : reason
+            return reason.contains("_") && !reason.contains(" ") ? "BIP will not act until you confirm" : reason
         }
     }
 

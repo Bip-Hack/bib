@@ -429,6 +429,7 @@ struct BuddyContentSurfaceView: View {
         }
         .animation(reduceMotion ? PlovMotion.reducedFade : PlovMotion.glassSettle, value: isWebReady)
         .animation(reduceMotion ? PlovMotion.reducedFade : PlovMotion.glassSettle, value: state.voicePermissionIssue)
+        .environment(\.bipEyeTheme, state.eyeTheme)
     }
 
     private var isWebReady: Bool {
@@ -460,7 +461,7 @@ struct BuddyContentSurfaceView: View {
             .padding(.top, 2)
 
             VStack(spacing: 4) {
-                Text("Bib")
+                Text("BIP")
                     .font(.system(size: 14, weight: .semibold, design: .rounded))
                     .foregroundStyle(.white)
 
@@ -502,7 +503,7 @@ struct BuddyContentSurfaceView: View {
                             : Color(red: 0.31, green: 0.56, blue: 1.0)
                     )
                 )
-                .help(state.isVoiceListening ? "Stop listening and send to Bib" : "Talk to Bib (or hold ⌥Space)")
+                .help(state.isVoiceListening ? "Stop listening and send to BIP" : "Talk to BIP (or hold ⌥Space)")
 
                 Button(action: onToggleVoiceOutput) {
                     HStack(spacing: 4) {
@@ -518,7 +519,7 @@ struct BuddyContentSurfaceView: View {
                             : Color(red: 1.0, green: 0.35, blue: 0.32)
                     )
                 )
-                .help(state.isVoiceEnabled ? "Mute Bib Voice Output (⌥⌘V)" : "Unmute Bib Voice Output (⌥⌘V)")
+                .help(state.isVoiceEnabled ? "Mute BIP Voice Output (⌥⌘V)" : "Unmute BIP Voice Output (⌥⌘V)")
             }
 
             HStack(spacing: 8) {
@@ -664,7 +665,7 @@ private struct BuddyPanelRootView: View {
                     )
                 }
                 .buttonStyle(.plain)
-                .help("Toggle Base vs Bib Compare Mode (⌥⌘C)")
+                .help("Toggle Base vs BIP Compare Mode (⌥⌘C)")
 
                 Button(action: onToggleSpicyMode) {
                     HStack(spacing: 3.5) {
@@ -701,8 +702,8 @@ private struct BuddyPanelRootView: View {
                 .buttonStyle(.plain)
                 .help(
                     state.isSpicyMode
-                        ? "Bib Spicy mode ON — click for Jury-Safe Clean mode (⌥⌘S)"
-                        : "Bib Clean mode (Jury-Safe) — click for Spicy mode (⌥⌘S)"
+                        ? "BIP Spicy mode ON — click for Jury-Safe Clean mode (⌥⌘S)"
+                        : "BIP Clean mode (Jury-Safe) — click for Spicy mode (⌥⌘S)"
                 )
 
                 Button(action: onTalkMicTapped) {
@@ -749,8 +750,8 @@ private struct BuddyPanelRootView: View {
                 .buttonStyle(.plain)
                 .help(
                     state.isVoiceListening
-                        ? "Stop listening & send to Bib (or release ⌥Space)"
-                        : "Talk to Bib (Click Mic or Hold ⌥Space)"
+                        ? "Stop listening & send to BIP (or release ⌥Space)"
+                        : "Talk to BIP (Click Mic or Hold ⌥Space)"
                 )
 
                 Button(action: onToggleVoiceOutput) {
@@ -841,7 +842,7 @@ private struct BuddyPanelRootView: View {
                             .background(.black.opacity(0.55), in: Circle())
                     }
                     .buttonStyle(.plain)
-                    .help("Open Full HUD (⌥⌘H)")
+                    .help("Open Control Room (⌥⌘H)")
                 }
             }
             .padding(.horizontal, 14)

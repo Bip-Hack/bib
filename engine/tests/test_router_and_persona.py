@@ -292,6 +292,8 @@ def test_command_low_confidence_escalation_emits_filler_and_falls_back_gracefull
     test_voice = HybridVoiceDaemon(mode="offline_phonon", enabled=True)
     spoken: list[str] = []
     monkeypatch.setattr(test_voice, "speak_nonblocking", lambda text, play=True: spoken.append(text))
+    # This test covers the missing-8B fallback; a nearly full disk on the test machine would take the disk-guard branch instead.
+    monkeypatch.setattr(router, "get_free_disk_gb", lambda _path=None: 100.0)
 
     # Case 1: 8B server available -> 2B target_id miss escalates to 8B with "One sec..." filler
     async def _healthy_both(_client: httpx.AsyncClient, _url: str) -> bool:
@@ -336,7 +338,8 @@ def test_command_low_confidence_escalation_emits_filler_and_falls_back_gracefull
 
     try:
         with TestClient(server.app) as client:
-            resp = client.post("/api/command", json={"prompt": "click Search", "dry_run": True})
+            # Not an exact on-screen name, so the 2B decides (and misses) before escalating.
+            resp = client.post("/api/command", json={"prompt": "click the magnifier", "dry_run": True})
             assert resp.status_code == 200
             body = resp.json()
             assert body["escalated_from_2b"] is True
@@ -355,6 +358,8 @@ def test_command_low_confidence_escalation_emits_filler_and_falls_back_gracefull
                 cache_dirs=[tmp_path],
                 enable_lazy_spawn=False,
                 health_checker=lambda _c, u: asyncio.sleep(0, result=u.endswith(":18080")),
+                # The 8B is missing on purpose; the disk guard must not depend on this machine's free space.
+                min_free_gb=0.0,
             )
             monkeypatch.setattr(server, "model_router", offline_8b_router)
 

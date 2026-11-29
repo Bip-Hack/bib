@@ -5,7 +5,6 @@ and the point/click -> approval card -> AXPress dispatch loop.
 from __future__ import annotations
 
 import atexit
-import json
 import os
 import shutil
 import sys
@@ -143,12 +142,13 @@ def test_plain_chat_hey_returns_real_answer_and_text_not_placeholder(
 
     try:
         with TestClient(server.app) as client:
-            # (a1) Base Qwen3.5-2B provides direct text in Contract v2 answer
+            # (a1) Conversation is always voiced by Bib's persona generator, even when the
+            # decision model drafted its own (non-contract) answer text.
             r1 = client.post("/api/command", json={"prompt": "hey", "dry_run": True})
             assert r1.status_code == 200
             d1 = r1.json()
             assert d1["action"] == "answer"
-            assert d1["text"] == "Hey! I'm Bib, running locally on your Mac. How can I help?"
+            assert d1["text"] == "I can guide you around Finder, point at buttons, and answer questions offline."
             assert d1["speech"] == d1["text"]
             assert server.BASE_SYSTEM_PROMPT.startswith("You are Bib,")
             assert server.CONVERSATIONAL_SYSTEM_PROMPT.startswith("You are Bib,")

@@ -180,12 +180,14 @@ class TelemetryStore:
 
         if not force_sqlite and _chdb_session is not None:
             try:
+                self.recording_enabled: bool = True
                 self._init_chdb()
                 return
             except Exception as exc:
                 print(f"[plov-telemetry] chDB init failed ({exc}); falling back to SQLite.")
                 self._session = None
 
+        self.recording_enabled = True
         self._init_sqlite()
 
     @property
@@ -371,6 +373,8 @@ class TelemetryStore:
             "success": 1 if success else 0,
             "bytes_sent_cloud": max(0, _safe_int(bytes_sent_cloud)),
         }
+        if not getattr(self, "recording_enabled", True):
+            return row
         with self._lock:
             if self._backend == "chdb":
                 self._chdb_insert_json(f"{self._db}.agent_actions", row)
@@ -820,6 +824,28 @@ class TelemetryStore:
             "action_breakdown": action_breakdown,
             "recent_actions": recent_actions,
             "engine": self.engine_label,
+        }
+
+    def set_recording_enabled(self, enabled: bool) -> bool:
+        self.recording_enabled = bool(enabled)
+        return self.recording_enabled
+
+    def clear_memory(self) -> dict[str, Any]:
+        """Clear stored ClickHouse chDB / SQLite action history and traces."""
+        with self._lock:
+            if self._backend == "chdb":
+                self._chdb_query(f"TRUNCATE TABLE IF EXISTS {self._db}.agent_actions")
+                self._chdb_query(f"TRUNCATE TABLE IF EXISTS {self._db}.distil_traces")
+            else:
+                assert self._sqlite is not None
+                self._sqlite.execute("DELETE FROM agent_actions")
+                self._sqlite.execute("DELETE FROM distil_traces")
+                self._sqlite.commit()
+        return {
+            "ok": True,
+            "cleared": True,
+            "engine": self.engine_label,
+            "remaining_actions": 0,
         }
 
     def get_memory_summary(self, recent_limit: int = 8) -> dict[str, Any]:

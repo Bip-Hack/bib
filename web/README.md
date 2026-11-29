@@ -1,24 +1,52 @@
-# `web/` — Bib Landing Page
+# `web/`: the BIP landing page
 
-Apple-grade dark-obsidian landing page and interactive benchmark showcase for **Bib**, built with React 19, Vite, TypeScript, Tailwind CSS, and Libraries.dev's [`bot-avatars`](https://libraries.dev/bots.html) + [`border-beam`](https://libraries.dev/beam).
+The browser viewport is a Mac screen and the notch at the top is BIP. Hold `⌥ Space` (or press and hold the key caps; tap on phones) and the notch melts into a listening pill, types the question, thinks, drops a liquid droplet that travels down the page, sharpens into a pointer on the Dark appearance in a mock System Settings window, grows a reply, and flows back into the notch.
+
+React 19, Vite, TypeScript, Tailwind 4. No 3D library yet: BIP in the notch is one WebGL2 fragment shader.
 
 ## Sections
 
-1. **Interactive Hero** — Features Bib's default fluffy white furry **Ghost** buddy (`PlovGhostBuddy` wrapping [`bot-avatars`](https://libraries.dev/bots) MIT `type="ghost"`, `shading="fabric"`, `face="eyes"`) with cursor-tracking dark oval eyes, interactive posture pills (`Idle Float`, `Thinking`, `Point / Fly`, `Happy`, `2FA Alert`), click-hop, `whirl` spin toggle, and a 1-click **Companion & F13 Vector Buddy Switcher** (`Ghost`, `Plush King`, `Cyber Hacker`, `Cozy Dev`, `Grandmaster`, plus custom 100×100 SVG `path` silhouettes for **Berlin Bear** and **Chess Knight**).
-2. **Cloud vs. Bib Local Speed Race** — Interactive 4-step macOS workflow benchmark backed by Apple M1 Max measurements (`AXUIElement` 33–70 ms, `Qwen3.5-0.8B` Metal 150–240 ms, `chDB` 2.7 ms, `Phonon` TTS <50 ms = ~240–350 ms/step vs. ~3,000 ms/step cloud VLM loop).
-3. **Crimson Safety Freeze & Vonage 2FA Preview** — Interactive `Delete Folder` destructive trap that flips the window's `BorderBeam` to pulsing Crimson, freezes cursor `CGEvent` execution, and presents the Vonage Verify v2 2FA circuit-breaker.
-4. **Architecture & 6-Partner Strip** — Local `127.0.0.1` loopback topology across **Distil Labs**, **F13**, **ClickHouse (`chDB`)**, **Gradium**, **Vonage**, and **Aikido Security**.
-5. **3-Command Quickstart Footer** — Copy-paste commands (`./start-sample.sh` and `swift run --package-path app PlovApp`) + repository link (`https://github.com/Plov-hack/bib`).
+1. **Hero**: headline, hold-to-ask key caps, mock System Settings (click Dark yourself afterwards).
+2. **Meet BIP**: stage for the 3D object (see below), with the chosen render as poster.
+3. **It points**: Teach mode in a mock Mail window. Three steps (ring, spotlight, arrow, numbered badges); the droplet points at each, and steps advance as you click.
+4. **It asks first / Risky things stop cold**: pinned scroll. The notch flows into an Approval Card (`↵` / `esc`), then the danger case freezes the page with a crimson screen rim and a one-time-code gate (demo code `482 916`).
+5. **Offline**: a Wi-Fi switch you flip (menu-bar icon follows), the README's offline check, the local loop with honest partner roles, feasibility latencies labelled as measured on an M1 Max.
+6. **Voice**: spicy vs clean lines; the notch goes smug, or flat and serious for destructive asks.
+7. **Install + close**: commands from the repo README.
 
-## Local Development & Verification
+## BIP, the creature (`src/bip/`)
+
+Self-contained, so the final mascot form can be swapped without touching sections.
+
+| File | What |
+|---|---|
+| `shader.ts` | SDF fragment shader: notch, pill, card, droplet and label are one smooth-union field (real metaball split/merge); eyes with heavy flat upper lids; hairline rim; contact shadow |
+| `moods.ts` | Eye vocabulary as poses: idle (deadpan half-lidded), listening, thinking, pointing, speaking, smug, approval, danger, happy, serious, sleepy |
+| `engine.ts` | Springs between poses, lid blinks, cursor saccades, mood arbitration, droplet choreography |
+| `themes.ts` | Eye light: Porcelain (default), Ice, Ember. `?theme=porcelain\|ice\|ember`, persisted in localStorage |
+| `BipNotch.tsx` | Mounts the canvas and label overlay; CSS fallback without WebGL2 |
+
+```ts
+import { bip } from './bip';
+bip.request('owner', 'listening');      // most recent live request wins
+bip.release('owner');
+await bip.pointAt(() => el.getBoundingClientRect(), { label: 'That one.' }, 'owner');
+await bip.recall('owner');
+bip.celebrate();                        // ^ ^ and a hop
+```
+
+`prefers-reduced-motion`: no idle motion, morphs snap in about 150 ms, the droplet appears at its target instead of travelling.
+
+## 3D object slot
+
+`src/components/BipObject.tsx` renders `.meet-stage` with an empty `[data-bip3d-slot]` over the poster (`public/bip/bip-object.webp`, the chosen round-3 render). Mount `createBip(slot)` from `design/bip3d` there and set `data-live="true"` on `.meet-stage` to fade the poster out.
+
+## Develop
 
 ```bash
 npm --prefix web install
-npm --prefix web run typecheck
-npm --prefix web run build
-npm --prefix web run dev
+npm --prefix web run dev     # http://127.0.0.1:5174
+npm --prefix web run build   # typecheck + build
 ```
 
-## Deployment
-
-Includes [`vercel.json`](vercel.json) configured for zero-config static Vite SPA deployment (`dist/`). Keep personal contact details strictly out of all public web pages.
+Fonts are self-hosted in `public/fonts` (General Sans and Switzer from Fontshare, Fragment Mono from Google Fonts). `vercel.json` serves the static build.

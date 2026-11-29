@@ -29,6 +29,31 @@ struct PlovCoreTests {
         #expect(event.model == "qwen3.5-0.8b-distil")
     }
 
+    @Test("Decodes browser mode results with their online/offline source label")
+    func decodesBrowserModeSourceLabel() throws {
+        let payload = """
+        {
+          "type": "result",
+          "state": "default",
+          "beam": "done",
+          "action": "browser_guide",
+          "target_rect": { "x": 925, "y": 128, "w": 56, "h": 46 },
+          "x": 953,
+          "y": 151,
+          "speech": "Gmail is open. Step 1: open the search options.",
+          "text": "1. Open the search options.",
+          "source_label": "Online · Safari",
+          "model": "Bib Browser Mode"
+        }
+        """
+
+        let event = try JSONDecoder().decode(PlovEvent.self, from: Data(payload.utf8))
+        #expect(event.action == "browser_guide")
+        #expect(event.sourceLabel == "Online · Safari")
+        #expect(event.beam == .done)
+        #expect(event.targetRect == TargetRect(x: 925, y: 128, width: 56, height: 46))
+    }
+
     @Test("Synthesizes target rect from bare x/y coordinates and promotes base model to amber beam")
     func synthesizesPointRectAndBaseBeam() throws {
         let payload = """

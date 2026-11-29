@@ -515,6 +515,9 @@ class HybridVoiceDaemon:
         self._playback_gen: int = 0
         self._speaking: bool = False
         self._on_speaking_change = on_speaking_change
+        self.volume: float = 0.85
+        self.language: str = "en"
+        self.offline_only: bool = False
 
     @property
     def api_key(self) -> str:
@@ -595,7 +598,7 @@ class HybridVoiceDaemon:
         return session
 
     def get_status(self) -> dict[str, Any]:
-        if self.mode == "offline_phonon":
+        if self.offline_only or self.mode == "offline_phonon":
             active = "offline_phonon"
         elif self.mode == "online_gradium":
             active = "online_gradium" if self.online_configured else "offline_phonon"
@@ -604,9 +607,11 @@ class HybridVoiceDaemon:
 
         whisper_bin, whisper_model = discover_whisper_cli()
         return {
-            "mode": self.mode,
+            "mode": "offline_phonon" if self.offline_only else self.mode,
             "enabled": self.enabled,
             "voice_enabled": self.enabled,
+            "volume": round(max(0.0, min(1.0, self.volume)), 2),
+            "language": self.language,
             "speaking": self._speaking,
             "active_provider": active,
             "last_provider": self._last_provider,
@@ -702,7 +707,7 @@ class HybridVoiceDaemon:
         offline = True
         wav_bytes = b""
 
-        try_online = self.online_configured and (
+        try_online = (not self.offline_only) and self.online_configured and (
             self.mode == "online_gradium" or self.mode == "auto"
         )
         if try_online:
@@ -1005,8 +1010,11 @@ class HybridVoiceDaemon:
                 return "cancelled"
 
             self._set_speaking(True)
+            clamped_vol = max(0.0, min(1.0, float(self.volume)))
             proc = await asyncio.create_subprocess_exec(
                 afplay_bin,
+                "-v",
+                f"{clamped_vol:.2f}",
                 tmp_path,
                 stdout=asyncio.subprocess.DEVNULL,
                 stderr=asyncio.subprocess.DEVNULL,
@@ -1158,7 +1166,7 @@ class HybridVoiceDaemon:
         fallback_reason: str | None = None
         wav_bytes = b""
 
-        try_online = self.online_configured and (
+        try_online = (not self.offline_only) and self.online_configured and (
             self.mode == "online_gradium" or self.mode == "auto"
         )
 

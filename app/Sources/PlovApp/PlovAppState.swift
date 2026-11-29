@@ -32,6 +32,19 @@ public struct PendingApproval: Sendable, Equatable {
     }
 }
 
+/// A risky step frozen until a 6-digit code arrives (Vonage Verify, or the preview code offline).
+/// Built from a pending approval that needs confirmation, or from a hold the engine raised with
+/// nothing to press yet (then the prompt is re-sent as confirmed once the code checks out).
+public struct BipSafetyHold: Sendable, Equatable {
+    public var prompt: String
+    public var reason: String
+    public var action: String
+    /// Set when the hold guards a pending action; approving it releases the hold.
+    public var actionId: String?
+    /// Raised by the control room's offline preview: verified locally, never executed.
+    public var isPreview: Bool = false
+}
+
 /// Conversational reply or local answer displayed inside the native Ask Plovik HUD.
 public struct CommandAnswer: Sendable, Equatable {
     public var prompt: String
@@ -42,6 +55,7 @@ public struct CommandAnswer: Sendable, Equatable {
     public var llmMs: Int?
     public var modelName: String?
     public var query: String?
+    public var sourceLabel: String? = nil
 }
 
 /// Shared UI state for the Plov macOS shell.
@@ -72,10 +86,15 @@ final class PlovAppState {
     var lassoSession = SpatialLassoSession()
     var flightNonce: Int = 0
 
+    // Interactive F13 SVG / Local Drawing DSL overlay state
+    var drawingOverlay = DrawingOverlayState()
+
     // Glass answer panel (type-to-Bib bar, conversation, approval) state
     /// The glass panel is on screen. While it owns the conversation, the screen-edge glow
     /// flows into it instead of lingering as a perimeter beam.
     var isGlassPanelOpen: Bool = false
+    /// A short answer is growing out of the notch itself (instead of the glass panel).
+    var isNotchAnswerVisible: Bool = false
     let panelSession = BibPanelSession()
     var isCommandSubmitting: Bool = false
     var isApprovalExecuting: Bool = false
@@ -95,6 +114,15 @@ final class PlovAppState {
     var voicePermissionIssue: VoicePermissionIssue?
     /// Lock-backed live mic level written by the audio tap; read by the listening meter.
     let voiceInputLevel = VoiceInputLevel()
+    /// Lock-backed live mic level for offline Whisper dictation.
+    let dictationInputLevel = VoiceInputLevel()
+    var dictationSettings: DictationSettings = .default
+    var dictationPhase: DictationPhase = .idle
+    var dictationModelStatus: DictationModelStatus = .notDownloaded(variant: .largeV3TurboQ5_0)
+    var isDictationRecording: Bool = false
+    var lastDictationLatencyMs: Int?
+    /// Exposed settings/model/history hook for external settings screens and `bib-settings-cloud`.
+    var dictationSettingsHook: (any DictationSettingsHook)?
     var isVoiceEnabled: Bool = true
     var voiceMode: String = "auto"
     var voiceProvider: String = "offline_phonon"
@@ -107,7 +135,77 @@ final class PlovAppState {
     var activeComparison: CompareResult?
     var compareScoreboard: CompareScoreboard = .empty
     var isPaused: Bool = false
+    /// A hold the engine raised without a pending action (see `activeSafetyHold`).
+    var safetyHold: BipSafetyHold?
+    /// Tavily sources and outbound bytes behind the latest answer (empty for local answers).
+    var lastSearchSources: [BipResearchSource] = []
+    var lastCloudBytes: Int = 0
+    /// Lowercased action of the latest engine result ("answer", "memory", "point", ...).
+    var lastEventAction: String = ""
+    /// Engine capabilities read from `/api/health`, shown as rows in the control room.
+    var isVoiceOnlineConfigured: Bool = false
+    var isTavilyConfigured: Bool = false
+    /// The native control room window is key: it owns the conversation, so the glass panel
+    /// stays closed for voice turns and approvals instead of opening on top of it.
+    var isControlRoomKey: Bool = false
+    var lastSourceMode: String = "local"
+    var lastSourceLabel: String?
+    var lastAnswerWasOnline: Bool = false
+    var lastCloudFallback: Bool = false
+    var cloudHandoffStatus: BibCloudHandoffStatus = .disabled
+    var networkIsOnline: Bool = true
+    /// Color of BIP's eye light ("pick BIP's eye color"), persisted across launches.
+    var eyeTheme: BipEyeTheme = BipEyeTheme.load() {
+        didSet {
+            if persistsPreferences { eyeTheme.save() }
+        }
+    }
+    /// Offscreen snapshot rendering flips this off so it never touches the user's saved choices.
+    var persistsPreferences: Bool = true
     var onVoiceSpeakingDidChange: (@MainActor (Bool) -> Void)?
+    var onCloudHandoffEvent: (@MainActor (String) -> Void)?
+
+    /// The single eye state the notch, panel and buddies render right now.
+    var bipMood: BipMood {
+        BipMood.resolve(
+            buddyState: buddyState,
+            beamMode: beamMode,
+            isVoiceListening: isVoiceListening,
+            isVoiceSpeaking: isVoiceSpeaking,
+            isPaused: isPaused,
+            isSubmitting: isCommandSubmitting || isApprovalExecuting,
+            action: actionLabel,
+            hasTarget: targetRect != nil,
+            hasPendingApproval: pendingApproval != nil,
+            approvalRequiresConfirmation: pendingApproval?.requiresConfirmation ?? false
+        )
+    }
+
+    /// The hold the control room shows: a pending approval that needs confirmation wins.
+    var activeSafetyHold: BipSafetyHold? {
+        if let approval = pendingApproval, approval.requiresConfirmation {
+            let reason = approval.safetyReason.flatMap { $0.isEmpty ? nil : $0 } ?? approval.speech
+            return BipSafetyHold(
+                prompt: approval.targetLabel.isEmpty ? approval.speech : approval.targetLabel,
+                reason: reason,
+                action: approval.action,
+                actionId: approval.actionId
+            )
+        }
+        return safetyHold
+    }
+
+    /// Napping on or off (the control room's Nap row), without touching an active action.
+    func setPaused(_ paused: Bool) {
+        isPaused = paused
+        if paused {
+            isVoiceListening = false
+        }
+        if buddyState != .working {
+            buddyState = paused ? .sleeping : .default
+        }
+        syncNotchActivity()
+    }
 
     var spicyStatusPillText: String {
         isSpicyMode ? "Spicy" : "Clean"
@@ -342,7 +440,7 @@ final class PlovAppState {
             ),
             bib: CompareSideResult(
                 side: "bib",
-                label: "Bib (Distil)",
+                label: "BIP (Distil)",
                 model: "Bib-Qwen3.5-2B-Distil",
                 action: "point",
                 targetId: 12,
@@ -375,8 +473,8 @@ final class PlovAppState {
         beamMode = .active
         buddyState = .default
         targetRect = bibRect
-        actionLabel = "Base vs Bib"
-        speech = "Base missed 'Cancel' (342 ms) · Bib hit 'Export PNG' (184 ms)."
+        actionLabel = "Base vs BIP"
+        speech = "Base missed 'Cancel' (342 ms) · BIP hit 'Export PNG' (184 ms)."
         latencyMs = 184
         modelName = "Bib-Qwen3.5-2B-Distil"
         syncNotchActivity()
@@ -401,7 +499,52 @@ final class PlovAppState {
             scoreboard: event.compareScoreboard,
             cleared: event.cleared ?? false
         )
-        if event.eventType == "voice" || event.eventType == "persona" || event.eventType == "compare_mode" {
+        if event.eventType == "voice" || event.eventType == "persona" || event.eventType == "compare_mode" || event.eventType == "draw_mode" {
+            syncNotchActivity()
+            return
+        }
+
+        // Interactive F13 / Local Drawing DSL streaming & part spotlight events
+        if event.eventType == "draw_start" {
+            drawingOverlay.beginStream()
+            beamMode = .active
+            buddyState = .working
+            actionLabel = "Drawing"
+            syncNotchActivity()
+            return
+        }
+        if event.eventType == "draw_stroke" {
+            drawingOverlay.recordStroke(index: event.strokeIndex)
+            return
+        }
+        if event.eventType == "draw_complete", let payload = event.drawing {
+            drawingOverlay.complete(with: payload)
+            beamMode = .done
+            buddyState = .default
+            actionLabel = payload.title
+            speech = event.speech ?? payload.summary
+            latencyMs = event.latencyMs ?? payload.totalMs
+            if let target = event.targetRect ?? payload.parts.first?.anchorRect {
+                targetRect = target
+                flightNonce &+= 1
+            }
+            syncNotchActivity()
+            return
+        }
+        if event.eventType == "draw_highlight" {
+            drawingOverlay.highlight(partId: event.partId)
+            if let narr = event.partNarration, !narr.isEmpty {
+                speech = narr
+            }
+            if let target = event.targetRect {
+                targetRect = target
+                flightNonce &+= 1
+            }
+            return
+        }
+        if event.eventType == "draw_clear" {
+            drawingOverlay.clear()
+            beamMode = .idle
             syncNotchActivity()
             return
         }
@@ -427,6 +570,24 @@ final class PlovAppState {
                     speech = sentence
                 }
                 syncNotchActivity()
+            }
+            return
+        }
+
+        if let handoff = event.handoffStatus, !handoff.isEmpty {
+            cloudHandoffStatus = BibCloudHandoffStatus(rawWireValue: handoff)
+            onCloudHandoffEvent?(handoff)
+        }
+
+        if event.eventType == "cloud_handoff" || event.eventType == "settings_updated" || event.eventType == "memory_cleared" {
+            if let fallback = event.cloudFallback {
+                lastCloudFallback = fallback
+            }
+            if let srcMode = event.sourceMode {
+                lastSourceMode = srcMode
+            }
+            if let srcLabel = event.sourceLabel {
+                lastSourceLabel = srcLabel
             }
             return
         }
@@ -472,6 +633,29 @@ final class PlovAppState {
         latencyMs = (event.latencyMs ?? 0) > 0 ? event.latencyMs : nil
         modelName = event.model
         lastDelivery = event.delivery
+        if let srcMode = event.sourceMode {
+            lastSourceMode = srcMode
+        }
+        if let srcLabel = event.sourceLabel {
+            lastSourceLabel = srcLabel
+        }
+        if event.eventType != "connected" {
+            if !event.searchSources.isEmpty || event.sourceMode != nil || event.eventType == "result" {
+                lastSearchSources = event.searchSources
+                lastCloudBytes = event.bytesSentCloud ?? 0
+            }
+            if let rawAction = event.action?.trimmingCharacters(in: .whitespacesAndNewlines), !rawAction.isEmpty,
+               event.eventType != "twofa" {
+                lastEventAction = rawAction.lowercased()
+            }
+        }
+        if event.eventType == "result" || event.action == "answer" || event.action == "web_search" {
+            let isOnline = event.cloudUsed == true
+                || event.sourceMode == "online"
+                || (event.bytesSentCloud ?? 0) > 0
+            lastAnswerWasOnline = isOnline
+            lastCloudFallback = event.cloudFallback ?? false
+        }
 
         if event.state == .working {
             commandAnswer = nil
@@ -518,6 +702,21 @@ final class PlovAppState {
             standaloneAnnotations = []
         }
 
+        // A risky step with nothing to press yet (multi-step plan, no target): hold it until the
+        // code checks out, then the control room re-sends the prompt as confirmed.
+        if event.requiresConfirmation, event.eventType != "connected", event.eventType != "twofa",
+           !(event.requiresApproval && (event.actionId?.isEmpty == false)) {
+            isCommandSubmitting = false
+            safetyHold = BipSafetyHold(
+                prompt: event.prompt ?? commandAnswer?.prompt ?? "",
+                reason: event.speech ?? event.safetyReason ?? "This can't be undone. BIP needs a code from your phone first.",
+                action: event.action ?? "confirm_required",
+                actionId: nil
+            )
+            syncNotchActivity()
+            return
+        }
+
         // The engine's `connected` greeting repeats its last event, which can be
         // an approval that has since expired; only fresh results open the plan card.
         if event.requiresApproval, event.eventType != "connected", let actionId = event.actionId, !actionId.isEmpty {
@@ -547,7 +746,9 @@ final class PlovAppState {
         }
 
         let lowerAction = event.action?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
-        if lowerAction == "answer" || lowerAction == "speak" || lowerAction == "web_search" {
+        // Browser mode results (page summaries, tab lists, guides) reuse the answer card with their online/offline label.
+        let isBrowserResult = lowerAction.hasPrefix("browser_")
+        if lowerAction == "answer" || lowerAction == "speak" || lowerAction == "web_search" || isBrowserResult {
             let replyText = (event.text?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
                 ? event.text
                 : event.speech)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -560,7 +761,8 @@ final class PlovAppState {
                     latencyMs: event.latencyMs,
                     llmMs: event.llmMs,
                     modelName: event.model,
-                    query: event.query
+                    query: event.query,
+                    sourceLabel: event.sourceLabel
                 )
             }
         }
@@ -568,12 +770,15 @@ final class PlovAppState {
         if event.beam == .done || event.beam == .idle || event.action == "cancelled" {
             isApprovalExecuting = false
             pendingApproval = nil
+            if safetyHold?.isPreview != true {
+                safetyHold = nil
+            }
             if event.beam == .done {
                 let fadeMs = (activeComparison != nil)
                     ? 6500
                     : ((lowerAction == "teach")
                         ? 2600
-                        : ((lowerAction == "point" || lowerAction == "highlight") ? 3600 : 1800))
+                        : ((lowerAction == "point" || lowerAction == "highlight" || lowerAction == "browser_guide" || lowerAction == "browser_find") ? 3600 : 1800))
                 scheduleDoneAutoFade(delayMs: fadeMs)
             }
         }
@@ -593,6 +798,7 @@ final class PlovAppState {
         speech = nil
         lastDelivery = nil
         pendingApproval = nil
+        safetyHold = nil
         commandAnswer = nil
         teachSession = nil
         standaloneAnnotations = []

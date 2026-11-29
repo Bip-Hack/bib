@@ -88,6 +88,9 @@ final class BibGlassPanelController {
         hostingView.sizingOptions = []
         panel.contentView = hostingView
         hostingView.rootView = makeRootView(visibleScreenHeight: visible.height)
+        session.onBibTextChanged = { [weak self] in
+            self?.routeAnswer()
+        }
     }
 
     var isShown: Bool { presentation.isVisible }
@@ -95,6 +98,18 @@ final class BibGlassPanelController {
     /// True while the notch shows the plan card itself, so the panel never presents a second
     /// approval surface for the same action (the conversation still records it).
     var approvalIsDockedInNotch: @MainActor () -> Bool = { false }
+
+    /// The notch's join point (AppKit global) and edge, so the panel always hangs from it.
+    var notchAnchor: @MainActor () -> (frame: CGRect, edge: NotchEdge)? = { nil }
+    /// True when the notch can grow short answers itself (top edge, not dragging).
+    var notchHostsAnswers: @MainActor () -> Bool = { false }
+    /// Clear what BIP is showing (the notch's Clear, inside the panel).
+    var onClear: @MainActor () -> Void = {}
+    /// True while the native control room is the key window: it shows voice turns and
+    /// approvals itself, so the panel never opens on top of it.
+    var controlRoomOwnsConversation: @MainActor () -> Bool = { false }
+    /// A push-to-talk turn whose answer should grow out of the notch while it stays short.
+    private var voiceRoutesToNotch = false
 
     /// Where the panel hangs from. `nil` means top center of the active screen; the notch sets
     /// its own body frame (AppKit global coordinates) so the panel opens out of it.
@@ -123,7 +138,7 @@ final class BibGlassPanelController {
 
     // MARK: - Presentation
 
-    /// Opens the type-to-Bib bar (quick tap of ⌥Space, menu "Ask Bib").
+    /// Opens the type-to-Bib bar (quick tap of ⌥Space, menu "Ask BIP").
     func openPrompt(pid: Int32?, appName: String?) {
         state.capturedTargetPID = pid
         state.capturedTargetAppName = appName
@@ -139,10 +154,83 @@ final class BibGlassPanelController {
     /// Opens (or keeps open) the panel for a push-to-talk turn without stealing keyboard focus.
     func presentForVoice() {
         session.beginExchange()
+        if !isShown && controlRoomOwnsConversation() {
+            session.isKeyboardActive = false
+            voiceRoutesToNotch = false
+            state.isNotchAnswerVisible = false
+            return
+        }
+        if !isShown && notchHostsAnswers() {
+            // The notch listens and, if the answer stays short, answers in place. The panel
+            // only opens if the answer outgrows the notch or needs approval.
+            session.isKeyboardActive = false
+            voiceRoutesToNotch = true
+            state.isNotchAnswerVisible = false
+            return
+        }
         if !isShown {
             session.isKeyboardActive = false
         }
         present(focusInput: false)
+    }
+
+    // MARK: - Notch answers
+
+    /// Sends the latest answer to the notch while it fits; grows into the panel once it doesn't.
+    private func routeAnswer() {
+        guard voiceRoutesToNotch, !isShown else { return }
+        guard let last = session.turns.last, last.role == .bib else { return }
+        if state.pendingApproval != nil {
+            // Approvals use the docked plan card or the panel (showApprovalCardIfNeeded).
+            voiceRoutesToNotch = false
+            state.isNotchAnswerVisible = false
+            return
+        }
+        if NotchAnswerLayout.fits(last.text) && notchHostsAnswers() {
+            if !state.isNotchAnswerVisible {
+                withAnimation(Self.morphAnimation) {
+                    state.isNotchAnswerVisible = true
+                }
+                state.syncNotchActivity()
+            }
+        } else {
+            voiceRoutesToNotch = false
+            state.isNotchAnswerVisible = false
+            present(focusInput: false)
+        }
+    }
+
+    private static var morphAnimation: Animation {
+        NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? BibPanelMotion.reduced : BipMotion.morph
+    }
+
+    /// Folds a notch answer back into the notch (close, Esc, click outside, idle timeout).
+    func foldNotchAnswer() {
+        guard state.isNotchAnswerVisible || voiceRoutesToNotch else { return }
+        voiceRoutesToNotch = false
+        withAnimation(NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? BibPanelMotion.reduced : BipMotion.exit) {
+            state.isNotchAnswerVisible = false
+        }
+        stopSpeaking()
+        state.commandAnswer = nil
+        if !isShown {
+            session.reset()
+        }
+        state.syncNotchActivity()
+    }
+
+    /// The expand affordance: the same conversation continues in the attached panel.
+    func expandNotchAnswer() {
+        voiceRoutesToNotch = false
+        state.isNotchAnswerVisible = false
+        present(focusInput: false)
+    }
+
+    func stopSpeaking() {
+        guard state.isVoiceSpeaking else { return }
+        let baseURL = state.engineBaseURL
+        state.applyVoiceStatus(enabled: nil, speaking: false)
+        Task { await PlovEngineHTTPClient.stopVoicePlayback(baseURL: baseURL) }
     }
 
     /// Shows the approval inside the panel when an engine event asks for one.
@@ -152,7 +240,7 @@ final class BibGlassPanelController {
             session.setBibText(Self.approvalSentence(for: approval))
             session.finishBibTurn()
         }
-        if approvalIsDockedInNotch() {
+        if approvalIsDockedInNotch() || (!isShown && controlRoomOwnsConversation()) {
             return
         }
         present(focusInput: false)
@@ -189,6 +277,8 @@ final class BibGlassPanelController {
     func dismiss() {
         autoDismissTask?.cancel()
         stopDemo()
+        voiceRoutesToNotch = false
+        state.isNotchAnswerVisible = false
         if let approval = state.pendingApproval {
             let baseURL = state.engineBaseURL
             let actionId = approval.actionId
@@ -234,6 +324,16 @@ final class BibGlassPanelController {
     private func present(focusInput: Bool) {
         autoDismissTask?.cancel()
         orderOutGeneration &+= 1
+        // Always hang from the notch when there is one, so the notch flows into the panel.
+        let liveAnchor = notchAnchor()
+        if let liveAnchor {
+            anchorFrame = liveAnchor.frame
+            anchorEdge = liveAnchor.edge
+        }
+        presentation.isAttachedToNotch = anchorFrame != nil && anchorEdge == .top
+        presentation.notchCarriesEyes = liveAnchor != nil
+        voiceRoutesToNotch = false
+        state.isNotchAnswerVisible = false
         let visible = Self.activeVisibleFrame()
         let targetFrame = anchoredWindowFrame(visibleFrame: visible)
         if panel.frame != targetFrame {
@@ -279,7 +379,8 @@ final class BibGlassPanelController {
                 toggleMute: { [weak self] in self?.onToggleVoiceOutput() },
                 toggleCompare: { [weak self] in self?.onToggleCompareMode() },
                 tapMic: { [weak self] in self?.onTalkMicTapped() },
-                panelFrameChanged: { [weak self] frame in self?.panelFrameDidChange(frame) }
+                panelFrameChanged: { [weak self] frame in self?.panelFrameDidChange(frame) },
+                clear: { [weak self] in self?.onClear() }
             )
         )
     }
@@ -379,7 +480,8 @@ final class BibGlassPanelController {
     private func anchoredWindowFrame(visibleFrame: CGRect) -> CGRect {
         var frame = metrics.windowFrame(visibleFrame: visibleFrame)
         guard let anchor = anchorFrame else { return frame }
-        let gap = metrics.topGap
+        // Hanging from the top notch the panel joins it with no gap (one black shape).
+        let gap = anchorEdge == .top ? 0 : metrics.topGap
         let margin = metrics.windowMargin
         let halfPanel = metrics.expandedWidth / 2
         let topLimit = visibleFrame.maxY - gap
@@ -423,7 +525,13 @@ final class BibGlassPanelController {
 
     // MARK: - Typed command flow
 
-    private func submitPrompt(_ prompt: String) {
+    /// Asks BIP from another surface (the control room) through the same typed-command path,
+    /// without opening the panel. `confirmed` re-sends a prompt after a safety hold cleared.
+    func ask(_ prompt: String, confirmed: Bool = false) {
+        submitPrompt(prompt, confirmed: confirmed)
+    }
+
+    private func submitPrompt(_ prompt: String, confirmed: Bool = false) {
         guard !prompt.isEmpty, !state.isCommandSubmitting else { return }
         autoDismissTask?.cancel()
 
@@ -457,7 +565,8 @@ final class BibGlassPanelController {
                         prompt: prompt,
                         pid: targetPID,
                         requireApproval: true,
-                        compare: compareEnabled
+                        compare: compareEnabled,
+                        confirmed: confirmed
                     )
                 }
                 self.state.isCommandSubmitting = false
@@ -500,6 +609,9 @@ final class BibGlassPanelController {
             plan = "I'll scroll \(approval.text ?? "down") on \(target)."
         case "point", "highlight":
             plan = "That's \(target) in \(approval.appName)."
+        case "fill", "submit":
+            // Browser mode already words these fully ("Ready to fill Customer name. ... I won't submit.").
+            return speech.isEmpty ? "I'll \(approval.action) \(target) in \(approval.appName)." : speech
         default:
             plan = "I'll click \(target) in \(approval.appName)."
         }
@@ -511,6 +623,13 @@ final class BibGlassPanelController {
 
     func approvePending() {
         guard let approval = state.pendingApproval, !state.isApprovalExecuting else { return }
+        approve(approval)
+    }
+
+    /// Runs an approved action. Takes the approval explicitly so a safety hold can release it
+    /// after its code checked out, even if the engine's 2FA broadcast already cleared the card.
+    func approve(_ approval: PendingApproval, twofaRequestId: String? = nil) {
+        guard !state.isApprovalExecuting else { return }
         if approval.actionId.hasPrefix("demo-") {
             state.pendingApproval = nil
             session.beginExchange()
@@ -529,7 +648,8 @@ final class BibGlassPanelController {
                 let event = try await PlovEngineHTTPClient.approveAction(
                     baseURL: baseURL,
                     actionId: approval.actionId,
-                    confirmed: true
+                    confirmed: true,
+                    twofaRequestId: twofaRequestId
                 )
                 self.state.isApprovalExecuting = false
                 self.state.pendingApproval = nil
@@ -565,6 +685,8 @@ final class BibGlassPanelController {
     /// Gets out of the way after an action completed, unless the user starts something new.
     private func scheduleAutoDismiss(afterSeconds seconds: Double) {
         autoDismissTask?.cancel()
+        // The control room keeps the finished exchange on screen; nothing to fold away.
+        guard isShown || !controlRoomOwnsConversation() else { return }
         let turnCount = session.turns.count
         autoDismissTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .seconds(seconds))

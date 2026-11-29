@@ -14,6 +14,8 @@ final class BibNotchModel {
     var isDragging = false
     /// The hover hint card, shown after the pointer rests on the peeked notch.
     var showsHint = false
+    /// BIP's settings card, docked under the open deck.
+    var showsSettings = false
 
     var panelSize: CGSize { NotchLayout.panelSize(for: edge) }
 }
@@ -27,8 +29,17 @@ struct BibNotchActions {
     var onTalk: @MainActor () -> Void
     var onType: @MainActor () -> Void
     var onToggleVoice: @MainActor () -> Void
+    var onOpenSettings: @MainActor () -> Void = {}
     var onOpenChat: @MainActor () -> Void
     var onCollapse: @MainActor () -> Void
+    var onToggleSpicyMode: @MainActor () -> Void = {}
+    var onToggleCompareMode: @MainActor () -> Void = {}
+    /// Folds a short notch answer back into the notch.
+    var onFoldAnswer: @MainActor () -> Void = {}
+    /// Grows a short notch answer into the full panel (same conversation).
+    var onExpandAnswer: @MainActor () -> Void = {}
+    /// Stops BIP's voice mid-answer.
+    var onStopSpeaking: @MainActor () -> Void = {}
 }
 
 /// Pure view-side derivations, shared by the view and the controller so hit
@@ -47,8 +58,20 @@ enum BibNotchScene {
         )
     }
 
+    /// The short answer the notch itself is holding, if any (top edge only; side and bottom
+    /// edges hand answers to the attached panel).
+    static func notchAnswer(state: PlovAppState, model: BibNotchModel) -> BibPanelTurn? {
+        guard state.isNotchAnswerVisible, model.edge == .top, !model.isDragging,
+              !state.isGlassPanelOpen, state.pendingApproval == nil, !state.isVoiceListening,
+              let turn = state.panelSession.turns.last, turn.role == .bib,
+              NotchAnswerLayout.fits(turn.text)
+        else { return nil }
+        return turn
+    }
+
     static func presentation(state: PlovAppState, model: BibNotchModel) -> NotchPresentation {
         if model.isDragging { return .folded }
+        if notchAnswer(state: state, model: model) != nil { return .open }
         return NotchPresentation.resolve(dockState: state.notchState, activity: activity(for: state))
     }
 
@@ -75,14 +98,15 @@ enum BibNotchScene {
     }
 
     static func showsClearPill(state: PlovAppState, model: BibNotchModel) -> Bool {
-        guard !model.isDragging, state.pendingApproval == nil else { return false }
+        // With the panel open, Clear lives inside the panel instead of overlapping its top.
+        guard !model.isDragging, state.pendingApproval == nil, !state.isGlassPanelOpen else { return false }
         return presentation(state: state, model: model) == .stage && hasClearable(state: state)
     }
 
     /// Side edges have no room for words inside the body, so the stage label
     /// rides in a small card beside it.
     static func showsStageCaption(state: PlovAppState, model: BibNotchModel) -> Bool {
-        guard model.edge.isVertical, !model.isDragging, state.pendingApproval == nil else { return false }
+        guard model.edge.isVertical, !model.isDragging, state.pendingApproval == nil, !state.isGlassPanelOpen else { return false }
         return presentation(state: state, model: model) == .stage
     }
 
@@ -117,6 +141,21 @@ enum BibNotchScene {
         !model.isDragging && state.pendingApproval != nil && !state.isGlassPanelOpen
     }
 
+    static func settingsCardSize(edge: NotchEdge) -> NotchLayout.BodySize {
+        let tail = NotchLayout.cardTailLength
+        return edge.isVertical
+            ? NotchLayout.BodySize(length: 214, depth: 336 + tail)
+            : NotchLayout.BodySize(length: 336, depth: 214 + tail)
+    }
+
+    /// Settings dock under the open deck, unless a plan or permission card needs that spot.
+    static func showsSettingsCard(state: PlovAppState, model: BibNotchModel) -> Bool {
+        model.showsSettings && !model.isDragging && state.pendingApproval == nil
+            && notchAnswer(state: state, model: model) == nil
+            && state.voicePermissionIssue == nil
+            && presentation(state: state, model: model) == .open
+    }
+
     /// Mic or speech permission missing: the banner docks at the notch, since
     /// that is where the user just tried to talk.
     static func showsPermissionCard(state: PlovAppState, model: BibNotchModel) -> Bool {
@@ -144,6 +183,7 @@ enum BibNotchScene {
         var caption: CGRect?
         var hint: CGRect?
         var permission: CGRect?
+        var settings: CGRect?
         var bodySize: NotchLayout.BodySize
         var presentation: NotchPresentation
     }
@@ -152,12 +192,24 @@ enum BibNotchScene {
         let edge = model.edge
         let panel = model.panelSize
         let presentation = presentation(state: state, model: model)
-        let bodySize = NotchLayout.bodySize(edge: edge, presentation: presentation, cutout: model.joinedCutout)
+        var bodySize = NotchLayout.bodySize(edge: edge, presentation: presentation, cutout: model.joinedCutout)
+        if let answer = notchAnswer(state: state, model: model) {
+            // The notch itself drops down around the answer: one continuous black shape.
+            bodySize = NotchLayout.BodySize(
+                length: NotchAnswerLayout.width,
+                depth: NotchAnswerLayout.depth(for: answer.text, headerBand: model.joinedCutout?.height ?? 0)
+            )
+        }
         let body = NotchLayout.bodyRect(panelSize: panel, edge: edge, body: bodySize)
         var regions = Regions(body: body, bodySize: bodySize, presentation: presentation)
         if showsPlanCard(state: state, model: model) {
             regions.planCard = NotchLayout.cardRect(
                 panelSize: panel, edge: edge, body: bodySize, card: planCardSize(edge: edge)
+            )
+        }
+        if showsSettingsCard(state: state, model: model) {
+            regions.settings = NotchLayout.cardRect(
+                panelSize: panel, edge: edge, body: bodySize, card: settingsCardSize(edge: edge)
             )
         }
         if showsPermissionCard(state: state, model: model) {
@@ -207,6 +259,7 @@ struct BibNotchView: View {
                 .offset(x: regions.body.minX, y: regions.body.minY)
                 .animation(motion, value: presentation)
                 .animation(motion, value: model.joinedCutout)
+                .animation(motion, value: regions.bodySize)
 
             if let card = regions.planCard, let plan = BibNotchScene.plan(for: state) {
                 NotchPlanCard(
@@ -218,6 +271,17 @@ struct BibNotchView: View {
                 )
                 .frame(width: card.width, height: card.height)
                 .offset(x: card.minX, y: card.minY)
+                .transition(cardTransition(edge: edge))
+            }
+
+            if let rect = regions.settings {
+                NotchSettingsCardSurface(
+                    state: state,
+                    direction: edge.cardDirection,
+                    actions: actions
+                )
+                .frame(width: rect.width, height: rect.height)
+                .offset(x: rect.minX, y: rect.minY)
                 .transition(cardTransition(edge: edge))
             }
 
@@ -238,7 +302,7 @@ struct BibNotchView: View {
             if let caption = regions.caption {
                 NotchStageCaption(
                     label: stageLabel,
-                    tint: NotchStageIndicator.tint(for: activity),
+                    tint: NotchStageIndicator.tint(for: activity, theme: state.eyeTheme),
                     showsClear: BibNotchScene.hasClearable(state: state),
                     direction: edge.cardDirection,
                     onClear: actions.onClear
@@ -262,7 +326,12 @@ struct BibNotchView: View {
         .animation(NotchMotion.respectingReduceMotion(NotchMotion.contents, reduceMotion), value: regions.caption != nil)
         .animation(NotchMotion.respectingReduceMotion(NotchMotion.contents, reduceMotion), value: regions.hint != nil)
         .animation(NotchMotion.respectingReduceMotion(NotchMotion.glide, reduceMotion), value: regions.permission != nil)
+        .animation(NotchMotion.respectingReduceMotion(NotchMotion.glide, reduceMotion), value: regions.settings != nil)
         .environment(\.colorScheme, .dark)
+        .environment(\.bipEyeTheme, state.eyeTheme)
+        .onChange(of: presentation) { _, newValue in
+            if newValue != .open { model.showsSettings = false }
+        }
     }
 
     // MARK: - Body
@@ -289,7 +358,7 @@ struct BibNotchView: View {
     }
 
     private var rimGradient: LinearGradient {
-        let tint = NotchStageIndicator.tint(for: activity)
+        let tint = NotchStageIndicator.tint(for: activity, theme: state.eyeTheme)
         let start: UnitPoint
         let end: UnitPoint
         switch model.edge {
@@ -299,7 +368,7 @@ struct BibNotchView: View {
         case .right: (start, end) = (.trailing, .leading)
         }
         return LinearGradient(
-            colors: [.white.opacity(0.0), activity.isLive ? tint.opacity(0.55) : .white.opacity(0.16)],
+            colors: [.white.opacity(0.0), activity.isLive ? tint.opacity(0.45) : .white.opacity(0.13)],
             startPoint: start,
             endPoint: end
         )
@@ -342,8 +411,13 @@ struct BibNotchView: View {
                 stageContent
                     .transition(contentTransition)
             case .open:
-                openContent
-                    .transition(contentTransition)
+                if let answer = BibNotchScene.notchAnswer(state: state, model: model) {
+                    answerContent(answer)
+                        .transition(contentTransition)
+                } else {
+                    openContent
+                        .transition(contentTransition)
+                }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -388,26 +462,40 @@ struct BibNotchView: View {
         return cutout.width + 12
     }
 
-    private var ghostPosture: PlovGhostPosture {
+    /// The notch is BIP's face: only the lidded eyes show in the black.
+    private var eyeMood: BipMood {
         switch activity {
         case .listening: .listening
         case .thinking: .thinking
-        case .speaking: .happy
-        case .awaitingApproval: .alert
-        case .pointing: .point
+        case .speaking: .speaking
+        case .awaitingApproval: state.pendingApproval?.requiresConfirmation == true ? .danger : .approval
+        case .pointing: .pointing
         case .paused: .sleeping
-        case .idle: .idle
+        case .idle: state.beamMode == .done ? .happy : .idle
         }
     }
 
     private func ghost(size: CGFloat, animates: Bool) -> some View {
-        PlovGhostBuddyView(
-            size: size,
-            posture: ghostPosture,
-            tracksGlobalCursor: false,
-            animateContinuously: animates
+        let eyeHeight = size * 0.5
+        // Heavy lids hide the top of the eyes; lift them so what shows is optically centered.
+        let lid: CGFloat = switch eyeMood {
+        case .idle, .smug: 0.45
+        case .thinking: 0.38
+        case .approval: 0.3
+        case .pointing: 0.28
+        case .speaking: 0.22
+        default: 0
+        }
+        return BipEyes(
+            mood: eyeMood,
+            eyeHeight: size * 0.5,
+            levelProvider: activity == .listening
+                ? { [meter = state.voiceInputLevel] in Double(meter.current) }
+                : nil,
+            isLive: animates
         )
-        .frame(width: size, height: size)
+        .frame(width: size * 1.8, height: size)
+        .offset(y: -lid * eyeHeight / 2)
     }
 
     private var stageLabel: String {
@@ -427,6 +515,12 @@ struct BibNotchView: View {
                 statusDot
             }
             .padding(contentInsets)
+        } else if let cutout = model.joinedCutout {
+            CutoutWings(bodyLength: currentBodyLength, cutout: cutout) {
+                ghost(size: 14, animates: false)
+            } right: {
+                statusDot
+            }
         } else {
             HStack(spacing: 0) {
                 ghost(size: 18, animates: false)
@@ -438,11 +532,16 @@ struct BibNotchView: View {
         }
     }
 
+    /// The body length being laid out (the target of any running morph).
+    private var currentBodyLength: CGFloat {
+        BibNotchScene.regions(state: state, model: model).bodySize.length
+    }
+
     private var statusDot: some View {
         let color: Color = switch state.connectionState {
-        case .connected: Color(red: 0.30, green: 0.86, blue: 0.52)
-        case .connecting: Color(red: 1.0, green: 0.66, blue: 0.14)
-        case .disconnected: Color.white.opacity(0.32)
+        case .connected: state.eyeTheme.glow.opacity(0.85)
+        case .connecting: BipInk.think
+        case .disconnected: BipInk.faint
         }
         return Circle()
             .fill(color)
@@ -458,24 +557,40 @@ struct BibNotchView: View {
         if model.edge.isVertical {
             VStack(spacing: 5) {
                 ghost(size: 24, animates: true)
-                Text("Bib")
-                    .font(.system(size: 11.5, weight: .semibold, design: .rounded))
-                    .foregroundStyle(.white.opacity(0.92))
+                Text("BIP")
+                    .font(.system(size: 11.5, weight: .bold))
+                    .tracking(1)
+                    .foregroundStyle(BipInk.bone)
                 statusDot
             }
             .padding(contentInsets)
+        } else if let cutout = model.joinedCutout {
+            CutoutWings(bodyLength: currentBodyLength, cutout: cutout) {
+                HStack(spacing: 6) {
+                    ghost(size: 20, animates: true)
+                    wordmark
+                }
+            } right: {
+                NotchKeycap(text: "⌥ Space")
+            }
         } else {
             HStack(spacing: 7) {
                 ghost(size: 22, animates: true)
-                Text("Bib")
-                    .font(.system(size: 13, weight: .semibold, design: .rounded))
-                    .foregroundStyle(.white.opacity(0.94))
-                    .fixedSize()
+                wordmark
                 Spacer(minLength: cameraGap)
                 NotchKeycap(text: "⌥ Space")
             }
             .padding(contentInsets)
         }
+    }
+
+    /// One wordmark size for every horizontal notch state.
+    private var wordmark: some View {
+        Text("BIP")
+            .font(.system(size: 12, weight: .bold))
+            .tracking(1.1)
+            .foregroundStyle(BipInk.bone)
+            .fixedSize()
     }
 
     // MARK: Stage
@@ -489,11 +604,22 @@ struct BibNotchView: View {
                     .frame(width: 30, height: 20)
             }
             .padding(contentInsets)
+        } else if let cutout = model.joinedCutout {
+            // Beside the camera the eyes and the live indicator say it all: no words that
+            // could run under the cutout.
+            CutoutWings(bodyLength: currentBodyLength, cutout: cutout) {
+                ghost(size: 22, animates: true)
+            } right: {
+                NotchStageIndicator(activity: activity, state: state)
+                    .frame(width: 34, height: 20)
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel(stageLabel)
         } else {
             HStack(spacing: 7) {
                 ghost(size: 22, animates: true)
                 Text(stageLabel)
-                    .font(.system(size: 12.5, weight: .semibold, design: .rounded))
+                    .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(.white.opacity(0.94))
                     .contentTransition(.opacity)
                     .lineLimit(1)
@@ -512,61 +638,198 @@ struct BibNotchView: View {
     private var openContent: some View {
         let joined = model.joinedCutout
         return VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 8) {
-                ghost(size: joined == nil ? 26 : 22, animates: true)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text("Bib")
-                        .font(.system(size: 14, weight: .semibold, design: .rounded))
-                        .foregroundStyle(.white)
-                        .fixedSize()
-                    if joined == nil {
-                        connectionCaption
+            Group {
+                if let joined {
+                    // Joined to the hardware notch, the header row is the camera band.
+                    CutoutWings(bodyLength: currentBodyLength, cutout: joined, insetsFromBody: openHorizontalPadding, alignsToOuterEdges: true) {
+                        HStack(spacing: 6) {
+                            ghost(size: 22, animates: true)
+                            wordmark
+                        }
+                    } right: {
+                        HStack(spacing: 5) {
+                            NotchTag(text: state.activeModelTier)
+                            NotchTag(text: state.isSpicyMode ? "Spicy" : "Clean")
+                        }
+                    }
+                } else {
+                    HStack(spacing: 8) {
+                        ghost(size: 26, animates: true)
+                        VStack(alignment: .leading, spacing: 1) {
+                            wordmark
+                            connectionCaption
+                        }
+                        Spacer(minLength: 8)
+                        NotchTag(text: state.activeModelTier)
+                        NotchTag(text: state.isSpicyMode ? "Spicy" : "Clean")
                     }
                 }
-                Spacer(minLength: joined != nil ? cameraGap : 8)
-                NotchTag(text: state.activeModelTier)
-                NotchTag(text: state.isSpicyMode ? "Spicy" : "Clean")
             }
-            // Joined to the hardware notch, the header row is the camera band.
-            .frame(height: joined.map { $0.height - 2 } ?? 34)
+            .frame(height: joined.map { $0.height } ?? 34)
 
             VStack(alignment: .leading, spacing: 3) {
                 if joined != nil {
                     connectionCaption
                 }
                 Text(openMessage)
-                    .font(.system(size: 12.5, weight: .regular, design: .rounded))
-                    .foregroundStyle(.white.opacity(0.78))
+                    .font(.system(size: 12.5, weight: .regular))
+                    .foregroundStyle(BipInk.bone.opacity(0.9))
                     .lineLimit(2)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .fixedSize(horizontal: false, vertical: true)
             }
 
             HStack(spacing: 6) {
-                NotchDeckButton(symbol: "mic.fill", title: "Talk", isProminent: true, action: actions.onTalk)
-                NotchDeckButton(symbol: "text.cursor", title: "Ask", action: actions.onOpenChat)
+                NotchDeckButton(symbol: "mic", title: "Talk", isProminent: true, action: actions.onTalk)
+                // Side edges are narrow: secondary buttons drop their words there.
+                NotchDeckButton(symbol: "text.cursor", title: model.edge.isVertical ? nil : "Ask", action: actions.onOpenChat)
                 NotchDeckButton(
-                    symbol: state.isVoiceEnabled ? "speaker.wave.2.fill" : "speaker.slash.fill",
-                    title: state.isVoiceEnabled ? "Voice" : "Muted",
+                    symbol: state.isVoiceEnabled ? "speaker.wave.2" : "speaker.slash",
+                    title: model.edge.isVertical ? nil : (state.isVoiceEnabled ? "Voice" : "Muted"),
                     action: actions.onToggleVoice
                 )
                 Spacer(minLength: 0)
+                NotchDeckButton(
+                    symbol: "slider.horizontal.3",
+                    title: nil,
+                    isActive: model.showsSettings,
+                    action: { model.showsSettings.toggle() }
+                )
+                .accessibilityLabel("Settings")
+                NotchDeckButton(symbol: "gearshape.fill", title: nil, action: actions.onOpenSettings)
+                    .accessibilityLabel("BIP Settings")
                 NotchDeckButton(symbol: "chevron.compact.up", title: nil, action: actions.onCollapse)
                     .rotationEffect(collapseRotation)
-                    .accessibilityLabel("Fold Bib away")
+                    .accessibilityLabel("Fold BIP away")
             }
         }
-        .padding(.horizontal, model.edge.isVertical ? 18 : NotchLayout.curlRadius + 12)
-        .padding(.top, joined == nil ? 12 : 1)
+        .padding(.horizontal, openHorizontalPadding)
+        .padding(.top, joined == nil ? 12 : 0)
         .padding(.bottom, 12)
         .padding(openEdgeInset)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: model.edge == .bottom ? .bottomLeading : .topLeading)
     }
 
+    // MARK: Short answer (grows out of the notch)
+
+    private func answerContent(_ turn: BibPanelTurn) -> some View {
+        let joined = model.joinedCutout
+        return VStack(alignment: .leading, spacing: 0) {
+            // Header band: eyes on the left wing, the live voice and close on the right.
+            Group {
+                if let joined {
+                    CutoutWings(bodyLength: NotchAnswerLayout.width, cutout: joined, insetsFromBody: NotchLayout.curlRadius + 18, alignsToOuterEdges: true) {
+                        ghost(size: 22, animates: true)
+                    } right: {
+                        answerHeaderControls
+                    }
+                } else {
+                    HStack(spacing: 8) {
+                        ghost(size: 22, animates: true)
+                        wordmark
+                        Spacer(minLength: 8)
+                        answerHeaderControls
+                    }
+                }
+            }
+            .frame(height: max(joined?.height ?? 0, 30))
+
+            BibRevealingText(
+                text: turn.text,
+                reveal: turn.reveal,
+                isError: turn.isError,
+                fontSize: 15.5
+            )
+            .lineLimit(NotchAnswerLayout.maxLines)
+            .padding(.top, 8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            Spacer(minLength: 10)
+
+            HStack(spacing: 8) {
+                answerSourceChip
+                Spacer(minLength: 6)
+                NotchDeckButton(
+                    symbol: state.isVoiceSpeaking ? "stop.fill" : (state.isVoiceEnabled ? "speaker.wave.2" : "speaker.slash"),
+                    title: nil,
+                    isActive: state.isVoiceSpeaking,
+                    action: state.isVoiceSpeaking ? actions.onStopSpeaking : actions.onToggleVoice
+                )
+                .help(state.isVoiceSpeaking ? "Stop speaking" : (state.isVoiceEnabled ? "Mute BIP's voice" : "Unmute BIP's voice"))
+                NotchDeckButton(
+                    symbol: "arrow.up.left.and.arrow.down.right",
+                    title: nil,
+                    action: actions.onExpandAnswer
+                )
+                .help("Open the full conversation")
+                .accessibilityLabel("Expand into the full panel")
+            }
+            .frame(height: 28)
+        }
+        .padding(.horizontal, NotchLayout.curlRadius + 18)
+        .padding(.bottom, 14)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    private var answerHeaderControls: some View {
+        HStack(spacing: 8) {
+            Spacer(minLength: 0)
+            if state.isVoiceSpeaking {
+                NotchStageIndicator(activity: .speaking, state: state)
+                    .frame(width: 30, height: 18)
+            }
+            Button(action: actions.onFoldAnswer) {
+                Image(systemName: "xmark")
+                    .font(.system(size: 9.5, weight: .bold))
+                    .foregroundStyle(BipInk.mute)
+                    .frame(width: 22, height: 22)
+                    .background(Circle().fill(BipInk.ink2))
+                    .contentShape(Circle())
+            }
+            .buttonStyle(NotchPressStyle())
+            .help("Fold away (Esc)")
+            .accessibilityLabel("Fold the answer away")
+        }
+    }
+
+    private var answerSourceChip: some View {
+        let raw = state.modelName ?? ""
+        let model = raw.isEmpty ? "Qwen3.5-\(state.activeModelTier)" : String((raw.split(separator: "/").last.map(String.init) ?? raw)
+            .replacingOccurrences(of: ".gguf", with: "")
+            .replacingOccurrences(of: "-Q4_K_M", with: "")
+            .prefix(22))
+        return HStack(spacing: 5) {
+            Image(systemName: "lock.fill")
+                .font(.system(size: 8.5, weight: .bold))
+            Text("On this Mac")
+                .font(.system(size: 11.5))
+            Text(model)
+                .font(.system(size: 11, weight: .medium, design: .monospaced))
+            if let latency = state.latencyMs {
+                Text(BibAnswerText.latencyLabel(milliseconds: latency))
+                    .font(.system(size: 11, weight: .medium, design: .monospaced))
+                    .foregroundStyle(BipInk.faint)
+            }
+        }
+        .foregroundStyle(BipInk.mute)
+        .lineLimit(1)
+        .padding(.horizontal, 10)
+        .frame(height: 24)
+        .background(
+            Capsule(style: .continuous)
+                .fill(BipInk.ink2)
+                .overlay(Capsule(style: .continuous).strokeBorder(BipInk.line, lineWidth: 0.5))
+        )
+    }
+
+    private var openHorizontalPadding: CGFloat {
+        model.edge.isVertical ? 18 : NotchLayout.curlRadius + 12
+    }
+
     private var connectionCaption: some View {
         Text(connectionLine)
-            .font(.system(size: 10.5, weight: .medium, design: .rounded))
-            .foregroundStyle(.white.opacity(0.55))
+            .font(.system(size: 10.5, weight: .medium))
+            .foregroundStyle(BipInk.mute)
             .lineLimit(1)
     }
 
@@ -603,7 +866,45 @@ struct BibNotchView: View {
         if let answer = state.commandAnswer?.text, !answer.isEmpty {
             return answer
         }
-        return "Hold ⌥ Space and talk, or tap it to type. Drag me to any screen edge."
+        return "Ready when you are. Hold ⌥ Space and talk, or tap it to type."
+    }
+}
+
+// MARK: - Wings
+
+/// Lays content on the two visible wings of a body joined to the hardware notch. Each side
+/// gets a fixed box from `NotchLayout.wingMetrics` and is clipped to it, so nothing can ever
+/// be drawn under the camera cutout (or within 10 pt of it).
+private struct CutoutWings<Left: View, Right: View>: View {
+    let bodyLength: CGFloat
+    let cutout: HardwareCutout
+    /// Horizontal padding the caller already applied around this row (open deck, answer).
+    var insetsFromBody: CGFloat = 0
+    /// Content sits centered in each wing (balanced either side of the camera); rows that
+    /// pair with full-width content below (open deck, answer) align to the outer edges.
+    var alignsToOuterEdges: Bool = false
+    @ViewBuilder let left: Left
+    @ViewBuilder let right: Right
+
+    var body: some View {
+        let wings = NotchLayout.wingMetrics(bodyLength: bodyLength, cutoutWidth: cutout.width)
+        let wing = max(0, (bodyLength - cutout.width) / 2)
+        // Inside a padded row the outer inset is already partly spent by the padding.
+        let outerUsed = max(insetsFromBody, wings.outerInset)
+        let outer = max(0, outerUsed - insetsFromBody)
+        let content = max(0, wing - outerUsed - wings.cutoutClearance)
+        HStack(spacing: 0) {
+            Color.clear.frame(width: outer)
+            left
+                .frame(width: content, height: cutout.height, alignment: alignsToOuterEdges ? .leading : .center)
+                .clipped()
+            Color.clear.frame(width: wings.cutoutClearance * 2 + cutout.width)
+            right
+                .frame(width: content, height: cutout.height, alignment: alignsToOuterEdges ? .trailing : .center)
+                .clipped()
+            Color.clear.frame(width: outer)
+        }
+        .frame(height: cutout.height)
     }
 }
 
@@ -635,6 +936,37 @@ private struct NotchCardEmerge: ViewModifier {
     }
 }
 
+// MARK: - Settings card
+
+/// BIP's settings, docked under the open deck in the notch's own black card.
+private struct NotchSettingsCardSurface: View {
+    let state: PlovAppState
+    let direction: NotchCardDirection
+    let actions: BibNotchActions
+
+    var body: some View {
+        let shape = NotchCardShape(direction: direction, cornerRadius: 20)
+        ZStack {
+            shape.fill(Color.black)
+            shape.stroke(
+                LinearGradient(colors: [.white.opacity(0.15), .white.opacity(0.05)], startPoint: .top, endPoint: .bottom),
+                lineWidth: 0.75
+            )
+            BipNotchSettingsCard(
+                state: state,
+                onToggleVoice: actions.onToggleVoice,
+                onToggleSpicyMode: actions.onToggleSpicyMode,
+                onToggleCompareMode: actions.onToggleCompareMode
+            )
+            .padding(.horizontal, 18)
+            .padding(.vertical, 14)
+            .padding(shape.contentInsets)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        }
+        .shadow(color: .black.opacity(0.35), radius: 16, y: 6)
+    }
+}
+
 // MARK: - Small parts
 
 private struct NotchKeycap: View {
@@ -642,13 +974,14 @@ private struct NotchKeycap: View {
 
     var body: some View {
         Text(text)
-            .font(.system(size: 10.5, weight: .semibold, design: .rounded))
-            .foregroundStyle(.white.opacity(0.70))
+            .font(.system(size: 10.5, weight: .semibold))
+            .foregroundStyle(BipInk.mute)
             .padding(.horizontal, 6)
             .padding(.vertical, 2.5)
             .background(
                 RoundedRectangle(cornerRadius: 5, style: .continuous)
-                    .fill(.white.opacity(0.10))
+                    .fill(BipInk.ink3)
+                    .overlay(RoundedRectangle(cornerRadius: 5, style: .continuous).strokeBorder(BipInk.line, lineWidth: 0.5))
             )
             .fixedSize()
     }
@@ -659,11 +992,11 @@ private struct NotchTag: View {
 
     var body: some View {
         Text(text)
-            .font(.system(size: 10, weight: .semibold, design: .rounded))
-            .foregroundStyle(.white.opacity(0.72))
+            .font(.system(size: 10, weight: .semibold))
+            .foregroundStyle(BipInk.mute)
             .padding(.horizontal, 7)
             .padding(.vertical, 3)
-            .background(Capsule(style: .continuous).fill(.white.opacity(0.09)))
+            .background(Capsule(style: .continuous).fill(BipInk.ink3))
             .fixedSize()
     }
 }
@@ -672,7 +1005,10 @@ private struct NotchDeckButton: View {
     let symbol: String
     let title: String?
     var isProminent: Bool = false
+    var isActive: Bool = false
     let action: @MainActor () -> Void
+
+    @Environment(\.bipEyeTheme) private var theme
 
     var body: some View {
         Button(action: action) {
@@ -681,15 +1017,20 @@ private struct NotchDeckButton: View {
                     .font(.system(size: 11, weight: .semibold))
                 if let title {
                     Text(title)
-                        .font(.system(size: 11.5, weight: .semibold, design: .rounded))
+                        .fixedSize()
+                        .font(.system(size: 11.5, weight: .semibold))
                 }
             }
-            .foregroundStyle(isProminent ? Color.black : Color.white.opacity(0.88))
+            .foregroundStyle(isProminent ? theme.onAccent : (isActive ? theme.accent : BipInk.bone.opacity(0.85)))
             .padding(.horizontal, title == nil ? 9 : 11)
             .frame(height: 28)
             .background(
                 Capsule(style: .continuous)
-                    .fill(isProminent ? Color.white : Color.white.opacity(0.10))
+                    .fill(isProminent ? theme.accent : (isActive ? theme.accent.opacity(0.14) : BipInk.ink2))
+                    .overlay(
+                        Capsule(style: .continuous)
+                            .strokeBorder(isProminent ? Color.clear : (isActive ? theme.accent.opacity(0.45) : BipInk.line), lineWidth: 0.5)
+                    )
             )
             .contentShape(Capsule())
         }
@@ -721,19 +1062,19 @@ struct NotchStageIndicator: View {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    static func tint(for activity: BibNotchActivity) -> Color {
+    /// One light: every live stage glows in BIP's eye color; approval waits in amber.
+    static func tint(for activity: BibNotchActivity, theme: BipEyeTheme) -> Color {
         switch activity {
-        case .listening: Color(red: 0.36, green: 0.93, blue: 0.84)
-        case .thinking: Color(red: 0.52, green: 0.62, blue: 1.0)
-        case .speaking: Color(red: 1.0, green: 0.68, blue: 0.26)
-        case .awaitingApproval: Color(red: 1.0, green: 0.78, blue: 0.30)
-        case .pointing: Color(red: 0.34, green: 0.88, blue: 0.56)
-        case .paused, .idle: Color.white.opacity(0.5)
+        case .listening, .thinking, .speaking, .pointing: theme.glow
+        case .awaitingApproval: BipInk.think
+        case .paused, .idle: BipInk.mute
         }
     }
 
     var body: some View {
-        let tint = Self.tint(for: activity)
+        let tint = state.pendingApproval?.requiresConfirmation == true
+            ? BipInk.danger
+            : Self.tint(for: activity, theme: state.eyeTheme)
         Group {
             if reduceMotion {
                 indicator(time: 0, tint: tint)
@@ -766,13 +1107,7 @@ struct NotchStageIndicator: View {
         return HStack(alignment: .center, spacing: 2.5) {
             ForEach(0..<barCount, id: \.self) { index in
                 Capsule(style: .continuous)
-                    .fill(
-                        LinearGradient(
-                            colors: [tint, tint.opacity(0.65)],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        )
-                    )
+                    .fill(tint)
                     .frame(width: 3, height: barHeight(index: index, time: time))
             }
         }
@@ -840,7 +1175,7 @@ private struct NotchClearPill: View {
                 Image(systemName: "xmark")
                     .font(.system(size: 9, weight: .bold))
                 Text("Clear")
-                    .font(.system(size: 11.5, weight: .semibold, design: .rounded))
+                    .font(.system(size: 11.5, weight: .semibold))
             }
             .foregroundStyle(.white.opacity(0.92))
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -849,7 +1184,7 @@ private struct NotchClearPill: View {
             .contentShape(Capsule())
         }
         .buttonStyle(NotchPressStyle())
-        .accessibilityLabel("Clear what Bib is showing")
+        .accessibilityLabel("Clear what BIP is showing")
     }
 }
 
@@ -870,18 +1205,18 @@ private struct NotchStageCaption: View {
                 HStack(spacing: 6) {
                     Circle().fill(tint).frame(width: 6, height: 6)
                     Text(label)
-                        .font(.system(size: 12, weight: .semibold, design: .rounded))
+                        .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(.white.opacity(0.94))
                         .lineLimit(1)
                 }
                 if showsClear {
                     Button(action: onClear) {
                         Text("Clear")
-                            .font(.system(size: 11, weight: .semibold, design: .rounded))
+                            .font(.system(size: 11, weight: .semibold))
                             .foregroundStyle(.white.opacity(0.9))
                             .padding(.horizontal, 10)
                             .frame(height: 22)
-                            .background(Capsule().fill(.white.opacity(0.12)))
+                            .background(Capsule().fill(BipInk.ink3))
                     }
                     .buttonStyle(NotchPressStyle())
                 }
@@ -922,15 +1257,15 @@ private struct NotchHintCard: View {
             shape.fill(Color.black)
             shape.stroke(.white.opacity(0.10), lineWidth: 0.75)
             VStack(alignment: .leading, spacing: 4) {
-                Text(isVertical ? "Ask Bib anything" : "Ask Bib anything on your screen")
-                    .font(.system(size: 12, weight: .semibold, design: .rounded))
+                Text(isVertical ? "Ask BIP anything" : "Ask BIP anything on your screen")
+                    .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(.white.opacity(0.95))
                     .lineLimit(1)
                 Text(isVertical
                      ? "Hold ⌥ Space to talk\nTap it to type\nDrag me to any edge"
                      : "Hold ⌥ Space to talk · tap it to type · drag me anywhere")
-                    .font(.system(size: 10.5, weight: .medium, design: .rounded))
-                    .foregroundStyle(.white.opacity(0.58))
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(BipInk.mute)
                     .lineSpacing(2)
                     .lineLimit(isVertical ? 3 : 1)
                     .fixedSize(horizontal: false, vertical: true)

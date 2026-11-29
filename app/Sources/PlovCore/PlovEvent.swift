@@ -171,7 +171,22 @@ public struct PlovEvent: Sendable, Equatable, Decodable {
     public var trainedFallbackToBase: Bool?
     public var comparison: CompareResult?
     public var compareScoreboard: CompareScoreboard?
+    public var drawingId: String?
+    public var drawing: InteractiveDrawingPayload?
+    public var partId: String?
+    public var partName: String?
+    public var partNarration: String?
+    public var strokeIndex: Int?
     public var cleared: Bool?
+    public var sourceMode: String?
+    public var sourceLabel: String?
+    public var cloudUsed: Bool?
+    public var cloudFallback: Bool?
+    public var cloudProvider: String?
+    public var handoffStatus: String?
+    public var bytesSentCloud: Int?
+    /// Web sources behind an Online Research answer (Tavily), empty for local answers.
+    public var searchSources: [BipResearchSource] = []
 
     public init(
         eventType: String? = nil,
@@ -222,7 +237,20 @@ public struct PlovEvent: Sendable, Equatable, Decodable {
         trainedFallbackToBase: Bool? = nil,
         comparison: CompareResult? = nil,
         compareScoreboard: CompareScoreboard? = nil,
-        cleared: Bool? = nil
+        drawingId: String? = nil,
+        drawing: InteractiveDrawingPayload? = nil,
+        partId: String? = nil,
+        partName: String? = nil,
+        partNarration: String? = nil,
+        strokeIndex: Int? = nil,
+        cleared: Bool? = nil,
+        sourceMode: String? = nil,
+        sourceLabel: String? = nil,
+        cloudUsed: Bool? = nil,
+        cloudFallback: Bool? = nil,
+        cloudProvider: String? = nil,
+        handoffStatus: String? = nil,
+        bytesSentCloud: Int? = nil
     ) {
         self.eventType = eventType
         self.state = state
@@ -272,7 +300,20 @@ public struct PlovEvent: Sendable, Equatable, Decodable {
         self.trainedFallbackToBase = trainedFallbackToBase
         self.comparison = comparison
         self.compareScoreboard = compareScoreboard
+        self.drawingId = drawingId
+        self.drawing = drawing
+        self.partId = partId
+        self.partName = partName
+        self.partNarration = partNarration
+        self.strokeIndex = strokeIndex
         self.cleared = cleared
+        self.sourceMode = sourceMode
+        self.sourceLabel = sourceLabel
+        self.cloudUsed = cloudUsed
+        self.cloudFallback = cloudFallback
+        self.cloudProvider = cloudProvider
+        self.handoffStatus = handoffStatus
+        self.bytesSentCloud = bytesSentCloud
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -326,7 +367,21 @@ public struct PlovEvent: Sendable, Equatable, Decodable {
         case trainedFallbackToBase = "trained_fallback_to_base"
         case comparison
         case compareScoreboard = "compare_scoreboard"
+        case drawingId = "drawing_id"
+        case drawing
+        case partId = "part_id"
+        case partName = "part_name"
+        case partNarration = "part_narration"
+        case strokeIndex = "stroke_index"
         case cleared
+        case sourceMode = "source_mode"
+        case sourceLabel = "source_label"
+        case cloudUsed = "cloud_used"
+        case cloudFallback = "cloud_fallback"
+        case cloudProvider = "cloud_provider"
+        case handoffStatus = "handoff_status"
+        case bytesSentCloud = "bytes_sent_cloud"
+        case searchSources = "search_sources"
         case x
         case y
     }
@@ -422,7 +477,21 @@ public struct PlovEvent: Sendable, Equatable, Decodable {
         self.trainedFallbackToBase = try container.decodeIfPresent(Bool.self, forKey: .trainedFallbackToBase)
         self.comparison = try? container.decodeIfPresent(CompareResult.self, forKey: .comparison)
         self.compareScoreboard = try? container.decodeIfPresent(CompareScoreboard.self, forKey: .compareScoreboard)
+        self.drawingId = try container.decodeIfPresent(String.self, forKey: .drawingId)
+        self.drawing = try? container.decodeIfPresent(InteractiveDrawingPayload.self, forKey: .drawing)
+        self.partId = try container.decodeIfPresent(String.self, forKey: .partId)
+        self.partName = try container.decodeIfPresent(String.self, forKey: .partName)
+        self.partNarration = try container.decodeIfPresent(String.self, forKey: .partNarration)
+        self.strokeIndex = try container.decodeIfPresent(Int.self, forKey: .strokeIndex)
         self.cleared = try container.decodeIfPresent(Bool.self, forKey: .cleared)
+        self.sourceMode = try container.decodeIfPresent(String.self, forKey: .sourceMode)
+        self.sourceLabel = try container.decodeIfPresent(String.self, forKey: .sourceLabel)
+        self.cloudUsed = try container.decodeIfPresent(Bool.self, forKey: .cloudUsed)
+        self.cloudFallback = try container.decodeIfPresent(Bool.self, forKey: .cloudFallback)
+        self.cloudProvider = try container.decodeIfPresent(String.self, forKey: .cloudProvider)
+        self.handoffStatus = try container.decodeIfPresent(String.self, forKey: .handoffStatus)
+        self.bytesSentCloud = Self.decodeOptionalRoundedInt(from: container, forKey: .bytesSentCloud)
+        self.searchSources = (try? container.decodeIfPresent([BipResearchSource].self, forKey: .searchSources)) ?? []
 
         self.latencyMs = Self.decodeOptionalRoundedInt(from: container, forKey: .latencyMs)
         self.axMs = Self.decodeOptionalRoundedInt(from: container, forKey: .axMs)

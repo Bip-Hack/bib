@@ -6,6 +6,12 @@ import PlovCore
 struct PlovAppMain {
     @MainActor
     static func main() {
+        // `PlovApp --bip-snapshots <dir>` renders every notch/panel state to PNGs offscreen and
+        // exits without creating any window, status item, or engine connection.
+        if BipSnapshotRunner.runIfRequested() {
+            return
+        }
+
         let app = NSApplication.shared
         // LSUIElement-equivalent menu bar posture (no Dock icon) for SwiftPM `swift run`.
         app.setActivationPolicy(.accessory)
@@ -30,11 +36,34 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
     private var notchController: BibNotchController?
     private var menuBarController: MenuBarController?
     private var speechInputController: SpeechInputController?
+    private var settingsStore: BibSettingsStore?
+    private var settingsWindowController: BibSettingsWindowController?
+    private var controlRoomController: BipControlRoomWindowController?
+    private var dictationController: DictationController?
+    private var dictationModelObserver: NSObjectProtocol?
     private var engineClient: PlovEngineClient?
     private var globalClickThroughMonitor: Any?
     private var notchProofRunner: NotchProofRunner?
+    private var openSettingsObserver: NSObjectProtocol?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        let settingsStore = BibSettingsStore(engineBaseURL: state.engineBaseURL)
+        self.settingsStore = settingsStore
+
+        // Apply persisted user preferences cleanly at launch.
+        state.isVoiceEnabled = settingsStore.settings.speakReplies
+        state.isSpicyMode = settingsStore.settings.spicyMode
+        switch settingsStore.settings.placement {
+        case .notch:
+            state.dockMode = .notch
+            state.isBuddyVisible = true
+        case .screenEdge:
+            state.dockMode = .floating
+            state.isBuddyVisible = true
+        case .menuBarOnly:
+            state.isBuddyVisible = false
+        }
+
         let overlayManager = OverlayWindowManager(state: state)
         overlayManager.start()
         self.overlayManager = overlayManager
@@ -55,11 +84,45 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
             },
             onVoicePermissionIssue: { [weak self] _ in
                 self?.revealVoicePermissionBanner()
+            },
+            settingsProvider: { [weak settingsStore] in
+                settingsStore?.settings ?? BibSettings()
             }
         )
         self.speechInputController = speechInputController
         state.onVoiceSpeakingDidChange = { [weak self] isSpeaking in
             self?.speechInputController?.notifyPlaybackStateChanged(isSpeaking: isSpeaking)
+        }
+
+        let dictationController = DictationController(
+            state: state,
+            onCancelVoiceAgent: { [weak self] in
+                self?.speechInputController?.cancel()
+            },
+            onSubmitBibCommand: { [weak self] command, pid, appName in
+                self?.speechInputController?.submitExternalVoiceCommand(
+                    command,
+                    targetPID: pid,
+                    targetAppName: appName
+                )
+            },
+            onVoicePermissionIssue: { [weak self] _ in
+                self?.revealVoicePermissionBanner()
+            },
+            isOfflineOnlyProvider: { [weak settingsStore] in
+                settingsStore?.settings.offlineOnly ?? false
+            }
+        )
+        self.dictationController = dictationController
+        state.dictationSettingsHook = dictationController
+        dictationModelObserver = NotificationCenter.default.addObserver(
+            forName: .bibDictationModelStatusDidChange,
+            object: nil,
+            queue: .main
+        ) { [weak settingsStore] _ in
+            Task { @MainActor [weak settingsStore] in
+                await settingsStore?.refreshModelsStatus()
+            }
         }
 
         let glassPanelController = BibGlassPanelController(
@@ -132,10 +195,39 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
                 },
                 onToggleVoice: { [weak self] in
                     self?.toggleVoiceOutputAndSync()
+                },
+                onOpenSettings: { [weak self] in
+                    self?.openSettings()
+                },
+                onToggleSpicyMode: { [weak self] in
+                    self?.toggleSpicyModeAndSync()
+                },
+                onToggleCompareMode: { [weak self] in
+                    self?.toggleCompareModeAndSync()
+                },
+                onFoldAnswer: { [weak self] in
+                    self?.glassPanelController?.foldNotchAnswer()
+                },
+                onExpandAnswer: { [weak self] in
+                    self?.glassPanelController?.expandNotchAnswer()
+                },
+                onStopSpeaking: { [weak self] in
+                    self?.glassPanelController?.stopSpeaking()
                 }
             )
         )
         self.notchController = notchController
+        // Answers grow out of the notch; the panel, when needed, hangs from it.
+        glassPanelController.notchAnchor = { [weak notchController] in
+            notchController?.panelAnchor
+        }
+        glassPanelController.notchHostsAnswers = { [weak notchController, weak self] in
+            guard let notchController, let self else { return false }
+            return self.state.dockMode == .notch && notchController.isVisible && notchController.hostsAnswers
+        }
+        glassPanelController.onClear = { [weak self] in
+            self?.clearFromNotch()
+        }
         // Clicking the notch opens the glass panel out of it.
         notchController.chatPanel = glassPanelController
         glassPanelController.approvalIsDockedInNotch = { [weak self] in
@@ -145,6 +237,68 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
                 && (self.notchController?.isVisible ?? false)
                 && !(self.glassPanelController?.isShown ?? false)
         }
+
+        let settingsWindowController = BibSettingsWindowController(
+            store: settingsStore,
+            appState: state,
+            onOpenFullHUD: { [weak self] in
+                self?.openFullHUD()
+            }
+        )
+        self.settingsWindowController = settingsWindowController
+
+        // The control room: the native window that replaced the browser "Full HUD".
+        let controlRoomController = BipControlRoomWindowController(
+            state: state,
+            settingsStore: settingsStore,
+            glassPanel: glassPanelController,
+            hooks: BipControlRoomWindowController.Hooks(
+                toggleVoiceOutput: { [weak self] in self?.toggleVoiceOutputAndSync() },
+                toggleSpicyMode: { [weak self] in self?.toggleSpicyModeAndSync() },
+                toggleCompareMode: { [weak self] in self?.toggleCompareModeAndSync() },
+                previewCompare: { [weak self] in self?.previewCompareAndSync() },
+                resetCompareScoreboard: { [weak self] in self?.resetCompareScoreboardAndSync() },
+                tapMic: { [weak self] in
+                    self?.dictationController?.cancel()
+                    self?.speechInputController?.handleMicButtonTap()
+                },
+                openSettings: { [weak self] tab in self?.openSettings(tab: tab) }
+            )
+        )
+        self.controlRoomController = controlRoomController
+        glassPanelController.controlRoomOwnsConversation = { [weak controlRoomController] in
+            controlRoomController?.ownsConversation ?? false
+        }
+
+        settingsStore.onPlacementChanged = { [weak self] placement in
+            self?.applyPlacementSetting(placement)
+        }
+        settingsStore.onSpeakRepliesChanged = { [weak self] enabled in
+            self?.state.applyVoiceStatus(enabled: enabled, speaking: enabled ? nil : false)
+        }
+        settingsStore.onSpicyModeChanged = { [weak self] spicy in
+            self?.state.applyPersonaAndTierStatus(spicyMode: spicy)
+        }
+        settingsStore.onHandoffStatusChanged = { [weak self] handoff, isOnline in
+            self?.state.cloudHandoffStatus = handoff
+            self?.state.networkIsOnline = isOnline
+        }
+        state.onCloudHandoffEvent = { [weak settingsStore] rawStatus in
+            settingsStore?.applyHandoffFromEvent(rawStatus: rawStatus)
+        }
+
+        openSettingsObserver = NotificationCenter.default.addObserver(
+            forName: .bibOpenSettings,
+            object: nil,
+            queue: .main
+        ) { [weak self] notification in
+            let rawTab = notification.userInfo?["tab"] as? String
+            let tab = rawTab.flatMap(BibSettingsTab.init(rawValue:))
+            Task { @MainActor [weak self] in
+                self?.openSettings(tab: tab)
+            }
+        }
+        settingsStore.start()
 
         // Default to Notch Docking when a hardware notch is detected, otherwise floating panel.
         applyActivePresentationMode(showIfNeeded: true)
@@ -167,7 +321,17 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
                 self?.speechInputController?.handleLassoHotkeyUp()
             },
             onTalkMicTapped: { [weak self] in
+                self?.dictationController?.cancel()
                 self?.speechInputController?.handleMicButtonTap()
+            },
+            onDictationKeyEdge: { [weak self] isPressed in
+                self?.dictationController?.handleHotkeyEdge(isPressed: isPressed)
+            },
+            onDictationMenuToggle: { [weak self] in
+                self?.dictationController?.handleMenuToggle()
+            },
+            onDictationCancel: { [weak self] in
+                self?.dictationController?.cancel()
             },
             onToggleVoiceOutput: { [weak self] in
                 self?.toggleVoiceOutputAndSync()
@@ -223,11 +387,20 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
             onOpenFullHUD: { [weak self] in
                 self?.openFullHUD()
             },
+            onOpenWebHUD: { [weak self] in
+                self?.openWebHUD()
+            },
+            onOpenSettings: { [weak self] in
+                self?.openSettings()
+            },
             onReloadBuddy: { [weak self] in
                 self?.webViewBridge?.reload()
             },
             onResetBuddyPosition: { [weak self] in
                 self?.resetBuddyPosition()
+            },
+            settingsProvider: { [weak settingsStore] in
+                settingsStore?.settings ?? BibSettings()
             }
         )
         menuBarController.start()
@@ -250,11 +423,30 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
         }
 
         // `BIB_PANEL_DEMO=voice|typed|approval` picks the scenario (`1` means voice).
+        // `BIB_PREVIEW=teach|beam` starts the same preview as the menu item, for live testing.
+        if let preview = ProcessInfo.processInfo.environment["BIB_PREVIEW"], !preview.isEmpty {
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .seconds(1.5))
+                switch preview {
+                case "beam": self?.cycleDemoPreviewAndSync()
+                default: self?.startDemoTeachPreviewAndSync()
+                }
+            }
+        }
+
         if let demoFlag = ProcessInfo.processInfo.environment["BIB_PANEL_DEMO"], !demoFlag.isEmpty {
             let kind = BibGlassPanelController.DemoKind(rawValue: demoFlag) ?? .voice
             Task { @MainActor [weak self] in
                 try? await Task.sleep(for: .seconds(1.2))
                 self?.glassPanelController?.playDemo(kind)
+            }
+        }
+
+        // `BIB_OPEN_CONTROL_ROOM=1` opens the control room on launch (live review).
+        if ProcessInfo.processInfo.environment["BIB_OPEN_CONTROL_ROOM"] == "1" {
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(400))
+                self?.openFullHUD()
             }
         }
 
@@ -265,6 +457,22 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
            ) {
             notchProofRunner = runner
             runner.start()
+        }
+
+        // `BIB_OPEN_SETTINGS=general|voice|models|personality|safety|privacyPartners|history|info`
+        // opens Settings on launch for visual verification and demo screenshots.
+        if let settingsFlag = ProcessInfo.processInfo.environment["BIB_OPEN_SETTINGS"], !settingsFlag.isEmpty {
+            let tab = BibSettingsTab(rawValue: settingsFlag) ?? .general
+            let snapshotPath = ProcessInfo.processInfo.environment["BIB_SETTINGS_SNAPSHOT_PATH"]
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(350))
+                self?.openSettings(tab: tab)
+                if let snapshotPath, !snapshotPath.isEmpty {
+                    try? await Task.sleep(for: .milliseconds(650))
+                    _ = self?.settingsWindowController?.saveSnapshot(to: URL(fileURLWithPath: snapshotPath))
+                    NSApp.terminate(nil)
+                }
+            }
         }
 
         let engineClient = PlovEngineClient(
@@ -281,6 +489,12 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
                 self.state.connectionState = connectionState
                 if connectionState == .connected {
                     self.refreshVoiceStateFromEngine()
+                    if self.controlRoomController?.isVisible == true {
+                        self.controlRoomController?.refreshEngineCapabilities()
+                    }
+                    Task { @MainActor [weak self] in
+                        await self?.settingsStore?.syncEverythingToEngine()
+                    }
                 }
             }
         )
@@ -298,7 +512,19 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
             NSEvent.removeMonitor(globalClickThroughMonitor)
             self.globalClickThroughMonitor = nil
         }
+        if let openSettingsObserver {
+            NotificationCenter.default.removeObserver(openSettingsObserver)
+            self.openSettingsObserver = nil
+        }
+        if let dictationModelObserver {
+            NotificationCenter.default.removeObserver(dictationModelObserver)
+            self.dictationModelObserver = nil
+        }
+        settingsWindowController?.stop()
+        controlRoomController?.stop()
+        settingsStore?.stop()
         engineClient?.stop()
+        dictationController?.stop()
         speechInputController?.stop()
         menuBarController?.stop()
         glassPanelController?.stop()
@@ -369,6 +595,26 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    private func openSettings(tab: BibSettingsTab? = nil) {
+        settingsWindowController?.show(tab: tab)
+    }
+
+    private func applyPlacementSetting(_ placement: BibPlacement) {
+        switch placement {
+        case .notch:
+            state.dockMode = .notch
+            state.isBuddyVisible = true
+            applyActivePresentationMode(showIfNeeded: true)
+        case .screenEdge:
+            state.dockMode = .floating
+            state.isBuddyVisible = true
+            applyActivePresentationMode(showIfNeeded: true)
+        case .menuBarOnly:
+            state.isBuddyVisible = false
+            applyActivePresentationMode(showIfNeeded: false)
+        }
+    }
+
     private func toggleBuddyVisibility() {
         if state.isBuddyVisible {
             state.isBuddyVisible = false
@@ -378,12 +624,14 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
             state.isBuddyVisible = true
             applyActivePresentationMode(showIfNeeded: true)
         }
+        settingsStore?.absorbExternalPlacement(dockMode: state.dockMode, isBuddyVisible: state.isBuddyVisible)
     }
 
     private func selectDockMode(_ mode: NotchDockMode) {
         state.dockMode = mode
         state.isBuddyVisible = true
         applyActivePresentationMode(showIfNeeded: true)
+        settingsStore?.absorbExternalPlacement(dockMode: state.dockMode, isBuddyVisible: state.isBuddyVisible)
     }
 
     private func toggleSimulateNotch() {
@@ -534,6 +782,7 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
     private func toggleSpicyModeAndSync() {
         let targetSpicy = !state.isSpicyMode
         state.applyPersonaAndTierStatus(spicyMode: targetSpicy)
+        settingsStore?.absorbExternalSpicyState(enabled: targetSpicy)
         let baseURL = state.engineBaseURL
         Task { @MainActor [weak self] in
             guard let self else { return }
@@ -549,6 +798,7 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
     private func toggleVoiceOutputAndSync() {
         let targetEnabled = !state.isVoiceEnabled
         state.applyVoiceStatus(enabled: targetEnabled, speaking: targetEnabled ? nil : false)
+        settingsStore?.absorbExternalVoiceState(enabled: targetEnabled)
         let baseURL = state.engineBaseURL
         Task { @MainActor [weak self] in
             guard let self else { return }
@@ -577,7 +827,18 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    /// "Full HUD" is the native control room now. `BIB_WEB_HUD=1` brings back the browser
+    /// version (developer fallback, also in the menu while holding Shift).
     private func openFullHUD() {
+        if ProcessInfo.processInfo.environment["BIB_WEB_HUD"] == "1" {
+            openWebHUD()
+            return
+        }
+        controlRoomController?.show()
+    }
+
+    /// Developer fallback: the web control room served by `buddy-ui` on 127.0.0.1:5173.
+    private func openWebHUD() {
         NSWorkspace.shared.open(state.fullHUDURL)
     }
 

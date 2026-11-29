@@ -30,7 +30,7 @@ private struct FlightPointerTipShape: Shape {
     }
 }
 
-/// Flying Bib ghost cursor companion that physically launches along a quadratic Bezier arc
+/// Flying BIP cursor companion that physically launches along a quadratic Bezier arc
 /// with a luminous Boreal Aurora comet glow trail to the target `AXFrame`, synced to speech.
 ///
 /// - Interruptible: re-targeting mid-flight starts the new Bezier curve from Bib's live
@@ -50,6 +50,7 @@ struct FlyingCursorBuddyView: View {
     let flightTriggerID: String
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.bipEyeTheme) private var theme
     @State private var activeFlight: BezierFlightPath?
     @State private var lastRenderedPosition: CGPoint?
     @State private var currentLanding: FlyingBuddyLanding?
@@ -61,7 +62,7 @@ struct FlyingCursorBuddyView: View {
             screenSize: screenFrame.size,
             topSafeInset: topSafeInset
         )
-        let palette = BeamPalette.forMode(mode.isVisible ? mode : .active)
+        let palette = bipPalette
         let ghostPosture: PlovGhostPosture = switch mode {
         case .alert: .alert
         case .done: .happy
@@ -145,6 +146,21 @@ struct FlyingCursorBuddyView: View {
                 launchFlight(to: nextLanding)
             }
         }
+    }
+
+    /// BIP's one light: the trail and pointer glow in the eye color; danger turns crimson.
+    private var bipPalette: BeamPalette {
+        let light: Color = mode == .alert ? BipInk.danger : theme.glow
+        let core: Color = mode == .alert ? Color(bipHex: 0xFF6A74) : theme.core
+        return BeamPalette(
+            primary: light,
+            secondary: light,
+            tertiary: light,
+            highlight: core,
+            cycleSeconds: 3.2,
+            harmonicSeconds: 5.1,
+            isPulsing: false
+        )
     }
 
     private var needsLiveTimeline: Bool {
@@ -260,17 +276,17 @@ struct FlyingCursorBuddyView: View {
                     style: StrokeStyle(lineWidth: 14, lineCap: .round, lineJoin: .round)
                 )
                 .blur(radius: 10)
-                .opacity(sample.trailOpacity * 0.65)
+                .opacity(sample.trailOpacity * 0.35)
 
             // Layer 2: Vivid chromatic plasma ribbon
             shape
                 .trim(from: sample.trailTrimStart, to: sample.trailTrimEnd)
                 .stroke(
                     tailGradient,
-                    style: StrokeStyle(lineWidth: 5.0, lineCap: .round, lineJoin: .round)
+                    style: StrokeStyle(lineWidth: 3.0, lineCap: .round, lineJoin: .round)
                 )
                 .blur(radius: 1.2)
-                .opacity(sample.trailOpacity * 0.92)
+                .opacity(sample.trailOpacity * 0.7)
 
             // Layer 3: Crisp ice-white specular comet filament
             shape
@@ -313,51 +329,31 @@ struct FlyingCursorBuddyView: View {
 
         // Position directional pointer tip along the vector from Bib toward the target center.
         let aimAngle = atan2(landing.lookTarget.y - position.y, landing.lookTarget.x - position.x)
-        let tipDistance: CGFloat = 23
+        let tipDistance: CGFloat = 33
         let tipOffset = CGSize(
             width: cos(aimAngle) * tipDistance,
             height: sin(aimAngle) * tipDistance
         )
 
         ZStack {
-            // Speech-synced warm/aurora halo ring when Bib is actively speaking at this target.
-            if speechPulse > 0.01 {
-                Circle()
-                    .stroke(
-                        LinearGradient(
-                            colors: [palette.highlight, palette.secondary, palette.tertiary],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        ),
-                        lineWidth: 2.0
-                    )
-                    .frame(width: 48 + CGFloat(speechPulse) * 14, height: 48 + CGFloat(speechPulse) * 14)
-                    .blur(radius: 2.5)
-                    .opacity(0.24 + speechPulse * 0.42)
-            }
+            // (No halo ring: on the fur cat a hard circle read as a UI widget. Speaking shows in the eyes.)
 
             // Luminous Boreal directional pointer chevron aimed dead-center at target.
+            // The droplet becomes the pointer: black, hairline rim, BIP's light at the tip.
             FlightPointerTipShape()
-                .fill(
-                    LinearGradient(
-                        colors: [palette.highlight, palette.secondary, palette.primary],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    )
-                )
+                .fill(BipInk.notch)
                 .overlay(
                     FlightPointerTipShape()
-                        .stroke(.white.opacity(0.90), lineWidth: 1.0)
+                        .stroke(palette.highlight.opacity(0.55), lineWidth: 0.9)
                 )
                 .frame(width: 15, height: 13)
                 .rotationEffect(.radians(Double(aimAngle)))
-                .shadow(color: palette.primary.opacity(0.85), radius: 7)
-                .shadow(color: palette.secondary.opacity(0.65), radius: 3)
+                .shadow(color: palette.primary.opacity(0.55), radius: 5)
                 .offset(tipOffset)
 
-            // Bib's signature plush white furry ghost with subtle flight bank & speed stretch.
+            // BIP (the Loaf cat, lidded eyes) with subtle flight bank & speed stretch.
             PlovGhostBuddyView(
-                size: isTeachMode ? 40 : 42,
+                size: isTeachMode ? 52 : 56,
                 posture: posture,
                 explicitEyeOffset: lookAtTarget,
                 tracksGlobalCursor: false,

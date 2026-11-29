@@ -26,7 +26,6 @@ if str(ENGINE_DIR) not in sys.path:
 import agent_desktop  # noqa: E402
 import lasso  # noqa: E402
 import server  # noqa: E402
-import teach  # noqa: E402
 from telemetry import TelemetryStore  # noqa: E402
 from voice import HybridVoiceDaemon  # noqa: E402
 

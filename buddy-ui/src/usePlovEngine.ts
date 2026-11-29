@@ -1,6 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { BotAvatarState } from 'bot-avatars';
+import { parseTeachSession } from './teach';
+import {
+  matchOfflinePreviewDrawing,
+  type DrawStatusInfo,
+  type InteractiveDrawing,
+} from './f13/interactiveDrawing';
 import type {
+  BuddyActivityState,
   AppUsageStat,
   ClickHouseStats,
   CompareResult,
@@ -15,6 +21,7 @@ import type {
   RecentActionItem,
   ResearchSource,
   TargetRect,
+  TeachSession,
   VisualBeamMode,
   VoiceMode,
   VonageStartResult,
@@ -124,7 +131,7 @@ function resolveDisplaySpeech(
 
 export interface PlovEngineSnapshot {
   connected: boolean;
-  avatarState: BotAvatarState;
+  avatarState: BuddyActivityState;
   beamMode: VisualBeamMode;
   compareMode: ModelCompareMode;
   dryRun: boolean;
@@ -152,6 +159,8 @@ export interface PlovEngineSnapshot {
   voiceOnlineConfigured: boolean;
   spicyMode: boolean;
   activeTier: '2B' | '8B';
+  /** Active Teach sequence drawn over the app, if any. */
+  teach: TeachSession | null;
   onlineResearchEnabled: boolean;
   tavilyConfigured: boolean;
   sourceMode: 'offline' | 'online';
@@ -163,6 +172,15 @@ export interface PlovEngineSnapshot {
   trainedFallbackToBase: boolean;
   lastComparison: CompareResult | null;
   compareScoreboard: CompareScoreboard;
+  activeDrawing: InteractiveDrawing | null;
+  drawingStreaming: boolean;
+  drawingStrokeCount: number;
+  highlightedPartId: string | null;
+  drawStatus: DrawStatusInfo | null;
+  requestDrawing: (prompt: string, options?: { mode?: 'auto' | 'f13' | 'local'; walkthrough?: boolean }) => Promise<void>;
+  highlightDrawingPart: (partId: string | null, speak?: boolean) => Promise<void>;
+  clearDrawing: () => Promise<void>;
+  setDrawMode: (mode: 'auto' | 'f13' | 'local') => Promise<void>;
   setCompareMode: (mode: ModelCompareMode) => void;
   toggleCompareEnabled: (explicit?: boolean) => Promise<void>;
   resetCompareScoreboard: () => Promise<void>;
@@ -301,11 +319,11 @@ function numField(obj: Record<string, unknown>, keys: string[], fallback: number
 
 function formatFallbackSavedSummary(actionsToday: number, secondsSaved: number): string {
   if (actionsToday <= 0 || secondsSaved <= 0) return 'Ready to save you time today';
-  if (secondsSaved < 60) return `Bib saved you ~${secondsSaved}s today`;
+  if (secondsSaved < 60) return `BIP saved you ~${secondsSaved}s today`;
   const mins = Math.round((secondsSaved / 60) * 10) / 10;
   return Number.isInteger(mins)
-    ? `Bib saved you ${mins} min today`
-    : `Bib saved you ${mins.toFixed(1)} min today`;
+    ? `BIP saved you ${mins} min today`
+    : `BIP saved you ${mins.toFixed(1)} min today`;
 }
 
 function parseTopApps(raw: unknown): AppUsageStat[] {
@@ -501,7 +519,7 @@ function buildSimulatedResult(
   if (/^\s*(hey|hi|hello|hallo|servus|moin|yo|heya)([\s,!?.]+(bib|plov|plovik|buddy))?[\s,!?.]*$/i.test(trimmed)) {
     return {
       action: 'ANSWER',
-      speech: "Hey! I'm Bib, running 100% locally on your Mac. What can I help you with?",
+      speech: "Hey. I'm BIP, running entirely on your Mac. What do you need?",
       latencyMs: isBase ? 310 : 182,
       risk: 'low',
       targetRect: { x: 560, y: 380, w: 0, h: 0 },
@@ -512,7 +530,7 @@ function buildSimulatedResult(
   if (isRisky) {
     return {
       action: '2FA_HOLD',
-      speech: 'Safety freeze: high-risk action intercepted. Verify with Vonage 2FA to proceed.',
+      speech: 'This one can’t be undone. Confirm with a code before I touch it.',
       latencyMs: isBase ? 412 : 194,
       risk: 'high',
       targetRect: { x: 640, y: 420, w: 180, h: 40 },
@@ -579,7 +597,7 @@ function buildSimulatedResult(
     speech: isBase
       ? `Base 0.8B tentative plan for "${trimmed.slice(0, 42)}".`
       : dryRun
-        ? `Ready on-device for "${trimmed.slice(0, 42)}" — switch to Execute to act.`
+        ? `Planned "${trimmed.slice(0, 42)}". Switch to Execute and I’ll do it.`
         : `Completed "${trimmed.slice(0, 42)}" locally via AXUIElement.`,
     latencyMs: isBase ? 464 : 228,
     risk: 'low',
@@ -596,7 +614,7 @@ export function usePlovEngine(): PlovEngineSnapshot {
   const [busy, setBusy] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [beamMode, setBeamMode] = useState<VisualBeamMode>('idle');
-  const [speech, setSpeech] = useState("Hi, I'm Bib — ready on your Mac. Zero bytes leave this machine.");
+  const [speech, setSpeech] = useState('Ready when you are.');
   const [action, setAction] = useState('READY');
   const [latencyMs, setLatencyMs] = useState<number | null>(224);
   const [modelName, setModelName] = useState('Qwen3.5-2B · Metal');
@@ -616,6 +634,7 @@ export function usePlovEngine(): PlovEngineSnapshot {
   const [voiceOnlineConfigured, setVoiceOnlineConfigured] = useState<boolean>(false);
   const [spicyMode, setSpicyMode] = useState<boolean>(() => loadInitialSpicyMode());
   const [activeTier, setActiveTier] = useState<'2B' | '8B'>('2B');
+  const [teach, setTeach] = useState<TeachSession | null>(null);
   const [onlineResearchEnabled, setOnlineResearchEnabled] = useState<boolean>(false);
   const [tavilyConfigured, setTavilyConfigured] = useState<boolean>(false);
   const [sourceMode, setSourceMode] = useState<'offline' | 'online'>('offline');
@@ -631,6 +650,11 @@ export function usePlovEngine(): PlovEngineSnapshot {
   const [compareScoreboard, setCompareScoreboard] = useState<CompareScoreboard>(() => ({
     ...EMPTY_COMPARE_SCOREBOARD,
   }));
+  const [activeDrawing, setActiveDrawing] = useState<InteractiveDrawing | null>(null);
+  const [drawingStreaming, setDrawingStreaming] = useState<boolean>(false);
+  const [drawingStrokeCount, setDrawingStrokeCount] = useState<number>(0);
+  const [highlightedPartId, setHighlightedPartId] = useState<string | null>(null);
+  const [drawStatus, setDrawStatus] = useState<DrawStatusInfo | null>(null);
   const localCompareRoundsRef = useRef<CompareResult[]>([]);
   const compareEnabledRef = useRef<boolean>(compareEnabled);
   compareEnabledRef.current = compareEnabled;
@@ -686,7 +710,7 @@ export function usePlovEngine(): PlovEngineSnapshot {
     actionsToday: 5,
     secondsSavedToday: 90,
     minutesSavedToday: 1.5,
-    savedSummary: 'Bib saved you 1.5 min today',
+    savedSummary: 'BIP saved you 1.5 min today',
     onlineActions: 0,
     offlineActions: 5,
     topApps: [
@@ -963,6 +987,75 @@ export function usePlovEngine(): PlovEngineSnapshot {
       if (event.type === 'voice' || event.type === 'persona' || event.type === 'compare_mode') {
         return;
       }
+      const nextTeach = parseTeachSession(event);
+      if (nextTeach !== undefined) {
+        setTeach(nextTeach);
+      }
+      if (event.type === 'draw_mode') {
+        if (event.draw_mode) {
+          setDrawStatus((prev) => ({
+            draw_mode: event.draw_mode ?? prev?.draw_mode ?? 'auto',
+            f13_base_url: prev?.f13_base_url ?? 'https://api.f13.com',
+            f13_configured: event.f13_configured ?? prev?.f13_configured ?? false,
+            f13_live_ready: event.f13_live_ready ?? prev?.f13_live_ready ?? false,
+            f13_key_status: event.f13_key_status ?? prev?.f13_key_status ?? 'missing',
+            f13_detail: event.f13_detail ?? prev?.f13_detail ?? '',
+            avg_f13_ttfs_ms: prev?.avg_f13_ttfs_ms ?? null,
+            avg_local_ttfs_ms: prev?.avg_local_ttfs_ms ?? null,
+          }));
+        }
+        return;
+      }
+      if (event.type === 'draw_start') {
+        setDrawingStreaming(true);
+        setDrawingStrokeCount(0);
+        setBusy(true);
+        setBeamMode(compareModeRef.current);
+        setAction('DRAWING');
+        if (event.prompt) {
+          lastPromptRef.current = event.prompt;
+          setLastPrompt(event.prompt);
+        }
+        return;
+      }
+      if (event.type === 'draw_stroke') {
+        setDrawingStreaming(true);
+        setDrawingStrokeCount((prev) =>
+          typeof event.stroke_index === 'number' ? Math.max(prev, event.stroke_index + 1) : prev + 1,
+        );
+        return;
+      }
+      if (event.type === 'draw_complete' && event.drawing) {
+        setDrawingStreaming(false);
+        setActiveDrawing(event.drawing);
+        setHighlightedPartId(event.drawing.parts?.[0]?.id ?? null);
+        setBusy(false);
+        setBeamMode('done');
+        setAction('DRAW');
+        if (event.speech) setSpeech(event.speech);
+        if (typeof event.latency_ms === 'number') setLatencyMs(Math.round(event.latency_ms));
+        setSourceMode(event.drawing.source_mode === 'online' ? 'online' : 'offline');
+        setSourceLabel(event.drawing.source_label || 'Offline · Local DSL');
+        setLastCloudBytes(event.drawing.bytes_sent_cloud ?? 0);
+        scheduleIdleSettle(2400);
+        return;
+      }
+      if (event.type === 'draw_highlight') {
+        setHighlightedPartId(event.part_id ?? null);
+        if (event.part_narration) {
+          setSpeech(event.part_narration);
+        }
+        if (event.target_rect !== undefined) {
+          setTargetRect(event.target_rect);
+        }
+        return;
+      }
+      if (event.type === 'draw_clear') {
+        setActiveDrawing(null);
+        setDrawingStreaming(false);
+        setHighlightedPartId(null);
+        return;
+      }
       if (event.type === 'voice_listening') {
         const isListening = Boolean(event.listening);
         listeningRef.current = isListening;
@@ -1166,6 +1259,7 @@ export function usePlovEngine(): PlovEngineSnapshot {
             trained_fallback_to_base?: boolean;
             compare_scoreboard?: CompareScoreboard | null;
             compare_status?: CompareStatus | null;
+            f13_draw?: DrawStatusInfo | null;
           };
           const resolvedModel = data.model ?? data.llama_model;
           if (resolvedModel) setModelName(resolvedModel);
@@ -1176,6 +1270,7 @@ export function usePlovEngine(): PlovEngineSnapshot {
             tavily_configured: data.tavily_configured,
           });
           applyCompareFields(data);
+          if (data.f13_draw) setDrawStatus(data.f13_draw);
         }
       } catch {
         // Local engine offline — interactive preview fallback remains active.
@@ -1353,7 +1448,7 @@ export function usePlovEngine(): PlovEngineSnapshot {
         applyResearchFields(data);
         if (nextEnabled && data.configured === false) {
           setSpeech(
-            'Online Research toggled on — set TAVILY_API_KEY in local .env to query Tavily (Bib stays offline until configured).',
+            'Online research is on, but there’s no TAVILY_API_KEY in the local .env yet. BIP stays offline until there is.',
           );
         }
       }
@@ -1472,7 +1567,7 @@ export function usePlovEngine(): PlovEngineSnapshot {
         if ((err as Error)?.name !== 'AbortError') {
           setBeamMode('alert');
           setAction('ERROR');
-          setSpeech('Local voice stream unavailable — check engine on :8765.');
+          setSpeech('Voice needs the engine. Start it on :8765 and try again.');
         }
       } finally {
         setBusy(false);
@@ -1539,7 +1634,7 @@ export function usePlovEngine(): PlovEngineSnapshot {
         await sendVoiceStreamTurn(fallbackText, speechEndMs);
       } else {
         setAction('READY');
-        setSpeech('Did not catch speech — click Talk or hold ⌥Space to try again.');
+        setSpeech('Didn’t catch that. Click the mic or hold ⌥Space and try again.');
       }
       return;
     }
@@ -1570,7 +1665,7 @@ export function usePlovEngine(): PlovEngineSnapshot {
         listeningRef.current = true;
         setVoiceListening(true);
         setAction('LISTENING');
-        setSpeech('Bib is listening — click Stop to send...');
+        setSpeech('Listening. Click the mic again to send.');
         return;
       } catch {
         cleanupAudio();
@@ -1614,12 +1709,12 @@ export function usePlovEngine(): PlovEngineSnapshot {
       listeningRef.current = true;
       setVoiceListening(true);
       setAction('LISTENING');
-      setSpeech('Bib is listening...');
+      setSpeech('Listening.');
       rec.start();
       return;
     }
 
-    setSpeech('Hold ⌥Space on macOS to talk to Bib with on-device speech recognition.');
+    setSpeech('Hold ⌥Space on your Mac to talk to BIP.');
   }, [sendVoiceStreamTurn, stopVoicePlayback]);
 
   const startVonage2FA = useCallback(async (): Promise<VonageStartResult> => {
@@ -1858,7 +1953,7 @@ export function usePlovEngine(): PlovEngineSnapshot {
     setCompareScoreboard(recomputeLocalScoreboard(localCompareRoundsRef.current));
     setAction('COMPARE');
     setLatencyMs(184);
-    setSpeech("Base missed 'Cancel' (342 ms) · Bib hit 'Export PNG' (184 ms).");
+    setSpeech("Base missed 'Cancel' (342 ms). BIP hit 'Export PNG' (184 ms).");
     setBeamMode('done');
     scheduleIdleSettle(2600);
   }, [applyCompareFields, scheduleIdleSettle, trainedAvailable]);
@@ -1897,7 +1992,7 @@ export function usePlovEngine(): PlovEngineSnapshot {
       setSubmitting(true);
       setBeamMode(compareModeRef.current);
       setAction(dryRun ? 'THINKING (DRY)' : 'THINKING');
-      setSpeech('Reading screen & asking local Qwen3.5-2B...');
+      setSpeech('Reading your screen…');
 
       const startedAt = performance.now();
 
@@ -1951,6 +2046,8 @@ export function usePlovEngine(): PlovEngineSnapshot {
         if (data.model) setModelName(data.model);
         applyPersonaAndTierFields(data);
         applyCompareFields(data);
+        const nextTeach = parseTeachSession(data);
+        if (nextTeach !== undefined) setTeach(nextTeach);
         if (data.source_mode === 'online' || data.online_search === true) {
           setSourceMode('online');
           setSourceLabel(data.source_label || 'Online · Tavily');
@@ -2015,6 +2112,12 @@ export function usePlovEngine(): PlovEngineSnapshot {
             requiresConfirmation: Boolean(data.requires_confirmation),
           });
           return;
+        }
+
+        if (data.drawing) {
+          setActiveDrawing(data.drawing);
+          setDrawingStreaming(false);
+          setHighlightedPartId(data.drawing.parts?.[0]?.id ?? null);
         }
 
         setBusy(false);
@@ -2161,7 +2264,7 @@ export function usePlovEngine(): PlovEngineSnapshot {
     ): Promise<VonageVerifyResult> => {
       const code = rawCode.replace(/\s+/g, '').trim();
       if (!/^\d{6}$/.test(code)) {
-        return { ok: false, error: 'Enter a 6-digit verification code.' };
+        return { ok: false, error: 'The code has 6 digits.' };
       }
 
       const currentAction = pendingConfirmation?.action ?? 'HIGH_RISK';
@@ -2223,7 +2326,7 @@ export function usePlovEngine(): PlovEngineSnapshot {
 
       return {
         ok: false,
-        error: `Invalid code — use ${expectedPin} in offline preview.`,
+        error: `That code doesn’t match. In preview it’s ${expectedPin}.`,
       };
     },
     [confirmPending, pendingConfirmation],
@@ -2234,10 +2337,131 @@ export function usePlovEngine(): PlovEngineSnapshot {
     setBusy(false);
     setBeamMode('idle');
     setAction('CANCELLED');
-    setSpeech('Safety freeze respected. Action cancelled with zero side effects.');
+    setSpeech('Left it alone. Nothing changed.');
   }, []);
 
-  const avatarState: BotAvatarState =
+  const requestDrawing = useCallback(
+    async (
+      rawPrompt: string,
+      options?: { mode?: 'auto' | 'f13' | 'local'; walkthrough?: boolean },
+    ) => {
+      const prompt = rawPrompt.trim();
+      if (!prompt) return;
+      lastPromptRef.current = prompt;
+      setLastPrompt(prompt);
+      setDrawingStreaming(true);
+      setDrawingStrokeCount(0);
+      setBusy(true);
+      setBeamMode(compareModeRef.current);
+      setAction('DRAWING');
+      setSpeech('Sketching an interactive diagram…');
+      try {
+        const res = await fetch(`${ENGINE_HTTP_BASE}/api/draw`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            prompt,
+            mode: options?.mode,
+            walkthrough: Boolean(options?.walkthrough),
+          }),
+        });
+        if (res.ok) {
+          const data = (await res.json()) as PlovCommandResponse;
+          if (data.drawing) {
+            setActiveDrawing(data.drawing);
+            setHighlightedPartId(data.drawing.parts?.[0]?.id ?? null);
+            setLatencyMs(Math.round(data.drawing.total_ms));
+            setSourceMode(data.drawing.source_mode === 'online' ? 'online' : 'offline');
+            setSourceLabel(data.drawing.source_label);
+            setLastCloudBytes(data.drawing.bytes_sent_cloud ?? 0);
+          }
+          setDrawingStreaming(false);
+          setBusy(false);
+          setAction('DRAW');
+          setSpeech(data.speech || data.drawing?.summary || 'Interactive drawing ready.');
+          setBeamMode('done');
+          scheduleIdleSettle(2400);
+          return;
+        }
+      } catch {
+        // Offline standalone preview fallback
+      }
+      const preview = matchOfflinePreviewDrawing(prompt);
+      setActiveDrawing(preview);
+      setHighlightedPartId(preview.parts[0]?.id ?? null);
+      setDrawingStreaming(false);
+      setBusy(false);
+      setAction('DRAW');
+      setLatencyMs(preview.total_ms);
+      setSpeech(preview.summary);
+      setBeamMode('done');
+      scheduleIdleSettle(2400);
+    },
+    [scheduleIdleSettle],
+  );
+
+  const highlightDrawingPart = useCallback(
+    async (partId: string | null, speak = false) => {
+      setHighlightedPartId(partId);
+      const localPart = activeDrawing?.parts?.find((p) => p.id === partId);
+      if (localPart?.narration) {
+        setSpeech(localPart.narration);
+      }
+      try {
+        await fetch(`${ENGINE_HTTP_BASE}/api/draw/highlight`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ part_id: partId, speak }),
+        });
+      } catch {
+        // Offline standalone preview keeps local highlight active.
+      }
+    },
+    [activeDrawing?.parts],
+  );
+
+  const clearDrawing = useCallback(async () => {
+    setActiveDrawing(null);
+    setDrawingStreaming(false);
+    setHighlightedPartId(null);
+    try {
+      await fetch(`${ENGINE_HTTP_BASE}/api/draw/clear`, { method: 'POST' });
+    } catch {
+      // Ignore offline clear error.
+    }
+  }, []);
+
+  const setDrawMode = useCallback(async (mode: 'auto' | 'f13' | 'local') => {
+    setDrawStatus((prev) =>
+      prev
+        ? { ...prev, draw_mode: mode }
+        : {
+            draw_mode: mode,
+            f13_base_url: 'https://api.f13.com',
+            f13_configured: false,
+            f13_live_ready: false,
+            f13_key_status: 'missing',
+            f13_detail: '',
+            avg_f13_ttfs_ms: null,
+            avg_local_ttfs_ms: null,
+          },
+    );
+    try {
+      const res = await fetch(`${ENGINE_HTTP_BASE}/api/draw/mode`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ mode }),
+      });
+      if (res.ok) {
+        const status = (await res.json()) as DrawStatusInfo;
+        setDrawStatus(status);
+      }
+    } catch {
+      // Keep local selection responsive offline.
+    }
+  }, []);
+
+  const avatarState: BuddyActivityState =
     submitting || busy ? 'working' : sleeping ? 'sleeping' : 'default';
 
   return {
@@ -2269,6 +2493,7 @@ export function usePlovEngine(): PlovEngineSnapshot {
     voiceOnlineConfigured,
     spicyMode,
     activeTier,
+    teach,
     onlineResearchEnabled,
     tavilyConfigured,
     sourceMode,
@@ -2280,6 +2505,15 @@ export function usePlovEngine(): PlovEngineSnapshot {
     trainedFallbackToBase,
     lastComparison,
     compareScoreboard,
+    activeDrawing,
+    drawingStreaming,
+    drawingStrokeCount,
+    highlightedPartId,
+    drawStatus,
+    requestDrawing,
+    highlightDrawingPart,
+    clearDrawing,
+    setDrawMode,
     setCompareMode,
     toggleCompareEnabled,
     resetCompareScoreboard,
