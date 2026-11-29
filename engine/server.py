@@ -508,7 +508,7 @@ class DrawRequest(BaseModel):
     app: str | None = None
     max_nodes: int = Field(default=80, ge=20, le=200)
     lasso_rect: TargetRect | None = None
-    elements: list[dict[str, Any]] | None = None
+    elements: list[dict[str, Any]] | None = Field(default=None, max_length=300)
     app_name: str | None = None
     window_title: str | None = None
     voice_enabled: bool | None = None
@@ -4428,6 +4428,15 @@ async def _prepare_draw_screen_context(
     return app_name, window_title, elements, lasso_match, ax_ms
 
 
+def _draw_cloud_policy() -> dict[str, bool]:
+    """F13 drawing is a cloud call: Offline only (or no network) keeps it local, and screen
+    context needs the same opt-in as Cloud Brain (`allow_screen_context_to_cloud`)."""
+    return {
+        "allow_cloud": not settings_store.offline_only and settings_store.network_online,
+        "share_screen_context": settings_store.allow_screen_context_to_cloud,
+    }
+
+
 async def _run_draw_pipeline(req: DrawRequest) -> dict[str, Any]:
     global _active_draw_walkthrough_task
     assert http_client is not None
@@ -4452,6 +4461,7 @@ async def _run_draw_pipeline(req: DrawRequest) -> dict[str, Any]:
         accent=req.accent,
         use_llm=bool(req.use_llm and llama_ready),
         client=http_client,
+        **_draw_cloud_policy(),
     ):
         kind = ev.get("event")
         if kind == "start":
@@ -4609,6 +4619,7 @@ async def stream_drawing(req: DrawRequest) -> StreamingResponse:
             accent=req.accent,
             use_llm=bool(req.use_llm and llama_ready),
             client=http_client,
+            **_draw_cloud_policy(),
         ):
             if ev.get("event") == "stroke":
                 await hub.broadcast(

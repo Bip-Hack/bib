@@ -345,7 +345,13 @@ final class BipControlRoomWindowController: NSObject, NSWindowDelegate {
     private func sendCode() {
         guard let hold = state.activeSafetyHold, model.hold.stage == .intro else { return }
         model.hold.error = nil
-        if hold.isPreview || state.connectionState != .connected {
+        // Only the offline preview's own hold may use the local preview code. A hold the engine
+        // raised stays blocked until the engine itself checks a code.
+        if !hold.isPreview && state.connectionState != .connected {
+            model.hold.error = "Engine off: can't check a code. Still blocked."
+            return
+        }
+        if hold.isPreview {
             model.hold.challenge = PlovEngineHTTPClient.TwoFAStart(
                 requestId: "local-preview",
                 destination: "Engine offline: use the preview code",
@@ -398,7 +404,7 @@ final class BipControlRoomWindowController: NSObject, NSWindowDelegate {
         guard let hold = state.activeSafetyHold, let challenge = model.hold.challenge else { return }
         let code = model.hold.code
         model.hold.stage = .verifying
-        if !challenge.isLive {
+        if hold.isPreview {
             Task { @MainActor [weak self] in
                 try? await Task.sleep(for: .milliseconds(380))
                 guard let self else { return }
@@ -410,6 +416,10 @@ final class BipControlRoomWindowController: NSObject, NSWindowDelegate {
             }
             return
         }
+        guard challenge.isLive else {
+            rejectCode("Only the engine can check this code. Start it and try again.")
+            return
+        }
         let baseURL = state.engineBaseURL
         Task { @MainActor [weak self] in
             guard let self else { return }
@@ -419,7 +429,7 @@ final class BipControlRoomWindowController: NSObject, NSWindowDelegate {
             case .rejected(let message):
                 self.rejectCode(message)
             case .unreachable:
-                self.rejectCode("Lost the engine while checking. Try again.")
+                self.rejectCode("Lost the engine while checking. This stays blocked until it's back.")
             }
         }
     }
@@ -439,6 +449,12 @@ final class BipControlRoomWindowController: NSObject, NSWindowDelegate {
             session.beginExchange()
             session.setBibText("Verified. This is the preview, so nothing ran. With the engine on, BIP would do it now.")
             session.finishBibTurn()
+            return
+        }
+        // A real hold is released only by a code the engine verified.
+        guard let twofaRequestId, !twofaRequestId.isEmpty else {
+            logger.error("Refused to release a real safety hold without an engine-verified code")
+            rejectCode("Only the engine can check this code. Start it and try again.")
             return
         }
         if let actionId = hold.actionId {

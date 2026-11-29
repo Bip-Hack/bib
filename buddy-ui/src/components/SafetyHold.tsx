@@ -3,7 +3,8 @@ import { Delete } from 'lucide-react';
 import type { PendingConfirmation, VonageStartResult, VonageVerifyResult } from '../types';
 
 // The safety hold. A risky action is frozen until the user proves it's them with a one-time
-// code from Vonage Verify (or the preview code when the engine is offline). Lives inside the
+// code from Vonage Verify. Only the offline simulation's own hold takes the preview code; a hold
+// the engine raised stays blocked while the engine is unreachable. Lives inside the
 // voice surface, so the line BIP was saying becomes this card instead of a modal popping over it.
 
 interface SafetyHoldProps {
@@ -46,8 +47,8 @@ export function SafetyHold({ pending, compact = false, onStart, onVerify, onCanc
     setError(null);
     try {
       setSession(await onStart());
-    } catch {
-      setError('Couldn’t send a code. Try again, or cancel.');
+    } catch (err) {
+      setError(err instanceof Error && err.message ? err.message : 'Couldn’t send a code. Try again, or cancel.');
     } finally {
       setStarting(false);
     }
