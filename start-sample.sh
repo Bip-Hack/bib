@@ -41,6 +41,7 @@ LAUNCH_APP="${PLOV_LAUNCH_APP:-1}"
 LAUNCH_UI="${PLOV_LAUNCH_UI:-1}"
 BIP_HARNESS="${PLOV_BIP_HARNESS:-1}"
 BIP_DOWNLOAD="${PLOV_BIP_DOWNLOAD:-1}"
+BIP_OVERLAY="${PLOV_BIP_OVERLAY:-1}"
 BIP_RELEASE_URL="${BIP_RELEASE_URL:-https://github.com/B0yko/bip/releases/download/models-iter5}"
 BIP_CACHE_DIR="$HOME/Library/Caches/Bip"
 BIP_NATIVE_SOCK="${BIP_NATIVE_SOCK:-$BIP_CACHE_DIR/native.sock}"
@@ -101,6 +102,7 @@ Environment overrides:
   PLOV_EXECUTOR            auto (default: Bip harness when up) | bip | plov
   BIP_MODEL_DIR            Explicit Distil MLX executor dir (default: Iter 5 2B, Q4 on <=16 GB, Q8 above)
   PLOV_BIP_DOWNLOAD        1 (default: fetch the Iter 5 2B Q4 MLX model, ~1.1 GB, SHA256-checked, when missing) | 0
+  PLOV_BIP_OVERLAY         1 (default: Andrii's BipOverlay draws pointing, highlights and mascot states) | 0
 EOF
             exit 0
             ;;
@@ -367,6 +369,22 @@ if [[ "$BIP_HARNESS" == "1" && -d "$BIP_DIR/core" ]]; then
         (cd "$BIP_DIR" && PYTHONUNBUFFERED=1 HF_HUB_OFFLINE=1 exec .venv/bin/python -m core.daemon "${BIP_DAEMON_ARGS[@]}") \
             >/tmp/plov-bip-daemon.log 2>&1 </dev/null &
         PIDS+=("$!")
+        # BipOverlay draws the executor's cursor choreography, target highlights and mascot states from
+        # ui.sock next to the notch. The notch keeps input and speech: no menu bar, no speech bubbles,
+        # no push-to-talk or command-bar hotkeys (BIP_OVERLAY_HOTKEYS=0). It reconnects until ui.sock is up.
+        if [[ "$BIP_OVERLAY" == "1" ]]; then
+            BIP_OVERLAY_BIN="$BIP_DIR/overlay/.build/release/BipOverlay"
+            if [[ ! -x "$BIP_OVERLAY_BIN" || "$BIP_DIR/overlay/Sources/BipOverlay/main.swift" -nt "$BIP_OVERLAY_BIN" ]]; then
+                echo "[plov] Building BipOverlay (bip/overlay)..."
+                swift build -c release --package-path "$BIP_DIR/overlay" >/tmp/plov-bipoverlay-build.log 2>&1 \
+                    || echo "[plov] WARNING: BipOverlay build failed (see /tmp/plov-bipoverlay-build.log)"
+            fi
+            if [[ -x "$BIP_OVERLAY_BIN" ]]; then
+                BIP_OVERLAY_HOTKEYS=0 "$BIP_OVERLAY_BIN" --socket "$BIP_UI_SOCK" --no-menu-bar --no-bubbles \
+                    >/tmp/plov-bipoverlay.log 2>&1 </dev/null &
+                PIDS+=("$!")
+            fi
+        fi
     else
         echo "[plov] Bip harness unavailable; the engine keeps its own executor."
     fi

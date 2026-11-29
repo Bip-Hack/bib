@@ -192,19 +192,26 @@ final class OverlayAppDelegate: NSObject, NSApplicationDelegate {
         }
         hotkeyReport.append("\(GlobalHotkey.lightsOut.display) lights out \(lightsOutRegistered ? "ok" : "FAILED")")
 
-        // Global push-to-talk: ⌥B, with ⌃⌥Space as a second key. Works from any focused app.
-        for hotkey in [GlobalHotkey.pushToTalk, .pushToTalkAlternate] {
-            let registered = hotkeyManager.register(hotkey) { [weak self] in
-                self?.listenNow()
+        // Inside Bib.app the notch owns input (push-to-talk, dictation, command HUD), so
+        // `BIP_OVERLAY_HOTKEYS=0` leaves those keys free and the overlay only draws.
+        let inputHotkeysEnabled = ProcessInfo.processInfo.environment["BIP_OVERLAY_HOTKEYS"] != "0"
+        if inputHotkeysEnabled {
+            // Global push-to-talk: ⌥B, with ⌃⌥Space as a second key. Works from any focused app.
+            for hotkey in [GlobalHotkey.pushToTalk, .pushToTalkAlternate] {
+                let registered = hotkeyManager.register(hotkey) { [weak self] in
+                    self?.listenNow()
+                }
+                hotkeyReport.append("\(hotkey.display) listen \(registered ? "ok" : "FAILED")")
             }
-            hotkeyReport.append("\(hotkey.display) listen \(registered ? "ok" : "FAILED")")
-        }
 
-        // Global floating Command Bar: ⌥⌘B ("Ask Bip…").
-        let commandBarRegistered = hotkeyManager.register(.commandBar) { [weak self] in
-            self?.toggleCommandBar()
+            // Global floating Command Bar: ⌥⌘B ("Ask Bip…").
+            let commandBarRegistered = hotkeyManager.register(.commandBar) { [weak self] in
+                self?.toggleCommandBar()
+            }
+            hotkeyReport.append("\(GlobalHotkey.commandBar.display) command bar \(commandBarRegistered ? "ok" : "FAILED")")
+        } else {
+            hotkeyReport.append("input hotkeys off (BIP_OVERLAY_HOTKEYS=0)")
         }
-        hotkeyReport.append("\(GlobalHotkey.commandBar.display) command bar \(commandBarRegistered ? "ok" : "FAILED")")
         FileHandle.standardError.write(Data("BipOverlay: global hotkeys: \(hotkeyReport.joined(separator: ", "))\n".utf8))
 
         // Keep full-screen and mascot panels synced if display resolution, arrangement or Space changes.
