@@ -1,0 +1,36 @@
+/opt/homebrew/bin/llama-server -m /Users/andrii/Projects/career/big-berlin-hack-28-11/data/speed-models/gg2/Qwen3.5-2B-Q4_K_M.gguf --host 127.0.0.1 --port 57979 --jinja --chat-template-kwargs '{"enable_thinking":false}' --reasoning off -ngl all -np 1 -c 4096 -b 512 -ub 512 --cache-reuse 256 --no-warmup --no-cache-idle-slots --cache-ram 0
+0.00.000.399 W Setting 'enable_thinking' via --chat-template-kwargs is deprecated. Use --reasoning on / --reasoning off instead.
+0.00.037.201 I srv  llama_server: initializing ...
+0.00.037.206 I cmn  common_param: common_params_print_info: verbosity = 3 (adjust with the `-lv N` CLI arg)
+0.00.037.355 W srv  server_setup: security: no API key is set and CORS allows all origins (see https://github.com/ggml-org/llama.cpp/pull/25655)
+0.00.038.995 I srv    load_model: loading model '/Users/andrii/Projects/career/big-berlin-hack-28-11/data/speed-models/gg2/Qwen3.5-2B-Q4_K_M.gguf'
+0.00.491.991 I cmn          init: llama threadpool init, n_threads = 4
+0.00.492.008 W srv    load_model: cache_reuse is not supported by this context, it will be disabled
+0.00.519.166 I srv    load_model: initializing, n_slots = 1, n_ctx_slot = 4096, kv_unified = 'false'
+0.00.521.421 I srv  server_run_i: model loaded
+0.00.521.425 I srv  server_on_li: listening on http://127.0.0.1:57979
+0.00.531.941 I slot get_availabl: id  0 | task -1 | selected slot by id (0)
+0.00.531.951 I slot launch_slot_: id  0 | task 0 | processing task, is_child = 0
+0.02.278.675 I slot print_timing: id  0 | task 0 | prompt eval time =    1414.01 ms /  2986 tokens (    0.47 ms per token,  2111.72 tokens per second)
+0.02.278.677 I slot print_timing: id  0 | task 0 |        eval time =     332.71 ms /    27 tokens (   12.80 ms per token,    78.15 tokens per second)
+0.02.278.678 I slot print_timing: id  0 | task 0 |       total time =    1746.72 ms /  3013 tokens
+0.02.278.678 I slot print_timing: id  0 | task 0 |    graphs reused =         25
+0.02.278.678 I slot print_timing: id  0 | task 0 |   graph reallocs =          0    /     0        (same size) / (changed size)
+0.02.278.832 I slot      release: id  0 | task 0 | stop processing: n_tokens = 3012, truncated = 0
+0.02.301.532 I slot get_availabl: id  0 | task -1 | selected slot by id (0)
+0.02.301.543 I slot launch_slot_: id  0 | task 34 | processing task, is_child = 0
+0.03.146.551 I slot print_timing: id  0 | task 34 | prompt eval time =     845.00 ms /  1744 tokens (    0.48 ms per token,  2063.91 tokens per second)
+0.03.146.553 I slot print_timing: id  0 | task 34 |        eval time =       0.00 ms /     1 tokens (    0.00 ms per token,     0.00 tokens per second)
+0.03.146.553 I slot print_timing: id  0 | task 34 |       total time =     845.00 ms /  1745 tokens
+0.03.146.554 I slot print_timing: id  0 | task 34 |    graphs reused =         25
+0.03.146.554 I slot print_timing: id  0 | task 34 |   graph reallocs =          0    /     0        (same size) / (changed size)
+0.03.146.601 I slot      release: id  0 | task 34 | stop processing: n_tokens = 1744, truncated = 0
+0.03.147.571 I slot get_availabl: id  0 | task -1 | selected slot by id (0)
+0.03.147.581 I slot launch_slot_: id  0 | task 40 | processing task, is_child = 0
+0.04.115.009 I slot print_timing: id  0 | task 40 | prompt eval time =     633.30 ms /  1242 tokens (    0.51 ms per token,  1961.16 tokens per second)
+0.04.115.011 I slot print_timing: id  0 | task 40 |        eval time =     334.12 ms /    27 tokens (   12.85 ms per token,    77.82 tokens per second)
+0.04.115.012 I slot print_timing: id  0 | task 40 |       total time =     967.42 ms /  1269 tokens
+0.04.115.012 I slot print_timing: id  0 | task 40 |    graphs reused =         50
+0.04.115.013 I slot print_timing: id  0 | task 40 |   graph reallocs =          0    /     0        (same size) / (changed size)
+0.04.115.074 I slot      release: id  0 | task 40 | stop processing: n_tokens = 3012, truncated = 0
+0.04.115.782 I srv    operator(): operator(): cleaning up before exit...

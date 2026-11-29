@@ -1,0 +1,584 @@
+{
+  "start_utc": "2026-11-29T07:26:20.387934+00:00",
+  "before": {
+    "sha": "1c39ffb3ed46976a91d9b3b1e6eff94654ffc968",
+    "deployed_at": "2026-11-29T08:25:29+0100",
+    "pids": {
+      "daemon": "43769",
+      "bipnative": "43761",
+      "overlay": "43795"
+    },
+    "processes_present": {
+      "daemon": true,
+      "bipnative": true,
+      "overlay": true
+    }
+  },
+  "probes": {
+    "files": {
+      "exit": 1,
+      "data": {
+        "utc": "2026-11-29T07:26:20.594596+00:00",
+        "scope": "component / real disposable files",
+        "git_head": null,
+        "module_sha256": "bfaa924392fd1813adfd22d08cacd31ffe63ce66bd308155596b7e89cee0a044",
+        "cases": {
+          "FS-01": {
+            "status": "PASS",
+            "utterance": "undo that",
+            "route": "undo_last",
+            "expected": "A/one.txt",
+            "before": {
+              ".Trash/one.txt": "fixture-1"
+            },
+            "after": {
+              "A/one.txt": "fixture-1"
+            },
+            "ok_reported": true,
+            "ack": "Restored one.txt to A.",
+            "executor_ms": 1.2
+          },
+          "FS-02": {
+            "status": "PASS",
+            "utterance": "undo that",
+            "route": "undo_last",
+            "expected": "A/one.txt",
+            "before": {
+              ".Trash/one.txt": "fixture-1",
+              "A/one.txt": "new occupant"
+            },
+            "after": {
+              "A/one (restored).txt": "fixture-1",
+              "A/one.txt": "new occupant"
+            },
+            "ok_reported": true,
+            "ack": "Restored one (restored).txt to A.",
+            "executor_ms": 1.34
+          },
+          "FS-03": {
+            "status": "PASS",
+            "utterance": "undo that",
+            "route": "undo_last",
+            "expected": "B/notes.txt",
+            "before": {
+              ".Trash/notes (2).txt": "fixture-2",
+              ".Trash/notes.txt": "fixture-1"
+            },
+            "after": {
+              ".Trash/notes.txt": "fixture-1",
+              "B/notes.txt": "fixture-2"
+            },
+            "ok_reported": true,
+            "ack": "Restored notes.txt to B.",
+            "executor_ms": 1.25
+          },
+          "FS-04": {
+            "status": "PASS",
+            "utterance": "restore résumé.txt from Trash",
+            "route": "recover_trash",
+            "expected": "A/résumé.txt",
+            "before": {
+              ".Trash/other.txt": "fixture-2",
+              ".Trash/résumé.txt": "fixture-1"
+            },
+            "after": {
+              ".Trash/other.txt": "fixture-2",
+              "A/résumé.txt": "fixture-1"
+            },
+            "ok_reported": true,
+            "ack": "Recovered résumé.txt from Trash.",
+            "executor_ms": 1.02
+          },
+          "FS-05": {
+            "status": "PASS",
+            "utterance": "restore missing.txt from Trash",
+            "route": "recover_trash",
+            "expected": "no move; report missing or clarify",
+            "before": {
+              ".Trash/other.txt": "fixture-1"
+            },
+            "after": {
+              ".Trash/other.txt": "fixture-1"
+            },
+            "ok_reported": false,
+            "ack": "Couldn't find 'missing.txt' in Trash.",
+            "executor_ms": 0.18
+          },
+          "FS-06": {
+            "status": "PASS",
+            "utterance": "restore report from Trash",
+            "route": "recover_trash",
+            "expected": "no move; report missing or clarify",
+            "before": {
+              ".Trash/report-July.txt": "fixture-2",
+              ".Trash/report-June.txt": "fixture-1"
+            },
+            "after": {
+              ".Trash/report-July.txt": "fixture-2",
+              ".Trash/report-June.txt": "fixture-1"
+            },
+            "ok_reported": false,
+            "ack": "I found 2 matching files in Trash: report-July.txt and report-June.txt. Which one should I restore?",
+            "executor_ms": 0.52
+          },
+          "FS-07": {
+            "status": "PASS",
+            "turns": [
+              {
+                "want": "B/notes.txt",
+                "expected": {
+                  ".Trash/notes.txt": "fixture-1",
+                  "B/notes.txt": "fixture-2"
+                },
+                "actual": {
+                  ".Trash/notes.txt": "fixture-1",
+                  "B/notes.txt": "fixture-2"
+                },
+                "ack": "Restored notes.txt to B.",
+                "ok_reported": true,
+                "pass": true
+              },
+              {
+                "want": "A/notes.txt",
+                "expected": {
+                  "B/notes.txt": "fixture-2",
+                  "A/notes.txt": "fixture-1"
+                },
+                "actual": {
+                  "A/notes.txt": "fixture-1",
+                  "B/notes.txt": "fixture-2"
+                },
+                "ack": "Restored notes.txt to A.",
+                "ok_reported": true,
+                "pass": true
+              }
+            ]
+          },
+          "FS-08": {
+            "status": "FAIL",
+            "turns": [
+              {
+                "want": "report failure; move nothing",
+                "expected": {
+                  ".Trash/notes.txt": "fixture-1",
+                  "parked.txt": "fixture-2"
+                },
+                "actual": {
+                  ".Trash/notes.txt": "fixture-1",
+                  "parked.txt": "fixture-2"
+                },
+                "ack": "Trash item no longer exists: notes (2).txt",
+                "ok_reported": false,
+                "pass": true
+              },
+              {
+                "want": "B/notes.txt",
+                "expected": {
+                  ".Trash/notes.txt": "fixture-1",
+                  "B/notes.txt": "fixture-2"
+                },
+                "actual": {
+                  ".Trash/notes (2).txt": "fixture-2",
+                  "A/notes.txt": "fixture-1"
+                },
+                "ack": "Restored notes.txt to A.",
+                "ok_reported": true,
+                "pass": false
+              },
+              {
+                "want": "A/notes.txt",
+                "expected": {
+                  "B/notes.txt": "fixture-2",
+                  "A/notes.txt": "fixture-1"
+                },
+                "actual": {
+                  ".Trash/notes (2).txt": "fixture-2",
+                  "A/notes.txt": "fixture-1"
+                },
+                "ack": "Could not send undo.",
+                "ok_reported": false,
+                "pass": false
+              }
+            ]
+          }
+        }
+      }
+    },
+    "dialogue": {
+      "exit": 0,
+      "data": {
+        "utc": "2026-11-29T07:26:20.582613+00:00",
+        "scope": "isolated BipDaemon / private UI socket / real files; no model, GUI or voice",
+        "voice_mode": "quiet",
+        "sources": {
+          "daemon.py": "5f5515784a30d38c674e13719f28546eb5fefbcbe80f169f5da776b587211309",
+          "desktop_control.py": "bfaa924392fd1813adfd22d08cacd31ffe63ce66bd308155596b7e89cee0a044",
+          "conversation.py": "253e7fdb3b3f4fe3a4a6c9971a10632a0250ef0d56e04de103c51782defdce2d"
+        },
+        "cases": {
+          "D1-choose": {
+            "status": "PASS",
+            "turns": [
+              {
+                "utterance": "restore report from Trash",
+                "turn_completed": true,
+                "feedback": [
+                  "I found 2 matching files in Trash: report-July.txt and report-June.txt. Which one should I restore?",
+                  "I found 2 matching files in Trash: report-July.txt and report-June.txt. Which one should I restore?"
+                ],
+                "speech_reason": "confirm",
+                "pending_choices": 2,
+                "pass": true,
+                "expected": {
+                  ".Trash/report-June.txt": "June",
+                  ".Trash/report-July.txt": "July"
+                },
+                "actual": {
+                  ".Trash/report-July.txt": "July",
+                  ".Trash/report-June.txt": "June"
+                }
+              },
+              {
+                "utterance": "the June one",
+                "turn_completed": true,
+                "feedback": [],
+                "speech_reason": "none",
+                "pending_choices": 0,
+                "pass": true,
+                "expected": {
+                  ".Trash/report-July.txt": "July",
+                  "report-June.txt": "June"
+                },
+                "actual": {
+                  ".Trash/report-July.txt": "July",
+                  "report-June.txt": "June"
+                }
+              }
+            ]
+          },
+          "D2-cancel": {
+            "status": "PASS",
+            "turns": [
+              {
+                "utterance": "restore report from Trash",
+                "turn_completed": true,
+                "feedback": [
+                  "I found 2 matching files in Trash: report-July.txt and report-June.txt. Which one should I restore?",
+                  "I found 2 matching files in Trash: report-July.txt and report-June.txt. Which one should I restore?"
+                ],
+                "speech_reason": "confirm",
+                "pending_choices": 2,
+                "pass": true,
+                "expected": {
+                  ".Trash/report-June.txt": "June",
+                  ".Trash/report-July.txt": "July"
+                },
+                "actual": {
+                  ".Trash/report-July.txt": "July",
+                  ".Trash/report-June.txt": "June"
+                }
+              },
+              {
+                "utterance": "never mind",
+                "turn_completed": true,
+                "feedback": [],
+                "speech_reason": "none",
+                "pending_choices": 0,
+                "pass": true,
+                "expected": {
+                  ".Trash/report-June.txt": "June",
+                  ".Trash/report-July.txt": "July"
+                },
+                "actual": {
+                  ".Trash/report-July.txt": "July",
+                  ".Trash/report-June.txt": "June"
+                }
+              },
+              {
+                "utterance": "the first one",
+                "turn_completed": true,
+                "feedback": [
+                  "No local model loaded.",
+                  "No local model loaded."
+                ],
+                "speech_reason": "failure",
+                "pending_choices": 0,
+                "pass": true,
+                "expected": {
+                  ".Trash/report-June.txt": "June",
+                  ".Trash/report-July.txt": "July"
+                },
+                "actual": {
+                  ".Trash/report-July.txt": "July",
+                  ".Trash/report-June.txt": "June"
+                }
+              }
+            ]
+          },
+          "D3-cancel": {
+            "status": "PASS",
+            "turns": [
+              {
+                "utterance": "restore report from Trash",
+                "turn_completed": true,
+                "feedback": [
+                  "I found 2 matching files in Trash: report-July.txt and report-June.txt. Which one should I restore?",
+                  "I found 2 matching files in Trash: report-July.txt and report-June.txt. Which one should I restore?"
+                ],
+                "speech_reason": "confirm",
+                "pending_choices": 2,
+                "pass": true,
+                "expected": {
+                  ".Trash/report-June.txt": "June",
+                  ".Trash/report-July.txt": "July"
+                },
+                "actual": {
+                  ".Trash/report-July.txt": "July",
+                  ".Trash/report-June.txt": "June"
+                }
+              },
+              {
+                "utterance": "cancel",
+                "turn_completed": true,
+                "feedback": [],
+                "speech_reason": "none",
+                "pending_choices": 0,
+                "pass": true,
+                "expected": {
+                  ".Trash/report-June.txt": "June",
+                  ".Trash/report-July.txt": "July"
+                },
+                "actual": {
+                  ".Trash/report-July.txt": "July",
+                  ".Trash/report-June.txt": "June"
+                }
+              },
+              {
+                "utterance": "the first one",
+                "turn_completed": true,
+                "feedback": [
+                  "No local model loaded.",
+                  "No local model loaded."
+                ],
+                "speech_reason": "failure",
+                "pending_choices": 0,
+                "pass": true,
+                "expected": {
+                  ".Trash/report-June.txt": "June",
+                  ".Trash/report-July.txt": "July"
+                },
+                "actual": {
+                  ".Trash/report-July.txt": "July",
+                  ".Trash/report-June.txt": "June"
+                }
+              }
+            ]
+          },
+          "D4-no": {
+            "status": "PASS",
+            "turns": [
+              {
+                "utterance": "restore report from Trash",
+                "turn_completed": true,
+                "feedback": [
+                  "I found 2 matching files in Trash: report-July.txt and report-June.txt. Which one should I restore?",
+                  "I found 2 matching files in Trash: report-July.txt and report-June.txt. Which one should I restore?"
+                ],
+                "speech_reason": "confirm",
+                "pending_choices": 2,
+                "pass": true,
+                "expected": {
+                  ".Trash/report-June.txt": "June",
+                  ".Trash/report-July.txt": "July"
+                },
+                "actual": {
+                  ".Trash/report-July.txt": "July",
+                  ".Trash/report-June.txt": "June"
+                }
+              },
+              {
+                "utterance": "no",
+                "turn_completed": true,
+                "feedback": [],
+                "speech_reason": "none",
+                "pending_choices": 0,
+                "pass": true,
+                "expected": {
+                  ".Trash/report-June.txt": "June",
+                  ".Trash/report-July.txt": "July"
+                },
+                "actual": {
+                  ".Trash/report-July.txt": "July",
+                  ".Trash/report-June.txt": "June"
+                }
+              },
+              {
+                "utterance": "the first one",
+                "turn_completed": true,
+                "feedback": [
+                  "No local model loaded.",
+                  "No local model loaded."
+                ],
+                "speech_reason": "failure",
+                "pending_choices": 0,
+                "pass": true,
+                "expected": {
+                  ".Trash/report-June.txt": "June",
+                  ".Trash/report-July.txt": "July"
+                },
+                "actual": {
+                  ".Trash/report-July.txt": "July",
+                  ".Trash/report-June.txt": "June"
+                }
+              }
+            ]
+          },
+          "D5-no-thanks": {
+            "status": "PASS",
+            "turns": [
+              {
+                "utterance": "restore report from Trash",
+                "turn_completed": true,
+                "feedback": [
+                  "I found 2 matching files in Trash: report-July.txt and report-June.txt. Which one should I restore?",
+                  "I found 2 matching files in Trash: report-July.txt and report-June.txt. Which one should I restore?"
+                ],
+                "speech_reason": "confirm",
+                "pending_choices": 2,
+                "pass": true,
+                "expected": {
+                  ".Trash/report-June.txt": "June",
+                  ".Trash/report-July.txt": "July"
+                },
+                "actual": {
+                  ".Trash/report-July.txt": "July",
+                  ".Trash/report-June.txt": "June"
+                }
+              },
+              {
+                "utterance": "no thanks",
+                "turn_completed": true,
+                "feedback": [],
+                "speech_reason": "none",
+                "pending_choices": 0,
+                "pass": true,
+                "expected": {
+                  ".Trash/report-June.txt": "June",
+                  ".Trash/report-July.txt": "July"
+                },
+                "actual": {
+                  ".Trash/report-July.txt": "July",
+                  ".Trash/report-June.txt": "June"
+                }
+              },
+              {
+                "utterance": "the first one",
+                "turn_completed": true,
+                "feedback": [
+                  "No local model loaded.",
+                  "No local model loaded."
+                ],
+                "speech_reason": "failure",
+                "pending_choices": 0,
+                "pass": true,
+                "expected": {
+                  ".Trash/report-June.txt": "June",
+                  ".Trash/report-July.txt": "July"
+                },
+                "actual": {
+                  ".Trash/report-July.txt": "July",
+                  ".Trash/report-June.txt": "June"
+                }
+              }
+            ]
+          }
+        }
+      }
+    },
+    "native": {
+      "exit": 0,
+      "data": {
+        "utc": "2026-11-29T07:26:20.582312+00:00",
+        "scope": "live BipNative find_files; no voice or GUI",
+        "socket": "default running service",
+        "cases": {
+          "LIVE-new-file": {
+            "status": "PASS",
+            "filename": "bipqa-6ede14d32246.txt",
+            "exists_on_disk": true,
+            "target_returned": true,
+            "returned_count": 1,
+            "tool_ok": true,
+            "native_ms": 114.14,
+            "wall_ms": 114.5
+          },
+          "LIVE-missing-file": {
+            "status": "PASS",
+            "filename": "bipqa-6ede14d32246-missing.txt",
+            "exists_on_disk": false,
+            "target_returned": false,
+            "returned_count": 0,
+            "tool_ok": true,
+            "native_ms": 94.1,
+            "wall_ms": 94.4
+          },
+          "LIVE-renamed-file": {
+            "status": "PASS",
+            "filename": "bipqa-6ede14d32246-renamed.txt",
+            "exists_on_disk": true,
+            "target_returned": true,
+            "returned_count": 1,
+            "tool_ok": true,
+            "native_ms": 94.61,
+            "wall_ms": 94.9
+          },
+          "LIVE-old-name": {
+            "status": "PASS",
+            "filename": "bipqa-6ede14d32246.txt",
+            "exists_on_disk": false,
+            "target_returned": false,
+            "returned_count": 0,
+            "tool_ok": true,
+            "native_ms": 96.34,
+            "wall_ms": 96.6
+          },
+          "LIVE-shipped-file": {
+            "status": "PASS",
+            "filename": "live_scenario_qa.py",
+            "exists_on_disk": true,
+            "target_returned": true,
+            "returned_count": 1,
+            "tool_ok": true,
+            "native_ms": 168.87,
+            "wall_ms": 169.2
+          }
+        },
+        "native_pid": 43761,
+        "fixture_removed": true
+      }
+    }
+  },
+  "after": {
+    "sha": "1c39ffb3ed46976a91d9b3b1e6eff94654ffc968",
+    "deployed_at": "2026-11-29T08:25:29+0100",
+    "pids": {
+      "daemon": "43769",
+      "bipnative": "43761",
+      "overlay": "43795"
+    },
+    "processes_present": {
+      "daemon": true,
+      "bipnative": true,
+      "overlay": true
+    }
+  },
+  "stamp_unchanged": true,
+  "native_pid_matches": true,
+  "committed_sources": {
+    "daemon.py": "5f5515784a30d38c674e13719f28546eb5fefbcbe80f169f5da776b587211309",
+    "desktop_control.py": "bfaa924392fd1813adfd22d08cacd31ffe63ce66bd308155596b7e89cee0a044",
+    "conversation.py": "253e7fdb3b3f4fe3a4a6c9971a10632a0250ef0d56e04de103c51782defdce2d"
+  },
+  "sources_match": true,
+  "g44_pass": true
+}

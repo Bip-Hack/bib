@@ -1,0 +1,58 @@
+{
+  "utc": "2026-11-29T06:18:45.179322+00:00",
+  "scope": "live BipNative find_files; no voice or GUI",
+  "cases": {
+    "LIVE-new-file": {
+      "status": "FAIL",
+      "filename": "bipqa-cbe705bfb3e4.txt",
+      "exists_on_disk": true,
+      "target_returned": false,
+      "returned_count": 0,
+      "tool_ok": true,
+      "native_ms": 140.73,
+      "wall_ms": 141.0
+    },
+    "LIVE-missing-file": {
+      "status": "PASS",
+      "filename": "bipqa-cbe705bfb3e4-missing.txt",
+      "exists_on_disk": false,
+      "target_returned": false,
+      "returned_count": 0,
+      "tool_ok": true,
+      "native_ms": 78.59,
+      "wall_ms": 79.1
+    },
+    "LIVE-renamed-file": {
+      "status": "FAIL",
+      "filename": "bipqa-cbe705bfb3e4-renamed.txt",
+      "exists_on_disk": true,
+      "target_returned": false,
+      "returned_count": 0,
+      "tool_ok": true,
+      "native_ms": 76.46,
+      "wall_ms": 76.8
+    },
+    "LIVE-old-name": {
+      "status": "PASS",
+      "filename": "bipqa-cbe705bfb3e4.txt",
+      "exists_on_disk": false,
+      "target_returned": false,
+      "returned_count": 0,
+      "tool_ok": true,
+      "native_ms": 75.02,
+      "wall_ms": 75.5
+    },
+    "LIVE-shipped-file": {
+      "status": "PASS",
+      "filename": "live_scenario_qa.py",
+      "exists_on_disk": true,
+      "target_returned": true,
+      "returned_count": 1,
+      "tool_ok": true,
+      "native_ms": 161.67,
+      "wall_ms": 162.1
+    }
+  },
+  "native_pid": 91133,
+  "fixture_removed": true
+}

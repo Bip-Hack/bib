@@ -1,0 +1,2 @@
+warmup nemo35 {'text': 'Open Spotify and set volume to thirty', 'latency_ms': 112.66487510874867, 'from_submission_ms': 112.66487510874867, 'active_s': 0.5608474148903042, 'rtf': 0.22783046787632638, 'endpoint_on_real_audio': False}
+finished nemo35 noisy 30

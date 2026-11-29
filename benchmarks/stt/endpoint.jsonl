@@ -1,0 +1,2 @@
+{"model": "nemotron", "id": "01", "extra_silence_ms_at_endpoint": 1280, "decoder_text": "Open Spotify and set volume to thirty"}
+{"model": "nemo35", "id": "01", "extra_silence_ms_at_endpoint": 1440, "decoder_text": "Open Spotify and set volume to thirty"}

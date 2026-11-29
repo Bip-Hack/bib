@@ -1,0 +1,2 @@
+authorization=0 (0 notDetermined, 1 denied, 2 restricted, 3 authorized)
+installed SpeechTranscriber locales: ["en_AU", "en_CA", "en_GB", "en_IE", "en_IN", "en_NZ", "en_SG", "en_US", "en_ZA"]

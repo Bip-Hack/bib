@@ -1,0 +1,102 @@
+{
+ "utterance": "BIP, I'm on in five. Turn on Do Not Disturb, open the deck, put Keynote on the left and Notes on the right, and start a four-and-a-half minute timer.",
+ "before_running": {
+  "Keynote": false,
+  "Notes": false
+ },
+ "spoken": [],
+ "total_ms": 2021.61,
+ "trace_ts": "2026-11-29T07:27:20.328+00:00",
+ "trace_status": "ok",
+ "trace_ack": "",
+ "steps": [
+  {
+   "tool": "system_toggle",
+   "args": {
+    "setting": "dnd",
+    "state": "on"
+   },
+   "outcome": "ok",
+   "it": 1,
+   "ms": 144.51,
+   "detail": "dnd -> on (control_center_option_click)"
+  },
+  {
+   "tool": "open_app",
+   "args": {
+    "app": "Keynote"
+   },
+   "outcome": "ok",
+   "it": 1,
+   "ms": 1087.81,
+   "detail": "Opened Keynote (window brought forward)"
+  },
+  {
+   "tool": "arrange_window",
+   "args": {
+    "app": "Keynote",
+    "layout": "left_half"
+   },
+   "outcome": "ok",
+   "it": 1,
+   "ms": 8.16,
+   "detail": "Keynote -> left_half"
+  },
+  {
+   "tool": "open_app",
+   "args": {
+    "app": "Notes"
+   },
+   "outcome": "ok",
+   "it": 1,
+   "ms": 575.27,
+   "detail": "Opened Notes (window brought forward)"
+  },
+  {
+   "tool": "arrange_window",
+   "args": {
+    "app": "Notes",
+    "layout": "right_half"
+   },
+   "outcome": "ok",
+   "it": 1,
+   "ms": 22.44,
+   "detail": "Notes -> right_half"
+  },
+  {
+   "tool": "start_timer",
+   "args": {
+    "duration_sec": 270,
+    "label": "Pitch"
+   },
+   "outcome": "ok",
+   "it": 1,
+   "ms": 0.04,
+   "detail": "tm_8fdc43:270s"
+  }
+ ],
+ "timers_started": 1,
+ "frames": {
+  "Keynote": {
+   "front_app": "Keynote",
+   "window_title": "",
+   "window_rect": {
+    "h": 990,
+    "y": 33,
+    "w": 864,
+    "x": 0
+   }
+  },
+  "Notes": {
+   "front_app": "Notes",
+   "window_title": "Notes \u2013 23 notes",
+   "window_rect": {
+    "h": 990,
+    "y": 33,
+    "x": 864,
+    "w": 864
+   }
+  }
+ },
+ "cleanup_ack": []
+}

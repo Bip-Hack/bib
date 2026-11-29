@@ -1,0 +1,220 @@
+{
+  "overall_pass": true,
+  "shared_voice_id": "NbpkqMVS3CJeq2j8",
+  "shared_voice_name": "Zoey",
+  "environment": {
+    "timestamp_utc": "2026-11-28T18:52:59+00:00",
+    "hostname": "0100-MBP-2026-RMG.local",
+    "platform": "macOS-26.5.2-arm64-arm-64bit",
+    "machine": "arm64",
+    "python_version": "3.12.13",
+    "packages": {
+      "mlx_audio": "0.6.8",
+      "sherpa_onnx": "2.0.3",
+      "ptts": "0.7.1",
+      "gradium": "0.6.5",
+      "silero_vad": "6.3",
+      "sounddevice": "0.5.6",
+      "numpy": "2.5.5"
+    }
+  },
+  "ptts_offline": {
+    "ok": true,
+    "offline_verified": true,
+    "model": "hf://gradium/phonon-31m-en@92741c5b07d085ff840e26fea8ce43110b87852f",
+    "device": "Metal (Apple M5 Pro)",
+    "quant": "f32",
+    "sample_rate": 24000,
+    "voice_id": "NbpkqMVS3CJeq2j8",
+    "voice_name": "Zoey",
+    "phrase": "Dark mode on. Volume twenty five percent.",
+    "load_ms": 27.79,
+    "warm_ttfa_ms_runs": [
+      3.67,
+      4.31,
+      3.44
+    ],
+    "warm_ttfa_ms_median": 3.67,
+    "warm_total_ms_runs": [
+      94.66,
+      108.34,
+      114.04
+    ],
+    "warm_total_ms_median": 108.34,
+    "audio_duration_sec": 3.36,
+    "chunks": 42,
+    "realtime_factor": 31.01
+  },
+  "whisper_offline": {
+    "ok": true,
+    "offline_verified": true,
+    "model_id": "mlx-community/whisper-large-v3-turbo",
+    "load_target": "/Users/andriiboiko/Projects/bip/models/whisper-large-v3-turbo",
+    "load_ms": 209.57,
+    "audio_duration_sec": 3.12,
+    "initial_prompt_tokens": 30,
+    "cold_ms": 239.53,
+    "warm_ms_runs": [
+      209.78,
+      213.91,
+      208.56
+    ],
+    "warm_ms_median": 209.78,
+    "expected_phrase": "Turn on dark mode and set volume to 25",
+    "transcript": "Turn on Dark Mode and set Volume to 25.",
+    "exact_match": true
+  },
+  "sherpa_kws": {
+    "ok": true,
+    "model_dir": "/Users/andriiboiko/Projects/bip/models/sherpa-onnx-kws-zipformer-zh-en-3M-2025-12-20",
+    "encoder": "encoder-epoch-13-avg-2-chunk-8-left-64.onnx",
+    "keywords_file": "/Users/andriiboiko/Projects/bip/models/sherpa-onnx-kws-zipformer-zh-en-3M-2025-12-20/keywords.txt",
+    "keywords_configured": [
+      "HH EY1 B IH1 P :1.5 #0.35 @HEY_BIP",
+      "OW1 K EY1 B IH1 P :1.5 #0.35 @OK_BIP"
+    ],
+    "init_ms": 196.25,
+    "silero_vad_load_ms": 15.34,
+    "cases": {
+      "hey_bip": {
+        "phrase": "Hey Bip, turn on dark mode.",
+        "expected_keyword": "HEY_BIP",
+        "detected": true,
+        "hits": [
+          {
+            "sec": 2.208,
+            "keyword": "HEY_BIP",
+            "vad_prob": 1.0,
+            "rms_db": -14.9,
+            "floor_db": -60.1
+          }
+        ],
+        "followup_speech": true,
+        "processing_ms": 40.78,
+        "passed": true
+      },
+      "ok_bip": {
+        "phrase": "OK Bip, open Notes.",
+        "expected_keyword": "OK_BIP",
+        "detected": true,
+        "hits": [
+          {
+            "sec": 2.304,
+            "keyword": "OK_BIP",
+            "vad_prob": 1.0,
+            "rms_db": -18.0,
+            "floor_db": -60.1
+          }
+        ],
+        "followup_speech": true,
+        "processing_ms": 20.4,
+        "passed": true
+      },
+      "negative_control": {
+        "phrase": "Turn on dark mode and set volume to 25.",
+        "expected_keyword": null,
+        "detected": false,
+        "hits": [],
+        "followup_speech": false,
+        "processing_ms": 33.52,
+        "passed": true
+      }
+    }
+  },
+  "gradium_online_ws": {
+    "tested": true,
+    "ok": true,
+    "ws_endpoint": "wss://api.gradium.ai/api/speech/tts",
+    "voice_id": "NbpkqMVS3CJeq2j8",
+    "voice_name": "Zoey",
+    "shared_with_ptts": true,
+    "online_catalog_count": 100,
+    "output_format": "pcm",
+    "sample_rate": 48000,
+    "phrase": "Dark mode on. Volume twenty five percent.",
+    "cold_ttfa_ms": 258.75,
+    "cold_total_ms": 1730.99,
+    "warm_ttfa_ms_runs": [
+      388.95,
+      178.78
+    ],
+    "warm_ttfa_ms_median": 283.87,
+    "warm_total_ms_runs": [
+      1828.16,
+      1638.69
+    ],
+    "warm_total_ms_median": 1733.43,
+    "audio_bytes": 330240,
+    "chunks": 43
+  },
+  "bip_app_live": {
+    "ok": true,
+    "app_path": "/Applications/Bip.app",
+    "codesign_verified": true,
+    "tcc_launch_note": "Launch via `open -g -n -a /Applications/Bip.app` so macOS LaunchServices preserves BipDevSign bundle TCC grants (direct SSH binary execution inherits sshd TCC).",
+    "cli_health": {
+      "macos_version": "26.5.2",
+      "ok": true,
+      "screen_recording_trusted": true,
+      "microphone_status": "not_determined",
+      "accessibility_trusted": true,
+      "macos26_available": true,
+      "reminders_status": "not_determined",
+      "calendar_status": "not_determined",
+      "offline": false,
+      "interface_type": "wifi",
+      "app_nap_blocked": true,
+      "pid": 14464
+    },
+    "cli_snapshot": {
+      "front_app": "Google Chrome",
+      "window_title": "Phonon, on-device TTS - Google Chrome - Andrii",
+      "window_id": 70052,
+      "element_count": 25,
+      "ax_ms": 44.83,
+      "redacted_count": 0,
+      "quarantined_count": 0,
+      "window_rect": {
+        "x": 0,
+        "h": 996,
+        "y": 121,
+        "w": 1728
+      }
+    },
+    "uds_health": {
+      "macos26_available": true,
+      "calendar_status": "not_determined",
+      "interface_type": "wifi",
+      "microphone_status": "not_determined",
+      "pid": 14472,
+      "ok": true,
+      "screen_recording_trusted": true,
+      "app_nap_blocked": true,
+      "macos_version": "26.5.2",
+      "reminders_status": "not_determined",
+      "accessibility_trusted": true,
+      "offline": false
+    },
+    "uds_snapshot": {
+      "ok": true,
+      "front_app": "Google Chrome",
+      "window_title": "Phonon, on-device TTS - Google Chrome - Andrii",
+      "window_id": 70052,
+      "element_count": 25,
+      "ax_ms": 23.95,
+      "redacted_count": 0,
+      "quarantined_count": 0
+    },
+    "uds_window_capture": {
+      "ok": true,
+      "window_id": 70052,
+      "app_name": "Google Chrome",
+      "width": 1280,
+      "height": 30,
+      "ms": 66.79,
+      "redaction_ms": 17.36,
+      "redacted_pii_boxes": 0,
+      "png_base64_chars": 9748
+    }
+  }
+}

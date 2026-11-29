@@ -1,0 +1,2 @@
+warmup nemotron {'text': 'Open Spotify and set volume to thirty', 'latency_ms': 114.67395792715251, 'from_submission_ms': 114.67395792715251, 'active_s': 0.5757571270223707, 'rtf': 0.23388717171548812, 'endpoint_on_real_audio': False}
+finished nemotron clean 30

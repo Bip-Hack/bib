@@ -1,0 +1,2 @@
+warmup moonshine {'text': 'Open Spotify and set volume to 10,00', 'latency_ms': 78.53850000537932, 'from_submission_ms': 78.53850000537932, 'active_s': 0.23147750203497708, 'rtf': 0.09403204185542523, 'endpoint_on_real_audio': None}
+finished moonshine noisy 30

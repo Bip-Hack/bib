@@ -1,0 +1,150 @@
+Traceback (most recent call last):
+  File "/Users/andrii/Projects/career/big-berlin-hack-28-11/out/speed-bench/bench.py", line 32, in <module>
+    if not ready:waitfiles();continue
+                 ~~~~~~~~~^^
+  File "/Users/andrii/Projects/career/big-berlin-hack-28-11/out/speed-bench/bench.py", line 11, in waitfiles
+    with select.kqueue() as q:
+         ~~~~~~~~~~~~~^^
+TypeError: 'select.kqueue' object does not support the context manager protocol (missed __exit__ method)
+START 2026-11-28T13:41:05.727458+00:00 mx2 A 1
+OK mx2 A 1 [(1978, 2499, 0, True), (88, 610, 1744, True)]
+START 2026-11-28T13:41:11.733144+00:00 mx2 B 1
+OK mx2 B 1 [(876, 1142, 0, True), (554, 820, 1744, True)]
+START 2026-11-28T13:41:15.332358+00:00 mx2 B 2
+OK mx2 B 2 [(891, 1158, 0, True), (380, 647, 1744, True)]
+START 2026-11-28T13:41:18.786946+00:00 mx2 A 2
+OK mx2 A 2 [(531, 1051, 0, True), (32, 552, 1744, True)]
+START 2026-11-28T13:41:22.028785+00:00 mx2 A 3
+OK mx2 A 3 [(533, 1052, 0, True), (32, 551, 1744, True)]
+START 2026-11-28T13:41:25.273526+00:00 mx2 B 3
+OK mx2 B 3 [(900, 1169, 0, True), (380, 646, 1744, True)]
+START 2026-11-28T13:41:28.748217+00:00 mx2 B 4
+OK mx2 B 4 [(875, 1141, 0, True), (380, 647, 1744, True)]
+START 2026-11-28T13:41:32.169768+00:00 mx2 A 4
+OK mx2 A 4 [(529, 1063, 0, True), (32, 552, 1744, True)]
+START 2026-11-28T13:41:35.460446+00:00 mx2 A 5
+OK mx2 A 5 [(533, 1053, 0, True), (32, 551, 1744, True)]
+START 2026-11-28T13:41:38.714663+00:00 mx2 B 5
+OK mx2 B 5 [(890, 1157, 0, True), (382, 649, 1744, True)]
+START 2026-11-28T13:41:42.222415+00:00 mx2 B 6
+OK mx2 B 6 [(882, 1149, 0, True), (379, 646, 1744, True)]
+START 2026-11-28T13:41:45.667398+00:00 mx2 A 6
+OK mx2 A 6 [(533, 1051, 0, True), (32, 552, 1744, True)]
+START 2026-11-28T13:41:48.919600+00:00 mx2 A 7
+OK mx2 A 7 [(534, 1054, 0, True), (32, 558, 1744, True)]
+START 2026-11-28T13:41:52.205136+00:00 mx2 B 7
+OK mx2 B 7 [(892, 1161, 0, True), (387, 654, 1744, True)]
+START 2026-11-28T13:41:55.779143+00:00 mx2 B 8
+OK mx2 B 8 [(885, 1152, 0, True), (381, 647, 1744, True)]
+START 2026-11-28T13:41:59.272730+00:00 mx2 A 8
+OK mx2 A 8 [(535, 1058, 0, True), (32, 554, 1744, True)]
+START 2026-11-28T13:42:02.532343+00:00 mx2 A 9
+OK mx2 A 9 [(535, 1100, 0, True), (35, 556, 1744, True)]
+START 2026-11-28T13:42:05.850860+00:00 mx2 B 9
+OK mx2 B 9 [(904, 1172, 0, True), (410, 677, 1744, True)]
+START 2026-11-28T13:42:09.435319+00:00 mx2 B 10
+OK mx2 B 10 [(925, 1197, 0, True), (393, 660, 1744, True)]
+START 2026-11-28T13:42:13.151577+00:00 mx2 A 10
+OK mx2 A 10 [(536, 1082, 0, True), (38, 566, 1744, True)]
+START 2026-11-28T13:42:18.121341+00:00 gg2 B 1
+ERROR gg2 B 1 AssertionError((1, '/Users/andrii/Projects/career/big-berlin-hack-28-11/out/speed-bench/logs/gg2-B-driver.log'))
+Traceback (most recent call last):
+  File "/Users/andrii/Projects/career/big-berlin-hack-28-11/out/speed-bench/bench.py", line 38, in <module>
+    rows=trial(k,r);assert [x['phase'] for x in rows]==['cold','warm'];assert rows[0]['cached_tokens']==0 and 0<rows[1]['cached_tokens']<=PROMPTS[r]['prefix_n'],[(x['phase'],x['cached_tokens']) for x in rows]
+  File "/Users/andrii/Projects/career/big-berlin-hack-28-11/out/speed-bench/bench.py", line 22, in trial
+    output,_=p.communicate(timeout=min(175,stop-time.monotonic()));assert p.returncode==0,(p.returncode,log.name);return json.loads(output)
+                                                                          ^^^^^^^^^^^^^^^
+AssertionError: (1, '/Users/andrii/Projects/career/big-berlin-hack-28-11/out/speed-bench/logs/gg2-B-driver.log')
+START 2026-11-28T13:43:23.811274+00:00 gg2 B 1
+OK gg2 B 1 [(1783, 2175, 0, True), (541, 867, 1744, True)]
+START 2026-11-28T13:43:28.042283+00:00 gg2 A 1
+OK gg2 A 1 [(724, 1436, 0, True), (68, 726, 1744, True)]
+START 2026-11-28T13:43:31.387252+00:00 gg2 A 2
+OK gg2 A 2 [(725, 1374, 0, True), (63, 713, 1744, True)]
+START 2026-11-28T13:43:34.613134+00:00 gg2 B 2
+OK gg2 B 2 [(1232, 1560, 0, True), (542, 870, 1744, True)]
+START 2026-11-28T13:43:38.175508+00:00 gg2 B 3
+OK gg2 B 3 [(1234, 1564, 0, True), (552, 880, 1744, True)]
+START 2026-11-28T13:43:41.766875+00:00 gg2 A 3
+OK gg2 A 3 [(730, 1381, 0, True), (63, 715, 1744, True)]
+START 2026-11-28T13:43:45.025834+00:00 gg2 A 4
+OK gg2 A 4 [(736, 1392, 0, True), (63, 716, 1744, True)]
+START 2026-11-28T13:43:48.304357+00:00 gg2 B 4
+OK gg2 B 4 [(1267, 1597, 0, True), (564, 893, 1744, True)]
+START 2026-11-28T13:43:51.968508+00:00 gg2 B 5
+OK gg2 B 5 [(1296, 1713, 0, True), (566, 895, 1744, True)]
+START 2026-11-28T13:43:55.776658+00:00 gg2 A 5
+OK gg2 A 5 [(744, 1539, 0, True), (63, 715, 1744, True)]
+START 2026-11-28T13:43:59.236165+00:00 gg2 A 6
+OK gg2 A 6 [(748, 1402, 0, True), (63, 717, 1744, True)]
+START 2026-11-28T13:44:02.538981+00:00 gg2 B 6
+OK gg2 B 6 [(1295, 1625, 0, True), (577, 906, 1744, True)]
+START 2026-11-28T13:44:06.253311+00:00 gg2 B 7
+OK gg2 B 7 [(1297, 1626, 0, True), (579, 908, 1744, True)]
+START 2026-11-28T13:44:09.977588+00:00 gg2 A 7
+OK gg2 A 7 [(758, 1417, 0, True), (64, 731, 1744, True)]
+START 2026-11-28T13:44:13.334686+00:00 gg2 A 8
+OK gg2 A 8 [(766, 1420, 0, True), (64, 725, 1744, True)]
+START 2026-11-28T13:44:16.685395+00:00 gg2 B 8
+OK gg2 B 8 [(1319, 1651, 0, True), (588, 920, 1744, True)]
+START 2026-11-28T13:44:20.465446+00:00 gg2 B 9
+OK gg2 B 9 [(1321, 1652, 0, True), (590, 923, 1744, True)]
+START 2026-11-28T13:44:24.251588+00:00 gg2 A 9
+OK gg2 A 9 [(769, 1428, 0, True), (65, 723, 1744, True)]
+START 2026-11-28T13:44:27.605601+00:00 gg2 A 10
+OK gg2 A 10 [(777, 1584, 0, True), (65, 723, 1744, True)]
+START 2026-11-28T13:44:31.134302+00:00 gg2 B 10
+OK gg2 B 10 [(1334, 1666, 0, True), (594, 926, 1744, True)]
+START 2026-11-28T13:45:00.663725+00:00 gg4 B 1
+OK gg4 B 1 [(3173, 3923, 0, True), (1367, 2078, 1744, True)]
+START 2026-11-28T13:45:09.825851+00:00 gg4 A 1
+OK gg4 A 1 [(1851, 3274, 0, True), (138, 1532, 1744, True)]
+START 2026-11-28T13:45:17.025898+00:00 gg4 A 2
+OK gg4 A 2 [(1929, 3300, 0, True), (141, 1508, 1744, True)]
+START 2026-11-28T13:45:24.352604+00:00 mx4 A 1
+OK mx4 A 1 [(1494, 2624, 0, True), (86, 1219, 1744, True)]
+START 2026-11-28T13:45:31.144299+00:00 mx4 B 1
+OK mx4 B 1 [(2225, 3840, 0, False), (1002, 2627, 1744, False)]
+START 2026-11-28T13:45:40.279018+00:00 mx4 B 2
+OK mx4 B 2 [(2237, 3843, 0, False), (1010, 2620, 1744, False)]
+START 2026-11-28T13:45:49.273294+00:00 gg4 B 2
+OK gg4 B 2 [(3354, 4067, 0, True), (1478, 2190, 1744, True)]
+START 2026-11-28T13:45:58.854389+00:00 mx4 A 2
+OK mx4 A 2 [(1349, 2486, 0, True), (84, 1208, 1744, True)]
+START 2026-11-28T13:46:05.133065+00:00 mx4 A 3
+OK mx4 A 3 [(1349, 2477, 0, True), (76, 1205, 1744, True)]
+START 2026-11-28T13:46:11.364667+00:00 gg4 B 3
+OK gg4 B 3 [(3397, 4114, 0, True), (1490, 2205, 1744, True)]
+START 2026-11-28T13:46:20.608488+00:00 mx4 B 3
+OK mx4 B 3 [(2298, 3900, 0, False), (1032, 2638, 1744, False)]
+START 2026-11-28T13:46:29.702823+00:00 gg4 A 3
+OK gg4 A 3 [(1959, 3322, 0, True), (142, 1508, 1744, True)]
+START 2026-11-28T13:46:37.725583+00:00 mx4 B 4
+OK mx4 B 4 [(2319, 3928, 0, False), (1040, 2652, 1744, False)]
+START 2026-11-28T13:46:46.898870+00:00 gg4 A 4
+OK gg4 A 4 [(1977, 3343, 0, True), (142, 1510, 1744, True)]
+START 2026-11-28T13:46:54.794206+00:00 mx4 A 4
+Traceback (most recent call last):
+  File "/Users/andrii/Projects/career/big-berlin-hack-28-11/out/speed-bench/bench.py", line 38, in <module>
+    rows=trial(k,r);assert [x['phase'] for x in rows]==['cold','warm'];assert rows[0]['cached_tokens']==0 and 0<rows[1]['cached_tokens']<=PROMPTS[r]['prefix_n'],[(x['phase'],x['cached_tokens']) for x in rows]
+  File "/Users/andrii/Projects/career/big-berlin-hack-28-11/out/speed-bench/bench.py", line 22, in trial
+    output,_=p.communicate(timeout=min(175,stop-time.monotonic()));assert p.returncode==0,(p.returncode,log.name);return json.loads(output)
+             ~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/opt/homebrew/Cellar/python@3.15/3.15.2/Frameworks/Python.framework/Versions/3.15/lib/python3.15/subprocess.py", line 1395, in communicate
+    stdout, stderr = self._communicate(input, endtime, timeout)
+                     ~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/opt/homebrew/Cellar/python@3.15/3.15.2/Frameworks/Python.framework/Versions/3.15/lib/python3.15/subprocess.py", line 2412, in _communicate
+    new_offset, completed = _communicate_io_posix(
+                            ~~~~~~~~~~~~~~~~~~~~~^
+        selector,
+        ^^^^^^^^^
+    ...<4 lines>...
+        endtime,
+        ^^^^^^^^
+        close_on_eof=True)
+        ^^^^^^^^^^^^^^^^^^
+  File "/opt/homebrew/Cellar/python@3.15/3.15.2/Frameworks/Python.framework/Versions/3.15/lib/python3.15/subprocess.py", line 291, in _communicate_io_posix
+    ready = selector.select(remaining)
+  File "/opt/homebrew/Cellar/python@3.15/3.15.2/Frameworks/Python.framework/Versions/3.15/lib/python3.15/selectors.py", line 398, in select
+    fd_event_list = self._selector.poll(timeout)
+KeyboardInterrupt
