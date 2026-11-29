@@ -177,14 +177,28 @@ def default_trained_search_dirs(repo_root: Path | None = None) -> list[Path]:
     return dirs
 
 
+def _model_size_tag(path_or_name: str | Path | None) -> str:
+    lower = (Path(path_or_name).name if isinstance(path_or_name, Path) else str(path_or_name or "")).lower()
+    if "0.8b" in lower:
+        return "0.8b"
+    if re.search(r"(?:^|[^0-9.])(?:2b|1\.7b)(?:[^a-z0-9]|$)", lower):
+        return "2b"
+    if re.search(r"(?:^|[^0-9.])4b(?:[^a-z0-9]|$)", lower):
+        return "4b"
+    if re.search(r"(?:^|[^0-9.])8b(?:[^a-z0-9]|$)", lower):
+        return "8b"
+    return ""
+
+
 def discover_trained_model(
     *,
     explicit_model_path: str | Path | None = None,
     explicit_lora_path: str | Path | None = None,
     search_dirs: list[Path] | None = None,
     repo_root: Path | None = None,
+    base_model_path: str | Path | None = None,
 ) -> tuple[Path | None, Path | None, str]:
-    """Resolve trained Bib GGUF (merged or LoRA adapter)."""
+    """Resolve trained Bib GGUF (merged or LoRA adapter) compatible with `base_model_path`."""
     raw_model = (
         str(explicit_model_path).strip()
         if explicit_model_path is not None
@@ -198,7 +212,7 @@ def discover_trained_model(
     raw_lora = (
         str(explicit_lora_path).strip()
         if explicit_lora_path is not None
-        else _first_env(("BIB_TRAINED_LORA_PATH", "PLOV_TRAINED_LORA_PATH"))
+        else _first_env(("BIB_TRAINED_LORA_PATH", "PLOV_TRAINED_LORA_PATH", "BIB_DEFAULT_LORA_PATH"))
     )
     if raw_lora:
         lora_candidate = Path(raw_lora).expanduser()
@@ -206,10 +220,19 @@ def discover_trained_model(
             return None, lora_candidate, "explicit_lora"
 
     dirs = search_dirs if search_dirs is not None else default_trained_search_dirs(repo_root)
+    expanded_dirs: list[Path] = []
+    for directory in dirs:
+        if directory not in expanded_dirs:
+            expanded_dirs.append(directory)
+        adapters_sub = directory / "adapters"
+        if adapters_sub.is_dir() and adapters_sub not in expanded_dirs:
+            expanded_dirs.append(adapters_sub)
+
+    base_tag = _model_size_tag(base_model_path)
     merged_candidates: list[Path] = []
     lora_candidates: list[Path] = []
 
-    for directory in dirs:
+    for directory in expanded_dirs:
         if not directory.is_dir():
             continue
         for path in sorted(directory.glob("*.gguf")):
@@ -226,12 +249,17 @@ def discover_trained_model(
                     "bib-2b",
                     "bib_2b",
                     "bib-1.7b",
+                    "bib-qwen",
                     "plov-distil",
                 )
             )
             if not is_trained_name:
                 continue
             if "lora" in lower or "adapter" in lower:
+                cand_tag = _model_size_tag(lower)
+                # Never pair an 8B or 4B LoRA adapter with a 2B base model (llama-server crashes).
+                if base_tag and cand_tag and cand_tag != base_tag:
+                    continue
                 lora_candidates.append(path)
             else:
                 merged_candidates.append(path)
@@ -241,7 +269,14 @@ def discover_trained_model(
         return merged_candidates[0], None, "discovered_gguf"
 
     if lora_candidates:
-        lora_candidates.sort(key=lambda p: p.name.lower())
+        def _lora_rank(p: Path) -> tuple[int, int, int, str]:
+            low = p.name.lower()
+            exact_canonical = 0 if low == f"bib-distil-{base_tag or '2b'}-lora.gguf" else 1
+            size_match = 0 if (base_tag and _model_size_tag(low) == base_tag) else (1 if "2b" in low else 2)
+            round_rank = 0 if "r2" in low or "distil" in low else 1
+            return (exact_canonical, size_match, round_rank, low)
+
+        lora_candidates.sort(key=_lora_rank)
         return None, lora_candidates[0], "discovered_lora"
 
     return None, None, "fallback_base"
@@ -536,12 +571,43 @@ class CompareManager:
         return self._enabled
 
     def resolve_trained_artifacts(self) -> tuple[Path | None, Path | None, str]:
+        base_path = self._base_model_path_resolver() if self._base_model_path_resolver else None
         return discover_trained_model(
             explicit_model_path=self._explicit_trained_model_path,
             explicit_lora_path=self._explicit_trained_lora_path,
             search_dirs=self._search_dirs,
             repo_root=self._repo_root,
+            base_model_path=base_path,
         )
+
+    async def get_inplace_lora_adapter(self, client: httpx.AsyncClient) -> dict[str, Any] | None:
+        """Return the loaded LoRA adapter metadata on `base_url` when llama-server runs with --lora."""
+        if self._health_checker is not None:
+            return None
+        try:
+            resp = await client.get(f"{self.base_url}/lora-adapters", timeout=0.6)
+            if resp.status_code != 200:
+                return None
+            data = resp.json()
+            if isinstance(data, list) and data and isinstance(data[0], dict):
+                return data[0]
+        except Exception:
+            return None
+        return None
+
+    async def set_inplace_lora_scale(
+        self, client: httpx.AsyncClient, adapter_id: int, scale: float
+    ) -> bool:
+        """Toggle llama-server LoRA adapter scale (0.0 = Base, 1.0 = Distil) in place."""
+        try:
+            resp = await client.post(
+                f"{self.base_url}/lora-adapters",
+                json=[{"id": int(adapter_id), "scale": float(scale)}],
+                timeout=2.0,
+            )
+            return resp.status_code == 200
+        except Exception:
+            return False
 
     async def _is_url_healthy(self, client: httpx.AsyncClient, url: str) -> bool:
         if self._health_checker is not None:

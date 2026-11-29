@@ -266,6 +266,22 @@ class SentenceChunker:
         return None
 
 
+def discover_whisper_server() -> str | None:
+    """Locate local `whisper-server` binary for warm persistent offline STT."""
+    env_bin = os.environ.get("PLOV_WHISPER_SERVER_BIN", "").strip()
+    if env_bin and Path(env_bin).is_file():
+        return env_bin
+    for candidate in ("whisper-server", "/opt/homebrew/bin/whisper-server", "/usr/local/bin/whisper-server"):
+        found = (
+            shutil.which(candidate)
+            if "/" not in candidate
+            else (candidate if os.access(candidate, os.X_OK) else None)
+        )
+        if found:
+            return found
+    return None
+
+
 def discover_whisper_cli() -> tuple[str | None, Path | None]:
     """Locate local `whisper-cli` binary and cached GGML model for 100% offline STT."""
     env_bin = os.environ.get("PLOV_WHISPER_BIN", "").strip()
@@ -518,6 +534,10 @@ class HybridVoiceDaemon:
         self.volume: float = 0.85
         self.language: str = "en"
         self.offline_only: bool = False
+        self._whisper_proc: asyncio.subprocess.Process | None = None
+        self._whisper_lock: asyncio.Lock | None = None
+        self._whisper_port: int = int(os.environ.get("PLOV_WHISPER_PORT", "8085") or 8085)
+        self._whisper_url: str = f"http://127.0.0.1:{self._whisper_port}"
 
     @property
     def api_key(self) -> str:
@@ -798,6 +818,82 @@ class HybridVoiceDaemon:
             return audio_bytes
         return _pcm16_to_wav_bytes(audio_bytes, sample_rate=DEFAULT_SAMPLE_RATE)
 
+    async def _ensure_whisper_server(self, model_path: Path) -> str | None:
+        """Lazy-start a persistent local whisper-server on 127.0.0.1 so STT takes ~150 ms instead of 6 s."""
+        if os.environ.get("PYTEST_CURRENT_TEST") or os.environ.get("PLOV_DISABLE_WHISPER_SERVER") == "1":
+            return None
+        server_bin = discover_whisper_server()
+        if not server_bin:
+            return None
+
+        import httpx  # local import keeps voice.py lightweight
+
+        if self._whisper_lock is None:
+            self._whisper_lock = asyncio.Lock()
+
+        async with self._whisper_lock:
+            if self._whisper_proc is not None and self._whisper_proc.returncode is None:
+                return self._whisper_url
+            # Reuse an already-healthy server on the configured loopback port if present.
+            try:
+                async with httpx.AsyncClient(timeout=0.5) as probe:
+                    r = await probe.get(f"{self._whisper_url}/")
+                    if r.status_code < 500:
+                        return self._whisper_url
+            except Exception:
+                pass
+
+            log_path = Path("/tmp/plov-whisper-server.log")
+            log_file = log_path.open("ab")
+            try:
+                proc = await asyncio.create_subprocess_exec(
+                    server_bin,
+                    "-m",
+                    str(model_path),
+                    "--host",
+                    "127.0.0.1",
+                    "--port",
+                    str(self._whisper_port),
+                    "-l",
+                    "auto",
+                    "-nt",
+                    "-sns",
+                    stdout=log_file,
+                    stderr=log_file,
+                )
+            finally:
+                log_file.close()
+            self._whisper_proc = proc
+
+            deadline = time.monotonic() + 20.0
+            async with httpx.AsyncClient(timeout=0.6) as probe:
+                while time.monotonic() < deadline:
+                    if proc.returncode is not None:
+                        self._whisper_proc = None
+                        return None
+                    try:
+                        r = await probe.get(f"{self._whisper_url}/")
+                        if r.status_code < 500:
+                            return self._whisper_url
+                    except Exception:
+                        pass
+                    await asyncio.sleep(0.2)
+            await self.stop_whisper_server()
+            return None
+
+    async def stop_whisper_server(self) -> None:
+        proc = self._whisper_proc
+        self._whisper_proc = None
+        if proc is not None and proc.returncode is None:
+            try:
+                proc.terminate()
+                await asyncio.wait_for(proc.wait(), timeout=3.0)
+            except Exception:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+
     async def transcribe_local_whisper(
         self,
         audio_bytes: bytes,
@@ -805,7 +901,7 @@ class HybridVoiceDaemon:
         language: str = "auto",
         timeout_sec: float = 15.0,
     ) -> dict[str, Any]:
-        """Transcribe WAV/audio bytes 100% locally via `whisper-cli` (whisper.cpp)."""
+        """Transcribe WAV/audio bytes 100% locally via persistent whisper-server (whisper-cli fallback)."""
         whisper_bin, model_path = discover_whisper_cli()
         if not whisper_bin or not model_path:
             return {
@@ -825,6 +921,39 @@ class HybridVoiceDaemon:
             }
 
         t0 = time.perf_counter()
+        # Fast path: warm persistent local whisper-server (avoids 6s cold model load per utterance).
+        if _is_wav_bytes(audio_bytes):
+            server_url = await self._ensure_whisper_server(model_path)
+            if server_url:
+                try:
+                    import httpx
+
+                    async with httpx.AsyncClient(timeout=timeout_sec) as client:
+                        resp = await client.post(
+                            f"{server_url}/inference",
+                            files={"file": ("audio.wav", audio_bytes, "audio/wav")},
+                            data={"response_format": "json", "language": language or "auto"},
+                        )
+                    if resp.status_code == 200:
+                        payload = resp.json()
+                        raw_text = str(payload.get("text") or "").strip()
+                        cleaned_lines = [
+                            ln.strip()
+                            for ln in raw_text.splitlines()
+                            if ln.strip() and not re.fullmatch(r"[\[(][^\])]+[\])]", ln.strip())
+                        ]
+                        transcript = " ".join(cleaned_lines).strip()
+                        return {
+                            "ok": True,
+                            "provider": "whisper_server",
+                            "offline": True,
+                            "model": model_path.name,
+                            "text": transcript,
+                            "latency_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+                        }
+                except Exception:
+                    pass
+
         tmp_path: str | None = None
         try:
             suffix = ".wav" if _is_wav_bytes(audio_bytes) else ".audio"

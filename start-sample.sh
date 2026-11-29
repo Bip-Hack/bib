@@ -19,6 +19,7 @@ MODEL_8B_PORT="${PLOV_8B_PORT:-8081}"
 MODEL_8B_IDLE_UNLOAD_SEC="${PLOV_8B_IDLE_UNLOAD_SEC:-300}"
 TRAINED_MODEL_PATH="${BIB_TRAINED_MODEL_PATH:-${PLOV_TRAINED_MODEL_PATH:-}}"
 TRAINED_LORA_PATH="${BIB_TRAINED_LORA_PATH:-${PLOV_TRAINED_LORA_PATH:-}}"
+DISABLE_DEFAULT_LORA="${BIB_DISABLE_DEFAULT_LORA:-0}"
 TRAINED_PORT="${BIB_TRAINED_PORT:-${PLOV_TRAINED_PORT:-8082}}"
 COMPARE_MODE="${BIB_COMPARE_MODE:-0}"
 SPICY_MODE="${PLOV_SPICY_MODE:-1}"
@@ -129,18 +130,19 @@ if [[ "$AUTO_DOWNLOAD_8B" == "1" && ! -f "$DEFAULT_MODEL_8B" ]]; then
     fi
 fi
 
-# Auto-discover optional lazy 8B GGUF (never starts at boot; engine/router.py spawns on demand)
+# Auto-discover optional lazy 8B GGUF (never starts at boot; engine/router.py spawns on demand).
+# Explicitly exclude LoRA / adapter GGUFs so a trained 8B adapter is never launched as a base model.
 if [[ -z "$MODEL_8B_PATH" || ! -f "$MODEL_8B_PATH" ]]; then
-    FOUND_8B="$(find "$MODEL_8B_CACHE_DIR" "$MODEL_CACHE_DIR" -maxdepth 2 -type f \( -iname '*qwen3.5*8b*.gguf' -o -iname '*qwen3*8b*.gguf' -o -iname '*8b*.gguf' \) ! -iname '*0.8b*' ! -name '*.part' 2>/dev/null | sort | head -n 1 || true)"
+    FOUND_8B="$(find "$MODEL_8B_CACHE_DIR" "$MODEL_CACHE_DIR" -maxdepth 2 -type f \( -iname '*qwen3.5*8b*.gguf' -o -iname '*qwen3*8b*.gguf' -o -iname '*8b*.gguf' \) ! -iname '*0.8b*' ! -iname '*lora*' ! -iname '*adapter*' ! -name '*.part' 2>/dev/null | sort | head -n 1 || true)"
     if [[ -n "$FOUND_8B" ]]; then
         MODEL_8B_PATH="$FOUND_8B"
     fi
 fi
 
-# 1. Verify / auto-discover local GGUF model (prefers cached 2B -> 4B -> 0.8B)
+# 1. Verify / auto-discover local base GGUF model (prefers cached 2B -> 4B -> 0.8B; never picks LoRA adapters)
 if [[ -z "$MODEL_PATH" || ! -f "$MODEL_PATH" ]]; then
-    FOUND_2B="$(find "$MODEL_CACHE_DIR" -maxdepth 2 -type f \( -iname '*qwen3.5*2b*.gguf' -o -iname '*qwen3*1.7b*.gguf' -o -iname '*2b*.gguf' \) ! -name '*.part' 2>/dev/null | sort | head -n 1 || true)"
-    FOUND_4B="$(find "$MODEL_CACHE_DIR" -maxdepth 2 -type f \( -iname '*qwen3.5*4b*.gguf' -o -iname '*qwen3*4b*.gguf' -o -iname '*4b*.gguf' \) ! -name '*.part' 2>/dev/null | sort | head -n 1 || true)"
+    FOUND_2B="$(find "$MODEL_CACHE_DIR" -maxdepth 2 -type f \( -iname '*qwen3.5*2b*.gguf' -o -iname '*qwen3*1.7b*.gguf' -o -iname '*2b*.gguf' \) ! -iname '*lora*' ! -iname '*adapter*' ! -name '*.part' 2>/dev/null | sort | head -n 1 || true)"
+    FOUND_4B="$(find "$MODEL_CACHE_DIR" -maxdepth 2 -type f \( -iname '*qwen3.5*4b*.gguf' -o -iname '*qwen3*4b*.gguf' -o -iname '*4b*.gguf' \) ! -iname '*lora*' ! -iname '*adapter*' ! -name '*.part' 2>/dev/null | sort | head -n 1 || true)"
     if [[ -n "$FOUND_2B" ]]; then
         MODEL_PATH="$FOUND_2B"
     elif [[ -n "$FOUND_4B" ]]; then
@@ -148,7 +150,7 @@ if [[ -z "$MODEL_PATH" || ! -f "$MODEL_PATH" ]]; then
     elif [[ -f "$FALLBACK_MODEL_08B" ]]; then
         MODEL_PATH="$FALLBACK_MODEL_08B"
     else
-        FOUND_ANY="$(find "$MODEL_CACHE_DIR" -maxdepth 2 -type f -name '*.gguf' ! -name '*.part' 2>/dev/null | sort | head -n 1 || true)"
+        FOUND_ANY="$(find "$MODEL_CACHE_DIR" -maxdepth 2 -type f -name '*.gguf' ! -iname '*lora*' ! -iname '*adapter*' ! -name '*.part' 2>/dev/null | sort | head -n 1 || true)"
         if [[ -n "$FOUND_ANY" ]]; then
             MODEL_PATH="$FOUND_ANY"
         else
@@ -163,14 +165,39 @@ if [[ -z "$MODEL_PATH" || ! -f "$MODEL_PATH" ]]; then
 fi
 
 MODEL_BASENAME="$(basename "$MODEL_PATH")"
+MODEL_SIZE_TAG=""
 if echo "$MODEL_BASENAME" | grep -qiE '(^|[^0-9])2b([^a-z0-9]|$)'; then
     MODEL_TIER="2B (primary)"
+    MODEL_SIZE_TAG="2b"
 elif echo "$MODEL_BASENAME" | grep -qiE '(^|[^0-9])4b([^a-z0-9]|$)'; then
     MODEL_TIER="4B"
+    MODEL_SIZE_TAG="4b"
 elif echo "$MODEL_BASENAME" | grep -qiE '0\.8b'; then
     MODEL_TIER="0.8B (fallback)"
+    MODEL_SIZE_TAG="0.8b"
 else
     MODEL_TIER="local"
+fi
+
+# Auto-discover matching Distil-trained LoRA adapter for the chosen base model tier.
+# Wired as the default local model on :8080 (with dynamic scale 0.0/1.0 toggling for Compare Mode).
+DEFAULT_LORA_PATH=""
+if [[ "$DISABLE_DEFAULT_LORA" != "1" ]]; then
+    if [[ -n "$TRAINED_LORA_PATH" && -f "$TRAINED_LORA_PATH" ]]; then
+        DEFAULT_LORA_PATH="$TRAINED_LORA_PATH"
+    elif [[ -n "$MODEL_SIZE_TAG" ]]; then
+        if [[ -f "$MODEL_CACHE_DIR/bib-distil-${MODEL_SIZE_TAG}-lora.gguf" ]]; then
+            DEFAULT_LORA_PATH="$MODEL_CACHE_DIR/bib-distil-${MODEL_SIZE_TAG}-lora.gguf"
+        else
+            DEFAULT_LORA_PATH="$(find "$MODEL_CACHE_DIR" "$MODEL_CACHE_DIR/adapters" -maxdepth 1 -type f -iname "*${MODEL_SIZE_TAG}*distil*lora*.gguf" ! -name '*.part' 2>/dev/null | sort -r | head -n 1 || true)"
+            if [[ -z "$DEFAULT_LORA_PATH" ]]; then
+                DEFAULT_LORA_PATH="$(find "$MODEL_CACHE_DIR" "$MODEL_CACHE_DIR/adapters" -maxdepth 1 -type f -iname "*${MODEL_SIZE_TAG}*r2*lora*.gguf" ! -name '*.part' 2>/dev/null | sort -r | head -n 1 || true)"
+            fi
+        fi
+    fi
+fi
+if [[ -n "$DEFAULT_LORA_PATH" && -z "$TRAINED_LORA_PATH" ]]; then
+    TRAINED_LORA_PATH="$DEFAULT_LORA_PATH"
 fi
 
 if [[ "$AX_BACKEND" == "plov-ax" ]]; then
@@ -214,21 +241,29 @@ wait_for_http() {
     return 1
 }
 
-# 4. Launch offline Metal llama-server on 127.0.0.1:8080
-echo "[plov] Starting offline llama-server on 127.0.0.1:$LLAMA_PORT ($MODEL_BASENAME)..."
-"$LLAMA_BIN" \
-    -m "$MODEL_PATH" \
-    --host 127.0.0.1 \
-    --port "$LLAMA_PORT" \
-    -ngl 99 \
-    --flash-attn on \
-    --offline \
-    --reasoning off \
-    --reasoning-budget 0 \
-    --parallel 1 \
-    -c 4096 \
-    --log-disable \
-    >/tmp/plov-llama.log 2>&1 &
+# 4. Launch offline Metal llama-server on 127.0.0.1:8080 (with Distil LoRA when cached)
+LLAMA_ARGS=(
+    -m "$MODEL_PATH"
+    --host 127.0.0.1
+    --port "$LLAMA_PORT"
+    -ngl 99
+    --flash-attn on
+    --offline
+    --reasoning off
+    --reasoning-budget 0
+    --parallel 1
+    -c 4096
+    --log-disable
+)
+ENGINE_MODEL_DISPLAY="$(basename "$MODEL_PATH" .gguf)"
+if [[ -n "$DEFAULT_LORA_PATH" && -f "$DEFAULT_LORA_PATH" ]]; then
+    LLAMA_ARGS+=(--lora "$DEFAULT_LORA_PATH")
+    ENGINE_MODEL_DISPLAY="$(basename "$DEFAULT_LORA_PATH" .gguf)"
+    echo "[plov] Starting offline llama-server on 127.0.0.1:$LLAMA_PORT ($MODEL_BASENAME + $(basename "$DEFAULT_LORA_PATH"))..."
+else
+    echo "[plov] Starting offline llama-server on 127.0.0.1:$LLAMA_PORT ($MODEL_BASENAME)..."
+fi
+"$LLAMA_BIN" "${LLAMA_ARGS[@]}" >/tmp/plov-llama.log 2>&1 &
 PIDS+=("$!")
 wait_for_http "http://127.0.0.1:$LLAMA_PORT/health" "llama-server" 120
 
@@ -237,10 +272,11 @@ echo "[plov] Starting Plov engine on 127.0.0.1:$ENGINE_PORT..."
 PLOV_LLAMA_URL="http://127.0.0.1:$LLAMA_PORT" \
 PLOV_LLAMA_BIN="$LLAMA_BIN" \
 PLOV_MODEL_PATH="$MODEL_PATH" \
-PLOV_MODEL_NAME="$(basename "$MODEL_PATH" .gguf)" \
+PLOV_MODEL_NAME="$ENGINE_MODEL_DISPLAY" \
 PLOV_8B_MODEL_PATH="$MODEL_8B_PATH" \
 PLOV_8B_PORT="$MODEL_8B_PORT" \
 PLOV_8B_IDLE_UNLOAD_SEC="$MODEL_8B_IDLE_UNLOAD_SEC" \
+BIB_DEFAULT_LORA_PATH="$DEFAULT_LORA_PATH" \
 BIB_TRAINED_MODEL_PATH="$TRAINED_MODEL_PATH" \
 BIB_TRAINED_LORA_PATH="$TRAINED_LORA_PATH" \
 BIB_TRAINED_PORT="$TRAINED_PORT" \
@@ -313,7 +349,11 @@ echo ""
 echo "=================================================================="
 echo "  BIB LOCAL MAC PROTOTYPE — 100% OFFLINE ON 127.0.0.1"
 echo "=================================================================="
+if [[ -n "$DEFAULT_LORA_PATH" && -f "$DEFAULT_LORA_PATH" ]]; then
+echo "  Fast Tier (2B warm): http://127.0.0.1:$LLAMA_PORT  ($MODEL_BASENAME + $(basename "$DEFAULT_LORA_PATH") · Distil default)"
+else
 echo "  Fast Tier (2B warm): http://127.0.0.1:$LLAMA_PORT  ($MODEL_BASENAME · $MODEL_TIER)"
+fi
 if [[ -n "$MODEL_8B_PATH" && -f "$MODEL_8B_PATH" ]]; then
 echo "  Deep Tier (8B):      http://127.0.0.1:$MODEL_8B_PORT  ($(basename "$MODEL_8B_PATH") · chat=${PLOV_CHAT_TIER:-auto}, idle unload ${MODEL_8B_IDLE_UNLOAD_SEC}s)"
 else

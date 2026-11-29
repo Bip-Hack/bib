@@ -42,7 +42,7 @@ DEFAULT_8B_MODEL_URL = (
 DEFAULT_MIN_FREE_GB = 7.0
 DEFAULT_IDLE_UNLOAD_SEC = 300.0
 DEFAULT_8B_STARTUP_TIMEOUT_SEC = 35.0
-DEFAULT_8B_REASONING_BUDGET = 384
+DEFAULT_8B_REASONING_BUDGET = 128
 
 _VALID_ACTIONS = frozenset(
     {
@@ -78,11 +78,17 @@ _SIMPLE_SINGLE_ACTION_RE = re.compile(
 )
 
 _MULTI_STEP_PATTERNS: tuple[re.Pattern[str], ...] = (
-    re.compile(r"\b(?:first\b.+\bthen|and\s+then|after\s+that|followed\s+by)\b", re.IGNORECASE),
+    re.compile(r"\b(?:first\b.+\bthen|and\s+then|after\s+that|followed\s+by|und\s+dann|danach|anschließend)\b", re.IGNORECASE),
     re.compile(r"\bstep\s*1\b.*\bstep\s*2\b", re.IGNORECASE),
     re.compile(r"->|→"),
-    re.compile(r"\bthen\s+(?:click|open|select|choose|type|save|export|send|press|rename|move|copy|close)\b", re.IGNORECASE),
-    re.compile(r"\bdann\s+(?:klick|öffne|oeffne|wähle|waehle|speicher|exportier)\b", re.IGNORECASE),
+    re.compile(
+        r"\bthen\s+(?:click|open|select|choose|type|write|search|go\s+to|navigate|save|export|send|press|rename|move|copy|close)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\bdann\s+(?:klick\w*|öffne\w*|oeffne\w*|wähle\w*|waehle\w*|speicher\w*|exportier\w*|geh\w*|tipp\w*|schreib\w*|such\w*)\b",
+        re.IGNORECASE,
+    ),
 )
 
 _ACTION_VERB_RE = re.compile(
@@ -203,7 +209,7 @@ def discover_8b_model(
             if not path.is_file() or path.name.endswith(".part"):
                 continue
             lower = path.name.lower()
-            if "0.8b" in lower:
+            if "0.8b" in lower or "lora" in lower or "adapter" in lower:
                 continue
             if _DEEP_MODEL_TIER_RE.search(lower):
                 candidates.append(path)

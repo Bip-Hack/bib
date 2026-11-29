@@ -108,8 +108,14 @@ _TEACH_INTENT_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"\bstep\s+by\s+step\b", re.IGNORECASE),
     re.compile(r"\bwie\s+mache\s+ich\b", re.IGNORECASE),
     re.compile(r"\bwie\s+kann\s+ich\b", re.IGNORECASE),
+    re.compile(
+        r"\bwie\s+(?:ändere|aendere|exportiere|schalte|erstelle|füge|fuege|speichere|öffne|oeffne|stelle|aktiviere|deaktiviere)\s+ich\b",
+        re.IGNORECASE,
+    ),
     re.compile(r"\bzeig\s+mir\s+wie\b", re.IGNORECASE),
     re.compile(r"\berkl(?:ä|ae)r\s+mir\s+wie\b", re.IGNORECASE),
+    re.compile(r"\bf(?:ü|ue)hr\s+mich\s+durch\b", re.IGNORECASE),
+    re.compile(r"\bschritt\s+f(?:ü|ue)r\s+schritt\b", re.IGNORECASE),
 )
 
 _STOP_WORDS: set[str] = {
