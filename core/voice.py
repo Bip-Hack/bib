@@ -422,6 +422,42 @@ _STOP_SLOTS: frozenset[str] = frozenset(
         "option",
         "control",
         "ctrl",
+        # Quantifiers and references point at things already on screen or in memory, never at an app:
+        # "close both" became "close Photo Booth", "quit one" -> Phone, "open new" -> News, "more" -> App Store.
+        "both",
+        "all",
+        "them",
+        "those",
+        "these",
+        "one",
+        "ones",
+        "some",
+        "more",
+        "less",
+        "new",
+        "other",
+        "others",
+        "another",
+        "rest",
+        "each",
+        "every",
+        "everything",
+        "any",
+        "last",
+        "first",
+        "second",
+        "third",
+        "current",
+        "latest",
+        "same",
+        "again",
+        "things",
+        "stuff",
+        "front",
+        "center",
+        "middle",
+        "top",
+        "bottom",
     }
 )
 
@@ -540,6 +576,18 @@ class EntityResolver:
                 # Guard against matching very short words to very long phrases
                 if abs(len(raw) - len(canonical)) > max(8, len(raw) * 2):
                     continue
+                # One spoken word vs a multi-word name: it must BE one of the name's words (or the name written
+                # together), never a near-substring: WRatio("both", "Photo Booth") and ("front", "Font Book")
+                # passed the threshold. "chrome" -> "Google Chrome" and "photobooth" -> "Photo Booth" still pass.
+                raw_tokens = raw.lower().split()
+                cand_tokens = canonical.lower().split()
+                if len(raw_tokens) == 1 and len(cand_tokens) >= 2:
+                    word_fit = max(
+                        [_plain_ratio(raw, tok) for tok in cand_tokens]
+                        + [_plain_ratio(raw.replace(" ", ""), canonical.replace(" ", ""))]
+                    )
+                    if word_fit < 90.0:
+                        continue
                 # A spoken name clearly LONGER than the candidate must match as a whole word, never by
                 # substring credit: WRatio("whatsapp", "App") = 90 rewrote "open whatsapp" to "open App".
                 # (A shorter spoken name may still expand: "chrome" -> "Google Chrome".)

@@ -86,3 +86,55 @@ def test_key_names_are_never_rewritten_to_apps(said: str) -> None:
 def test_open_control_center_still_resolves() -> None:
     r = EntityResolver(apps=[*MBP_APPS, "Control Center"])
     assert r.resolve_command("open control center").resolved_text == "open Control Center"
+
+
+# Real app names on the demo MacBook Pro that common words used to collapse onto (oracle 08:24, chains.json CHAIN-F).
+MBP_LOOKALIKES = [*MBP_APPS, "Phone", "News", "Home", "Font Book", "Print Center", "TextEdit", "FaceTime"]
+
+
+@pytest.mark.parametrize(
+    "said",
+    [
+        "close both",  # was "close Photo Booth": CHAIN-F "close both" quit the wrong app behind a confirm
+        "quit both",
+        "close one",  # was Phone
+        "open new",  # was News
+        "close ones",  # was News
+        "close some",  # was Home
+        "close more",  # was App Store
+        "close things",  # was System Settings
+        "switch to front",  # was Font Book
+        "in center",  # was Print Center
+        "close all",
+        "close them",
+        "close the other one",
+        "close the last one",
+    ],
+)
+def test_quantifiers_and_references_are_never_rewritten_to_apps(said: str) -> None:
+    r = EntityResolver(apps=MBP_LOOKALIKES)
+    assert r.resolve_command(said).resolved_text == said
+
+
+@pytest.mark.parametrize(
+    ("said", "expected"),
+    [
+        ("open chrome", "open Google Chrome"),  # one spoken word = one word of the name
+        ("open photobooth", "open Photo Booth"),  # the name written together
+        ("open photo booth", "open Photo Booth"),
+        ("open home", "open Home"),  # an exact app name stays an app
+        ("open phone", "open Phone"),
+        ("open facetime", "open FaceTime"),
+        ("open textedit", "open TextEdit"),
+        ("open system settings", "open System Settings"),
+        ("open font book", "open Font Book"),
+    ],
+)
+def test_real_app_names_still_resolve(said: str, expected: str) -> None:
+    assert EntityResolver(apps=MBP_LOOKALIKES).resolve_command(said).resolved_text == expected
+
+
+@pytest.mark.parametrize(("word", "app"), [("both", "Photo Booth"), ("front", "Font Book"), ("more", "App Store")])
+def test_single_word_needs_a_whole_word_of_a_multiword_name(word: str, app: str) -> None:
+    r = EntityResolver(apps=[app])
+    assert r.match_entity(word, categories=("app",)) is None
