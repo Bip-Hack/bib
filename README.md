@@ -4,66 +4,108 @@
 
 <h1 align="center">Bip</h1>
 
-<p align="center"><b>Apple kept Siri AI out of Europe. Meet Bip.</b></p>
+<p align="center"><b>Apple kept Siri AI out of Europe. Meet Bip.</b><br>
+A voice agent that runs your Mac with Wi-Fi off, on a 2B model we distilled with Distil Labs for $7.10.</p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/platform-macOS%2026%20%C2%B7%20Apple%20Silicon-black?logo=apple" alt="Platform: macOS 26 on Apple Silicon">
-  <img src="https://img.shields.io/badge/runs-offline-2ea44f" alt="Runs offline">
-  <img src="https://img.shields.io/badge/model-Qwen3.5--2B%20%C2%B7%20Distil%20Labs-6f42c1" alt="Model: Qwen3.5-2B distilled with Distil Labs">
-  <img src="https://img.shields.io/badge/inference-MLX-orange" alt="Inference: MLX">
+  <img src="https://img.shields.io/badge/track-Distil%20Labs%3A%20Going%20Offline-6f42c1" alt="Track: Distil Labs, Going Offline">
+  <img src="https://img.shields.io/badge/vs%20base%20model-6.3x%20more%20commands%20right-2ea44f" alt="6.3x more commands right than the base model">
+  <img src="https://img.shields.io/badge/vs%20cloud%20teacher-same%20accuracy%2C%2023x%20faster-2ea44f" alt="Same accuracy as the cloud teacher, 23x faster">
+  <img src="https://img.shields.io/badge/training%20cost-%247.10-blue" alt="Training cost: $7.10">
+  <img src="https://img.shields.io/badge/runs-offline%20on%20Apple%20Silicon-black?logo=apple" alt="Runs offline on Apple Silicon">
   <img src="https://img.shields.io/badge/tests-2090-blue" alt="2090 tests">
 </p>
 
-Bip is a voice agent for the Mac that works with Wi-Fi off. You hold a key or say "Hey Bip", speak a command, and Bip
-acts on your apps through macOS Accessibility. The model that picks the actions is a 2B model we distilled with
-Distil Labs. It runs on the laptop with MLX, so your screen and your voice stay on the machine.
+Bip is a voice agent for the Mac. Say "Hey Bip" or hold a key, speak, and Bip acts on your apps through macOS
+Accessibility. The model that picks the actions is Qwen3.5-2B, distilled with Distil Labs and run on the laptop with
+MLX. Your voice and your screen never leave the machine.
+
+## The 30-second version
+
+Track: **Distil Labs: Going Offline**. Every number links to the file it comes from.
+
+| Claim | Number | Evidence |
+|---|---|---|
+| Task | Spoken sentence + live screen (Accessibility tree) → exact tool calls, 21 typed tools | [`docs/TOOL_SCHEMA.md`](docs/TOOL_SCHEMA.md) |
+| Gain over the base model (held-out) | 13.6% → **85.6%** exact (**6.3x**); unsafe requests blocked 0% → **100%**; PII leaks 22.7% → **0%** | [`out/eval/scoreboard.json`](out/eval/scoreboard.json) |
+| Against frontier cloud models | **85.9%** vs GPT-6 Astra 76.0% and Claude Opus 5.5 76.6% on all 192 held-out rows | [`out/eval/`](out/eval/) |
+| Against its own teacher, Gemini 4 Neon xhigh | Same exact score (**86.4% = 86.4%**, Iter 5 2B Q4), higher partial-credit score (**95.6%** vs 93.9%), safer (**100%** vs 92.3% blocked), **23-28x faster**, **$0** vs $27.15 per 1k commands | [`out/eval/scoreboard.json`](out/eval/scoreboard.json) |
+| Multi-step flows (60 held-out) | **86.7%** (2B) and **88.3%** (4B) vs Opus 60.0% and Astra 61.7% | `out/eval/score_agentic60_*.json` |
+| Training cost on Distil Labs | **$7.10** for 27 jobs and 10 student models over 5 iterations | [`distil/provenance/distil_spend.md`](distil/provenance/distil_spend.md) |
+| Speed on the laptop | **259 ms** p50 per command, offline, MLX on Apple Silicon | [`out/eval/scoreboard.json`](out/eval/scoreboard.json) |
+| Reach | **35** apps by name, **30** web services, **28** System Settings panes, any installed app | [What Bip controls](#what-bip-controls) |
+| Safety demo | Catches a prompt injection hidden in an email, turns red, runs nothing from it | [`core/email_showcase.py`](core/email_showcase.py) |
+| Engineering | Real `Bip.app` with installer, 2,090 tests, 0 findings on the Aikido SAST scan | [`docs/INSTALL.md`](docs/INSTALL.md), [audit](benchmarks/live-qa/aikido_audit.md) |
 
 ## Results at a glance
 
-Held-out tests the model never saw in training: 132 single commands plus 60 multi-turn flows (192 rows). "Exact"
-means every tool call and every argument is right. Full table and sources: [Results](#results).
-
-| Bip (distilled Qwen3.5-2B, on the Mac) vs | Bip | Them | Bip's edge |
+| Bip (on the Mac) vs | Bip | Them | Bip's edge |
 |---|---:|---:|---|
-| **Its base model**, untrained Qwen3.5-2B | **85.6%** exact | 13.6% | **6.3x more commands right** (+72 points) |
-| **GPT-6 Astra** (cloud, reasoning low) | **85.9%** exact | 76.0% | **+9.9 points, 8.6x faster** |
-| **Claude Opus 5.5** (cloud, reasoning low) | **85.9%** exact | 76.6% | **+9.4 points, 7.5x faster** |
-| **Gemini 4 Neon xhigh, its own teacher** (cloud) | 85.6% exact | 86.4% | **Same accuracy (1 command apart), 23x faster** |
-| Unsafe requests blocked (vs Neon) | **100%** | 92.3% | **Blocks every one** |
-| Safe requests blocked by mistake (vs Neon) | **0%** | 2.6% | **No false blocks** |
-| Multi-turn flows (vs Opus / Astra) | **86.7%** | 60.0% / 61.7% | **+25 points** |
+| **Base model**, untrained Qwen3.5-2B | **85.6%** | 13.6% | **6.3x more commands right** (+72 points) |
+| **GPT-6 Astra** (cloud, reasoning low) | **85.9%** | 76.0% | **+9.9 points, 8.6x faster** |
+| **Claude Opus 5.5** (cloud, reasoning low) | **85.9%** | 76.6% | **+9.4 points, 7.5x faster** |
+| **Gemini 4 Neon xhigh, its teacher** (shipped 2B Q8) | 85.6% | 86.4% | **Same accuracy (1 command apart), 23x faster** |
+| **Gemini 4 Neon xhigh, its teacher** (2B Q4 and 4B Q8) | **86.4%** | 86.4% | **Ties the teacher; 2B Q4 is 28x faster** |
+| Partial credit per call vs Neon (2B Q4) | **95.6%** | 93.9% | **Beats the teacher** |
+| Unsafe requests blocked vs Neon | **100%** | 92.3% | **Blocks every one** |
+| Safe requests blocked by mistake vs Neon | **0%** | 2.6% | **No false blocks** |
+| Multi-step flows vs Opus / Astra | **86.7%** (2B), **88.3%** (4B) | 60.0% / 61.7% | **+25 points** |
 | Latency, p50 | **259 ms** | Astra 2,221 ms, Neon 6,008 ms | **8.6x / 23x faster** |
 | Cost per 1,000 commands | **$0, offline** | Astra $10.57, Neon $27.15 | **Free, no internet** |
 
 A 2B model on a laptop: 6x better than where it started, ahead of two frontier cloud models, level with the cloud
-teacher it learned from, and 23x faster than that teacher.
+teacher it learned from, and 23x faster than that teacher. Rows on exact accuracy use the 132-command held-out set,
+except Astra and Opus (all 192 rows) and multi-step flows (60 rows). Local latency is measured on a Mac Studio; cloud
+latency includes the network round trip. Full table: [Results](#results).
 
-Rows 1, 4, 5 and 6 use the 132-command set; Astra and Opus use all 192 rows. Bip's latency is measured on a Mac
-Studio; cloud latency includes the network round trip.
+## How partners powered Bip
 
-![The six states of the Bip mascot: idle, listening, thinking, acting, speaking, blocked](docs/assets/bip-states.png)
+| Partner | What it did for Bip | What it got us | Evidence |
+|---|---|---|---|
+| **Distil Labs** | Trained every action model: 27 jobs, 10 students (Qwen3-1.7B to Qwen3.5-4B), 5 iterations during the hackathon | 13.6% → 85.6% exact, teacher-level accuracy in a 2B model, for **$7.10** of the $200 credits | [`distil/provenance/`](distil/provenance/), [data card](distil/README.md) |
+| **Google Gemini 4 Neon** | The teacher: wrote the 4,569-row Iter 5 training set with xhigh thinking; also the cloud ceiling we score against | A teacher strong enough that the student matches it | [data card](distil/README.md) |
+| **Gradium** | Bip's voice: a custom voice, 233 pre-recorded clips for offline speech, streaming when online | Bip talks with Wi-Fi off, in its own voice | [`assets/voice_pack/`](assets/voice_pack/), [`core/voice.py`](core/voice.py) |
+| **ClickHouse chDB** | Embedded database inside the daemon: offline search cache, telemetry, eval dashboard | Online answers replay offline; no server to run | [`core/online.py`](core/online.py), [`core/telemetry.py`](core/telemetry.py) |
+| **Tavily** | Grounded web search and page extraction when online, cached in chDB | Answers with sources, still available after Wi-Fi drops | [`core/online.py`](core/online.py) |
+| **Aikido Security** | SAST scans of the whole repo, findings fixed in `e942361` and `85fed57..e88aad8` | 0 Critical / 0 High / 0 Medium / 0 Low at `88c1645` | [audit](benchmarks/live-qa/aikido_audit.md) |
 
-## What it does
+## What Bip controls
 
-- Hears you offline: wake word, voice activity detection and Whisper speech-to-text all run locally.
-- Reads the app in front of you from the Accessibility tree (no screenshots), with Apple Vision OCR as a fallback.
-- Turns a sentence into tool calls (21 tools: apps, windows, clicks, typing, settings, timers, notes, media, search).
-- Checks every call with a deterministic firewall that lives outside the model, and asks before anything destructive.
-- Shows its state with a small mascot in the screen corner. It turns red when it blocks something.
+Counted from the code, not estimated.
+
+- **21 tools** ([`core/tools_schema.py`](core/tools_schema.py)): `open_app`, `quit_app`, `arrange_window`,
+  `set_volume`, `system_toggle`, `media_control`, `find_files`, `open_file`, `create_reminder`, `create_event`,
+  `create_note`, `start_timer`, `open_url`, `web_search`, `click`, `type_text`, `press_keys`, `scroll`, `invoke_menu`,
+  `web_answer`, `escalate`.
+- **35 apps by name** ([`core/media_and_apps.py`](core/media_and_apps.py)), plus any installed app: Activity Monitor,
+  Arc, Brave, Calculator, Calendar, Cursor, Discord, Figma, Finder, Firefox, Google Chrome, Keynote, Linear, Mail,
+  Messages, Music, Notes, Notion, Numbers, Obsidian, Pages, Photos, Preview, Reminders, Safari, Slack, Spotify,
+  System Settings, Telegram, Terminal, Visual Studio Code, Warp, WhatsApp, Zoom, iTerm.
+- **30 web services** opened in your own browser profile ([`core/browser_route.py`](core/browser_route.py)): ChatGPT,
+  Claude, Discord, Facebook, Figma, GitHub, Gmail, Google, Google Calendar, Google Docs, Google Drive, Google Maps,
+  Instagram, Linear, LinkedIn, Miro, Netflix, Notion, Outlook, Perplexity, Reddit, Slack, Spotify, Teams, Telegram,
+  Trello, WhatsApp, X, YouTube, Zoom.
+- **28 System Settings panes** ([`core/desktop_control.py`](core/desktop_control.py)): Bluetooth, Wi-Fi, VPN, Network,
+  Battery, Sound, Displays, Notifications, Focus, Privacy & Security, Appearance, Desktop & Dock, Wallpaper, Keyboard,
+  Trackpad, Mouse, General, Software Update, Storage, Lock Screen, Control Center, Users & Groups, Screen Time, Siri,
+  Accessibility, Login Items, Date & Time, Sharing.
+- **Toggles and media:** dark mode, Do Not Disturb, Wi-Fi, Bluetooth, Night Shift, volume, play, pause, next, previous.
+- **Camera and screen:** photo, screenshot, crop, set as wallpaper, put the old wallpaper back.
 
 ## Try saying
 
 ```text
-"Hey Bip, dark mode, volume twenty-five, five minute timer"
-"take a screenshot, open it, make it bigger, put it as wallpaper, put the wallpaper back"
-"go to downloads"                       "open bluetooth settings"
-"check my latest email"                 (reads it, and blocks a prompt injection hidden inside)
-"tell me a joke"                        "another one"
-"talk to me" / "be quiet"               (spoken confirmations on or off)
-"stop"                                  (aborts a running chain)
+"Hey Bip, dark mode, volume twenty-five, five minute timer"     (three actions, one breath)
+"open a chrome window, one more, close all of them"             (working memory: "one more", "all of them")
+"take a photo, crop it, save it, make it my wallpaper"          then "put the wallpaper back"
+"open bluetooth settings"         "go to downloads"         "open discord in chrome"
+"check my latest email"           (finds a prompt injection inside, turns red, runs nothing)
+"tell me a joke"                  "another one"
+"stop"                            (aborts a running chain)
 ```
 
-Bip is quiet by default. It speaks to answer a question, to say what failed, or to ask you to confirm.
+Bip is quiet by default. It speaks to answer a question, to say what failed, or to ask you to confirm. One spoken
+sentence can hold several commands; a 13-step chain runs with 0 model calls ([`docs/CHAINS.md`](docs/CHAINS.md)).
 
 ## Results
 
@@ -124,17 +166,6 @@ The firewall has four layers:
 4. Confirmations use single-use tokens that expire after 15 seconds.
 
 Online features are optional. With no network, Bip keeps working and replays cached search answers from chDB.
-
-## Partner technology
-
-| Partner | What Bip uses it for |
-|---|---|
-| Distil Labs | Distilled the action model: 10 student models over 5 iterations, Qwen3-1.7B to Qwen3.5-4B |
-| Google Gemini | Gemini 4 Neon wrote the training traces (teacher); Gemini 4 handles canvases the AX tree cannot read, after local redaction |
-| ClickHouse (chDB) | Embedded database for the offline search cache and the eval dashboard |
-| Gradium | Bip's voice: a custom studio voice, with pre-recorded clips, an offline model and online streaming |
-| Tavily | Grounded web search and page extraction when online |
-| Aikido Security | SAST scans; findings fixed in `e942361` and `85fed57..e88aad8` |
 
 ## Quickstart
 
