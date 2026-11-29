@@ -514,7 +514,13 @@ public struct BibSettings: Codable, Equatable, Sendable {
     public var roastLevel: BibRoastLevel = .medium
 
     // Safety
-    public var approvalPolicy: BibApprovalPolicy = .always
+    /// Safe actions (apps, settings, volume, timers, windows, typing) run without asking;
+    /// destructive, sending, money and 2FA actions still confirm.
+    public var approvalPolicy: BibApprovalPolicy = .riskyOnly
+    /// Saves older than revision 2 still carry the old `always` default; they move to `risky_only`
+    /// once on load. An explicit choice saved after that is kept.
+    public var approvalPolicyRevision: Int = BibSettings.currentApprovalPolicyRevision
+    public static let currentApprovalPolicyRevision = 2
     public var vonagePhone: String = ""
     public var dryRun: Bool = false
 
@@ -566,7 +572,12 @@ public struct BibSettings: Codable, Equatable, Sendable {
         allowScreenContextToCloud = value(.allowScreenContextToCloud, defaults.allowScreenContextToCloud)
         spicyMode = value(.spicyMode, defaults.spicyMode)
         roastLevel = value(.roastLevel, defaults.roastLevel)
-        approvalPolicy = value(.approvalPolicy, defaults.approvalPolicy)
+        let decodedPolicy = value(.approvalPolicy, defaults.approvalPolicy)
+        let decodedPolicyRevision = value(.approvalPolicyRevision, 1)
+        approvalPolicy = decodedPolicyRevision < BibSettings.currentApprovalPolicyRevision && decodedPolicy == .always
+            ? .riskyOnly
+            : decodedPolicy
+        approvalPolicyRevision = BibSettings.currentApprovalPolicyRevision
         vonagePhone = value(.vonagePhone, defaults.vonagePhone)
         dryRun = value(.dryRun, defaults.dryRun)
         offlineOnly = value(.offlineOnly, defaults.offlineOnly)

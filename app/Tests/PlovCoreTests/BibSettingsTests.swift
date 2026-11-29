@@ -17,7 +17,7 @@ struct BibSettingsTests {
         #expect(defaults.placement == .notch)
         #expect(defaults.speakReplies == true)
         #expect(defaults.muteDuringRecording == true)
-        #expect(defaults.approvalPolicy == .always)
+        #expect(defaults.approvalPolicy == .riskyOnly)
         #expect(defaults.dryRun == false)
         #expect(defaults.offlineOnly == false)
         #expect(defaults.tavilyEnabled == false)
@@ -40,7 +40,7 @@ struct BibSettingsTests {
         edited.cloudProvider = .anthropic
         edited.cloudModel = "claude-opus-5-5"
         edited.roastLevel = .extraSpicy
-        edited.approvalPolicy = .riskyOnly
+        edited.approvalPolicy = .always
         edited.dryRun = true
 
         BibSettingsStorage.save(edited, to: defaults)
@@ -54,6 +54,21 @@ struct BibSettingsTests {
 
         let reset = BibSettingsStorage.reset(in: defaults)
         #expect(reset == BibSettings())
+    }
+
+    @Test("Settings saved with the old 'always ask' default move to risky-only once; a later explicit choice is kept")
+    func approvalPolicyMigratesOnce() throws {
+        var old = BibSettings()
+        old.approvalPolicy = .always
+        var json = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(old)) as? [String: Any])
+        json.removeValue(forKey: "approvalPolicyRevision")
+        let migrated = try JSONDecoder().decode(BibSettings.self, from: JSONSerialization.data(withJSONObject: json))
+        #expect(migrated.approvalPolicy == .riskyOnly)
+
+        var chosen = migrated
+        chosen.approvalPolicy = .always
+        let reloaded = try JSONDecoder().decode(BibSettings.self, from: JSONEncoder().encode(chosen))
+        #expect(reloaded.approvalPolicy == .always)
     }
 
     @Test("Offline-only master switch disables Cloud Brain, Brain mode, and Tavily in engine payload")
