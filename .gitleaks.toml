@@ -1,0 +1,18 @@
+title = "bib gitleaks config"
+
+# Default rules stay on everywhere. The allowlist only covers identifiers in the imported bip/
+# eval and benchmark artifacts that the generic-api-key rule reads as keys: model ids stored under a
+# "key"/"model_key"/"source_key" field, SHA-256 checksums of tokenizer.json, a pinned package version, and `NAME_KEY=...` doc placeholders.
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Non-secret model ids, file checksums and version pins"
+regexTarget = "line"
+regexes = [
+  '''"(?:[a-z]+_)?key"\s*:\s*"distil_[a-z0-9_]+"''',
+  '''\bkey\s*==\s*"distil_[a-z0-9_]+"''',
+  '''tokenizer\.json"\s*:\s*"[0-9a-f]{64}"''',
+  '''API:\s*gradium==[0-9.]+''',
+  '''\b[A-Z][A-Z0-9_]*_KEY=\.\.\.''',
+]
