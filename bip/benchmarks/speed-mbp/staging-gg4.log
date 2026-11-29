@@ -1,0 +1,51 @@
+range issue gg4.000879820800.50331648.slice TimeoutError 
+range issue gg4.001131479040.50331648.slice TimeoutError 
+range issue gg4.000829489152.50331648.slice TimeoutError 
+range issue gg4.001433468928.50331648.slice TimeoutError 
+range issue gg4.000577830912.50331648.slice TimeoutError 
+range issue gg4.000678494208.50331648.slice TimeoutError 
+range issue gg4.001483800576.50331648.slice TimeoutError 
+range issue gg4.002037448704.50331648.slice TimeoutError 
+range issue gg4.001081147392.50331648.slice TimeoutError 
+range issue gg4.000225509376.50331648.slice TimeoutError 
+range issue gg4.000728825856.50331648.slice TimeoutError 
+range issue gg4.001282473984.50331648.slice TimeoutError 
+range issue gg4.000426835968.50331648.slice TimeoutError 
+range issue gg4.001634795520.50331648.slice TimeoutError 
+range issue gg4.000980484096.50331648.slice TimeoutError 
+range issue gg4.001735458816.50331648.slice TimeoutError 
+range issue gg4.000175177728.50331648.slice TimeoutError 
+range issue gg4.001030815744.50331648.slice TimeoutError 
+range issue gg4.000527499264.50331648.slice TimeoutError 
+range issue gg4.001584463872.50331648.slice TimeoutError 
+range issue gg4.001232142336.50331648.slice TimeoutError 
+range issue gg4.001936785408.50331648.slice TimeoutError 
+range issue gg4.002087780352.50331648.slice TimeoutError 
+range issue gg4.001836122112.50331648.slice TimeoutError 
+range issue gg4.001987117056.50331648.slice TimeoutError 
+range issue gg4.001332805632.50331648.slice TimeoutError 
+range issue gg4.001785790464.50331648.slice TimeoutError 
+range issue gg4.000930152448.50331648.slice TimeoutError 
+range issue gg4.001534132224.50331648.slice TimeoutError 
+range issue gg4.001685127168.50331648.slice TimeoutError 
+Traceback (most recent call last):
+  File "/Users/andriiboiko/hack/runtime/stage/finish-gg4.py", line 70, in <module>
+    with cf.ThreadPoolExecutor(36) as ex: total=sum(ex.map(retrieve,js))
+                                                ~~~^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/andriiboiko/hack/runtime/python/cpython-3.13.15-macos-aarch64-none/lib/python3.13/concurrent/futures/_base.py", line 625, in result_iterator
+    yield _result_or_cancel(fs.pop())
+          ~~~~~~~~~~~~~~~~~^^^^^^^^^^
+  File "/Users/andriiboiko/hack/runtime/python/cpython-3.13.15-macos-aarch64-none/lib/python3.13/concurrent/futures/_base.py", line 318, in _result_or_cancel
+    return fut.result(timeout)
+           ~~~~~~~~~~^^^^^^^^^
+  File "/Users/andriiboiko/hack/runtime/python/cpython-3.13.15-macos-aarch64-none/lib/python3.13/concurrent/futures/_base.py", line 460, in result
+    return self.__get_result()
+           ~~~~~~~~~~~~~~~~~^^
+  File "/Users/andriiboiko/hack/runtime/python/cpython-3.13.15-macos-aarch64-none/lib/python3.13/concurrent/futures/_base.py", line 402, in __get_result
+    raise self._exception
+  File "/Users/andriiboiko/hack/runtime/python/cpython-3.13.15-macos-aarch64-none/lib/python3.13/concurrent/futures/thread.py", line 59, in run
+    result = self.fn(*self.args, **self.kwargs)
+  File "/Users/andriiboiko/hack/runtime/stage/finish-gg4.py", line 31, in retrieve
+    if time.time()>=limit: raise TimeoutError('fallback staging deadline')
+                           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TimeoutError: fallback staging deadline

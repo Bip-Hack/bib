@@ -1,0 +1,1258 @@
+{
+ "aborted": "",
+ "chains": [
+  {
+   "total_ms": 6756,
+   "trace_span_ms": 6755,
+   "milestones": [
+    {
+     "seg": 1,
+     "ok": false,
+     "why": "qa_tabs 2 never seen after sample 0"
+    },
+    {
+     "seg": 2,
+     "ok": true,
+     "t_ms": 448
+    },
+    {
+     "seg": 3,
+     "ok": true,
+     "t_ms": 798
+    },
+    {
+     "seg": 4,
+     "ok": true,
+     "t_ms": 6212
+    },
+    {
+     "seg": 5,
+     "ok": false,
+     "why": "chrome_windows 3 never seen after sample 23"
+    },
+    {
+     "seg": 6,
+     "ok": false,
+     "why": "chrome_windows 4 never seen after sample 23"
+    },
+    {
+     "seg": 7,
+     "ok": false,
+     "why": "chrome_windows 0 never seen after sample 23"
+    },
+    {
+     "seg": 7,
+     "ok": true,
+     "t_ms": 6212
+    },
+    {
+     "seg": 8,
+     "ok": false,
+     "why": "chrome_windows 4 never seen after sample 23"
+    },
+    {
+     "seg": 9,
+     "ok": null,
+     "why": "post: new_desktop_files"
+    },
+    {
+     "seg": 10,
+     "ok": true,
+     "t_ms": 6212
+    },
+    {
+     "seg": 11,
+     "ok": null,
+     "why": "post: preview_fills_screen"
+    },
+    {
+     "seg": 12,
+     "ok": false,
+     "why": "wp_changed  never seen after sample 23"
+    },
+    {
+     "seg": 13,
+     "ok": true,
+     "t_ms": 6212
+    }
+   ],
+   "turns": [
+    {
+     "utterance": "open the tab close the tab open a window open a new one one more one more close all of them open them again make a screenshot open it make it bigger put it as wallpaper put the wallpaper back",
+     "turn_id": "t_663d8768",
+     "wall_ms": 6756,
+     "trace_epoch": 1795939070.417,
+     "paired_by": "trace",
+     "bip_total_ms": 6593.8,
+     "exec_ms": null,
+     "route": "",
+     "model_called": false,
+     "steps": [],
+     "spoken": "Couldn't open another window. Couldn't reach those windows.",
+     "say_events": [],
+     "answer_cards": [],
+     "speech_reason": "failure",
+     "conversation_lane": true,
+     "lane_model_calls": 0,
+     "suppressed_ack": null,
+     "lane_segments": [
+      {
+       "text": "open the tab",
+       "kind": "tab_new",
+       "route": "grammar",
+       "ok": true,
+       "verified": null,
+       "ms": 56.8,
+       "line": "",
+       "speech_reason": "none",
+       "tools": [
+        "press_keys({\"keys\": \"cmd+t\"})=ok"
+       ]
+      },
+      {
+       "text": "close the tab",
+       "kind": "tab_close",
+       "route": "grammar",
+       "ok": true,
+       "verified": null,
+       "ms": 59.5,
+       "line": "",
+       "speech_reason": "none",
+       "tools": [
+        "press_keys({\"keys\": \"cmd+w\"})=ok"
+       ]
+      },
+      {
+       "text": "open a window",
+       "kind": "window_new",
+       "route": "grammar",
+       "ok": true,
+       "verified": true,
+       "ms": 370.0,
+       "line": "",
+       "speech_reason": "none",
+       "tools": [
+        "press_keys({\"keys\": \"cmd+n\"})=ok"
+       ]
+      },
+      {
+       "text": "open a new one",
+       "kind": "window_new",
+       "route": "grammar",
+       "ok": true,
+       "verified": true,
+       "ms": 1711.0,
+       "line": "",
+       "speech_reason": "none",
+       "tools": [
+        "press_keys({\"keys\": \"cmd+n\"})=ok",
+        "press_keys({\"keys\": \"cmd+n\"})=ok"
+       ]
+      },
+      {
+       "text": "one more",
+       "kind": "window_new",
+       "route": "grammar",
+       "ok": false,
+       "verified": null,
+       "ms": 1586.8,
+       "line": "Couldn't open another window.",
+       "speech_reason": "failure",
+       "tools": [
+        "press_keys({\"keys\": \"cmd+n\"})=ok"
+       ]
+      },
+      {
+       "text": "one more",
+       "kind": "window_new",
+       "route": "grammar",
+       "ok": true,
+       "verified": true,
+       "ms": 1733.4,
+       "line": "",
+       "speech_reason": "none",
+       "tools": [
+        "press_keys({\"keys\": \"cmd+n\"})=ok",
+        "press_keys({\"keys\": \"cmd+n\"})=ok"
+       ]
+      },
+      {
+       "text": "close all of them",
+       "kind": "close_group",
+       "route": "grammar",
+       "ok": false,
+       "verified": null,
+       "ms": 233.0,
+       "line": "Couldn't reach those windows.",
+       "speech_reason": "failure",
+       "tools": []
+      },
+      {
+       "text": "open them again",
+       "kind": "reopen_group",
+       "route": "grammar",
+       "ok": true,
+       "verified": true,
+       "ms": 35.0,
+       "line": "",
+       "speech_reason": "none",
+       "tools": [
+        "press_keys({\"keys\": \"cmd+shift+t\"})=ok"
+       ]
+      },
+      {
+       "text": "make a screenshot",
+       "kind": "screenshot",
+       "route": "grammar",
+       "ok": true,
+       "verified": true,
+       "ms": 157.3,
+       "line": "",
+       "speech_reason": "none",
+       "tools": [
+        "take_screenshot({\"path\": \"/Users/andriiboiko/Desktop/Screenshot 2026-11-29 a)=ok"
+       ]
+      },
+      {
+       "text": "open it",
+       "kind": "open_file",
+       "route": "grammar",
+       "ok": true,
+       "verified": true,
+       "ms": 519.3,
+       "line": "",
+       "speech_reason": "none",
+       "tools": [
+        "open_file({\"path\": \"/Users/andriiboiko/Desktop/Screenshot 2026-11-29 a)=ok"
+       ]
+      },
+      {
+       "text": "make it bigger",
+       "kind": "window_bigger",
+       "route": "grammar",
+       "ok": true,
+       "verified": true,
+       "ms": 41.7,
+       "line": "",
+       "speech_reason": "none",
+       "tools": [
+        "arrange_window({\"app\": \"Preview\", \"layout\": \"maximize\"})=ok"
+       ]
+      },
+      {
+       "text": "put it as wallpaper",
+       "kind": "wallpaper_set",
+       "route": "grammar",
+       "ok": true,
+       "verified": true,
+       "ms": 31.6,
+       "line": "",
+       "speech_reason": "none",
+       "tools": [
+        "set_wallpaper({\"path\": \"/Users/andriiboiko/Desktop/Screenshot 2026-11-29 a)=ok"
+       ]
+      },
+      {
+       "text": "put the wallpaper back",
+       "kind": "wallpaper_restore",
+       "route": "grammar",
+       "ok": true,
+       "verified": true,
+       "ms": 28.2,
+       "line": "",
+       "speech_reason": "none",
+       "tools": [
+        "restore_wallpaper({})=ok"
+       ]
+      }
+     ],
+     "speech_lines": 1,
+     "dropped": false,
+     "event_types": [
+      "status",
+      "tool_event",
+      "tool_event",
+      "tool_event",
+      "tool_event",
+      "tool_event",
+      "tool_event",
+      "tool_event",
+      "tool_event",
+      "tool_event",
+      "tool_event",
+      "tool_event",
+      "tool_event",
+      "tool_event",
+      "status",
+      "latency"
+     ]
+    }
+   ],
+   "speech_lines": 1,
+   "model_calls": 0,
+   "samples": 40,
+   "timeline": [
+    {
+     "t_ms": -325,
+     "front": "Google Chrome",
+     "chrome": [
+      "75717:0"
+     ],
+     "wp": "a19cedfbb8|"
+    },
+    {
+     "t_ms": 448,
+     "front": "Google Chrome",
+     "chrome": [
+      "75720:1",
+      "75581:-1",
+      "75717:-1"
+     ],
+     "wp": "a19cedfbb8|"
+    },
+    {
+     "t_ms": 798,
+     "front": "Google Chrome",
+     "chrome": [
+      "75727:-1",
+      "75581:-1"
+     ],
+     "wp": "a19cedfbb8|"
+    },
+    {
+     "t_ms": 1026,
+     "front": "Google Chrome",
+     "chrome": [
+      "75727:-1"
+     ],
+     "wp": "a19cedfbb8|"
+    },
+    {
+     "t_ms": 2652,
+     "front": "Google Chrome",
+     "chrome": [
+      "75760:-1",
+      "75792:-1"
+     ],
+     "wp": "a19cedfbb8|"
+    },
+    {
+     "t_ms": 2885,
+     "front": "Google Chrome",
+     "chrome": [
+      "75792:-1"
+     ],
+     "wp": "a19cedfbb8|"
+    },
+    {
+     "t_ms": 4072,
+     "front": "Google Chrome",
+     "chrome": [
+      "75828:-1",
+      "75792:-1"
+     ],
+     "wp": "a19cedfbb8|"
+    },
+    {
+     "t_ms": 4302,
+     "front": "Google Chrome",
+     "chrome": [
+      "75828:-1"
+     ],
+     "wp": "a19cedfbb8|"
+    },
+    {
+     "t_ms": 5715,
+     "front": "Google Chrome",
+     "chrome": [
+      "75861:-1",
+      "75828:-1"
+     ],
+     "wp": "a19cedfbb8|"
+    },
+    {
+     "t_ms": 5992,
+     "front": "Google Chrome",
+     "chrome": [
+      "75861:-1"
+     ],
+     "wp": "a19cedfbb8|"
+    },
+    {
+     "t_ms": 6212,
+     "front": "Preview",
+     "chrome": [
+      "75861:-1",
+      "75720:-1",
+      "75717:-1"
+     ],
+     "wp": "a19cedfbb8|"
+    },
+    {
+     "t_ms": 6437,
+     "front": "Preview",
+     "chrome": [
+      "75720:-1",
+      "75717:-1"
+     ],
+     "wp": "a19cedfbb8|"
+    }
+   ],
+   "post": {
+    "new_desktop_files": [
+     "Screenshot 2026-11-29 at 08.57.49.png"
+    ],
+    "new_file_sizes": {
+     "Screenshot 2026-11-29 at 08.57.49.png": "482310"
+    },
+    "preview_running": true,
+    "preview_window": {
+     "app": "Preview",
+     "title": "Screenshot 2026-11-29 at 08.57.49",
+     "wid": 75908,
+     "x": 0,
+     "y": 33,
+     "w": 1728,
+     "h": 990
+    },
+    "screen": [
+     1728,
+     1117
+    ],
+    "preview_fills_screen": true,
+    "desktop_picture_now": "missing value",
+    "wp_now": "a19cedfbb8|",
+    "wp_restored_to_W0": true,
+    "originals_present": true
+   },
+   "id": "CHAIN-A-one",
+   "mode": "one",
+   "cleanup": {
+    "qa_windows_closed": 2,
+    "qa_close_failed": 0,
+    "details": [],
+    "original_windows_missing": 0
+   },
+   "end_mute_guard": "kept {'volume': '13', 'muted': 'false'}",
+   "base": {
+    "vol0": "13",
+    "orig_ids": [],
+    "qa_id": 75717,
+    "chrome_pid": 9189,
+    "n_windows": 1,
+    "wp": "a19cedfbb8|",
+    "desktop_picture": "missing value"
+   }
+  },
+  {
+   "total_ms": 9865,
+   "trace_span_ms": 11164,
+   "milestones": [
+    {
+     "seg": 1,
+     "ok": true,
+     "t_ms": 198
+    },
+    {
+     "seg": 2,
+     "ok": false,
+     "why": "qa_tabs 1 never seen after sample 2"
+    },
+    {
+     "seg": 3,
+     "ok": true,
+     "t_ms": 447
+    },
+    {
+     "seg": 4,
+     "ok": false,
+     "why": "chrome_windows 2 never seen after sample 3"
+    },
+    {
+     "seg": 5,
+     "ok": false,
+     "why": "chrome_windows 3 never seen after sample 3"
+    },
+    {
+     "seg": 6,
+     "ok": false,
+     "why": "chrome_windows 4 never seen after sample 3"
+    },
+    {
+     "seg": 7,
+     "ok": true,
+     "t_ms": 688
+    },
+    {
+     "seg": 7,
+     "ok": true,
+     "t_ms": 688
+    },
+    {
+     "seg": 8,
+     "ok": false,
+     "why": "chrome_windows 4 never seen after sample 4"
+    },
+    {
+     "seg": 9,
+     "ok": null,
+     "why": "post: new_desktop_files"
+    },
+    {
+     "seg": 10,
+     "ok": true,
+     "t_ms": 10377
+    },
+    {
+     "seg": 11,
+     "ok": null,
+     "why": "post: preview_fills_screen"
+    },
+    {
+     "seg": 12,
+     "ok": false,
+     "why": "wp_changed  never seen after sample 37"
+    },
+    {
+     "seg": 13,
+     "ok": true,
+     "t_ms": 10377
+    }
+   ],
+   "turns": [
+    {
+     "utterance": "open the tab",
+     "turn_id": "t_3c1187e9",
+     "wall_ms": 67,
+     "trace_epoch": 1795939078.935,
+     "paired_by": "trace",
+     "bip_total_ms": 64.9,
+     "exec_ms": null,
+     "route": "",
+     "model_called": false,
+     "steps": [],
+     "spoken": "",
+     "say_events": [],
+     "answer_cards": [],
+     "speech_reason": "none",
+     "conversation_lane": true,
+     "lane_model_calls": 0,
+     "suppressed_ack": null,
+     "lane_segments": [
+      {
+       "text": "open the tab",
+       "kind": "tab_new",
+       "route": "grammar",
+       "ok": true,
+       "verified": null,
+       "ms": 63.8,
+       "line": "",
+       "speech_reason": "none",
+       "tools": [
+        "press_keys({\"keys\": \"cmd+t\"})=ok"
+       ]
+      }
+     ],
+     "speech_lines": 0,
+     "dropped": false,
+     "event_types": [
+      "status",
+      "tool_event",
+      "latency"
+     ]
+    },
+    {
+     "utterance": "close the tab",
+     "turn_id": "t_ec8af2e4",
+     "wall_ms": 61,
+     "trace_epoch": 1795939079.634,
+     "paired_by": "trace",
+     "bip_total_ms": 59.2,
+     "exec_ms": null,
+     "route": "",
+     "model_called": false,
+     "steps": [],
+     "spoken": "",
+     "say_events": [],
+     "answer_cards": [],
+     "speech_reason": "none",
+     "conversation_lane": true,
+     "lane_model_calls": 0,
+     "suppressed_ack": null,
+     "lane_segments": [
+      {
+       "text": "close the tab",
+       "kind": "tab_close",
+       "route": "grammar",
+       "ok": true,
+       "verified": null,
+       "ms": 57.0,
+       "line": "",
+       "speech_reason": "none",
+       "tools": [
+        "press_keys({\"keys\": \"cmd+w\"})=ok"
+       ]
+      }
+     ],
+     "speech_lines": 0,
+     "dropped": false,
+     "event_types": [
+      "status",
+      "tool_event",
+      "latency"
+     ]
+    },
+    {
+     "utterance": "open a window",
+     "turn_id": "t_76914e05",
+     "wall_ms": 1735,
+     "trace_epoch": 1795939082.014,
+     "paired_by": "trace",
+     "bip_total_ms": 1731.9,
+     "exec_ms": null,
+     "route": "",
+     "model_called": false,
+     "steps": [],
+     "spoken": "",
+     "say_events": [],
+     "answer_cards": [],
+     "speech_reason": "none",
+     "conversation_lane": true,
+     "lane_model_calls": 0,
+     "suppressed_ack": null,
+     "lane_segments": [
+      {
+       "text": "open a window",
+       "kind": "window_new",
+       "route": "grammar",
+       "ok": true,
+       "verified": true,
+       "ms": 1730.7,
+       "line": "",
+       "speech_reason": "none",
+       "tools": [
+        "press_keys({\"keys\": \"cmd+n\"})=ok",
+        "press_keys({\"keys\": \"cmd+n\"})=ok"
+       ]
+      }
+     ],
+     "speech_lines": 0,
+     "dropped": false,
+     "event_types": [
+      "status",
+      "tool_event",
+      "tool_event",
+      "latency"
+     ]
+    },
+    {
+     "utterance": "open a new one",
+     "turn_id": "t_6c7c4b73",
+     "wall_ms": 1030,
+     "trace_epoch": 1795939083.704,
+     "paired_by": "trace",
+     "bip_total_ms": 1578.8,
+     "exec_ms": null,
+     "route": "",
+     "model_called": false,
+     "steps": [],
+     "spoken": "Couldn't open another window.",
+     "say_events": [],
+     "answer_cards": [],
+     "speech_reason": "failure",
+     "conversation_lane": true,
+     "lane_model_calls": 0,
+     "suppressed_ack": null,
+     "lane_segments": [
+      {
+       "text": "open a new one",
+       "kind": "window_new",
+       "route": "grammar",
+       "ok": false,
+       "verified": null,
+       "ms": 1577.8,
+       "line": "Couldn't open another window.",
+       "speech_reason": "failure",
+       "tools": [
+        "press_keys({\"keys\": \"cmd+n\"})=ok"
+       ]
+      }
+     ],
+     "speech_lines": 1,
+     "dropped": false,
+     "event_types": [
+      "tool_event",
+      "latency"
+     ]
+    },
+    {
+     "utterance": "one more",
+     "turn_id": "t_03b82059",
+     "wall_ms": 330,
+     "trace_epoch": 1795939085.42,
+     "paired_by": "trace",
+     "bip_total_ms": 1713.8,
+     "exec_ms": null,
+     "route": "",
+     "model_called": false,
+     "steps": [],
+     "spoken": "",
+     "say_events": [],
+     "answer_cards": [],
+     "speech_reason": "none",
+     "conversation_lane": true,
+     "lane_model_calls": 0,
+     "suppressed_ack": null,
+     "lane_segments": [
+      {
+       "text": "one more",
+       "kind": "window_new",
+       "route": "grammar",
+       "ok": true,
+       "verified": true,
+       "ms": 1712.9,
+       "line": "",
+       "speech_reason": "none",
+       "tools": [
+        "press_keys({\"keys\": \"cmd+n\"})=ok",
+        "press_keys({\"keys\": \"cmd+n\"})=ok"
+       ]
+      }
+     ],
+     "speech_lines": 0,
+     "dropped": false,
+     "event_types": [
+      "tool_event",
+      "latency"
+     ]
+    },
+    {
+     "utterance": "one more",
+     "turn_id": "t_d333798d",
+     "wall_ms": 1314,
+     "trace_epoch": 1795939087.09,
+     "paired_by": "trace",
+     "bip_total_ms": 1564.2,
+     "exec_ms": null,
+     "route": "",
+     "model_called": false,
+     "steps": [],
+     "spoken": "Couldn't open another window.",
+     "say_events": [],
+     "answer_cards": [],
+     "speech_reason": "failure",
+     "conversation_lane": true,
+     "lane_model_calls": 0,
+     "suppressed_ack": null,
+     "lane_segments": [
+      {
+       "text": "one more",
+       "kind": "window_new",
+       "route": "grammar",
+       "ok": false,
+       "verified": null,
+       "ms": 1563.4,
+       "line": "Couldn't open another window.",
+       "speech_reason": "failure",
+       "tools": [
+        "press_keys({\"keys\": \"cmd+n\"})=ok"
+       ]
+      }
+     ],
+     "speech_lines": 1,
+     "dropped": false,
+     "event_types": [
+      "status",
+      "latency"
+     ]
+    },
+    {
+     "utterance": "close all of them",
+     "turn_id": "t_5c207504",
+     "wall_ms": 609,
+     "trace_epoch": 1795939087.096,
+     "paired_by": "trace",
+     "bip_total_ms": 3.9,
+     "exec_ms": null,
+     "route": "",
+     "model_called": false,
+     "steps": [],
+     "spoken": "",
+     "say_events": [],
+     "answer_cards": [],
+     "speech_reason": "none",
+     "conversation_lane": true,
+     "lane_model_calls": 0,
+     "suppressed_ack": null,
+     "lane_segments": [
+      {
+       "text": "close all of them",
+       "kind": "close_group",
+       "route": "grammar",
+       "ok": true,
+       "verified": true,
+       "ms": 3.0,
+       "line": "",
+       "speech_reason": "none",
+       "tools": []
+      }
+     ],
+     "speech_lines": 0,
+     "dropped": false,
+     "event_types": [
+      "status",
+      "latency"
+     ]
+    },
+    {
+     "utterance": "open them again",
+     "turn_id": "t_85082dad",
+     "wall_ms": 1619,
+     "trace_epoch": 1795939088.732,
+     "paired_by": "trace",
+     "bip_total_ms": 1545.5,
+     "exec_ms": null,
+     "route": "",
+     "model_called": false,
+     "steps": [],
+     "spoken": "Couldn't reopen them.",
+     "say_events": [],
+     "answer_cards": [],
+     "speech_reason": "failure",
+     "conversation_lane": true,
+     "lane_model_calls": 0,
+     "suppressed_ack": null,
+     "lane_segments": [
+      {
+       "text": "open them again",
+       "kind": "reopen_group",
+       "route": "grammar",
+       "ok": false,
+       "verified": null,
+       "ms": 1544.8,
+       "line": "Couldn't reopen them.",
+       "speech_reason": "failure",
+       "tools": [
+        "press_keys({\"keys\": \"cmd+shift+t\"})=ok"
+       ]
+      }
+     ],
+     "speech_lines": 1,
+     "dropped": false,
+     "event_types": [
+      "tool_event",
+      "latency"
+     ]
+    },
+    {
+     "utterance": "make a screenshot",
+     "turn_id": "t_c7089555",
+     "wall_ms": 914,
+     "trace_epoch": 1795939088.985,
+     "paired_by": "trace",
+     "bip_total_ms": 152.36,
+     "exec_ms": 151.55,
+     "route": "take_screenshot",
+     "model_called": false,
+     "steps": [
+      {
+       "tool": "take_screenshot",
+       "args": {
+        "open_after": false,
+        "window_only": false,
+        "sub_action": "capture",
+        "photo_path": "/Users/andriiboiko/Desktop/Screenshot 2026-11-29 at 08.58.08.png"
+       },
+       "outcome": "ok",
+       "detail": "/Users/andriiboiko/Desktop/Screenshot 2026-11-29 at 08.58.08.png"
+      }
+     ],
+     "spoken": "",
+     "say_events": [],
+     "answer_cards": [],
+     "speech_reason": "none",
+     "conversation_lane": null,
+     "lane_model_calls": null,
+     "suppressed_ack": "Screenshot saved to Desktop!",
+     "lane_segments": [],
+     "speech_lines": 0,
+     "dropped": false,
+     "event_types": [
+      "tool_event",
+      "latency"
+     ]
+    },
+    {
+     "utterance": "open it",
+     "turn_id": "t_404981d9",
+     "wall_ms": 211,
+     "trace_epoch": 1795939089.528,
+     "paired_by": "trace",
+     "bip_total_ms": 542.1,
+     "exec_ms": null,
+     "route": "",
+     "model_called": false,
+     "steps": [],
+     "spoken": "",
+     "say_events": [],
+     "answer_cards": [],
+     "speech_reason": "none",
+     "conversation_lane": true,
+     "lane_model_calls": 0,
+     "suppressed_ack": null,
+     "lane_segments": [
+      {
+       "text": "open it",
+       "kind": "open_file",
+       "route": "grammar",
+       "ok": true,
+       "verified": true,
+       "ms": 536.9,
+       "line": "",
+       "speech_reason": "none",
+       "tools": [
+        "open_file({\"path\": \"/Users/andriiboiko/Desktop/Screenshot 2026-11-29 a)=ok"
+       ]
+      }
+     ],
+     "speech_lines": 0,
+     "dropped": false,
+     "event_types": [
+      "tool_event",
+      "latency"
+     ]
+    },
+    {
+     "utterance": "make it bigger",
+     "turn_id": "t_b85f8ca6",
+     "wall_ms": 1181,
+     "trace_epoch": 1795939089.931,
+     "paired_by": "trace",
+     "bip_total_ms": 400.6,
+     "exec_ms": null,
+     "route": "",
+     "model_called": false,
+     "steps": [],
+     "spoken": "",
+     "say_events": [],
+     "answer_cards": [],
+     "speech_reason": "none",
+     "conversation_lane": true,
+     "lane_model_calls": 0,
+     "suppressed_ack": null,
+     "lane_segments": [
+      {
+       "text": "make it bigger",
+       "kind": "window_bigger",
+       "route": "grammar",
+       "ok": true,
+       "verified": true,
+       "ms": 399.6,
+       "line": "",
+       "speech_reason": "none",
+       "tools": [
+        "arrange_window({\"app\": \"Preview\", \"layout\": \"maximize\"})=ok"
+       ]
+      }
+     ],
+     "speech_lines": 0,
+     "dropped": false,
+     "event_types": [
+      "status",
+      "latency"
+     ]
+    },
+    {
+     "utterance": "put it as wallpaper",
+     "turn_id": "t_d21acc48",
+     "wall_ms": 477,
+     "trace_epoch": 1795939089.952,
+     "paired_by": "trace",
+     "bip_total_ms": 19.6,
+     "exec_ms": null,
+     "route": "",
+     "model_called": false,
+     "steps": [],
+     "spoken": "",
+     "say_events": [],
+     "answer_cards": [],
+     "speech_reason": "none",
+     "conversation_lane": true,
+     "lane_model_calls": 0,
+     "suppressed_ack": null,
+     "lane_segments": [
+      {
+       "text": "put it as wallpaper",
+       "kind": "wallpaper_set",
+       "route": "grammar",
+       "ok": true,
+       "verified": true,
+       "ms": 18.6,
+       "line": "",
+       "speech_reason": "none",
+       "tools": [
+        "set_wallpaper({\"path\": \"/Users/andriiboiko/Desktop/Screenshot 2026-11-29 a)=ok"
+       ]
+      }
+     ],
+     "speech_lines": 0,
+     "dropped": false,
+     "event_types": [
+      "status",
+      "latency"
+     ]
+    },
+    {
+     "utterance": "put the wallpaper back",
+     "turn_id": "t_eb9c7f9c",
+     "wall_ms": 1415,
+     "trace_epoch": 1795939090.033,
+     "paired_by": "trace",
+     "bip_total_ms": 79.6,
+     "exec_ms": null,
+     "route": "",
+     "model_called": false,
+     "steps": [],
+     "spoken": "",
+     "say_events": [],
+     "answer_cards": [],
+     "speech_reason": "none",
+     "conversation_lane": true,
+     "lane_model_calls": 0,
+     "suppressed_ack": null,
+     "lane_segments": [
+      {
+       "text": "put the wallpaper back",
+       "kind": "wallpaper_restore",
+       "route": "grammar",
+       "ok": true,
+       "verified": true,
+       "ms": 73.9,
+       "line": "",
+       "speech_reason": "none",
+       "tools": [
+        "restore_wallpaper({})=ok"
+       ]
+      }
+     ],
+     "speech_lines": 0,
+     "dropped": false,
+     "event_types": [
+      "status",
+      "latency"
+     ]
+    }
+   ],
+   "speech_lines": 3,
+   "model_calls": 0,
+   "samples": 53,
+   "timeline": [
+    {
+     "t_ms": -352,
+     "front": "Google Chrome",
+     "chrome": [
+      "75913:0"
+     ],
+     "wp": "a19cedfbb8|"
+    },
+    {
+     "t_ms": 198,
+     "front": "Google Chrome",
+     "chrome": [
+      "75913:2"
+     ],
+     "wp": "a19cedfbb8|"
+    },
+    {
+     "t_ms": 447,
+     "front": "Google Chrome",
+     "chrome": [
+      "75861:-1",
+      "75913:-1"
+     ],
+     "wp": "a19cedfbb8|"
+    },
+    {
+     "t_ms": 688,
+     "front": "Google Chrome",
+     "chrome": [
+      "75861:-1"
+     ],
+     "wp": "a19cedfbb8|"
+    },
+    {
+     "t_ms": 1714,
+     "front": "Google Chrome",
+     "chrome": [
+      "75916:-1",
+      "75861:-1"
+     ],
+     "wp": "a19cedfbb8|"
+    },
+    {
+     "t_ms": 1944,
+     "front": "Google Chrome",
+     "chrome": [
+      "75916:-1"
+     ],
+     "wp": "a19cedfbb8|"
+    },
+    {
+     "t_ms": 3593,
+     "front": "Google Chrome",
+     "chrome": [
+      "75948:-1",
+      "75979:-1"
+     ],
+     "wp": "a19cedfbb8|"
+    },
+    {
+     "t_ms": 3828,
+     "front": "Google Chrome",
+     "chrome": [
+      "75979:-1"
+     ],
+     "wp": "a19cedfbb8|"
+    },
+    {
+     "t_ms": 5155,
+     "front": "Google Chrome",
+     "chrome": [
+      "76014:-1",
+      "75979:-1"
+     ],
+     "wp": "a19cedfbb8|"
+    },
+    {
+     "t_ms": 5387,
+     "front": "Google Chrome",
+     "chrome": [
+      "76014:-1"
+     ],
+     "wp": "a19cedfbb8|"
+    },
+    {
+     "t_ms": 7164,
+     "front": "Google Chrome",
+     "chrome": [
+      "76069:-1"
+     ],
+     "wp": "a19cedfbb8|"
+    },
+    {
+     "t_ms": 10377,
+     "front": "Preview",
+     "chrome": [
+      "76069:-1",
+      "75913:-1"
+     ],
+     "wp": "a19cedfbb8|"
+    },
+    {
+     "t_ms": 10606,
+     "front": "Preview",
+     "chrome": [
+      "75913:-1"
+     ],
+     "wp": "a19cedfbb8|"
+    }
+   ],
+   "post": {
+    "new_desktop_files": [
+     "Screenshot 2026-11-29 at 08.57.49.png",
+     "Screenshot 2026-11-29 at 08.58.08.png"
+    ],
+    "new_file_sizes": {
+     "Screenshot 2026-11-29 at 08.57.49.png": "482310",
+     "Screenshot 2026-11-29 at 08.58.08.png": "3573065"
+    },
+    "preview_running": true,
+    "preview_window": {
+     "app": "Preview",
+     "title": "Screenshot 2026-11-29 at 08.58.08",
+     "wid": 76130,
+     "x": 0,
+     "y": 33,
+     "w": 1728,
+     "h": 990
+    },
+    "screen": [
+     1728,
+     1117
+    ],
+    "preview_fills_screen": true,
+    "desktop_picture_now": "missing value",
+    "wp_now": "a19cedfbb8|",
+    "wp_restored_to_W0": true,
+    "originals_present": true
+   },
+   "id": "CHAIN-A-rapid",
+   "mode": "rapid",
+   "cleanup": {
+    "qa_windows_closed": 1,
+    "qa_close_failed": 0,
+    "details": [],
+    "original_windows_missing": 0
+   },
+   "end_mute_guard": "kept {'volume': '13', 'muted': 'false'}",
+   "base": {
+    "vol0": "13",
+    "orig_ids": [],
+    "qa_id": 75913,
+    "chrome_pid": 9189,
+    "n_windows": 1,
+    "wp": "a19cedfbb8|",
+    "desktop_picture": "missing value"
+   }
+  }
+ ],
+ "tcc_prompts": [
+  {
+   "ts": "08:57:49",
+   "kind": "Prompting policy",
+   "service": "",
+   "subject": "",
+   "msg": "Df tccd[412:2b5b435] [com.apple.TCC:access] Prompting policy for hardened runtime; allow prompt: Allow"
+  },
+  {
+   "ts": "08:57:50",
+   "kind": "Prompting policy",
+   "service": "",
+   "subject": "",
+   "msg": "Df tccd[687:2b5c519] [com.apple.TCC:access] Prompting policy for hardened runtime; allow prompt: Allow"
+  },
+  {
+   "ts": "08:58:03",
+   "kind": "Prompting policy",
+   "service": "",
+   "subject": "",
+   "msg": "Df tccd[687:2b5c519] [com.apple.TCC:access] Prompting policy for hardened runtime; allow prompt: Allow"
+  },
+  {
+   "ts": "08:58:07",
+   "kind": "Prompting policy",
+   "service": "",
+   "subject": "",
+   "msg": "Df tccd[687:2b5c519] [com.apple.TCC:access] Prompting policy for hardened runtime; allow prompt: Allow"
+  },
+  {
+   "ts": "08:58:08",
+   "kind": "Prompting policy",
+   "service": "",
+   "subject": "",
+   "msg": "Df tccd[687:2b5ca1a] [com.apple.TCC:access] Prompting policy for hardened runtime; allow prompt: Allow"
+  }
+ ],
+ "restore": {
+  "wallpaper_restored": true,
+  "volume_end": {
+   "volume": "13",
+   "muted": "false"
+  },
+  "front_end": "Google Chrome"
+ },
+ "start_volume": {
+  "volume": "13",
+  "muted": "false"
+ }
+}

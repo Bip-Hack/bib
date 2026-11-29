@@ -1,0 +1,37 @@
+{
+  "utc": "2026-11-28T13:56:27.998933+00:00",
+  "host": "Apple M5",
+  "os": "26.6.2",
+  "memory_bytes": 25769803776,
+  "unique_timed_responses": 160,
+  "per_cell": {
+    "gg2,A,cold": 10,
+    "gg2,A,warm": 10,
+    "gg2,B,cold": 10,
+    "gg2,B,warm": 10,
+    "gg4,A,cold": 10,
+    "gg4,A,warm": 10,
+    "gg4,B,cold": 10,
+    "gg4,B,warm": 10,
+    "mx2,A,cold": 10,
+    "mx2,A,warm": 10,
+    "mx2,B,cold": 10,
+    "mx2,B,warm": 10,
+    "mx4,A,cold": 10,
+    "mx4,A,warm": 10,
+    "mx4,B,cold": 10,
+    "mx4,B,warm": 10
+  },
+  "valid": 160,
+  "allocated_benchmark_bytes": 7954722816,
+  "running_benchmark_server_pids": [],
+  "sha256": {
+    "gg2/Qwen3.5-2B-Q4_K_M.gguf": "aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223",
+    "gg4/Qwen3.5-4B-Q4_K_M.gguf": "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4",
+    "mx2/model.safetensors": "49db083cc629fd6769b516f5be81e87327d934dd15d4adf565cefdbb3b718450",
+    "mx2/tokenizer.json": "87a7830d63fcf43bf241c3c5242e96e62dd3fdc29224ca26fed8ea333db72de4",
+    "mx4/model.safetensors": "6626ef65bc697df9217e91372430cef39772ffda804f37f9825e453b15c2414a",
+    "mx4/tokenizer.json": "87a7830d63fcf43bf241c3c5242e96e62dd3fdc29224ca26fed8ea333db72de4"
+  },
+  "raw_sha256": "a86177cd0a18bd00a30a7f7f9728bfd986f43d216202b8d72d386d904b60401d"
+}

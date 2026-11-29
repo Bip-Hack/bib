@@ -1,0 +1,177 @@
+PASS L01  [G4] open trash
+PASS L02  [G4] open trash
+PASS L03  [G5] go to downloads
+PASS L04  [G5] open downloads
+PASS L05  [G6] make a screenshot
+PASS L06  [G7] change the wallpaper
+PASS L07  [G8] open the latest photo
+PASS L08  [G2] type test
+PASS L09  [G2] type test
+PASS L10  [G3] scroll down chats
+PASS L11  [G3] scroll chats up
+PASS L12  [G3] scroll down
+PASS L13  [G10] open linekdin
+PASS L14  [G10] open linkedin in browser
+PASS L15  [G11] open my files
+PASS L16  [G12] <live dictation, redacted>
+PASS L17  [G9] open youtube and search for ceo mode -> play the first one
+PASS L18  [G9] play the first video
+PASS L19  [G16] hey bip open yotube
+PASS L20  [G3] open slack -> scroll chats up
+PASS L21  [G2/G14] type in test
+PASS L22  [G2] enter test
+PASS L23  [G12] write to saved messages
+PASS L24  [-] what's the day today
+PASS M01  [apps] switch to telegram
+PASS M02  [apps] quit spotify
+PASS M03  [windows] minimize this window
+PASS M04  [windows] make it full screen
+PASS M05  [windows] put telegram on the left and chrome on the right
+PASS M06  [web] open a new tab
+PASS M07  [web] close this tab
+PASS M08  [web] reopen the tab i just closed
+PASS M09  [web] go back
+PASS M10  [web] click the first result
+PASS M11  [scroll] scroll to the top
+PASS M12  [web] search google for best pizza in berlin
+PASS M13  [system] set volume to 30
+PASS M14  [system] turn the volume down
+PASS M15  [system] turn on do not disturb
+PASS M16  [system] lock the screen
+PASS M17  [typing] select all
+PASS M18  [typing] undo that
+PASS M19  [typing] copy that
+PASS M20  [typing] press enter
+PASS M21  [chain] open notes and write buy milk
+PASS M22  [noisy] uhh can you like open finder
+PASS M23  [noisy] opne telegram
+PASS M24  [noisy] bip open spotfy
+PASS M25  [web] open github
+PASS M26  [read] what's on my screen
+PASS M27  [chain] open calculator -> close it
+PASS M28  [system] turn off wifi
+PASS M29  [system] turn off dark mode
+PASS M30  [apps] open system settings
+PASS M31  [finder] show me my recent files
+PASS M32  [apps] hide slack
+PASS M33  [windows] next window
+PASS M34  [web] pause the video
+PASS M35  [web] make the video full screen
+PASS M36  [finder] open the documents folder
+PASS M37  [finder] open the schedule pdf
+PASS N01  [chain] open notes -> type hello world -> select all -> copy that
+PASS N02  [scroll] scroll down a bit
+PASS N03  [apps] open whatsapp
+PASS N04  [messaging] text max saying i'll be late
+PASS N05  [web] zoom in
+PASS N06  [web] search youtube for lofi beats
+PASS N07  [files] find the berlin pitch file
+PASS N08  [read] what app am i in
+PASS N09  [productivity] set a timer for 5 minutes
+PASS N10  [undo] undo that
+PASS N11  [typing] write a new line saying second line works
+PASS N12  [windows] put this window on the left half -> move it to the right
+PASS N13  [finder] go to applications
+PASS N14  [finder] show me my desktop folder
+PASS N15  [finder] go to my home folder
+PASS N16  [system] mute the sound
+PASS N17  [files] find files named Q3
+PASS N18  [typing] type hello from bip -> undo that
+PASS N19  [G23/G39] BIP, I'm on in five. Turn on Do Not Disturb, open the deck, put Keynote on the left and Notes on the right, and start a four-and-a-half minute timer.
+PASS N20  [-] what's the date today
+PASS N21  [system] turn off do not disturb
+FAIL N22  [G40] make a screenshot -> put it as wallpaper
+      'put it as wallpaper': failed ['wallpaper = the screenshot just made, not the latest photo'] 
+      native=['set_wallpaper({"path": "/private/var/folders/b0/l8_8zyr96678hrls7s76xb480000gn/T/bip-oracle-home-7shbfpsp/Desktop/Screenshot 2026-11-29 at 10.09.44.png"})'] exec=[] ack='' status=ok
+PASS N23  [G40] make a screenshot -> open it
+PASS N24  [G40] open a new window -> one more
+PASS N25  [G40] scroll up -> more
+PASS N26  [apps] go back to slack
+PASS N27  [web] reload the page
+PASS N28  [web] go forward
+PASS N29  [web] switch to the next tab
+PASS N30  [typing] make the text bigger
+PASS N31  [G6] take a screenshot of this window
+PASS N32  [windows] close all finder windows
+PASS N33  [G40] open a window
+PASS N34  [G40] open the tab
+PASS N35  [web] go to the address bar
+FAIL N36  [web] open an incognito window
+      'open an incognito window': failed ["pressed ('cmd+shift+n', 'shift+cmd+n')"] 
+      native=['press_keys({"keys": "cmd+i"})'] exec=[] ack='' status=ok
+PASS N37  [typing] paste it
+PASS N38  [typing] redo that
+FAIL N39  [web] find paris on this page
+      'find paris on this page': failed ["pressed ('cmd+f',)", "typed 'paris' into focused OR did type_raw{'text': 'paris'}"] 
+      native=[] exec=[] ack='What should I type?' status=ok
+PASS M38  [typing] type github.com and press enter
+PASS CA1-stt   segments 13/13 refs 10/10 speech 1/1 reason 1/1 model_calls 0 0.0s
+PASS CA1-punct segments 13/13 refs 10/10 speech 1/1 reason 1/1 model_calls 0 0.0s
+PASS CA13-stt  segments 13/13 refs 10/10 speech 13/13 reason 13/13 model_calls 0 0.0s
+PASS CA13-punct segments 13/13 refs 10/10 speech 13/13 reason 13/13 model_calls 0 0.0s
+FAIL CB-stt    segments 4/4 refs 1/1 speech 4/6 reason 5/6 model_calls 2 1.5s
+      'type buy milk': missed [] speech=["Oops, that didn't work. Want me to try again?"] reason=failure calls=0 
+        did ['type_text {"ref": "e4", "text": "buy milk", "submit": false} front=notes']
+      'how many notes do i have': missed [] speech=["I can't look that up online right now."] reason=answer calls=1 
+        did []
+FAIL CB-punct  segments 4/4 refs 1/1 speech 4/6 reason 5/6 model_calls 4 2.9s
+      'Type buy milk.': missed [] speech=["Oops, that didn't work. Want me to try again?"] reason=failure calls=0 
+        did ['type_text {"ref": "e4", "text": "buy milk", "submit": false} front=notes']
+      'How many notes do I have?': missed [] speech=["Couldn't finish invoke menu."] reason=answer calls=2 
+        did []
+FAIL CC-stt    segments 6/6 refs 2/2 speech 5/6 reason 5/6 model_calls 2 1.4s
+      'send it to mom': missed [] speech=["That one's beyond my paws for now."] reason=failure calls=1 
+        did []
+FAIL CC-punct  segments 6/6 refs 2/2 speech 5/6 reason 5/6 model_calls 2 1.3s
+      'Send it to Mom.': missed [] speech=["That one's beyond my paws for now."] reason=failure calls=1 
+        did []
+PASS CD-stt    segments 8/8 refs 4/4 speech 7/7 reason 7/7 model_calls 1 0.6s
+PASS CD-punct  segments 8/8 refs 4/4 speech 7/7 reason 7/7 model_calls 2 1.2s
+PASS CE-stt    segments 7/7 refs 5/5 speech 7/7 reason 7/7 model_calls 3 1.7s
+PASS CE-punct  segments 7/7 refs 5/5 speech 7/7 reason 7/7 model_calls 3 1.7s
+FAIL CF-stt    segments 7/9 refs 5/7 speech 3/4 reason 3/4 model_calls 1 0.6s
+      'close both': missed ['quit Calculator', 'quit TextEdit'] speech=['Give me a quick yes before I go ahead.'] reason=clarify calls=1 
+        did []
+FAIL CF-punct  segments 7/9 refs 5/7 speech 3/4 reason 3/4 model_calls 1 1.1s
+      'Close both.': missed ['quit Calculator', 'quit TextEdit'] speech=['Give me a quick yes before I go ahead.'] reason=clarify calls=1 
+        did []
+PASS JA-steps  steps 13/13 kinds 13/13 state 17/17 reason 13/13 speech 13/13 apple_events 0 model_calls 0 0.1s
+PASS JA-one    steps 1/1 kinds 1/1 state 8/8 reason 1/1 speech 1/1 apple_events 0 model_calls 0 0.0s
+PASS JA-punct  steps 1/1 kinds 1/1 state 8/8 reason 1/1 speech 1/1 apple_events 0 model_calls 0 0.0s
+FAIL JB-steps  steps 4/6 kinds 5/6 state 0/0 reason 5/6 speech 5/6 apple_events 0 model_calls 2 1.6s
+      'open notes': failed ['kinds'] 
+        kinds ['model'] want ['open_app'] | segments ['open notes']
+        did ['open_app {"app": "notes"} front=google chrome']
+      'type buy milk': failed ['speech_reason', 'speech'] 
+        reason failure want none | said ["Oops, that didn't work. Want me to try again?"]
+        did ['type_text {"ref": "e4", "text": "buy milk", "submit": false} front=notes']
+FAIL JC-steps  steps 4/5 kinds 5/5 state 2/2 reason 4/5 speech 5/5 apple_events 0 model_calls 1 1.0s
+      'send it to mom': failed ['speech_reason'] 
+        reason failure want confirm | said ["That one's beyond my paws for now."]
+        did []
+FAIL JD-steps  steps 6/7 kinds 6/7 state 7/7 reason 7/7 speech 7/7 apple_events 0 model_calls 1 0.6s
+      'open slack': failed ['kinds'] 
+        kinds ['model'] want ['open_app'] | segments ['open slack']
+        did ['open_app {"app": "slack"} front=google chrome']
+FAIL JE-steps  steps 4/7 kinds 4/7 state 8/8 reason 7/7 speech 7/7 apple_events 0 model_calls 3 1.7s
+      'volume to 30': failed ['kinds'] 
+        kinds ['model'] want ['volume_set'] | segments ['volume to 30']
+        did ['exec /usr/bin/osascript -e set s to get volume settings\nreturn ((output volume of s) as text) & "|" & ((output muted of s) as text)', 'set_volume {"level": 30} front=google chrome']
+      'mute': failed ['kinds'] 
+        kinds ['model'] want ['volume_mute'] | segments ['mute']
+        did ['set_volume {"muted": true} front=google chrome']
+      'unmute': failed ['kinds'] 
+        kinds ['model'] want ['volume_mute'] | segments ['unmute']
+        did ['set_volume {"muted": false} front=google chrome']
+FAIL JF-steps  steps 3/4 kinds 3/4 state 5/6 reason 3/4 speech 3/4 apple_events 0 model_calls 1 0.6s
+      'close both': failed ['kinds', 'speech_reason', 'speech', 'state'] 
+        kinds ['model'] want ['quit_apps'] | segments ['close both']
+        state [('not_running', ['Calculator', 'TextEdit'], ['Calculator', 'TextEdit'])]
+        reason confirm want none | said ['Tap yes if you really want me to do that.']
+        did []
+PASS segmenter 14/14
+
+ORACLE 98/101 cases pass | model=distil_iter5_qwen35_2b | repo=unknown
+CHAINS 8/14 pass | segments 116/120 | speech 80/88 | speech_reason 82/88 | repo=unknown
+JCHAINS 3/8 pass | steps 36/44 | kinds 38/44 | state 55/56 | reason 41/44 | apple_events 0 | segmenter 14/14 | repo=unknown
+report: /tmp/run-v104-a8812de-plus.json

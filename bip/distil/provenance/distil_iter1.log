@@ -1,0 +1,39 @@
+=== Distil Labs Iter 1 Log ===
+Started: 2026-11-28T17:51:34Z
+Teacher model: zai.glm-5.3-low-thinking
+Balance before Iter 1 launch: $199.8087 (19980.87 cents) | Hard spend cap: $120.00 (floor $80.00)
+
+[1] Gate Check (Iter 0 -> Iter 1)
+- Teacher evaluation (7cc4418d-c43f-4a69-8fea-117e4b1e6152): JOB_SUCCESS
+  - rouge=0.8256, tool_call_equivalence=0.7397, staged_tool_call=0.8633, llm-as-a-judge=0.8219, llm-as-a-judge-reference-free=0.8699
+  - 0/146 schema/format errors (preamble_with_tool_calls=0, empty_pred=0)
+- Smoke-128 synthgen (1f328584-cd17-4c0b-a54f-d8d1f8a12391): JOB_SUCCESS
+  - 142/148 accepted (95.95% pass rate), 226 total train rows, 21/21 tools, 0 preamble-with-tool-calls, 0 web_query>12w, 0 PII leaks
+- Smoke-128 SLM (8c029208-aa1b-4c65-af3d-163dc2e1a704): JOB_RUNNING on SkyPilot GPU (launched 17:43:39Z, dry-run cost $0.20, debited $0.1913)
+- Budget check: $199.80 remaining >> $80.00 floor; cumulative dry-run estimate including Iter 1 synthgen ($6.00) = $9.17 << $120.00 cap.
+
+[2] Distil CLI 0.43.0 Architecture Note
+- `distil slm create-from-dataset` trains directly on the input dataset without generating synthetic rows.
+- Therefore Iter 1 runs in two linked stages:
+  - Stage 1A: `distil dataset generate-synthetic-data-train --config config-qwen35-2b.yaml 3267832e-8178-4065-a451-c65702fea9ee`
+    -> Produces ONE shared 1,500-row synthetic dataset for BOTH `Qwen3.5-2B` and `Qwen3-1.7B` (identical synthgen blocks, half the teacher cost, apples-to-apples comparison).
+  - Stage 1B (once Stage 1A hits JOB_SUCCESS): launch BOTH SLMs in parallel via one command:
+    `./distil/run_distil_pipeline.sh iter1 3267832e-8178-4065-a451-c65702fea9ee 0120a152-cf09-4b15-bbb5-27373f92f146`
+
+[3] Stage 1A Launch: 1500-Row Synthetic Dataset
+- iter1_synth_dataset_id: 0120a152-cf09-4b15-bbb5-27373f92f146
+- parent_dataset_id: 3267832e-8178-4065-a451-c65702fea9ee
+- dry-run cost estimate: $6.00 (299,982 synth_data_tokens, zai.glm-5.3)
+- transition verified: JOB_NOT_STARTED -> JOB_RUNNING cleanly with 0 config/validation errors
+- live progress as of 17:57:14Z:
+  - Iteration 0: 53/55 accepted (53 total)
+  - Iteration 1: 35/36 accepted (88 total)
+  - Iteration 2: 16/16 accepted (104 total)
+  - Iteration 3: 41/43 accepted (145 total)
+  - Cumulative acceptance rate: 145/150 = 96.7%, ~29 rows/min (ETA ~45 min -> ~18:42Z / 19:42 Berlin)
+
+[4] Stage 1B Pending (Wave 2 Launch Once 0120a152-cf09-4b15-bbb5-27373f92f146 Reaches JOB_SUCCESS)
+- Target 1: distil/config-qwen35-2b.yaml (Qwen3.5-2B, 2 epochs, lr=2e-4) — est. ~$1.50 SFT
+- Target 2: distil/config-qwen3-1.7b.yaml (Qwen3-1.7B parallel safety net, 2 epochs, lr=2e-4) — est. ~$1.50 SFT
+- One-command launch:
+  ./distil/run_distil_pipeline.sh iter1 3267832e-8178-4065-a451-c65702fea9ee 0120a152-cf09-4b15-bbb5-27373f92f146

@@ -1,0 +1,272 @@
+{
+  "utc": "2026-11-29T07:22:00.667853+00:00",
+  "scope": "isolated BipDaemon / private UI socket / real files; no model, GUI or voice",
+  "sources": {
+    "daemon.py": "e09f208f0107bf8ce5171b7531743e8b689d63b95891413c2a9c8b7836e5abd7",
+    "desktop_control.py": "72071cd7fd466d8255bc0b2b2ee8f9633e8067c6e9637dcaf0c50653ae7a99c5"
+  },
+  "cases": {
+    "D1-choose": {
+      "status": "PASS",
+      "turns": [
+        {
+          "utterance": "restore report from Trash",
+          "turn_completed": true,
+          "feedback": [
+            "I found 2 matching files in Trash: report-July.txt and report-June.txt. Which one should I restore?",
+            "I found 2 matching files in Trash: report-July.txt and report-June.txt. Which one should I restore?"
+          ],
+          "speech_reason": "confirm",
+          "pass": true,
+          "expected": {
+            ".Trash/report-July.txt": "July",
+            ".Trash/report-June.txt": "June"
+          },
+          "actual": {
+            ".Trash/report-July.txt": "July",
+            ".Trash/report-June.txt": "June"
+          }
+        },
+        {
+          "utterance": "the June one",
+          "turn_completed": true,
+          "feedback": [],
+          "speech_reason": "none",
+          "pass": true,
+          "expected": {
+            ".Trash/report-July.txt": "July",
+            "report-June.txt": "June"
+          },
+          "actual": {
+            ".Trash/report-July.txt": "July",
+            "report-June.txt": "June"
+          }
+        }
+      ]
+    },
+    "D2-cancel": {
+      "status": "PASS",
+      "turns": [
+        {
+          "utterance": "restore report from Trash",
+          "turn_completed": true,
+          "feedback": [
+            "I found 2 matching files in Trash: report-July.txt and report-June.txt. Which one should I restore?",
+            "I found 2 matching files in Trash: report-July.txt and report-June.txt. Which one should I restore?"
+          ],
+          "speech_reason": "confirm",
+          "pass": true,
+          "expected": {
+            ".Trash/report-July.txt": "July",
+            ".Trash/report-June.txt": "June"
+          },
+          "actual": {
+            ".Trash/report-July.txt": "July",
+            ".Trash/report-June.txt": "June"
+          }
+        },
+        {
+          "utterance": "never mind",
+          "turn_completed": true,
+          "feedback": [],
+          "speech_reason": "none",
+          "pass": true,
+          "expected": {
+            ".Trash/report-July.txt": "July",
+            ".Trash/report-June.txt": "June"
+          },
+          "actual": {
+            ".Trash/report-July.txt": "July",
+            ".Trash/report-June.txt": "June"
+          }
+        },
+        {
+          "utterance": "the first one",
+          "turn_completed": true,
+          "feedback": [
+            "No local model loaded.",
+            "No local model loaded."
+          ],
+          "speech_reason": "failure",
+          "pass": true,
+          "expected": {
+            ".Trash/report-July.txt": "July",
+            ".Trash/report-June.txt": "June"
+          },
+          "actual": {
+            ".Trash/report-July.txt": "July",
+            ".Trash/report-June.txt": "June"
+          }
+        }
+      ]
+    },
+    "D3-cancel": {
+      "status": "PASS",
+      "turns": [
+        {
+          "utterance": "restore report from Trash",
+          "turn_completed": true,
+          "feedback": [
+            "I found 2 matching files in Trash: report-July.txt and report-June.txt. Which one should I restore?",
+            "I found 2 matching files in Trash: report-July.txt and report-June.txt. Which one should I restore?"
+          ],
+          "speech_reason": "confirm",
+          "pass": true,
+          "expected": {
+            ".Trash/report-July.txt": "July",
+            ".Trash/report-June.txt": "June"
+          },
+          "actual": {
+            ".Trash/report-July.txt": "July",
+            ".Trash/report-June.txt": "June"
+          }
+        },
+        {
+          "utterance": "cancel",
+          "turn_completed": true,
+          "feedback": [],
+          "speech_reason": "none",
+          "pass": true,
+          "expected": {
+            ".Trash/report-July.txt": "July",
+            ".Trash/report-June.txt": "June"
+          },
+          "actual": {
+            ".Trash/report-July.txt": "July",
+            ".Trash/report-June.txt": "June"
+          }
+        },
+        {
+          "utterance": "the first one",
+          "turn_completed": true,
+          "feedback": [
+            "No local model loaded.",
+            "No local model loaded."
+          ],
+          "speech_reason": "failure",
+          "pass": true,
+          "expected": {
+            ".Trash/report-July.txt": "July",
+            ".Trash/report-June.txt": "June"
+          },
+          "actual": {
+            ".Trash/report-July.txt": "July",
+            ".Trash/report-June.txt": "June"
+          }
+        }
+      ]
+    },
+    "D4-no": {
+      "status": "PASS",
+      "turns": [
+        {
+          "utterance": "restore report from Trash",
+          "turn_completed": true,
+          "feedback": [
+            "I found 2 matching files in Trash: report-July.txt and report-June.txt. Which one should I restore?",
+            "I found 2 matching files in Trash: report-July.txt and report-June.txt. Which one should I restore?"
+          ],
+          "speech_reason": "confirm",
+          "pass": true,
+          "expected": {
+            ".Trash/report-July.txt": "July",
+            ".Trash/report-June.txt": "June"
+          },
+          "actual": {
+            ".Trash/report-July.txt": "July",
+            ".Trash/report-June.txt": "June"
+          }
+        },
+        {
+          "utterance": "no",
+          "turn_completed": true,
+          "feedback": [],
+          "speech_reason": "none",
+          "pass": true,
+          "expected": {
+            ".Trash/report-July.txt": "July",
+            ".Trash/report-June.txt": "June"
+          },
+          "actual": {
+            ".Trash/report-July.txt": "July",
+            ".Trash/report-June.txt": "June"
+          }
+        },
+        {
+          "utterance": "the first one",
+          "turn_completed": true,
+          "feedback": [
+            "No local model loaded.",
+            "No local model loaded."
+          ],
+          "speech_reason": "failure",
+          "pass": true,
+          "expected": {
+            ".Trash/report-July.txt": "July",
+            ".Trash/report-June.txt": "June"
+          },
+          "actual": {
+            ".Trash/report-July.txt": "July",
+            ".Trash/report-June.txt": "June"
+          }
+        }
+      ]
+    },
+    "D5-no-thanks": {
+      "status": "PASS",
+      "turns": [
+        {
+          "utterance": "restore report from Trash",
+          "turn_completed": true,
+          "feedback": [
+            "I found 2 matching files in Trash: report-July.txt and report-June.txt. Which one should I restore?",
+            "I found 2 matching files in Trash: report-July.txt and report-June.txt. Which one should I restore?"
+          ],
+          "speech_reason": "confirm",
+          "pass": true,
+          "expected": {
+            ".Trash/report-July.txt": "July",
+            ".Trash/report-June.txt": "June"
+          },
+          "actual": {
+            ".Trash/report-July.txt": "July",
+            ".Trash/report-June.txt": "June"
+          }
+        },
+        {
+          "utterance": "no thanks",
+          "turn_completed": true,
+          "feedback": [],
+          "speech_reason": "none",
+          "pass": true,
+          "expected": {
+            ".Trash/report-July.txt": "July",
+            ".Trash/report-June.txt": "June"
+          },
+          "actual": {
+            ".Trash/report-July.txt": "July",
+            ".Trash/report-June.txt": "June"
+          }
+        },
+        {
+          "utterance": "the first one",
+          "turn_completed": true,
+          "feedback": [
+            "No local model loaded.",
+            "No local model loaded."
+          ],
+          "speech_reason": "failure",
+          "pass": true,
+          "expected": {
+            ".Trash/report-July.txt": "July",
+            ".Trash/report-June.txt": "June"
+          },
+          "actual": {
+            ".Trash/report-July.txt": "July",
+            ".Trash/report-June.txt": "June"
+          }
+        }
+      ]
+    }
+  }
+}
