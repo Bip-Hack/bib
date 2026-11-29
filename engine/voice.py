@@ -51,6 +51,10 @@ DEFAULT_GRADIUM_VOICE_ID = os.environ.get("GRADIUM_VOICE_ID", "YTpq7expH9539ERJ"
 DEFAULT_GRADIUM_MODEL = os.environ.get("GRADIUM_TTS_MODEL", "default")
 DEFAULT_PHONON_MODEL = "gradium/phonon-31m-en"
 DEFAULT_SAMPLE_RATE = 24000
+# Gradium TTS `pcm` output is 48 kHz 16-bit mono; `ready.sample_rate` confirms it per session.
+GRADIUM_TTS_SAMPLE_RATE = 48000
+# Raw 16-bit mono PCM rates Gradium ASR accepts (`pcm` = 24 kHz, others as `pcm_<rate>`).
+GRADIUM_ASR_PCM_RATES = (8000, 16000, 22050, 24000, 44100, 48000)
 MIN_AFPLAY_TIMEOUT_SEC = 120.0
 AFPLAY_TIMEOUT_MARGIN_SEC = 30.0
 
@@ -778,20 +782,25 @@ class HybridVoiceDaemon:
             open_timeout=min(timeout_sec, 4.0),
             close_timeout=2.0,
         ) as ws:
+            # Raw `pcm` instead of `wav`: streamed WAV carries placeholder RIFF/data sizes
+            # (Python `wave` reads ~44,739 s), so we wrap the PCM in a correct header below.
             await ws.send(
                 json.dumps(
                     {
                         "type": "setup",
                         "model_name": model_name,
                         "voice_id": voice_id,
-                        "output_format": "wav",
+                        "output_format": "pcm",
                     }
                 )
             )
             ready_raw = await asyncio.wait_for(ws.recv(), timeout=timeout_sec)
-            ready_msg = json.loads(ready_raw) if isinstance(ready_raw, str) else {}
+            ready_msg = json.loads(ready_raw)
             if ready_msg.get("type") == "error":
                 raise RuntimeError(f"gradium_error: {ready_msg.get('message', ready_msg)}")
+            if ready_msg.get("type") != "ready":
+                raise RuntimeError(f"gradium_unexpected_message: {ready_msg.get('type')}")
+            sample_rate = int(ready_msg.get("sample_rate") or GRADIUM_TTS_SAMPLE_RATE)
 
             await ws.send(json.dumps({"type": "text", "text": text}))
             await ws.send(json.dumps({"type": "end_of_stream"}))
@@ -799,9 +808,6 @@ class HybridVoiceDaemon:
             chunks: list[bytes] = []
             while True:
                 raw_frame = await asyncio.wait_for(ws.recv(), timeout=timeout_sec)
-                if isinstance(raw_frame, bytes):
-                    chunks.append(raw_frame)
-                    continue
                 msg = json.loads(raw_frame)
                 msg_type = msg.get("type")
                 if msg_type == "audio" and msg.get("audio"):
@@ -810,13 +816,12 @@ class HybridVoiceDaemon:
                     break
                 elif msg_type == "error":
                     raise RuntimeError(f"gradium_stream_error: {msg.get('message', msg)}")
+                # `text` (word timing) and `log` messages carry no audio.
 
-        audio_bytes = b"".join(chunks)
-        if not audio_bytes:
+        pcm_bytes = b"".join(chunks)
+        if not pcm_bytes:
             raise RuntimeError("gradium_empty_audio")
-        if _is_wav_bytes(audio_bytes):
-            return audio_bytes
-        return _pcm16_to_wav_bytes(audio_bytes, sample_rate=DEFAULT_SAMPLE_RATE)
+        return _pcm16_to_wav_bytes(pcm_bytes, sample_rate=sample_rate)
 
     async def _ensure_whisper_server(self, model_path: Path) -> str | None:
         """Lazy-start a persistent local whisper-server on 127.0.0.1 so STT takes ~150 ms instead of 6 s."""
@@ -1030,9 +1035,10 @@ class HybridVoiceDaemon:
         audio_pcm_bytes: bytes,
         *,
         sample_rate: int = 24000,
+        language: str = "en",
         timeout_sec: float = 10.0,
     ) -> dict[str, Any]:
-        """Transcribe audio via Gradium Realtime ASR WebSocket (`wss://api.gradium.ai/api/speech/asr`)."""
+        """Transcribe raw 16-bit mono PCM via Gradium Realtime ASR (`wss://api.gradium.ai/api/speech/asr`)."""
         api_key = self.api_key
         if not api_key or websockets is None:
             return {
@@ -1042,6 +1048,20 @@ class HybridVoiceDaemon:
                 "text": "",
                 "error": "gradium_api_key_unconfigured",
             }
+        if sample_rate not in GRADIUM_ASR_PCM_RATES:
+            return {
+                "ok": False,
+                "provider": "gradium_realtime_asr",
+                "offline": True,
+                "text": "",
+                "error": f"gradium_unsupported_sample_rate: {sample_rate}",
+            }
+
+        # The sample rate travels in `input_format`; setup has no `sample_rate` field, and
+        # `json_config.language` is required (without it the server drops the socket).
+        input_format = "pcm" if sample_rate == 24000 else f"pcm_{sample_rate}"
+        asr_language = "any" if language in ("", "auto") else language
+        chunk_bytes = sample_rate * 2 * 80 // 1000  # 80 ms of 16-bit mono, as the docs recommend.
 
         t0 = time.perf_counter()
         try:
@@ -1056,34 +1076,43 @@ class HybridVoiceDaemon:
                         {
                             "type": "setup",
                             "model_name": "default",
-                            "input_format": "pcm",
-                            "sample_rate": sample_rate,
+                            "input_format": input_format,
+                            "json_config": {"language": asr_language},
                         }
                     )
                 )
-                await asyncio.wait_for(ws.recv(), timeout=timeout_sec)
+                ready_msg = json.loads(await asyncio.wait_for(ws.recv(), timeout=timeout_sec))
+                if ready_msg.get("type") == "error":
+                    raise RuntimeError(str(ready_msg.get("message", ready_msg)))
+                if ready_msg.get("type") != "ready":
+                    raise RuntimeError(f"gradium_unexpected_message: {ready_msg.get('type')}")
 
-                chunk_size = 3840
-                for idx in range(0, len(audio_pcm_bytes), chunk_size):
-                    chunk = audio_pcm_bytes[idx : idx + chunk_size]
-                    await ws.send(
-                        json.dumps({"type": "audio", "audio": base64.b64encode(chunk).decode("ascii")})
-                    )
-                await ws.send(json.dumps({"type": "end_of_stream"}))
+                async def _send_audio() -> None:
+                    for idx in range(0, len(audio_pcm_bytes), chunk_bytes):
+                        chunk = audio_pcm_bytes[idx : idx + chunk_bytes]
+                        await ws.send(
+                            json.dumps({"type": "audio", "audio": base64.b64encode(chunk).decode("ascii")})
+                        )
+                    await ws.send(json.dumps({"type": "end_of_stream"}))
 
+                # Read while sending: the server streams a `step` (VAD) message every 80 ms.
+                sender = asyncio.create_task(_send_audio())
                 pieces: list[str] = []
-                while True:
-                    raw_frame = await asyncio.wait_for(ws.recv(), timeout=timeout_sec)
-                    if isinstance(raw_frame, bytes):
-                        continue
-                    msg = json.loads(raw_frame)
-                    msg_type = msg.get("type")
-                    if msg_type == "text" and msg.get("text"):
-                        pieces.append(str(msg["text"]))
-                    elif msg_type == "end_of_stream":
-                        break
-                    elif msg_type == "error":
-                        raise RuntimeError(str(msg.get("message", msg)))
+                try:
+                    while True:
+                        msg = json.loads(await asyncio.wait_for(ws.recv(), timeout=timeout_sec))
+                        msg_type = msg.get("type")
+                        if msg_type == "text" and str(msg.get("text", "")).strip():
+                            pieces.append(str(msg["text"]).strip())
+                        elif msg_type == "end_of_stream":
+                            break
+                        elif msg_type == "error":
+                            raise RuntimeError(str(msg.get("message", msg)))
+                        # `step`, `end_text`, `flushed` and `log` carry no transcript text.
+                finally:
+                    if not sender.done():
+                        sender.cancel()
+                await sender
 
             return {
                 "ok": True,
