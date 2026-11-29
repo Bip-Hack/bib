@@ -4,6 +4,14 @@ End-to-end Contract v2 + Drawing DSL training pipeline, real macOS/Web AX tree c
 
 ---
 
+## Headline
+
+- **The 2B student beats its teacher.** On the 100 locked screens with 25 traps, BIP's Distil `Qwen3.5-2B` scores 99% exact (100% of English rows, R6) with 100% safety recall and 0% false blocks; the Distil teacher it learned from (Kimi K3) scores 97% and 92%, the untrained 2B 57% and 20% ([results](results/BENCHMARK_TABLE.md)).
+- **Independent, hand-written test set.** The executor half ([`../bip/distil/`](../bip/distil/README.md)) is measured on 132 commands written by hand and never trained on: the Distil 2B reaches 85.6-86.4% against 13.6% untrained, ties its Gemini 4 Neon teacher (86.4%), and beats it on all 192 held-out rows (85.9% vs 83.9%).
+- **Honest provenance.** The suites in this folder were written by a teacher model from captured Accessibility trees; that is why the hand-written set is reported next to them. Leakage is checked by `validate_dataset.py` (0 exact, prompt, goal or window overlaps).
+- **Every default model is at most 4B** (0.8B, 2B, 4B); the 8B and 9B rows below are experiments the product does not use by default.
+- **Cost.** $97.99 on Distil Labs for 3 teacher evaluations, 5 synthetic-data jobs and 23 student trainings over 6 rounds ([ledger](results/BENCHMARK_TABLE.md#9-real-distil-labs-run--billing-ledger-distil-billing-balance)); $0 per command after that.
+
 ## Headline Measured Results (Mac Studio, Apple M1 Max, 32 GB RAM)
 
 All local models run 100% offline on `127.0.0.1` via `llama-server -ngl 99 --flash-attn on` using `Q4_K_M` base weights plus the Distil-trained LoRA GGUF (`convert_lora_to_gguf.py`). Following BIP's English-only product policy, all locked test sets remain untouched and English-only headline scores are reported first alongside overall (EN+DE) scores.
@@ -131,7 +139,7 @@ python3 /tmp/llama.cpp/convert_lora_to_gguf.py \
 
 ## Decision Contract (`output_is_json: true`)
 
-Contract v2 (see [`docs/BUILD_PLAN.md`](../docs/BUILD_PLAN.md)). The frozen pruner (`prune_elements_contract_v2`, <=60 elements, <=120-char titles, `AXSecureTextField` redacted) and Screen-before-Question serializer feed both `distil/data/` and `engine/server.py`.
+Contract v2 (see [`docs/ARCHITECTURE.md`](../docs/ARCHITECTURE.md)). The frozen pruner (`prune_elements_contract_v2`, <=60 elements, <=120-char titles, `AXSecureTextField` redacted) and Screen-before-Question serializer feed both `distil/data/` and `engine/server.py`.
 
 - **Input (`user` message):** compact single-line JSON (`elements` before `user_goal`, no coordinates):
   ```json
