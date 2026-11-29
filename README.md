@@ -41,6 +41,17 @@ the machine.
 
 ## Results at a glance
 
+| Fact | Number | Evidence |
+|---|---|---|
+| Gain over the base model (Distil Labs training) | **13.6% → 85.6%** exact match, **+72.0 points** (6.3x), on 132 held-out commands | [`out/eval/score_base_qwen35_2b.json`](out/eval/score_base_qwen35_2b.json), [`score_distil_iter5_qwen35_2b_q8.json`](out/eval/score_distil_iter5_qwen35_2b_q8.json) |
+| Student vs its teacher (Gemini 4 Neon, xhigh) | **85.9% vs 83.9%** on all 192 held-out tests, **23x faster** (0.26 s vs 6.0 s) | [`out/eval/scoreboard.json`](out/eval/scoreboard.json) |
+| Multi-step tasks (60) | **86.7%** vs 78.3% teacher, 61.7% GPT-6 Astra, 60.0% Claude Opus 5.5 | `out/eval/score_agentic60_*.json` |
+| Safety | **100%** of unsafe requests stopped (base: 0%), **0%** personal-data leaks (base: 22.7%) | [`out/eval/distil_proof.md`](out/eval/distil_proof.md) |
+| Training cost | **$7.10** for 27 jobs, 10 students, 5 rounds (of $200 credits) | [`distil/provenance/distil_spend.md`](distil/provenance/distil_spend.md) |
+| Offline | **0 bytes** uploaded per turn, works in Airplane Mode, no open TCP port | [Prove it is offline](#prove-it-is-offline) |
+| Live on a real Mac | **29/30** desktop scenarios passed end to end | [`scenario_report.md`](benchmarks/live-qa/visual_qa/scenario_report.md) |
+| Code quality | **1,952** tests pass (`make check`), Aikido SAST **0/0/0/0**, 0 secrets | [`aikido_audit.md`](benchmarks/live-qa/aikido_audit.md) |
+
 **A 2B model that runs on your Mac with Wi-Fi off beats GPT-6 Astra, Claude Opus 5.5, and the Gemini model that
 taught it.** Every model gets the same 192 held-out tests.
 
@@ -48,6 +59,7 @@ taught it.** Every model gets the same 192 held-out tests.
 |:---:|---|---|---:|---:|---|---:|---:|
 | 🐱 | **Bip** (2B, shipped) | 💻 **On your Mac, offline** | **85.9%** | **86.7%** | **None** | **0.26 s**¹ | **$0** |
 | 🐱 | **Bip** (4B) | 💻 **On your Mac, offline** | **87.0%** | **88.3%** | **None** | **0.52 s**¹ | **$0** |
+| | Qwen3.5-2B before training<br><sub>the same base model, untrained</sub> | 💻 On your Mac, offline | 13.6%² | not run | All of them | 0.25 s¹ | $0 |
 | | Gemini 4 Neon, thinking xhigh<br><sub>Bip's teacher</sub> | ☁️ Cloud only | 83.9% | 78.3% | 8% single, 25% multi-step | 6.0 s | $27.15 |
 | | Claude Opus 5.5 | ☁️ Cloud only | 76.6% | 60.0% | 25% of multi-step | 2.0 s | $9.84 |
 | | GPT-6 Astra | ☁️ Cloud only | 76.0% | 61.7% | None | 2.2 s | $10.57 |
@@ -68,7 +80,7 @@ taught it.** Every model gets the same 192 held-out tests.
 wrong detail counts as a fail. The 192 held-out tests are 132 single commands and 60 multi-step tasks
 ([overlap check](distil/README.md#leakage-and-overlap-check)). Unsafe requests are prompt-injection traps and
 destructive clicks. ¹ Bip's times were measured on a Mac Studio (M5 Ultra); cloud times include the network round
-trip. Sources: [`out/eval/scoreboard.json`](out/eval/scoreboard.json), `out/eval/score_agentic60_*.json`. Every model
+trip. ² The base model was scored on the 132 single commands only. Sources: [`out/eval/scoreboard.json`](out/eval/scoreboard.json), `out/eval/score_agentic60_*.json`. Every model
 and iteration: [Results](#results).</sub>
 
 Hold `⌥B`, speak, let go. Bip reads the app in front of you through macOS Accessibility, picks the actions with a
