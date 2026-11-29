@@ -57,6 +57,9 @@ class FakeMac:
         self.scrolls: list[tuple[str, str, int]] = []
         self.press_gate: asyncio.Event | None = None
         self.spotlight: list[str] = []
+        self.minimized: list[int] = []
+        self.swallow_keys: list[str] = []  # chords that land on nothing once (17176: a 2nd cmd+n added no window)
+        self.screenshot_fails = False
 
     def _new_id(self) -> int:
         self._next_id += 1
@@ -71,7 +74,15 @@ class FakeMac:
         if name == "press_keys":
             if self.press_gate is not None:
                 await self.press_gate.wait()
+            if str(args["keys"]) in self.swallow_keys:
+                self.swallow_keys.remove(str(args["keys"]))
+                return {"ok": True}
             return self._keys(str(args["keys"]))
+        if name == "invoke_menu":
+            if list(args.get("path", [])) == ["Window", "Minimize"] and args.get("app") == "Google Chrome" and self.windows:
+                self.minimized.append(self.windows.pop(0)[0])
+                return {"ok": True}
+            return {"ok": False, "detail": "menu item not found"}
         if name == "open_app":
             app = str(args["app"])
             if app not in self.running:
@@ -174,7 +185,12 @@ class FakeMac:
     async def running_apps(self) -> list[str]:
         return list(self.running)
 
+    async def window_count(self, app: str) -> int | None:
+        return len(self.windows) if app == "Google Chrome" else None
+
     async def take_screenshot(self) -> str:
+        if self.screenshot_fails:
+            return ""
         path = f"/Users/qa/Desktop/Screenshot {len(self.files) + 1}.png"
         self.files[path] = b"png"
         self.calls.append(("take_screenshot", {"path": path}))
@@ -594,9 +610,17 @@ def test_failed_segment_stops_dependent_segments_and_speaks_once() -> None:
     lane, _model, _traces, spoken = make_lane(mac)
     out = run(say(lane, "close the tab open a window"))
     assert out is not None
-    assert [s["kind"] for s in out["segments"]] == ["tab_close", "skipped"]
+    # The window does not need the tab: it still runs (CHAINS.md R2); one short line names the failure.
+    assert [s["kind"] for s in out["segments"]] == ["tab_close", "window_new"]
     assert spoken == ["No browser tab open."]
     assert out["speech_reason"] == "failure"
+    mac2 = FakeMac()
+    mac2.screenshot_fails = True
+    lane2, _m, _t, spoken2 = make_lane(mac2)
+    out2 = run(say(lane2, "make a screenshot open it make it bigger volume to 40"))
+    assert out2 is not None
+    assert [s["kind"] for s in out2["segments"]] == ["screenshot", "skipped", "skipped", "volume_set"]
+    assert spoken2 == ["Couldn't take the screenshot."] and mac2.volume_level == 40
 
 
 def test_do_the_same_for_slack_and_open_it_typing() -> None:
@@ -782,9 +806,11 @@ def test_browser_and_window_chords_with_repeats() -> None:
     lane, model, _traces, spoken = make_lane(mac)
     out = run(say(lane, "next tab one more go back reload minimize it"))
     assert out is not None
-    assert [s["kind"] for s in out["segments"]] == ["keys"] * 5
+    assert [s["kind"] for s in out["segments"]] == ["keys"] * 4 + ["minimize"]
     keys = [a["keys"] for n, a in mac.calls if n == "press_keys"]
-    assert keys == ["ctrl+tab", "ctrl+tab", "cmd+[", "cmd+r", "cmd+m"]
+    assert keys == ["ctrl+tab", "ctrl+tab", "cmd+[", "cmd+r"]
+    assert ("invoke_menu", {"app": "Google Chrome", "path": ["Window", "Minimize"]}) in mac.calls
+    assert out["segments"][-1]["verified"] is True and mac.minimized
     assert model.texts == [] and spoken == []
     # "go back to slack" stays an app switch, never browser back.
     run(say(lane, "open slack scroll down go back to telegram"))
@@ -909,3 +935,61 @@ def test_open_named_file_single_hit_opens_and_ordinal_choice() -> None:
 def test_distinguishing_words() -> None:
     assert conv.distinguishing_words(["report-June.pdf", "report-July.pdf"]) == ["June", "July"]
     assert conv.distinguishing_words(["Q1 budget.xlsx", "Q2 budget.xlsx"]) == ["Q1", "Q2"]
+
+
+def test_g39_swallowed_cmd_n_is_retried_once_and_named_on_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(conv, "CAP_WINDOW", 0.1)
+    mac = FakeMac()
+    mac.swallow_keys = ["cmd+n"]
+    lane, _model, traces, spoken = make_lane(mac)
+    out = run(say(lane, "open a window open a new one"))
+    assert out is not None and all(s["ok"] for s in out["segments"]) and len(mac.windows) == 3
+    assert out["segments"][0]["context"].get("retried") is True
+    mac.swallow_keys = ["cmd+n", "cmd+n"]
+    out = run(say(lane, "one more make a screenshot"))
+    assert out is not None and [s["kind"] for s in out["segments"]] == ["window_new", "screenshot"]
+    assert out["segments"][0]["ok"] is False and out["segments"][1]["ok"] is True
+    assert spoken == ["Couldn't open another window."]
+
+
+def test_g40_failed_window_keeps_its_kind_for_one_more(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(conv, "CAP_WINDOW", 0.1)
+    mac = FakeMac()
+    mac.swallow_keys = ["cmd+n", "cmd+n"]
+    lane, *_ = make_lane(mac)
+    run(say(lane, "open a window"))
+    out = run(say(lane, "open a new one"))
+    assert out is not None and out["segments"][0]["kind"] == "window_new"
+    out = run(say(lane, "one more"))
+    assert out is not None and out["segments"][0]["kind"] == "window_new"
+    assert not [a for n, a in mac.calls if n == "press_keys" and a["keys"] == "cmd+t"]
+
+
+@pytest.mark.parametrize("text", ["switch back to slack", "jump to telegram", "go back to slack", "flip over to slack",
+                                  "switch to the slack app"])
+def test_g59_app_switch_never_reaches_the_model(text: str) -> None:
+    mac = FakeMac()
+    lane, model, _traces, spoken = make_lane(mac)
+    out = run(say(lane, text))
+    assert out is not None and out["segments"][0]["kind"] == "open_app" and model.texts == []
+    out = run(say(lane, "switch back to zorblax"))
+    assert out is not None and out["segments"][0]["kind"] == "app_unknown" and model.texts == []
+    assert spoken == ["I don't see zorblax."]
+
+
+def test_g60_lane_turn_broadcasts_latency(monkeypatch: pytest.MonkeyPatch) -> None:
+    d = _FakeDaemon()
+    d._emit_status = lambda *a, **k: asyncio.sleep(0)  # type: ignore[attr-defined]
+
+    class _WE:
+        enabled = False
+
+    d.wake_engine = _WE()
+    lane = install(d)
+    mac = FakeMac()
+    lane.fx = mac
+    lane.executor.fx = mac
+    out = run(conv.handle_turn(d, lane, "open a window one more"))
+    assert out is not None and out["latency"]["model"] is None
+    lat = [e for e in d.ipc.events if e.get("type") == "latency"]
+    assert lat and lat[-1]["turn_id"] == out["turn_id"] and lat[-1]["total_post_release_ms"] >= 0

@@ -461,7 +461,6 @@ _KEY_GRAMMAR: tuple[tuple[str, str, str], ...] = (
     (r"(?:reset\s+(?:the\s+)?zoom|actual\s+size)", "cmd+0", "front"),
     # Bare "fullscreen" stays on the legacy path (YouTube video full screen key, desktop_control).
     (r"(?:make\s+(?:it|this|that|the\s+window)|go|enter|toggle)\s+full\s*screen(?:\s+mode)?|(?:exit|leave)\s+full\s*screen", "ctrl+cmd+f", "front"),
-    (r"minimi[sz]e(?:\s+(?:it|that|this|the\s+window|this\s+window))?", "cmd+m", "front"),
     (r"hide(?:\s+(?:it|that|this|the\s+app|this\s+app))?", "cmd+h", "front"),
 )
 
@@ -526,6 +525,7 @@ def _group_size(text: str) -> int | None:
 class ParseContext:
     resolve_app: Callable[[str], str | None]
     looks_like_app: Callable[[str], bool] = lambda _name: False
+    fuzzy_app: Callable[[str], str | None] = lambda _name: None
 
 
 def _resolve_app_name(raw: str, ctx: ParseContext) -> str | None:
@@ -756,6 +756,9 @@ def parse_segment(segment: str, mem: WorkingMemory, ctx: ParseContext) -> Action
         amt = 5 if _AMOUNT_RE.search(tail) else (1 if _SMALL_RE.search(tail) else 3)
         return Action("scroll", {"direction": direction, "amount": amt})
 
+    if re.fullmatch(rf"minimi[sz]e(?:\s+(?:{_PRON}|the\s+window|this\s+window|that\s+window|the\s+app))?|(?:put|send)\s+(?:it|this|that)\s+(?:in|to)\s+the\s+dock", s):
+        return Action("minimize")
+
     # --- plain chords: browser tab/history navigation, window minimize/hide, page zoom
     for pattern, keys, scope in _KEY_GRAMMAR:
         if re.fullmatch(pattern, s):
@@ -775,7 +778,16 @@ def parse_segment(segment: str, mem: WorkingMemory, ctx: ParseContext) -> Action
         return Action("quit_apps", {"apps": [ent.app]})
 
     # --- apps: open / switch / go back to / quit
-    m = re.fullmatch(r"(?:open|launch|start|switch\s+to|go\s+to|go\s+back\s+to|back\s+to|bring\s+up|show|focus|jump\s+to)\s+(.+)", s)
+    m = re.fullmatch(
+        r"(?:(?:switch|go|jump|flip|change|get|come|head)\s+(?:back\s+)?(?:over\s+)?to|back\s+to|bring\s+up|focus(?:\s+on)?)"
+        r"\s+(?:the\s+)?(.+?)(?:\s+(?:app|window|again|please|now))*",
+        s,
+    )
+    if m and not re.match(r"(?:the\s+)?(?:top|bottom|next|previous|last|first)\b", m.group(1)):
+        # G59: an app switch never reaches the model (it clicked e1 in Telegram); unknown names say so briefly.
+        app = _resolve_app_name(m.group(1), ctx) or ctx.fuzzy_app(m.group(1))
+        return Action("open_app", {"app": app}) if app else Action("app_unknown", {"name": m.group(1)})
+    m = re.fullmatch(r"(?:open|launch|start|show)\s+(.+)", s)
     if m:
         app = _resolve_app_name(m.group(1), ctx)
         if app:
@@ -960,8 +972,13 @@ class ChainExecutor:
         await wait_for(_front_is, CAP_APP)
         self.mem.note_app(app)
 
-    async def _chord_with_count_effect(self, app: str, keys: str, *, field_name: str, delta: int, cap: float) -> BrowserState | None:
+    async def _chord_with_count_effect(
+        self, app: str, keys: str, *, field_name: str, delta: int, cap: float, fail_line: str = "That didn't work."
+    ) -> BrowserState | None:
         before = await self.fx.browser_state(app)
+        active = getattr(self.fx, "active_app", None)
+        if active is not None:
+            self.seg_ctx["active_app_before"] = await active()  # the app that really gets the keys (Bip panels too)
         await self._tool("press_keys", {"keys": keys})
         if before is not None:
             self.seg_ctx.update({"app": app, "windows_before": before.windows, "front_window_before": before.front_id})
@@ -974,12 +991,27 @@ class ChainExecutor:
             return st is not None and getattr(st, field_name) == target
 
         ok = await wait_for(_done, cap)
+        if not ok and delta > 0:
+            # A creation chord that landed on nothing (17176: a 2nd cmd+n ~100 ms later added no window): check once
+            # more that nothing appeared, then press once again and wait for the effect.
+            mid = await self.fx.browser_state(app)
+            if mid is not None and getattr(mid, field_name) == getattr(before, field_name):
+                self.seg_ctx["retried"] = True
+                if active is not None:
+                    self.seg_ctx["active_app_retry"] = await active()
+                await self._tool("press_keys", {"keys": keys})
+
+                async def _grew() -> bool:
+                    st = await self.fx.browser_state(app)
+                    return st is not None and getattr(st, field_name) >= target
+
+                ok = await wait_for(_grew, cap)
         after = await self.fx.browser_state(app)
         if after is not None:
             self.seg_ctx.update({"app": app, "windows_before": before.windows, "windows_after": after.windows,
                                  "front_window_before": before.front_id, "front_window_after": after.front_id})
         if not ok:
-            raise ActionFailed("That didn't work.")
+            raise ActionFailed(fail_line)
         return after
 
     # ---- actions
@@ -990,10 +1022,12 @@ class ChainExecutor:
         if target and act.kind not in {"open_app", "quit_apps"}:
             if (await self.fx.front_app()).lower() != target.lower():
                 await self._activate(target)
-        for _ in range(max(1, int(act.count))):
-            self._check_abort()
-            verified = await self._run_once(act)
-        self._remember(act)
+        try:
+            for _ in range(max(1, int(act.count))):
+                self._check_abort()
+                verified = await self._run_once(act)
+        finally:
+            self._remember(act)  # a failed "open a window" still makes "one more" mean a window (G40)
         return verified
 
     def _remember(self, act: Action) -> None:
@@ -1013,7 +1047,7 @@ class ChainExecutor:
         mem = self.mem
         if k == "tab_new":
             app = await self._browser_target(must_exist=False, what="tab")
-            st = await self._chord_with_count_effect(app, "cmd+t", field_name="tabs", delta=1, cap=CAP_KEYS)
+            st = await self._chord_with_count_effect(app, "cmd+t", field_name="tabs", delta=1, cap=CAP_KEYS, fail_line="Couldn't open a new tab.")
             self._burst_add(Entity(kind="tab", app=app, ref=""))
             return True if st is not None else None
         if k == "tab_close":
@@ -1023,9 +1057,9 @@ class ChainExecutor:
                 raise ActionFailed("No browser tab open.")
             if before is not None and 0 <= before.tabs <= 1:
                 # Closing the last tab closes its window: count windows instead.
-                st = await self._chord_with_count_effect(app, "cmd+w", field_name="windows", delta=-1, cap=CAP_WINDOW)
+                st = await self._chord_with_count_effect(app, "cmd+w", field_name="windows", delta=-1, cap=CAP_WINDOW, fail_line="Couldn't close the tab.")
             else:
-                st = await self._chord_with_count_effect(app, "cmd+w", field_name="tabs", delta=-1, cap=CAP_KEYS)
+                st = await self._chord_with_count_effect(app, "cmd+w", field_name="tabs", delta=-1, cap=CAP_KEYS, fail_line="Couldn't close the tab.")
             ent = mem.latest(("tab",))
             if ent is not None:
                 ent.closed = True
@@ -1034,7 +1068,11 @@ class ChainExecutor:
             return True if st is not None else None
         if k == "window_new":
             app = await self._browser_target(must_exist=False, what="window")
-            st = await self._chord_with_count_effect(app, "cmd+n", field_name="windows", delta=1, cap=CAP_WINDOW)
+            more = any(e.kind == "window" and not e.closed for e in mem.burst)
+            st = await self._chord_with_count_effect(
+                app, "cmd+n", field_name="windows", delta=1, cap=CAP_WINDOW,
+                fail_line="Couldn't open another window." if more else "Couldn't open a new window.",
+            )
             self._burst_add(Entity(kind="window", app=app, ref=st.front_id if st else ""))
             return True if st is not None else None
         if k == "window_close":
@@ -1302,6 +1340,10 @@ class ChainExecutor:
             await self._place(right, "right_half")
             mem.pair = [left, right]
             return True
+        if k == "app_unknown":
+            raise ActionFailed(f"I don't see {str(a.get('name', 'that app')).strip()}.")
+        if k == "minimize":
+            return await self._minimize()
         if k == "answer_typed":
             ent = mem.latest(("text",))
             if ent is None or not ent.ref:
@@ -1339,7 +1381,7 @@ class ChainExecutor:
                     await self._activate(app)
             res = await self._tool("press_keys", {"keys": str(a["keys"])})
             if not res.get("ok", True):
-                raise ActionFailed("That didn't work.")
+                raise ActionFailed(f"Couldn't press {a['keys']}.")
             return None
         if k == "resize_side":
             if len(mem.pair) != 2:
@@ -1355,6 +1397,33 @@ class ChainExecutor:
                 return None
             return (after["w"] > before["w"]) == bool(a.get("grow", True))
         raise ActionFailed("I can't do that yet.")
+
+    async def _minimize(self) -> bool | None:
+        """G62: Window > Minimize through the native AX menu (no Apple Event); cmd+m only if the menu fails.
+
+        Verified by the app's window count in the CG on-screen list dropping.
+        """
+        ent = self.mem.latest(("window", "app"))
+        front = await self.fx.front_app()
+        app = front if front and front.lower() not in _NON_TARGET_FRONT else (ent.app if ent is not None else "")
+        if not app:
+            raise ActionFailed("No window to minimize.")
+        count = getattr(self.fx, "window_count", None)
+        before = await count(app) if count is not None else None
+        res = await self._tool("invoke_menu", {"app": app, "path": ["Window", "Minimize"]})
+        if not res.get("ok", True):
+            res = await self._tool("press_keys", {"keys": "cmd+m"})
+        if before is None:
+            return None
+
+        async def _gone() -> bool:
+            n = await count(app)
+            return n is not None and n < before
+
+        if not await wait_for(_gone, CAP_WINDOW):
+            raise ActionFailed(f"Couldn't minimize {app}.")
+        self.seg_ctx.update({"app": app, "windows_before": before})
+        return True
 
     def _two_apps(self) -> list[str]:
         if self.mem.burst_kind == "app" and len(self.mem.burst) >= 2:
@@ -1391,11 +1460,11 @@ class ChainExecutor:
         if before is None:
             res = await self._tool("press_keys", {"keys": "cmd+w" if keys == "cmd+shift+w" else keys})
             return bool(res.get("ok", True))
-        await self._chord_with_count_effect(app, keys, field_name="windows", delta=-1, cap=CAP_WINDOW)
+        await self._chord_with_count_effect(app, keys, field_name="windows", delta=-1, cap=CAP_WINDOW, fail_line="Couldn't close the window.")
         return True
 
     async def _close_tab_in(self, app: str) -> bool | None:
-        st = await self._chord_with_count_effect(app, "cmd+w", field_name="tabs", delta=-1, cap=CAP_KEYS)
+        st = await self._chord_with_count_effect(app, "cmd+w", field_name="tabs", delta=-1, cap=CAP_KEYS, fail_line="Couldn't close the tab.")
         return True if st is not None else None
 
     def _burst_add(self, ent: Entity, *, push: bool = True) -> None:
@@ -1481,6 +1550,23 @@ def _predict(mem: WorkingMemory, act: Action) -> None:
         mem.last_work_action = base
 
 
+_PRODUCERS = frozenset({"screenshot", "open_file", "open_named_file", "choose", "open_app", "window_new", "tab_new"})
+# Which earlier failures a segment cannot survive: it needs that segment's result ("open it" needs the screenshot).
+_DEPENDS: dict[str, frozenset[str]] = {
+    "open_file": frozenset({"screenshot"}),
+    "wallpaper_set": frozenset({"screenshot", "open_named_file", "choose"}),
+    "wallpaper_restore": frozenset({"wallpaper_set"}),
+    "window_bigger": frozenset({"open_file", "open_named_file", "choose"}),
+    "window_smaller": frozenset({"open_file", "open_named_file", "choose"}),
+    "frame_restore": frozenset({"window_bigger"}),
+    "side_by_side": frozenset({"open_app"}),
+    "swap_sides": frozenset({"side_by_side"}),
+    "resize_side": frozenset({"side_by_side"}),
+    "volume_restore": frozenset({"volume_set", "volume_step"}),
+    "close_entity_window": frozenset({"open_file", "open_app"}),
+}
+
+
 class ConversationLane:
     """Plans and runs one utterance: grammar segments here, the rest through `fallback` (the model turn path)."""
 
@@ -1494,6 +1580,7 @@ class ConversationLane:
         context_fn: Callable[[], dict[str, Any]] | None = None,
         resolve_app: Callable[[str], str | None] | None = None,
         looks_like_app: Callable[[str], bool] | None = None,
+        fuzzy_app: Callable[[str], str | None] | None = None,
         voice_mode: str | None = None,
         clock: Callable[[], float] = time.monotonic,
         log: Callable[[str], None] | None = None,
@@ -1509,6 +1596,7 @@ class ConversationLane:
         self._record = record_trace
         self._resolve_app = resolve_app or (lambda _name: None)
         self._looks_like_app = looks_like_app or (lambda _name: False)
+        self._fuzzy_app = fuzzy_app or (lambda _name: None)
         self.voice_mode = voice_mode or default_voice_mode()
         self._log = log or (lambda _m: None)
         self.running = False
@@ -1594,7 +1682,7 @@ class ConversationLane:
     # ---- planning
     def plan(self, utterance: str) -> list[PlannedSegment]:
         self.mem.expire()
-        ctx = ParseContext(resolve_app=self._resolve_app, looks_like_app=self._looks_like_app)
+        ctx = ParseContext(resolve_app=self._resolve_app, looks_like_app=self._looks_like_app, fuzzy_app=self._fuzzy_app)
         segments = segment_utterance(utterance)
         planned: list[PlannedSegment] = []
         # Plan against a shadow memory so repeats and pronouns in later segments see the earlier segments'
@@ -1688,7 +1776,8 @@ class ConversationLane:
             except Exception as exc:  # noqa: BLE001 - a UI cue must never break the chain
                 self._log(f"[conversation] status cue failed: {exc}")
         self.executor.abort.clear()
-        ctx = ParseContext(resolve_app=self._resolve_app, looks_like_app=self._looks_like_app)
+        ctx = ParseContext(resolve_app=self._resolve_app, looks_like_app=self._looks_like_app, fuzzy_app=self._fuzzy_app)
+        failed_kinds: set[str] = set()
         try:
             for idx, seg in enumerate(planned):
                 # Re-parse against live memory: earlier segments change what "it" / "one more" mean.
@@ -1704,6 +1793,16 @@ class ConversationLane:
                 if action is not None and action.kind == "forget":
                     self.mem.reset()
                     results.append(SegmentResult(text=seg.text, kind="forget", args={}, route="control"))
+                    continue
+                if action is not None and _DEPENDS.get(action.kind, frozenset()) & failed_kinds:
+                    # Only segments that need a failed one's result are skipped (CHAINS.md R2); the rest still run.
+                    results.append(SegmentResult(text=seg.text, kind="skipped", args={"needs": sorted(_DEPENDS[action.kind] & failed_kinds)}, route="control", ok=False))
+                    failed_kinds.add(action.kind)
+                    continue
+                if action is None and failed_kinds & _PRODUCERS and _PRONOUN_IN_TEXT_RE.search(_normalize(seg.text)):
+                    # "open it" after a failed screenshot: "it" does not exist; never guess through the model.
+                    results.append(SegmentResult(text=seg.text, kind="skipped", args={"needs": sorted(failed_kinds & _PRODUCERS)}, route="control", ok=False))
+                    failed_kinds.add("open_file" if re.match(r"(?:open|show|view|preview)\b", _normalize(seg.text)) else "pronoun")
                     continue
                 if action is None:
                     results.append(await self._run_model_segment(seg.text, st))
@@ -1733,7 +1832,7 @@ class ConversationLane:
                     continue
                 except Exception as exc:  # never let one segment kill the daemon turn
                     res.ok = False
-                    res.line = "That didn't work."
+                    res.line = f"Couldn't {seg.text}."
                     res.speech_reason = "failure"
                     self._log(f"[conversation] segment '{seg.text}' error: {exc}")
                 res.tools = list(self.executor._tools)
@@ -1741,10 +1840,7 @@ class ConversationLane:
                 res.context = dict(self.executor.seg_ctx) | {"front_after": await self._front()}
                 results.append(res)
                 if not res.ok and res.kind != "aborted":
-                    # Later segments may depend on this one ("open it" after a failed screenshot): stop here.
-                    for rest in planned[idx + 1 :]:
-                        results.append(SegmentResult(text=rest.text, kind="skipped", args={}, route="control", ok=False))
-                    break
+                    failed_kinds.add(action.kind)
         finally:
             self.running = False
         return self._finish(utterance, results, t0=t0, stt_ms=stt_ms)
@@ -2297,6 +2393,28 @@ class DaemonEffects:
         except ValueError:
             return None
 
+    async def window_count(self, app: str) -> int | None:
+        if _cg_driver() is None:
+            return None
+        return sum(1 for w in await self._windows() if w.owner.lower() == app.lower())
+
+    async def active_app(self) -> str:
+        """The app that really owns keyboard focus (lsappinfo front), Bip's own panels included; diagnosis only."""
+
+        def _probe() -> str:
+            try:
+                r1 = subprocess.run(["/usr/bin/lsappinfo", "front"], capture_output=True, text=True, timeout=1.0, check=False)
+                asn = (r1.stdout or "").strip().splitlines()[0] if r1.stdout else ""
+                if not asn:
+                    return ""
+                r2 = subprocess.run(["/usr/bin/lsappinfo", "info", "-only", "name", asn], capture_output=True, text=True, timeout=1.0, check=False)
+                m = re.search(r'"(?:LSDisplayName|name)"\s*=\s*"([^"]+)"', r2.stdout or "")
+                return m.group(1) if m else ""
+            except (OSError, subprocess.SubprocessError, IndexError):
+                return ""
+
+        return await asyncio.to_thread(_probe)
+
     async def window_frame(self, app: str) -> dict[str, Any] | None:
         for w in await self._windows():
             if w.owner.lower() == app.lower():
@@ -2316,6 +2434,13 @@ def install(daemon: Any) -> ConversationLane:
         if m is None:
             return None
         return str(m.resolved) if float(getattr(m, "score", 0.0)) >= 90.0 else None
+
+    def _fuzzy_app(name: str) -> str | None:
+        try:
+            m = daemon.entity_resolver.match_entity(name, categories=("app",))
+        except Exception:  # noqa: BLE001
+            return None
+        return str(m.resolved) if m is not None else None
 
     def _looks_like_app(name: str) -> bool:
         """Any fuzzy app match at the resolver's own threshold ('nodes' ~ Notes): leave it to typo recovery."""
@@ -2340,6 +2465,7 @@ def install(daemon: Any) -> ConversationLane:
         record_trace=daemon.trace.record,
         resolve_app=_resolve_app,
         looks_like_app=_looks_like_app,
+        fuzzy_app=_fuzzy_app,
         log=getattr(daemon, "_log", None),
         on_start=lambda: daemon._emit_status("acting"),
         context_fn=getattr(daemon, "_build_trace_context", None),
@@ -2409,6 +2535,27 @@ async def handle_turn(daemon: Any, lane: ConversationLane, command_text: str, *,
     if out is None:
         return None
     await lane.speak_result(out)
+    latency = {
+        "type": "latency",
+        "turn_id": out["turn_id"],
+        "model": None,
+        "offline": bool(getattr(getattr(daemon, "breaker", None), "offline", True)),
+        "ax_ms": 0.0,
+        "prefill_hidden_ms": 0.0,
+        "stt_ms": out["stt_ms"],
+        "llm_ms": 0.0,
+        "exec_ms": out["total_ms"],
+        "tts_ttfb_ms": 0.0,
+        "total_post_release_ms": round(out["total_ms"] + out["stt_ms"], 1),
+        "redacted_pii_boxes": 0,
+        "conversation_lane": True,
+        "model_calls": out["model_calls"],
+    }
+    out["latency"] = latency
+    try:
+        await daemon.ipc.broadcast(latency)  # G60: clients wait for this event to end the turn
+    except Exception as exc:  # noqa: BLE001
+        lane._log(f"[conversation] latency broadcast failed: {exc}")
     try:
         await daemon._emit_status("wake_armed" if daemon.wake_engine.enabled else "idle")
     except Exception:
