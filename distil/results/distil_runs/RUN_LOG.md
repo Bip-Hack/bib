@@ -12,3 +12,7 @@ Costs are the CLI `--dry-run` estimates checked before each paid step, plus the 
 | Smoke synthgen, target 128 (attempt 1) | `c396c7f3-83f0-4f2c-8584-404ea085e236` | final | failed after ~1 min with a server error and no logs; retried unchanged |
 | Smoke synthgen, target 128 (pilot, bisect) | `a96852a0-46d9-4100-8aca-59d468af1d1f` | pilot | cancelled once the retry on the final dataset was running |
 | Smoke synthgen, target 128 (attempt 2) | `a07859fb-103e-46e9-b575-155f0fc59b38` | final | est. $0.54 |
+| Full synthgen, target 4096 | `b53bc126-8e3c-4521-8846-4698645f2507` | final | est. $17.12; output is filtered by `distil/clean_synthetic.py` before training |
+| Clean training dataset (991 seeds + 3,413 filtered synthetic rows = 4,404) | `7d2e732c-d646-42f8-a42b-71cc20cdd438` | - | free; 738 of 4,151 synthetic rows rejected by `clean_synthetic.py`, 0 goal/window/prompt overlap with test |
+| SLM training, `Qwen3.5-2B` (primary, matches the local GGUF) | `390ec30e-68dd-4cb9-93e5-90d1343e3581` | clean | est. $0.90 (3.6M SFT tokens, medium tier) |
+| SLM training, `Qwen3-1.7B` (dense fallback) | `f3bff56b-5b6b-4fdc-b21c-512812fa3744` | clean | est. $0.90 |
