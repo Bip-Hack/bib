@@ -1148,8 +1148,11 @@ class NativeUDSClient:
         max_elements: int = 40,
         *,
         timeout: float | None = None,
+        pid: int | None = None,
     ) -> dict[str, Any]:
         params: dict[str, Any] = {"max_elements": int(max_elements)}
+        if pid is not None:
+            params["pid"] = int(pid)  # BipNative >= 65ae408; an older build ignores it
         if app is not None:
             params["app"] = app
         if goal is not None:
@@ -1844,9 +1847,19 @@ class BipDaemon:
         if self.native_client is None:
             return None
         front = str(self._context.front_app or "").strip() or None
+        pid: int | None = None
+        if front and "chrome" in front.lower():
+            # Two Chromes can run (the user's and a --user-data-dir twin): read the user's own by pid, never by name.
+            try:
+                from core import chrome_profile as _chrome_profile
+
+                pid = _chrome_profile.main_chrome_pid(_chrome_profile.read_ps())
+            except Exception:  # noqa: BLE001
+                pid = None
         try:
             snap = await self.native_client.snapshot(
-                app=front, goal=goal, max_elements=int(max_elements), timeout=0.9
+                app=None if pid else front, goal=goal, max_elements=int(max_elements),
+                timeout=1.6 if pid else 0.9, pid=pid,
             )
         except Exception:  # noqa: BLE001
             return None

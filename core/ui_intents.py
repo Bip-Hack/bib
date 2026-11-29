@@ -91,7 +91,7 @@ STOP_WORDS = frozenset(
 WEAK_WORDS = frozenset({"all", "more", "new", "show", "see", "view", "go", "open", "ok"})
 CLICK_THRESHOLD = 0.45
 CLICK_MARGIN = 0.12
-RESNAPSHOT_MAX_ELEMENTS = 80
+RESNAPSHOT_MAX_ELEMENTS = 200  # web pages: toolbar, tabs and bookmarks alone fill 80
 
 _WORD_RE = re.compile(r"[a-z0-9]+")
 
