@@ -164,6 +164,7 @@ D="$HOME/Projects/bip/DEPLOYED"
 if [ "$3" != "1" ] && [ -f "$D" ]; then
   field() { tr ' ' '\n' < "$D" | awk -F= -v k="$1" '$1 == k && !f { print substr($0, length(k) + 2); f = 1 }'; }
   d_sha="$(field sha)"; d_pid="$(field daemon_pid)"; d_model="$(field model)"; d_flags="$(field flags | tr -s ',')"
+  d_verify="$(field verify)"
   want_flags="$(printf '%s' "${4-}" | tr -s ' ' | sed 's/^ //; s/ $//' | tr ' ' ',')"
   case "${5-}" in /*) want_model="$5";; "~/"*) want_model="$HOME/${5#\~/}";; *) want_model="$HOME/Projects/bip/${5-}";; esac
   [ -f "$want_model/config.json" ] || want_model="$d_model"   # a missing model keeps the running one anyway
@@ -174,7 +175,8 @@ if [ "$3" != "1" ] && [ -f "$D" ]; then
       case "$p_cmd" in *Bip.app/Contents/MacOS/BipNative*) [ -S "$C/ui.sock" ] && alive=1;; esac;;
     esac
   fi
-  if [ "$d_sha" = "$2" ] && [ "$d_flags" = "$want_flags" ] && [ "$d_model" = "$want_model" ] && [ "$alive" = 1 ]; then
+  if [ "$d_sha" = "$2" ] && [ "$d_flags" = "$want_flags" ] && [ "$d_model" = "$want_model" ] && [ "$alive" = 1 ] \
+     && [ "$d_verify" = ok ]; then
     rm -rf "$L"
     echo "NOOP mbp already runs $1 (daemon $d_pid <- BipNative, flags '${d_flags}', same model): nothing restarted; --force redeploys"
     exit 0
@@ -472,9 +474,13 @@ try:
 except ValueError:
     print("unknown")')"
 
-python3 - "$ROOT/DEPLOYED.json" "$SHA" "$SUBJECT" "$MODEL" "$DPID" "$NPID" "$OPID" "$AUTH" "$VERIFY" "$FLAGS_STR" "$GATED" "$PARENTAGE" "$TCC_LINE" "$ENTS" "$CAPTURE" "$CAPJ" <<'PY'
+# 17176 08:49: two voice-on deploys stamped DEPLOYED with smoke_total_ms null (daemon blocked in Pa_OpenStream on the
+# unanswered mic prompt). The verdict goes INTO the records (verify=fail), so they never read as a success, and the
+# same-sha no-op only trusts a verify=ok stamp.
+case "$VERIFY" in *'"accessibility": true'*'"smoke_total_ms": '[0-9]*) VERIFY_STATE=ok;; *) VERIFY_STATE=fail;; esac
+python3 - "$ROOT/DEPLOYED.json" "$SHA" "$SUBJECT" "$MODEL" "$DPID" "$NPID" "$OPID" "$AUTH" "$VERIFY" "$FLAGS_STR" "$GATED" "$PARENTAGE" "$TCC_LINE" "$ENTS" "$CAPTURE" "$CAPJ" "$VERIFY_STATE" <<'PY'
 import json, sys, time
-p, sha, subj, model, d, n, o, auth, verify, flags, gated, parentage, tcc, ents, capture, capj = sys.argv[1:]
+p, sha, subj, model, d, n, o, auth, verify, flags, gated, parentage, tcc, ents, capture, capj, vstate = sys.argv[1:]
 try:
     capj_v = json.loads(capj)
 except ValueError:
@@ -490,7 +496,7 @@ except ValueError:
 rec = {"sha": sha, "subject": subj, "deployed_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "model": model,
        "daemon_flags": flags.split(), "pids": {"daemon": d, "bipnative": n, "overlay": o},
        "bip_app_authority": auth, "entitlements": [e for e in ents.split(",") if e], "verify": v,
-       "capture": {"state": capture, "native": capj_v}, "gate": gated, "parentage": parentage, "daemon_tcc": tcc_v,
+       "capture": {"state": capture, "native": capj_v}, "verify_state": vstate, "gate": gated, "parentage": parentage, "daemon_tcc": tcc_v,
        "responsible_process": "Bip.app (dev.plovhack.bip): daemon is a child of BipNative launched by LaunchServices",
        "launch": "app mode (Bip.app spawns daemon + overlay)", "daemon_log": "~/Library/Caches/Bip/daemon.log"}
 open(p, "w").write(json.dumps(rec, indent=2) + "\n")
@@ -500,9 +506,9 @@ TCC_SHORT="$(printf '%s' "$TCC_LINE" | python3 -c 'import json,sys
 try: d=json.load(sys.stdin)
 except ValueError: d={}
 print(",".join(f"{k}={d.get(k)}" for k in ("ax_trusted","post_event_trusted","screen_capture_trusted","screencapture_ok","mic_status")))')"
-printf 'sha=%s at=%s model=%s bipnative_cdhash=%s daemon_pid=%s gate=%s launch=app-mode responsible=Bip.app flags=%s ents=%s capture=%s tcc=%s subject=%s\n' \
-  "$SHA" "$(date '+%FT%T%z')" "$MODEL" "$CDHASH" "$DPID" "$GATED" "${FLAGS_STR// /,}" "${ENTS:-none}" "$CAPTURE" "$TCC_SHORT" "$SUBJECT" > "$ROOT/DEPLOYED"
-echo "$(date '+%F %T') $SHORT gate=$GATED $PARENTAGE capture=$CAPTURE model=$MODEL daemon=$DPID native=$NPID overlay=$OPID verify=$VERIFY" >> "$C/deploy.log"
+printf 'sha=%s at=%s model=%s bipnative_cdhash=%s daemon_pid=%s gate=%s launch=app-mode responsible=Bip.app flags=%s ents=%s capture=%s verify=%s tcc=%s subject=%s\n' \
+  "$SHA" "$(date '+%FT%T%z')" "$MODEL" "$CDHASH" "$DPID" "$GATED" "${FLAGS_STR// /,}" "${ENTS:-none}" "$CAPTURE" "$VERIFY_STATE" "$TCC_SHORT" "$SUBJECT" > "$ROOT/DEPLOYED"
+echo "$(date '+%F %T') $SHORT gate=$GATED $PARENTAGE capture=$CAPTURE verify=$VERIFY_STATE model=$MODEL daemon=$DPID native=$NPID overlay=$OPID verify=$VERIFY" >> "$C/deploy.log"
 
 log "[8/8] RUNNING ON MBP: $SHORT \"$SUBJECT\""
 ps -o pid=,lstart=,command= -p "${DPID:-1}","${NPID:-1}","${OPID:-1}" | cut -c1-200 | sed 's/^/  /'
@@ -511,18 +517,28 @@ if [ "$WARMUP" = 1 ]; then  # G42: show the per-app results as Andrii answers th
   for _ in $(seq 1 600); do tail -n +"$WMARK" "$WLOG" | grep -q '\[tcc-warmup\] summary' && break; sleep 1; done
   tail -n +"$WMARK" "$WLOG" | grep '\[tcc-warmup\]' | tail -n 12 | sed 's/^/  /' || true
 fi
-if [ "$MIC_ON" = 1 ] && [ "$MIC_STATUS" != "authorized" ]; then
+FAIL=0
+if [ "$VERIFY_STATE" = fail ]; then
   echo "################################################################################" >&2
-  echo "deploy: MIC NOT AUTHORIZED for Bip.app (mic_status=$MIC_STATUS): push-to-talk will hear silence." >&2
-  case "$MIC_STATUS" in
-    not_determined) echo "        A 'Bip would like to access the microphone' prompt is due on the first listen: click Allow," >&2;;
-    *) echo "        System Settings > Privacy & Security > Microphone: turn Bip ON," >&2;;
-  esac
-  echo "        then run this deploy again with --stage --force." >&2
-  echo "################################################################################" >&2
-  exit 1
+  echo "deploy: SMOKE FAILED (daemon not answering)" >&2
+  echo "        the text-command smoke got no reply: $VERIFY" >&2
+  echo "        DEPLOYED, DEPLOYED.json and deploy.log say verify=fail: this build is NOT verified." >&2
+  FAIL=1
 fi
-case "$VERIFY" in *'"accessibility": true'*'"smoke_total_ms": '[0-9]*) exit 0;; esac
-echo "deploy: verify incomplete (see JSON above)" >&2; exit 1
+if [ "$MIC_ON" = 1 ] && [ "$MIC_STATUS" != "authorized" ]; then
+  [ "$FAIL" = 1 ] || echo "################################################################################" >&2
+  echo "deploy: MIC NOT AUTHORIZED for Bip.app (mic_status=$MIC_STATUS)." >&2
+  case "$MIC_STATUS" in
+    not_determined)
+      echo "        The daemon is waiting on the 'Bip would like to access the microphone' prompt on mbp (it opens the" >&2
+      echo "        mic at start and blocks until the prompt is answered). Click Allow: it then continues by itself." >&2
+      echo "        Do NOT redeploy or relaunch Bip.app before that: a relaunch hits the same wait." >&2;;
+    *) echo "        System Settings > Privacy & Security > Microphone: turn Bip ON, then rerun with --stage --force." >&2;;
+  esac
+  FAIL=1
+fi
+[ "$FAIL" = 1 ] && echo "################################################################################" >&2
+[ "$FAIL" = 0 ] && exit 0
+exit 1
 REMOTE
 log "done: ${HOST} runs ${SHORT} (record: ${RROOT}/DEPLOYED.json)"

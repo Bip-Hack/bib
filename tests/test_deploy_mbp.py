@@ -144,7 +144,8 @@ def test_lock_step_is_a_noop_only_for_the_same_live_deploy() -> None:
         sha = "a" * 40
         (home / "Projects/bip/DEPLOYED").write_text(
             f"sha={sha} at=x model={model} bipnative_cdhash=c daemon_pid={dpid} gate=pass launch=app-mode "
-            f"responsible=Bip.app flags=--no-mic,--no-tts ents=none tcc=x subject=Fix sha=bogus model=bogus\n")
+            f"responsible=Bip.app flags=--no-mic,--no-tts ents=none capture=ok verify=ok tcc=x "
+            f"subject=Fix sha=bogus model=bogus\n")
         lock = cache / "deploy.lock"
 
         def run(force: str = "0", flags: str = "--no-mic --no-tts", ref: str = sha) -> str:
@@ -161,6 +162,13 @@ def test_lock_step_is_a_noop_only_for_the_same_live_deploy() -> None:
             assert "LOCKED" in out and "NOOP" not in out, kwargs
             assert lock.is_dir() and (cache / "deploy_backup/core").is_dir()
             shutil.rmtree(lock)
+        # a stamp whose smoke failed (daemon alive but not answering, 17176 08:49) is never trusted
+        deployed = home / "Projects/bip/DEPLOYED"
+        deployed.write_text(deployed.read_text().replace("verify=ok", "verify=fail"))
+        assert "LOCKED" in run()
+        shutil.rmtree(lock)
+        deployed.write_text(deployed.read_text().replace("verify=fail", "verify=ok"))
+        assert run().startswith("NOOP ")
         os.kill(int(dpid), signal.SIGTERM)  # the recorded daemon died: redeploy
         time.sleep(0.3)
         assert "LOCKED" in run()
@@ -210,3 +218,34 @@ def test_bip_repo_override_runs_a_private_copy(tmp_path: pathlib.Path) -> None:
     res = subprocess.run([BASH, str(copy), "--ref", "no-such-ref-xyz"], capture_output=True, text=True, timeout=20,
                          check=False, env={**os.environ, "BIP_REPO": str(REPO)})
     assert res.returncode == 2 and "unknown ref" in res.stderr  # resolved against REPO, not the copy's folder
+
+
+def test_null_smoke_is_stamped_and_fails_loudly() -> None:
+    """17176 08:49: 58fe291 and 60b6d45 (voice on) were stamped DEPLOYED with smoke_total_ms null."""
+    body = SCRIPT.read_text()
+    assert body.index("VERIFY_STATE=fail;; esac") < body.index('python3 - "$ROOT/DEPLOYED.json"')  # before both records
+    assert "verify=%s" in body and '"$VERIFY_STATE" "$TCC_SHORT"' in body and '"verify_state": vstate' in body
+    assert "verify=$VERIFY_STATE model=" in body  # deploy.log line
+    assert 'echo "deploy: SMOKE FAILED (daemon not answering)" >&2' in body
+    assert body.index("SMOKE FAILED (daemon not answering)") < body.index("MIC NOT AUTHORIZED for Bip.app")
+    assert "Do NOT redeploy or relaunch Bip.app" in body and '&& [ "$d_verify" = ok ]' in body
+    assert body.rstrip().endswith('[ "$FAIL" = 0 ] && exit 0\nexit 1\nREMOTE\nlog "done: ${HOST} runs ${SHORT} (record: ${RROOT}/DEPLOYED.json)"')
+
+
+@pytest.mark.parametrize(
+    ("verify", "state"),
+    [
+        ('{"native_pid": 1, "accessibility": true, "screen_recording": true, "smoke_total_ms": 233.97, "smoke_model": "m"}',
+         "ok"),
+        ('{"native_pid": 1, "accessibility": true, "screen_recording": true, "smoke_total_ms": null, "smoke_model": null}',
+         "fail"),  # 58fe291 / 60b6d45: daemon blocked on the mic prompt
+        ('{"error":"verify script failed"}', "fail"),
+        ('{"native_pid": 1, "accessibility": false, "screen_recording": true, "smoke_total_ms": 200, "smoke_model": "m"}',
+         "fail"),
+    ],
+)
+def test_verify_verdict_line_runs(verify: str, state: str) -> None:
+    line = next(ln for ln in SCRIPT.read_text().splitlines() if ln.startswith('case "$VERIFY" in'))
+    res = subprocess.run([BASH, "-c", f'{line}\necho "$VERIFY_STATE"'], capture_output=True, text=True, timeout=10,
+                         check=True, env={**os.environ, "VERIFY": verify})
+    assert res.stdout.strip() == state
