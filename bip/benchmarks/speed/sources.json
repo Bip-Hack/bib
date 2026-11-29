@@ -1,0 +1,94 @@
+{
+  "gg2": [
+    {
+      "name": "Qwen3.5-2B-Q4_K_M.gguf",
+      "bytes": 1280835840,
+      "sha256_lfs": "aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223",
+      "url": "https://huggingface.co/unsloth/Qwen3.5-2B-GGUF/resolve/f6d5376be1edb4d416d56da11e5397a961aca8ae/Qwen3.5-2B-Q4_K_M.gguf"
+    }
+  ],
+  "gg4": [
+    {
+      "name": "Qwen3.5-4B-Q4_K_M.gguf",
+      "bytes": 2740937888,
+      "sha256_lfs": "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4",
+      "url": "https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/resolve/e87f176479d0855a907a41277aca2f8ee7a09523/Qwen3.5-4B-Q4_K_M.gguf"
+    }
+  ],
+  "mx2": [
+    {
+      "name": "chat_template.jinja",
+      "bytes": 7755,
+      "sha256_lfs": null,
+      "url": "https://huggingface.co/bobkitchen/Qwen3.5-2B-Text-4bit/resolve/d72a43eff6c8c52e805e7b9a5c84e349baf78a5f/chat_template.jinja"
+    },
+    {
+      "name": "config.json",
+      "bytes": 2625,
+      "sha256_lfs": null,
+      "url": "https://huggingface.co/bobkitchen/Qwen3.5-2B-Text-4bit/resolve/d72a43eff6c8c52e805e7b9a5c84e349baf78a5f/config.json"
+    },
+    {
+      "name": "model.safetensors",
+      "bytes": 1059409541,
+      "sha256_lfs": "49db083cc629fd6769b516f5be81e87327d934dd15d4adf565cefdbb3b718450",
+      "url": "https://huggingface.co/bobkitchen/Qwen3.5-2B-Text-4bit/resolve/d72a43eff6c8c52e805e7b9a5c84e349baf78a5f/model.safetensors"
+    },
+    {
+      "name": "model.safetensors.index.json",
+      "bytes": 60786,
+      "sha256_lfs": null,
+      "url": "https://huggingface.co/bobkitchen/Qwen3.5-2B-Text-4bit/resolve/d72a43eff6c8c52e805e7b9a5c84e349baf78a5f/model.safetensors.index.json"
+    },
+    {
+      "name": "tokenizer.json",
+      "bytes": 19989343,
+      "sha256_lfs": "87a7830d63fcf43bf241c3c5242e96e62dd3fdc29224ca26fed8ea333db72de4",
+      "url": "https://huggingface.co/bobkitchen/Qwen3.5-2B-Text-4bit/resolve/d72a43eff6c8c52e805e7b9a5c84e349baf78a5f/tokenizer.json"
+    },
+    {
+      "name": "tokenizer_config.json",
+      "bytes": 1135,
+      "sha256_lfs": null,
+      "url": "https://huggingface.co/bobkitchen/Qwen3.5-2B-Text-4bit/resolve/d72a43eff6c8c52e805e7b9a5c84e349baf78a5f/tokenizer_config.json"
+    }
+  ],
+  "mx4": [
+    {
+      "name": "chat_template.jinja",
+      "bytes": 7756,
+      "sha256_lfs": null,
+      "url": "https://huggingface.co/bobkitchen/Qwen3.5-4B-Text-4bit/resolve/bbad837ea6c860d8258fdee0cf31ed48165d64fd/chat_template.jinja"
+    },
+    {
+      "name": "config.json",
+      "bytes": 2878,
+      "sha256_lfs": null,
+      "url": "https://huggingface.co/bobkitchen/Qwen3.5-4B-Text-4bit/resolve/bbad837ea6c860d8258fdee0cf31ed48165d64fd/config.json"
+    },
+    {
+      "name": "model.safetensors",
+      "bytes": 2367244781,
+      "sha256_lfs": "6626ef65bc697df9217e91372430cef39772ffda804f37f9825e453b15c2414a",
+      "url": "https://huggingface.co/bobkitchen/Qwen3.5-4B-Text-4bit/resolve/bbad837ea6c860d8258fdee0cf31ed48165d64fd/model.safetensors"
+    },
+    {
+      "name": "model.safetensors.index.json",
+      "bytes": 81008,
+      "sha256_lfs": null,
+      "url": "https://huggingface.co/bobkitchen/Qwen3.5-4B-Text-4bit/resolve/bbad837ea6c860d8258fdee0cf31ed48165d64fd/model.safetensors.index.json"
+    },
+    {
+      "name": "tokenizer.json",
+      "bytes": 19989343,
+      "sha256_lfs": "87a7830d63fcf43bf241c3c5242e96e62dd3fdc29224ca26fed8ea333db72de4",
+      "url": "https://huggingface.co/bobkitchen/Qwen3.5-4B-Text-4bit/resolve/bbad837ea6c860d8258fdee0cf31ed48165d64fd/tokenizer.json"
+    },
+    {
+      "name": "tokenizer_config.json",
+      "bytes": 1135,
+      "sha256_lfs": null,
+      "url": "https://huggingface.co/bobkitchen/Qwen3.5-4B-Text-4bit/resolve/bbad837ea6c860d8258fdee0cf31ed48165d64fd/tokenizer_config.json"
+    }
+  ]
+}

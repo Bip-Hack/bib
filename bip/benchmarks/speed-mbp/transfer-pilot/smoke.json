@@ -1,0 +1,8 @@
+{
+  "url": "http://127.0.0.1:8080/v1/chat/completions",
+  "http": 200,
+  "response": "Yes",
+  "tokens": 2,
+  "pid": 21074,
+  "server_stopped": true
+}

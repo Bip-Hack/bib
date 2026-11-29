@@ -1,0 +1,28 @@
+{
+  "verified_sha256_files": [
+    "data/speed-models/gg2/Qwen3.5-2B-Q4_K_M.gguf",
+    "data/speed-models/mx2/chat_template.jinja",
+    "data/speed-models/mx2/config.json",
+    "data/speed-models/mx2/model.safetensors",
+    "data/speed-models/mx2/model.safetensors.index.json",
+    "data/speed-models/mx2/tokenizer.json",
+    "data/speed-models/mx2/tokenizer_config.json",
+    "data/speed-models/mx4/chat_template.jinja",
+    "data/speed-models/mx4/config.json",
+    "data/speed-models/mx4/model.safetensors",
+    "data/speed-models/mx4/model.safetensors.index.json",
+    "data/speed-models/mx4/tokenizer.json",
+    "data/speed-models/mx4/tokenizer_config.json",
+    "out/speed-bench/bench.py",
+    "out/speed-bench/common.py",
+    "out/speed-bench/mlx_trial.py",
+    "out/speed-bench/llama_trial.py",
+    "out/speed-bench/prompts.json",
+    "out/speed-bench/tools.json",
+    "out/speed-bench/screen.txt",
+    "out/speed-bench/requirements.lock",
+    "out/speed-bench/sources.json",
+    "out/speed-bench/verify.py",
+    "out/speed-bench/score.py"
+  ]
+}

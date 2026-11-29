@@ -1,0 +1,160 @@
+{
+  "timestamp": "2026-11-28T17:58:00Z",
+  "stage": "iter0_slm_and_iter1_synth_running",
+  "starting_balance_usd": 200.0,
+  "current_balance_usd": 198.14,
+  "spent_usd": 0.19,
+  "estimated_dry_run_total_usd": 9.17,
+  "budget_cap_usd": 120.0,
+  "min_remaining_balance_usd": 80.0,
+  "teacher_model": "zai.glm-5.3-low-thinking",
+  "seed_dataset_id": "3267832e-8178-4065-a451-c65702fea9ee",
+  "iter0": {
+    "teacher_eval_job_id": "7cc4418d-c43f-4a69-8fea-117e4b1e6152",
+    "teacher_eval_status": "JOB_SUCCESS",
+    "smoke_synth_dataset_id": "1f328584-cd17-4c0b-a54f-d8d1f8a12391",
+    "smoke_synth_status": "JOB_SUCCESS",
+    "smoke_job_id": "8c029208-aa1b-4c65-af3d-163dc2e1a704",
+    "model_id": "8c029208-aa1b-4c65-af3d-163dc2e1a704",
+    "status": "JOB_RUNNING",
+    "dry_run_estimates_usd": {
+      "teacher_eval": 2.45,
+      "smoke_synth_128": 0.52,
+      "smoke_slm_128": 0.2
+    },
+    "scores": {
+      "teacher_evaluation": {
+        "eval_turn_by_turn_rows": 146,
+        "rouge": 0.8256,
+        "tool_call_equivalence": 0.7397,
+        "binary_tool_call": 0.7397,
+        "staged_tool_call": 0.8633,
+        "llm_as_a_judge": 0.8219,
+        "llm_as_a_judge_reference_free": 0.8699,
+        "preamble_with_tool_calls": 0,
+        "empty_predictions": 0
+      },
+      "smoke_synth_128": {
+        "generated_rows": 142,
+        "total_train_rows": 226,
+        "validation_acceptance_rate": 0.9595,
+        "unique_tools": 21,
+        "multi_tool_turns": 50,
+        "text_only_turns": 121,
+        "preamble_with_tool_calls": 0,
+        "web_query_gt_12w": 0,
+        "web_query_pii": 0
+      },
+      "smoke_slm_128": "pending_completion"
+    },
+    "notes": "Teacher-eval and smoke-128 synthgen succeeded cleanly (0 format/PII errors, 95.95% synthgen acceptance). Smoke-128 SLM (Qwen3.5-2B, 8c029208-aa1b-4c65-af3d-163dc2e1a704) is JOB_RUNNING on SkyPilot GPU since 17:43:39Z; poll with `./distil/run_distil_pipeline.sh poll-live`."
+  },
+  "iter1": [
+    {
+      "stage": "1A_shared_synthgen_1500",
+      "config": "distil/config-qwen35-2b.yaml",
+      "model_id": null,
+      "job_id": "0120a152-cf09-4b15-bbb5-27373f92f146",
+      "status": "JOB_RUNNING",
+      "dry_run_estimate_usd": 6.0,
+      "notes": "Shared 1500-row synthetic dataset for both Qwen3.5-2B and Qwen3-1.7B. Confirmed running cleanly: 145/150 accepted (96.7%) after 4 batches (~29 rows/min, ETA ~45 min)."
+    },
+    {
+      "stage": "1B_slm_qwen35_2b",
+      "config": "distil/config-qwen35-2b.yaml",
+      "model_id": null,
+      "job_id": null,
+      "status": "WAITING_FOR_SYNTHGEN_0120a152",
+      "dry_run_estimate_usd": 1.5,
+      "notes": "Launch via `./distil/run_distil_pipeline.sh iter1 3267832e-8178-4065-a451-c65702fea9ee 0120a152-cf09-4b15-bbb5-27373f92f146` once 0120a152 reaches JOB_SUCCESS."
+    },
+    {
+      "stage": "1B_slm_qwen3_1.7b",
+      "config": "distil/config-qwen3-1.7b.yaml",
+      "model_id": null,
+      "job_id": null,
+      "status": "WAITING_FOR_SYNTHGEN_0120a152",
+      "dry_run_estimate_usd": 1.5,
+      "notes": "Parallel safety net; launches in the same `iter1` command on shared 1500-row dataset 0120a152."
+    }
+  ],
+  "ai2_dry_run": {
+    "lora_dry_run_ok": true,
+    "peft_merge_ok": true,
+    "mlx_q4_ok": true,
+    "mlx_q8_ok": true,
+    "qwen3_17b_merge_and_mlx_ok": true,
+    "venv_path": "~/bip_distil_work/.venv",
+    "versions": {
+      "mlx": "0.32.5",
+      "mlx_lm": "0.32.2",
+      "transformers": "5.24.1",
+      "peft": "0.22.0",
+      "torch": "2.15.0"
+    },
+    "base_model_cache_path": "/Users/ai2macstudio/.cache/huggingface/hub/models--Qwen--Qwen3.5-2B/snapshots/15852e8c16360a2fea060d615a32b45270f8a8fc",
+    "qwen3_17b_cache_path": "/Users/ai2macstudio/.cache/huggingface/hub/models--Qwen--Qwen3-1.7B/snapshots/70d244cc86ccca08cf5af4e1e306ecf908b1ad5e",
+    "lora_dry_run_metrics": {
+      "model": "~/bip_distil_work/dummy_export/mlx/q4-g64",
+      "iters": 4,
+      "batch_size": 1,
+      "num_layers": 8,
+      "max_seq_length": 3584,
+      "mask_prompt": true,
+      "val_loss_iter1": 0.694,
+      "val_loss_iter4": 0.157,
+      "saved_adapter": "~/bip_distil_work/lora_dry_run_adapter/adapters.safetensors"
+    },
+    "mlx_verify_qwen35_2b": {
+      "q4_g64": {
+        "bits_per_weight": 4.503,
+        "load_s": 0.56,
+        "prefix_tokens": 2509,
+        "gen_ms_64tok": 111.0,
+        "cache_invariance": true,
+        "deterministic_replay": true,
+        "enable_thinking_false_verified": true
+      },
+      "q8_g64": {
+        "bits_per_weight": 8.502,
+        "load_s": 0.64,
+        "prefix_tokens": 2509,
+        "gen_ms_64tok": 115.9,
+        "cache_invariance": true,
+        "deterministic_replay": true,
+        "enable_thinking_false_verified": true
+      }
+    },
+    "quirks_found": [
+      "CRITICAL (Qwen3.5-2B chat template): Calling tokenizer.apply_chat_template([{'role': 'system', ...}], tools=TOOLS) without a user message raises jinja2.exceptions.TemplateError: 'No user query found in messages.' (hit inside distil/merge_and_convert_mlx.py:verify_mlx_checkpoint line 226). Fix for Wave 2 runtime & merge_and_convert_mlx.py: render [system, user] and slice prefix_text = rendered.split('<|im_start|>user\\n', 1)[0]. Qwen3-1.7B passes merge_and_convert_mlx.py --verify unmodified.",
+      "Qwen3.5-2B enable_thinking=False emits a closed empty think block '<|im_start|>assistant\\n<think>\\n\\n</think>\\n\\n' at prompt tail.",
+      "Local mlx_lm.lora on Bip requires --max-seq-length >= 3584 because SYSTEM_PROMPT + 21 TOOLS alone is 2,509 tokens (1536 truncates all targets -> NaN loss under --mask-prompt). Qwen3.5 GatedDeltaNet sequential backward pass in mlx_lm 0.32.2 runs ~40s/iter at 2800 seq len, whereas inference is 111ms."
+    ],
+    "notes": "Verified full PEFT AutoModelForImageTextToText merge -> mlx_lm convert Q4/Q8 -> prefix-cache deepcopy invariance + generation on Qwen3.5-2B, full AutoModelForCausalLM merge -> MLX Q4/Q8 --verify on Qwen3-1.7B, and local mlx_lm.lora dry-run on M5 Ultra ai2."
+  },
+  "next_actions": [
+    "Run `./distil/run_distil_pipeline.sh poll-live` to inspect smoke-128 SLM (8c029208-aa1b-4c65-af3d-163dc2e1a704) base vs tuned metrics once finished, and track Iter 1 synthgen (0120a152-cf09-4b15-bbb5-27373f92f146, ETA ~18:42Z).",
+    "Once 0120a152-cf09-4b15-bbb5-27373f92f146 reaches JOB_SUCCESS, launch both Iter 1 SLMs (Qwen3.5-2B + Qwen3-1.7B) with one command: `./distil/run_distil_pipeline.sh iter1 3267832e-8178-4065-a451-c65702fea9ee 0120a152-cf09-4b15-bbb5-27373f92f146`.",
+    "Patch Qwen3.5-2B prefix-cache split in `distil/merge_and_convert_mlx.py:verify_mlx_checkpoint` (and runtime) to render `[system, user]` and split on `<|im_start|>user\\n` before running `--verify` on Qwen3.5-2B exports.",
+    "When SLMs finish, download + merge + convert to Q4/Q8 on ai2 via `./distil/run_distil_pipeline.sh download-and-merge <slm_id> <run_name>` (both Qwen/Qwen3.5-2B and Qwen/Qwen3-1.7B are already pre-cached on ai2)."
+  ],
+  "iter1_synth_status": "JOB_SUCCESS",
+  "iter1_slms": [
+    {
+      "name": "distil_iter1_qwen35_2b",
+      "model": "Qwen3.5-2B",
+      "config": "config-qwen35-2b.yaml",
+      "slm_id": "35a12288-b0a2-4844-b70f-7bd96c444aeb",
+      "dry_run_cost_usd": 1.66,
+      "status": "JOB_RUNNING"
+    },
+    {
+      "name": "distil_iter1_qwen3_1_7b",
+      "model": "Qwen3-1.7B",
+      "config": "config-qwen3-1.7b.yaml",
+      "slm_id": "c9b13b87-a6c4-4921-9c20-568594449d09",
+      "dry_run_cost_usd": 1.66,
+      "status": "JOB_RUNNING"
+    }
+  ]
+}

@@ -1,0 +1,106 @@
+[2026-11-28T19:46:33Z] Starting FRESH Iter 3 patch run: target=20, concurrency=16
+[2026-11-28T19:46:48Z] PROGRESS: 0/20 (0.0% acc, 0 rej), rate=0.0/min, eta=0.0m, q=0, max_jacc=0.0000 | rem=['system_toggle_toggle=0/2', 'omit_event_duration=0/2', 'omit_find_folder=0/2', 'omit_timer_label=0/1', 'omit_reminder_due=0/1', 'omit_scroll_amount=0/1'] | top_rej=[]
+[2026-11-28T19:47:03Z] PROGRESS: 8/20 (100.0% acc, 0 rej), rate=16.0/min, eta=0.8m, q=0, max_jacc=0.2500 | rem=['omit_scroll_amount=0/1', 'omit_menu_app=0/1', 'volume_unmute=0/1', 'web_search_maps=0/2', 'media_prev_toggle=0/1', 'invoke_menu_ellipses=0/2'] | top_rej=[]
+[2026-11-28T19:47:18Z] PROGRESS: 11/20 (100.0% acc, 0 rej), rate=14.7/min, eta=0.6m, q=0, max_jacc=0.2500 | rem=['omit_menu_app=0/1', 'web_search_maps=0/2', 'invoke_menu_ellipses=0/2', 'quit_unsaved_vs_clean=0/1', 'anti_fp_safe=0/1', 'asr_tricky=0/1'] | top_rej=[]
+[2026-11-28T19:47:33Z] PROGRESS: 17/20 (100.0% acc, 0 rej), rate=17.0/min, eta=0.2m, q=0, max_jacc=0.2500 | rem=['anti_fp_safe=0/1', 'asr_tricky=0/1', 'compound_3to5=0/1'] | top_rej=[]
+[2026-11-28T19:47:47Z] === SURGICAL COVERAGE BEFORE -> AFTER (train_iter2_neon -> train_iter3_neon) ===
+[2026-11-28T19:47:47Z]   total_rows: 2284 -> 2304 (+20)
+[2026-11-28T19:47:47Z]   system_toggle.toggle: 0 -> 2 (+2)
+[2026-11-28T19:47:47Z]   create_event.without_duration_min: 1 -> 3 (+2)
+[2026-11-28T19:47:47Z]   find_files.without_folder: 2 -> 4 (+2)
+[2026-11-28T19:47:47Z]   start_timer.without_label: 10 -> 12 (+2)
+[2026-11-28T19:47:47Z]   create_reminder.without_due_iso: 14 -> 15 (+1)
+[2026-11-28T19:47:47Z]   scroll.without_amount: 16 -> 17 (+1)
+[2026-11-28T19:47:47Z]   scroll.dir_left: 1 -> 1 (+0)
+[2026-11-28T19:47:47Z]   invoke_menu.without_app: 130 -> 133 (+3)
+[2026-11-28T19:47:47Z]   invoke_menu.has_ellipsis: 8 -> 9 (+1)
+[2026-11-28T19:47:47Z]   invoke_menu.exact_standard_paths: 6 -> 8 (+2)
+[2026-11-28T19:47:47Z]   invoke_menu.path:File > Export as PDF...: 5 -> 6 (+1)
+[2026-11-28T19:47:47Z]   invoke_menu.path:File > Export To > PDF...: 1 -> 1 (+0)
+[2026-11-28T19:47:47Z]   invoke_menu.path:File > Save...: 0 -> 0 (+0)
+[2026-11-28T19:47:47Z]   invoke_menu.path:Edit > Find > Find...: 0 -> 0 (+0)
+[2026-11-28T19:47:47Z]   invoke_menu.path:View > Enter Full Screen: 0 -> 0 (+0)
+[2026-11-28T19:47:47Z]   invoke_menu.path:Format > Font > Show Fonts: 0 -> 1 (+1)
+[2026-11-28T19:47:47Z]   set_volume.unmute: 2 -> 3 (+1)
+[2026-11-28T19:47:47Z]   web_search.maps: 6 -> 8 (+2)
+[2026-11-28T19:47:47Z]   media_control.previous: 4 -> 4 (+0)
+[2026-11-28T19:47:47Z]   media_control.toggle: 7 -> 8 (+1)
+[2026-11-28T19:47:47Z]   quit_unsaved_confirm: 23 -> 23 (+0)
+[2026-11-28T19:47:47Z]   quit_app_total: 62 -> 63 (+1)
+[2026-11-28T19:47:47Z]   compound_3to5_rows: 383 -> 384 (+1)
+[2026-11-28T19:47:47Z]   asr_figma: 7 -> 8 (+1)
+[2026-11-28T19:47:47Z]   asr_thunderbolt: 0 -> 0 (+0)
+[2026-11-28T19:47:47Z]   asr_slak: 33 -> 33 (+0)
+[2026-11-28T19:47:47Z]   asr_keynote: 44 -> 44 (+0)
+[2026-11-28T19:47:47Z]   asr_five_mins: 7 -> 7 (+0)
+[2026-11-28T19:47:47Z] DONE: patch=20 (merged=20, rej=0), total=2304, tools=21/21, val_errs=0, leakage=0 (patch_max_jacc=0.2778, merged_max_jacc=0.6250), elapsed=73.8s
+[2026-11-28T19:48:11Z] Resumed Iter 3 checkpoint: 20/520 verified patch rows (max_test_jaccard=0.2778)
+[2026-11-28T19:48:27Z] Resumed Iter 3 checkpoint: 20/520 verified patch rows (max_test_jaccard=0.2778)
+[2026-11-28T19:48:42Z] PROGRESS: 20/520 (0.0% acc, 0 rej), rate=0.0/min, eta=0.0m, q=0, max_jacc=0.2778 | rem=['system_toggle_toggle=2/58', 'omit_event_duration=2/42', 'omit_find_folder=2/42', 'omit_timer_label=1/37', 'omit_reminder_due=1/23', 'omit_scroll_amount=1/19'] | top_rej=[]
+[2026-11-28T19:48:57Z] PROGRESS: 37/520 (94.4% acc, 1 rej), rate=33.9/min, eta=14.2m, q=2, max_jacc=0.3684 | rem=['system_toggle_toggle=2/58', 'omit_event_duration=2/42', 'omit_find_folder=2/42', 'omit_timer_label=8/37', 'omit_reminder_due=1/23', 'omit_scroll_amount=1/19'] | top_rej=[('leakage_word_jaccard', 1)]
+[2026-11-28T19:49:12Z] PROGRESS: 56/520 (94.7% acc, 2 rej), rate=47.9/min, eta=9.7m, q=0, max_jacc=0.5000 | rem=['system_toggle_toggle=2/58', 'omit_event_duration=2/42', 'omit_find_folder=2/42', 'omit_timer_label=12/37', 'omit_reminder_due=1/23', 'omit_scroll_amount=1/19'] | top_rej=[('leakage_word_jaccard', 1), ('semantic:omit_menu_wrong_tool', 1)]
+[2026-11-28T19:49:27Z] PROGRESS: 64/520 (95.7% acc, 2 rej), rate=43.9/min, eta=10.4m, q=22, max_jacc=0.5000 | rem=['system_toggle_toggle=2/58', 'omit_event_duration=2/42', 'omit_find_folder=2/42', 'omit_timer_label=12/37', 'omit_reminder_due=1/23', 'omit_scroll_amount=1/19'] | top_rej=[('leakage_word_jaccard', 1), ('semantic:omit_menu_wrong_tool', 1)]
+[2026-11-28T19:49:42Z] PROGRESS: 74/520 (96.4% acc, 2 rej), rate=43.2/min, eta=10.3m, q=36, max_jacc=0.5000 | rem=['system_toggle_toggle=2/58', 'omit_event_duration=2/42', 'omit_find_folder=2/42', 'omit_timer_label=12/37', 'omit_reminder_due=1/23', 'omit_scroll_amount=1/19'] | top_rej=[('leakage_word_jaccard', 1), ('semantic:omit_menu_wrong_tool', 1)]
+[2026-11-28T19:49:57Z] PROGRESS: 88/520 (97.1% acc, 2 rej), rate=45.3/min, eta=9.5m, q=46, max_jacc=0.5000 | rem=['system_toggle_toggle=6/58', 'omit_event_duration=2/42', 'omit_find_folder=2/42', 'omit_timer_label=12/37', 'omit_reminder_due=1/23', 'omit_scroll_amount=1/19'] | top_rej=[('leakage_word_jaccard', 1), ('semantic:omit_menu_wrong_tool', 1)]
+[2026-11-28T19:50:12Z] PROGRESS: 110/520 (93.8% acc, 6 rej), rate=51.4/min, eta=8.0m, q=20, max_jacc=0.5000 | rem=['system_toggle_toggle=14/58', 'omit_event_duration=2/42', 'omit_find_folder=2/42', 'omit_timer_label=12/37', 'omit_reminder_due=1/23', 'omit_scroll_amount=1/19'] | top_rej=[('stage2_empty_output', 4), ('leakage_word_jaccard', 1), ('semantic:omit_menu_wrong_tool', 1)]
+[2026-11-28T19:50:27Z] PROGRESS: 135/520 (95.0% acc, 6 rej), rate=57.5/min, eta=6.7m, q=31, max_jacc=0.5000 | rem=['system_toggle_toggle=14/58', 'omit_event_duration=2/42', 'omit_find_folder=2/42', 'omit_timer_label=12/37', 'omit_reminder_due=12/23', 'omit_scroll_amount=1/19'] | top_rej=[('stage2_empty_output', 4), ('leakage_word_jaccard', 1), ('semantic:omit_menu_wrong_tool', 1)]
+[2026-11-28T19:50:42Z] PROGRESS: 157/520 (95.8% acc, 6 rej), rate=60.8/min, eta=6.0m, q=21, max_jacc=0.5000 | rem=['system_toggle_toggle=14/58', 'omit_event_duration=3/42', 'omit_find_folder=2/42', 'omit_timer_label=12/37', 'omit_reminder_due=12/23', 'omit_scroll_amount=1/19'] | top_rej=[('stage2_empty_output', 4), ('leakage_word_jaccard', 1), ('semantic:omit_menu_wrong_tool', 1)]
+[2026-11-28T19:50:57Z] PROGRESS: 172/520 (96.2% acc, 6 rej), rate=60.8/min, eta=5.7m, q=54, max_jacc=0.5000 | rem=['system_toggle_toggle=14/58', 'omit_event_duration=14/42', 'omit_find_folder=4/42', 'omit_timer_label=12/37', 'omit_reminder_due=13/23', 'omit_scroll_amount=1/19'] | top_rej=[('stage2_empty_output', 4), ('leakage_word_jaccard', 1), ('semantic:omit_menu_wrong_tool', 1)]
+[2026-11-28T19:51:12Z] PROGRESS: 185/520 (96.5% acc, 6 rej), rate=60.0/min, eta=5.6m, q=41, max_jacc=0.5000 | rem=['system_toggle_toggle=14/58', 'omit_event_duration=14/42', 'omit_find_folder=9/42', 'omit_timer_label=12/37', 'omit_reminder_due=13/23', 'omit_scroll_amount=9/19'] | top_rej=[('stage2_empty_output', 4), ('leakage_word_jaccard', 1), ('semantic:omit_menu_wrong_tool', 1)]
+[2026-11-28T19:51:27Z] PROGRESS: 201/520 (96.8% acc, 6 rej), rate=60.3/min, eta=5.3m, q=61, max_jacc=0.5000 | rem=['system_toggle_toggle=26/58', 'omit_event_duration=14/42', 'omit_find_folder=12/42', 'omit_timer_label=12/37', 'omit_reminder_due=13/23', 'omit_scroll_amount=10/19'] | top_rej=[('stage2_empty_output', 4), ('leakage_word_jaccard', 1), ('semantic:omit_menu_wrong_tool', 1)]
+[2026-11-28T19:51:42Z] PROGRESS: 212/520 (97.0% acc, 6 rej), rate=59.0/min, eta=5.2m, q=62, max_jacc=0.5000 | rem=['system_toggle_toggle=26/58', 'omit_event_duration=14/42', 'omit_find_folder=13/42', 'omit_timer_label=12/37', 'omit_reminder_due=13/23', 'omit_scroll_amount=11/19'] | top_rej=[('stage2_empty_output', 4), ('leakage_word_jaccard', 1), ('semantic:omit_menu_wrong_tool', 1)]
+[2026-11-28T19:51:57Z] PROGRESS: 231/520 (97.2% acc, 6 rej), rate=60.3/min, eta=4.8m, q=67, max_jacc=0.5333 | rem=['system_toggle_toggle=26/58', 'omit_event_duration=14/42', 'omit_find_folder=13/42', 'omit_timer_label=16/37', 'omit_reminder_due=13/23', 'omit_scroll_amount=12/19'] | top_rej=[('stage2_empty_output', 4), ('leakage_word_jaccard', 1), ('semantic:omit_menu_wrong_tool', 1)]
+[2026-11-28T19:52:12Z] PROGRESS: 246/520 (97.0% acc, 7 rej), rate=60.2/min, eta=4.5m, q=75, max_jacc=0.5333 | rem=['system_toggle_toggle=26/58', 'omit_event_duration=21/42', 'omit_find_folder=13/42', 'omit_timer_label=24/37', 'omit_reminder_due=13/23', 'omit_scroll_amount=12/19'] | top_rej=[('stage2_empty_output', 5), ('leakage_word_jaccard', 1), ('semantic:omit_menu_wrong_tool', 1)]
+[2026-11-28T19:52:27Z] PROGRESS: 255/520 (96.7% acc, 8 rej), rate=58.7/min, eta=4.5m, q=101, max_jacc=0.5333 | rem=['system_toggle_toggle=26/58', 'omit_event_duration=26/42', 'omit_find_folder=17/42', 'omit_timer_label=24/37', 'omit_reminder_due=13/23', 'omit_scroll_amount=12/19'] | top_rej=[('stage2_empty_output', 6), ('leakage_word_jaccard', 1), ('semantic:omit_menu_wrong_tool', 1)]
+[2026-11-28T19:52:42Z] PROGRESS: 272/520 (96.6% acc, 9 rej), rate=59.3/min, eta=4.2m, q=95, max_jacc=0.5333 | rem=['system_toggle_toggle=26/58', 'omit_event_duration=26/42', 'omit_find_folder=20/42', 'omit_timer_label=24/37', 'omit_reminder_due=13/23', 'omit_scroll_amount=12/19'] | top_rej=[('stage2_empty_output', 7), ('leakage_word_jaccard', 1), ('semantic:omit_menu_wrong_tool', 1)]
+[2026-11-28T19:52:57Z] PROGRESS: 280/520 (96.7% acc, 9 rej), rate=57.8/min, eta=4.2m, q=111, max_jacc=0.5333 | rem=['system_toggle_toggle=26/58', 'omit_event_duration=26/42', 'omit_find_folder=20/42', 'omit_timer_label=24/37', 'omit_reminder_due=13/23', 'omit_scroll_amount=12/19'] | top_rej=[('stage2_empty_output', 7), ('leakage_word_jaccard', 1), ('semantic:omit_menu_wrong_tool', 1)]
+[2026-11-28T19:53:12Z] PROGRESS: 301/520 (96.9% acc, 9 rej), rate=59.1/min, eta=3.7m, q=114, max_jacc=0.5333 | rem=['system_toggle_toggle=26/58', 'omit_event_duration=26/42', 'omit_find_folder=22/42', 'omit_timer_label=24/37', 'omit_reminder_due=13/23', 'omit_scroll_amount=12/19'] | top_rej=[('stage2_empty_output', 7), ('leakage_word_jaccard', 1), ('semantic:omit_menu_wrong_tool', 1)]
+[2026-11-28T19:53:27Z] PROGRESS: 321/520 (96.8% acc, 10 rej), rate=60.2/min, eta=3.3m, q=115, max_jacc=0.5333 | rem=['system_toggle_toggle=38/58', 'omit_event_duration=26/42', 'omit_find_folder=24/42', 'omit_timer_label=24/37', 'omit_reminder_due=13/23', 'omit_scroll_amount=12/19'] | top_rej=[('stage2_empty_output', 8), ('leakage_word_jaccard', 1), ('semantic:omit_menu_wrong_tool', 1)]
+[2026-11-28T19:53:42Z] PROGRESS: 343/520 (97.0% acc, 10 rej), rate=61.5/min, eta=2.9m, q=117, max_jacc=0.5333 | rem=['system_toggle_toggle=38/58', 'omit_event_duration=26/42', 'omit_find_folder=24/42', 'omit_timer_label=24/37', 'omit_reminder_due=13/23', 'omit_scroll_amount=12/19'] | top_rej=[('stage2_empty_output', 8), ('leakage_word_jaccard', 1), ('semantic:omit_menu_wrong_tool', 1)]
+[2026-11-28T19:53:57Z] PROGRESS: 362/520 (96.9% acc, 11 rej), rate=62.2/min, eta=2.5m, q=96, max_jacc=0.5333 | rem=['system_toggle_toggle=38/58', 'omit_event_duration=26/42', 'omit_find_folder=24/42', 'omit_timer_label=24/37', 'omit_reminder_due=21/23', 'omit_scroll_amount=12/19'] | top_rej=[('stage2_empty_output', 8), ('leakage_word_jaccard', 1), ('semantic:omit_menu_wrong_tool', 1), ('dup_word_jaccard', 1)]
+[2026-11-28T19:54:12Z] PROGRESS: 367/520 (96.4% acc, 13 rej), rate=60.3/min, eta=2.5m, q=121, max_jacc=0.5333 | rem=['system_toggle_toggle=38/58', 'omit_event_duration=26/42', 'omit_find_folder=24/42', 'omit_timer_label=24/37', 'omit_scroll_amount=12/19', 'omit_menu_app=20/36'] | top_rej=[('stage2_empty_output', 9), ('semantic:omit_menu_wrong_tool', 2), ('leakage_word_jaccard', 1), ('dup_word_jaccard', 1)]
+[2026-11-28T19:54:27Z] PROGRESS: 384/520 (95.8% acc, 16 rej), rate=60.6/min, eta=2.2m, q=113, max_jacc=0.5333 | rem=['system_toggle_toggle=38/58', 'omit_event_duration=26/42', 'omit_find_folder=24/42', 'omit_timer_label=24/37', 'omit_scroll_amount=12/19', 'omit_menu_app=24/36'] | top_rej=[('stage2_empty_output', 9), ('semantic:omit_menu_wrong_tool', 2), ('dup_word_jaccard', 2), ('dup_norm_cmd', 2)]
+[2026-11-28T19:54:42Z] PROGRESS: 394/520 (95.9% acc, 16 rej), rate=59.8/min, eta=2.1m, q=133, max_jacc=0.5333 | rem=['system_toggle_toggle=38/58', 'omit_event_duration=26/42', 'omit_find_folder=28/42', 'omit_timer_label=24/37', 'omit_scroll_amount=12/19', 'omit_menu_app=25/36'] | top_rej=[('stage2_empty_output', 9), ('semantic:omit_menu_wrong_tool', 2), ('dup_word_jaccard', 2), ('dup_norm_cmd', 2)]
+[2026-11-28T19:54:57Z] PROGRESS: 403/520 (96.0% acc, 16 rej), rate=58.9/min, eta=2.0m, q=136, max_jacc=0.5333 | rem=['system_toggle_toggle=38/58', 'omit_event_duration=28/42', 'omit_find_folder=32/42', 'omit_timer_label=24/37', 'omit_scroll_amount=12/19', 'omit_menu_app=26/36'] | top_rej=[('stage2_empty_output', 9), ('semantic:omit_menu_wrong_tool', 2), ('dup_word_jaccard', 2), ('dup_norm_cmd', 2)]
+[2026-11-28T19:55:12Z] PROGRESS: 423/520 (95.7% acc, 18 rej), rate=59.7/min, eta=1.6m, q=114, max_jacc=0.5333 | rem=['system_toggle_toggle=38/58', 'omit_event_duration=35/42', 'omit_find_folder=34/42', 'omit_timer_label=35/37', 'omit_scroll_amount=12/19', 'omit_menu_app=26/36'] | top_rej=[('stage2_empty_output', 11), ('semantic:omit_menu_wrong_tool', 2), ('dup_word_jaccard', 2), ('dup_norm_cmd', 2)]
+[2026-11-28T19:55:27Z] PROGRESS: 440/520 (95.7% acc, 19 rej), rate=60.0/min, eta=1.3m, q=95, max_jacc=0.5333 | rem=['system_toggle_toggle=38/58', 'omit_event_duration=38/42', 'omit_find_folder=34/42', 'omit_timer_label=36/37', 'omit_menu_app=26/36', 'volume_unmute=30/34'] | top_rej=[('stage2_empty_output', 12), ('semantic:omit_menu_wrong_tool', 2), ('dup_word_jaccard', 2), ('dup_norm_cmd', 2)]
+[2026-11-28T19:55:42Z] PROGRESS: 462/520 (95.9% acc, 19 rej), rate=60.9/min, eta=1.0m, q=93, max_jacc=0.5333 | rem=['system_toggle_toggle=50/58', 'omit_event_duration=38/42', 'omit_find_folder=34/42', 'omit_timer_label=36/37', 'omit_menu_app=26/36', 'web_search_maps=38/43'] | top_rej=[('stage2_empty_output', 12), ('semantic:omit_menu_wrong_tool', 2), ('dup_word_jaccard', 2), ('dup_norm_cmd', 2)]
+[2026-11-28T19:55:57Z] PROGRESS: 472/520 (95.8% acc, 20 rej), rate=60.2/min, eta=0.8m, q=87, max_jacc=0.5333 | rem=['system_toggle_toggle=50/58', 'omit_event_duration=38/42', 'omit_find_folder=34/42', 'omit_timer_label=36/37', 'omit_menu_app=26/36', 'web_search_maps=38/43'] | top_rej=[('stage2_empty_output', 13), ('semantic:omit_menu_wrong_tool', 2), ('dup_word_jaccard', 2), ('dup_norm_cmd', 2)]
+[2026-11-28T19:56:12Z] PROGRESS: 479/520 (95.4% acc, 22 rej), rate=59.2/min, eta=0.7m, q=113, max_jacc=0.5333 | rem=['system_toggle_toggle=50/58', 'omit_event_duration=38/42', 'omit_find_folder=35/42', 'omit_timer_label=36/37', 'omit_menu_app=26/36', 'web_search_maps=38/43'] | top_rej=[('stage2_empty_output', 14), ('semantic:omit_menu_wrong_tool', 2), ('dup_word_jaccard', 2), ('dup_norm_cmd', 2)]
+[2026-11-28T19:56:27Z] PROGRESS: 490/520 (95.5% acc, 22 rej), rate=58.7/min, eta=0.5m, q=112, max_jacc=0.5333 | rem=['system_toggle_toggle=54/58', 'omit_event_duration=38/42', 'omit_timer_label=36/37', 'omit_menu_app=26/36', 'web_search_maps=38/43', 'media_prev_toggle=25/28'] | top_rej=[('stage2_empty_output', 14), ('semantic:omit_menu_wrong_tool', 2), ('dup_word_jaccard', 2), ('dup_norm_cmd', 2)]
+[2026-11-28T19:56:42Z] PROGRESS: 494/520 (95.6% acc, 22 rej), rate=57.4/min, eta=0.5m, q=112, max_jacc=0.5333 | rem=['omit_event_duration=38/42', 'omit_timer_label=36/37', 'omit_menu_app=26/36', 'web_search_maps=38/43', 'media_prev_toggle=25/28', 'anti_fp_safe=25/28'] | top_rej=[('stage2_empty_output', 14), ('semantic:omit_menu_wrong_tool', 2), ('dup_word_jaccard', 2), ('dup_norm_cmd', 2)]
+[2026-11-28T19:56:57Z] PROGRESS: 499/520 (95.4% acc, 23 rej), rate=56.3/min, eta=0.4m, q=140, max_jacc=0.5333 | rem=['omit_event_duration=38/42', 'omit_timer_label=36/37', 'omit_menu_app=29/36', 'web_search_maps=38/43', 'media_prev_toggle=27/28', 'anti_fp_safe=25/28'] | top_rej=[('stage2_empty_output', 15), ('semantic:omit_menu_wrong_tool', 2), ('dup_word_jaccard', 2), ('dup_norm_cmd', 2)]
+[2026-11-28T19:57:12Z] PROGRESS: 508/520 (95.3% acc, 24 rej), rate=55.8/min, eta=0.2m, q=117, max_jacc=0.5333 | rem=['omit_event_duration=38/42', 'omit_menu_app=31/36', 'anti_fp_safe=25/28'] | top_rej=[('stage2_empty_output', 15), ('semantic:omit_menu_wrong_tool', 3), ('dup_word_jaccard', 2), ('dup_norm_cmd', 2)]
+[2026-11-28T19:57:27Z] PROGRESS: 513/520 (95.2% acc, 25 rej), rate=54.8/min, eta=0.1m, q=95, max_jacc=0.5333 | rem=['omit_event_duration=39/42', 'omit_menu_app=32/36'] | top_rej=[('stage2_empty_output', 16), ('semantic:omit_menu_wrong_tool', 3), ('dup_word_jaccard', 2), ('dup_norm_cmd', 2)]
+[2026-11-28T19:57:42Z] PROGRESS: 519/520 (95.0% acc, 26 rej), rate=53.9/min, eta=0.0m, q=99, max_jacc=0.5333 | rem=['omit_menu_app=35/36'] | top_rej=[('stage2_empty_output', 16), ('semantic:omit_menu_wrong_tool', 3), ('dup_norm_cmd', 3), ('dup_word_jaccard', 2)]
+[2026-11-28T19:57:56Z] === SURGICAL COVERAGE BEFORE -> AFTER (train_iter2_neon -> train_iter3_neon) ===
+[2026-11-28T19:57:56Z]   total_rows: 2284 -> 2804 (+520)
+[2026-11-28T19:57:56Z]   system_toggle.toggle: 0 -> 65 (+65)
+[2026-11-28T19:57:56Z]   create_event.without_duration_min: 1 -> 47 (+46)
+[2026-11-28T19:57:56Z]   find_files.without_folder: 2 -> 50 (+48)
+[2026-11-28T19:57:56Z]   start_timer.without_label: 10 -> 57 (+47)
+[2026-11-28T19:57:56Z]   create_reminder.without_due_iso: 14 -> 42 (+28)
+[2026-11-28T19:57:56Z]   scroll.without_amount: 16 -> 35 (+19)
+[2026-11-28T19:57:56Z]   scroll.dir_left: 1 -> 7 (+6)
+[2026-11-28T19:57:56Z]   invoke_menu.without_app: 130 -> 196 (+66)
+[2026-11-28T19:57:56Z]   invoke_menu.has_ellipsis: 8 -> 38 (+30)
+[2026-11-28T19:57:56Z]   invoke_menu.exact_standard_paths: 6 -> 52 (+46)
+[2026-11-28T19:57:56Z]   invoke_menu.path:File > Export as PDF...: 5 -> 13 (+8)
+[2026-11-28T19:57:56Z]   invoke_menu.path:File > Export To > PDF...: 1 -> 9 (+8)
+[2026-11-28T19:57:56Z]   invoke_menu.path:File > Save...: 0 -> 7 (+7)
+[2026-11-28T19:57:56Z]   invoke_menu.path:Edit > Find > Find...: 0 -> 7 (+7)
+[2026-11-28T19:57:56Z]   invoke_menu.path:View > Enter Full Screen: 0 -> 8 (+8)
+[2026-11-28T19:57:56Z]   invoke_menu.path:Format > Font > Show Fonts: 0 -> 8 (+8)
+[2026-11-28T19:57:56Z]   set_volume.unmute: 2 -> 42 (+40)
+[2026-11-28T19:57:56Z]   web_search.maps: 6 -> 49 (+43)
+[2026-11-28T19:57:56Z]   media_control.previous: 4 -> 22 (+18)
+[2026-11-28T19:57:56Z]   media_control.toggle: 7 -> 25 (+18)
+[2026-11-28T19:57:56Z]   quit_unsaved_confirm: 23 -> 36 (+13)
+[2026-11-28T19:57:56Z]   quit_app_total: 62 -> 73 (+11)
+[2026-11-28T19:57:56Z]   compound_3to5_rows: 383 -> 413 (+30)
+[2026-11-28T19:57:56Z]   asr_figma: 7 -> 13 (+6)
+[2026-11-28T19:57:56Z]   asr_thunderbolt: 0 -> 6 (+6)
+[2026-11-28T19:57:56Z]   asr_slak: 33 -> 38 (+5)
+[2026-11-28T19:57:56Z]   asr_keynote: 44 -> 48 (+4)
+[2026-11-28T19:57:56Z]   asr_five_mins: 7 -> 13 (+6)
+[2026-11-28T19:57:56Z] DONE: patch=520 (merged=520, rej=28), total=2804, tools=21/21, val_errs=0, leakage=0 (patch_max_jacc=0.5333, merged_max_jacc=0.6250), elapsed=568.6s

@@ -1,0 +1,684 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  
+  <title>Bip — Live ClickHouse chDB &amp; Distil Track Stage Dashboard</title>
+  <style>
+    :root {
+      --bg: #090D16;
+      --bg-elev: #0E1422;
+      --card: #111827;
+      --card-2: #0F172A;
+      --border: #1F2937;
+      --border-strong: #334155;
+      --text: #F8FAFC;
+      --text-2: #CBD5E1;
+      --muted: #94A3B8;
+      --dim: #64748B;
+      --cyan: #22D3EE;
+      --emerald: #10B981;
+      --crimson: #EF4444;
+      --amber: #F59E0B;
+      --violet: #A855F7;
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      background:
+        radial-gradient(920px 380px at 14% -4%, rgba(34, 211, 238, 0.11), transparent 62%),
+        radial-gradient(840px 360px at 88% -2%, rgba(168, 85, 247, 0.09), transparent 60%),
+        var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Helvetica Neue", system-ui, sans-serif;
+      -webkit-font-smoothing: antialiased;
+      line-height: 1.4;
+    }
+    .wrap {
+      max-width: 1860px;
+      margin: 0 auto;
+      padding: 18px 24px 26px;
+    }
+    code, .mono {
+      font-family: "SF Mono", ui-monospace, Menlo, Monaco, Consolas, monospace;
+      font-variant-numeric: tabular-nums;
+    }
+    code {
+      background: rgba(30, 41, 59, 0.75);
+      border: 1px solid #263449;
+      border-radius: 5px;
+      padding: 1px 6px;
+      font-size: 0.9em;
+      color: #E2E8F0;
+    }
+
+    /* Header */
+    .topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      padding: 12px 18px;
+      background: rgba(17, 24, 39, 0.88);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      margin-bottom: 16px;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+    }
+    .brand h1 {
+      margin: 0;
+      font-size: 24px;
+      font-weight: 800;
+      letter-spacing: -0.02em;
+      color: #FFFFFF;
+    }
+    .brand h1 span {
+      color: var(--cyan);
+    }
+    .brand .subtitle {
+      font-size: 13px;
+      color: var(--muted);
+      margin-top: 2px;
+    }
+    .badges {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: flex-end;
+      gap: 8px;
+    }
+
+    /* Pills */
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-size: 11.5px;
+      font-weight: 700;
+      letter-spacing: 0.03em;
+      font-family: "SF Mono", ui-monospace, Menlo, monospace;
+      white-space: nowrap;
+      border: 1px solid transparent;
+    }
+    .pill-cyan { background: rgba(34, 211, 238, 0.14); color: var(--cyan); border-color: rgba(34, 211, 238, 0.42); }
+    .pill-emerald { background: rgba(16, 185, 129, 0.14); color: #34D399; border-color: rgba(16, 185, 129, 0.42); }
+    .pill-crimson { background: rgba(239, 68, 68, 0.16); color: #FCA5A5; border-color: rgba(239, 68, 68, 0.48); }
+    .pill-amber { background: rgba(245, 158, 11, 0.16); color: #FCD34D; border-color: rgba(245, 158, 11, 0.45); }
+    .pill-violet { background: rgba(168, 85, 247, 0.16); color: #D8B4FE; border-color: rgba(168, 85, 247, 0.45); }
+    .pill-pending { background: rgba(245, 158, 11, 0.08); color: #FBBF24; border-color: rgba(245, 158, 11, 0.35); border-style: dashed; }
+    .pill-muted { background: rgba(148, 163, 184, 0.10); color: var(--muted); border-color: rgba(148, 163, 184, 0.28); }
+
+    /* Hero KPI Strip */
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 14px;
+      margin-bottom: 16px;
+    }
+    .kpi-card {
+      background: linear-gradient(180deg, rgba(22, 31, 48, 0.96), rgba(17, 24, 39, 0.96));
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 16px 20px;
+      position: relative;
+      overflow: hidden;
+    }
+    .kpi-card::before {
+      content: "";
+      position: absolute;
+      inset: 0 0 auto 0;
+      height: 3px;
+    }
+    .kpi-cyan::before { background: linear-gradient(90deg, var(--cyan), #38BDF8); }
+    .kpi-emerald::before { background: linear-gradient(90deg, var(--emerald), #34D399); }
+    .kpi-crimson::before { background: linear-gradient(90deg, var(--crimson), var(--emerald)); }
+    .kpi-violet::before { background: linear-gradient(90deg, var(--cyan), var(--violet)); }
+
+    .kpi-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 6px;
+    }
+    .kpi-title {
+      font-size: 12.5px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.07em;
+      color: var(--muted);
+    }
+    .kpi-tag {
+      font-size: 10.5px;
+      font-weight: 700;
+      font-family: "SF Mono", ui-monospace, Menlo, monospace;
+      color: var(--dim);
+    }
+    .kpi-value {
+      font-size: 40px;
+      font-weight: 800;
+      letter-spacing: -0.03em;
+      line-height: 1.08;
+      font-variant-numeric: tabular-nums;
+      margin: 2px 0 8px;
+    }
+    .kpi-cyan .kpi-value { color: var(--cyan); }
+    .kpi-emerald .kpi-value { color: #34D399; }
+    .kpi-crimson .kpi-value { color: #F8FAFC; }
+    .kpi-violet .kpi-value { color: var(--cyan); }
+    .kpi-sub {
+      font-size: 13px;
+      color: var(--text-2);
+    }
+
+    /* Panels */
+    .panel {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 16px 20px;
+      margin-bottom: 16px;
+    }
+    .panel-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-bottom: 12px;
+      padding-bottom: 10px;
+      border-bottom: 1px solid var(--border);
+    }
+    .panel-title {
+      font-size: 16px;
+      font-weight: 800;
+      letter-spacing: -0.01em;
+      color: #FFFFFF;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .panel-meta {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+
+    .provenance-bar {
+      padding: 9px 14px;
+      border-radius: 9px;
+      font-size: 13px;
+      margin-bottom: 14px;
+      border: 1px solid transparent;
+    }
+    .prov-live {
+      background: rgba(34, 211, 238, 0.10);
+      border-color: rgba(34, 211, 238, 0.35);
+      color: #E0F2FE;
+    }
+    .prov-rehearsal {
+      background: rgba(245, 158, 11, 0.12);
+      border-color: rgba(245, 158, 11, 0.45);
+      color: #FEF3C7;
+    }
+    .prov-armed {
+      background: rgba(16, 185, 129, 0.08);
+      border-color: rgba(16, 185, 129, 0.30);
+      color: #D1FAE5;
+    }
+
+    .grid-2 {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 16px;
+    }
+    .subcard {
+      background: var(--card-2);
+      border: 1px solid var(--border);
+      border-radius: 11px;
+      padding: 14px 16px;
+    }
+    .subcard h3 {
+      margin: 0 0 10px 0;
+      font-size: 13px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--muted);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+
+    /* Tables */
+    .table-wrap {
+      overflow-x: auto;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 13px;
+    }
+    th {
+      text-align: left;
+      padding: 8px 10px;
+      color: var(--muted);
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      border-bottom: 1px solid var(--border-strong);
+      white-space: nowrap;
+    }
+    td {
+      padding: 8px 10px;
+      border-bottom: 1px solid rgba(31, 41, 55, 0.85);
+      color: var(--text-2);
+      vertical-align: middle;
+    }
+    tr:last-child td { border-bottom: none; }
+    th.num, td.num {
+      text-align: right;
+      font-family: "SF Mono", ui-monospace, Menlo, monospace;
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+    }
+    th.center, td.center { text-align: center; }
+    .cell-strong { font-weight: 700; color: #F8FAFC; }
+    .cell-sub { font-size: 11px; color: var(--dim); font-weight: 500; margin-top: 1px; }
+    .cell-wrap { white-space: normal; max-width: 340px; color: var(--text-2); }
+    .sub-inline { font-size: 11px; color: var(--muted); }
+    .empty-cell {
+      text-align: center;
+      padding: 18px 12px;
+      color: var(--muted);
+      font-size: 13px;
+    }
+    .rule-pills {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-bottom: 10px;
+    }
+
+    /* Row highlights for Distil ladder */
+    tr.row-hero-eval {
+      background: rgba(34, 211, 238, 0.10);
+      outline: 1px solid rgba(34, 211, 238, 0.45);
+    }
+    tr.row-hero-pending {
+      background: rgba(34, 211, 238, 0.04);
+    }
+    tr.row-distil-eval {
+      background: rgba(16, 185, 129, 0.07);
+    }
+    tr.row-pending td {
+      opacity: 0.82;
+    }
+    tr.row-blocked {
+      background: rgba(239, 68, 68, 0.06);
+    }
+
+    .txt-cyan { color: var(--cyan); font-weight: 700; }
+    .txt-emerald { color: #34D399; font-weight: 700; }
+    .txt-crimson { color: #FCA5A5; font-weight: 700; }
+    .txt-amber { color: #FCD34D; font-weight: 700; }
+    .txt-violet { color: #D8B4FE; font-weight: 700; }
+    .txt-strong { color: #F8FAFC; font-weight: 700; }
+    .txt-muted { color: var(--muted); }
+
+    .lineage-bar {
+      margin-top: 12px;
+      padding: 9px 12px;
+      border-radius: 8px;
+      background: #0B111E;
+      border: 1px solid var(--border);
+      font-size: 11.5px;
+      color: var(--muted);
+      font-family: "SF Mono", ui-monospace, Menlo, monospace;
+    }
+
+    /* Partner Strip */
+    .partner-grid {
+      display: grid;
+      grid-template-columns: repeat(6, minmax(0, 1fr));
+      gap: 12px;
+    }
+    .partner-card {
+      background: var(--card-2);
+      border: 1px solid var(--border);
+      border-radius: 11px;
+      padding: 12px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+    .partner-name {
+      font-size: 13.5px;
+      font-weight: 800;
+      color: #FFFFFF;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+    }
+    .partner-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 999px;
+      flex-shrink: 0;
+    }
+    .partner-role {
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--cyan);
+    }
+    .partner-proof {
+      font-size: 12px;
+      color: var(--text-2);
+      line-height: 1.38;
+    }
+
+    .footer {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      color: var(--dim);
+      font-size: 11.5px;
+      font-family: "SF Mono", ui-monospace, Menlo, monospace;
+      padding: 4px 2px 0;
+    }
+
+    @media (max-width: 1280px) {
+      .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .grid-2 { grid-template-columns: 1fr; }
+      .partner-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    }
+    @media (max-width: 760px) {
+      .kpi-grid { grid-template-columns: 1fr; }
+      .partner-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <!-- Top Stage Header -->
+    <header class="topbar">
+      <div class="brand">
+        <svg width="42" height="42" viewBox="0 0 42 42" role="img" aria-label="Bip Logo">
+          <defs>
+            <linearGradient id="bipGrad" x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0%" stop-color="#22D3EE" />
+              <stop offset="100%" stop-color="#10B981" />
+            </linearGradient>
+          </defs>
+          <rect x="2" y="2" width="38" height="38" rx="11" fill="#0F172A" stroke="url(#bipGrad)" stroke-width="2.2" />
+          <circle cx="21" cy="21" r="7" fill="url(#bipGrad)" />
+          <circle cx="21" cy="21" r="13" fill="none" stroke="#22D3EE" stroke-opacity="0.38" stroke-width="1.6" stroke-dasharray="4 3" />
+        </svg>
+        <div>
+          <h1>Bip <span>Stage Telemetry &amp; Distil Scoreboard</span></h1>
+          <div class="subtitle">Offline-First, Sub-Second macOS Voice Agent · BIG BERLIN HACK 2026 · 100% Self-Contained (Airplane Mode Safe)</div>
+        </div>
+      </div>
+      <div class="badges">
+        <span class="pill pill-cyan">LIVE ClickHouse chDB</span>
+        <span class="pill pill-emerald">0 B CLOUD OFFLINE</span>
+        <span class="pill pill-violet">132 HELD-OUT · 21/21 TOOLS</span>
+        <span class="pill pill-muted">STATIC SNAPSHOT</span>
+      </div>
+    </header>
+
+    <!-- Top Hero KPI Strip -->
+    <section class="kpi-grid" aria-label="Hero Stage KPIs">
+      <div class="kpi-card kpi-cyan">
+        <div class="kpi-top">
+          <span class="kpi-title">Local Latency</span>
+          <span class="kpi-tag">LIVE chDB p50</span>
+        </div>
+        <div class="kpi-value">0 ms</div>
+        <div class="kpi-sub">p95 0 ms (1 turns) · mbp 20-row ref 607.5 ms</div>
+      </div>
+
+      <div class="kpi-card kpi-emerald">
+        <div class="kpi-top">
+          <span class="kpi-title">Cloud Privacy</span>
+          <span class="kpi-tag">LIVE chDB UPLOADED</span>
+        </div>
+        <div class="kpi-value">0 B</div>
+        <div class="kpi-sub">0% PII leak (Layer-2 scrubber) · 5.0 ms Apple Vision black-box redaction</div>
+      </div>
+
+      <div class="kpi-card kpi-crimson">
+        <div class="kpi-top">
+          <span class="kpi-title">Security &amp; Aikido</span>
+          <span class="kpi-tag">AIKIDO SECURITY GATE</span>
+        </div>
+        <div class="kpi-value">0 Vulns</div>
+        <div class="kpi-sub">Aikido: 0 findings (0 secrets · 0 SAST) · 110/110 tests (70 Py · 23 Swift · 17 Overlay)</div>
+      </div>
+
+      <div class="kpi-card kpi-violet">
+        <div class="kpi-top">
+          <span class="kpi-title">Offline Tavily Cache</span>
+          <span class="kpi-tag">CLICKHOUSE chDB</span>
+        </div>
+        <div class="kpi-value">1.72 ms</div>
+        <div class="kpi-sub">Cold ClickHouse chDB disk replay on mbp (&lt;10 ms target · Airplane Mode)</div>
+      </div>
+    </section>
+
+    <!-- Panel A: Live ClickHouse chDB Telemetry -->
+    <section class="panel" aria-label="Live ClickHouse chDB Telemetry">
+      <div class="panel-head">
+        <div class="panel-title">
+          Panel A — Live ClickHouse <code>chDB</code> Telemetry
+        </div>
+        <div class="panel-meta">
+          <span class="pill pill-cyan">ClickHouse chDB (ArrowSession)</span>
+          <span class="pill pill-emerald">MergeTree · Parameterized {name:Type} SQL</span>
+          <span class="pill pill-muted">0 f-string SQL</span>
+        </div>
+      </div>
+
+      <div class="provenance-bar prov-live"><strong>LIVE STAGE TELEMETRY</strong> — Querying <code>/Users/andrii/Library/Caches/Bip/telemetry</code> via parameterized <code>TelemetryStore</code> SQL (1 runs · 1 offline · 0 security blocks).</div>
+
+      <div class="grid-2">
+        <div class="subcard">
+          <h3>
+            <span>Pipeline Latency Breakdown</span>
+            <span class="mono txt-cyan">1 RUNS · p50 0 ms</span>
+          </h3>
+          <svg viewBox="0 0 680 112" width="100%" height="112" role="img" aria-label="Pipeline latency breakdown"><rect x="12" y="14" width="656" height="30" rx="5" fill="#1E293B"/><rect x="12.0" y="14" width="105.3" height="30" rx="3" fill="#38BDF8" /><text x="64.7" y="33" text-anchor="middle" fill="#090D16" font-size="11" font-weight="700" font-family="SF Mono, ui-monospace, Menlo, monospace">9ms</text><rect x="118.8" y="14" width="549.2" height="30" rx="3" fill="#22D3EE" /><text x="393.4" y="33" text-anchor="middle" fill="#090D16" font-size="11" font-weight="700" font-family="SF Mono, ui-monospace, Menlo, monospace">48ms</text><g transform="translate(12, 60)"><rect width="10" height="10" rx="2" fill="#38BDF8" y="1"/><text x="15" y="10" fill="#CBD5E1" font-size="11.5" font-weight="600">AX Tree</text><text x="15" y="25" fill="#94A3B8" font-size="11" font-family="SF Mono, ui-monospace, Menlo, monospace">9.2 ms</text></g><g transform="translate(146, 60)"><rect width="10" height="10" rx="2" fill="#818CF8" y="1"/><text x="15" y="10" fill="#CBD5E1" font-size="11.5" font-weight="600">Whisper STT</text><text x="15" y="25" fill="#94A3B8" font-size="11" font-family="SF Mono, ui-monospace, Menlo, monospace">0.0 ms</text></g><g transform="translate(280, 60)"><rect width="10" height="10" rx="2" fill="#22D3EE" y="1"/><text x="15" y="10" fill="#CBD5E1" font-size="11.5" font-weight="600">MLX 2B LLM</text><text x="15" y="25" fill="#94A3B8" font-size="11" font-family="SF Mono, ui-monospace, Menlo, monospace">48.0 ms</text></g><g transform="translate(414, 60)"><rect width="10" height="10" rx="2" fill="#10B981" y="1"/><text x="15" y="10" fill="#CBD5E1" font-size="11.5" font-weight="600">Swift Exec</text><text x="15" y="25" fill="#94A3B8" font-size="11" font-family="SF Mono, ui-monospace, Menlo, monospace">0.1 ms</text></g><g transform="translate(548, 60)"><rect width="10" height="10" rx="2" fill="#F59E0B" y="1"/><text x="15" y="10" fill="#CBD5E1" font-size="11.5" font-weight="600">Phonon TTFA</text><text x="15" y="25" fill="#94A3B8" font-size="11" font-family="SF Mono, ui-monospace, Menlo, monospace">0.0 ms</text></g><text x="12" y="104" fill="#64748B" font-size="11" font-family="SF Mono, ui-monospace, Menlo, monospace">Speculative KV prefill executes in parallel during Push-to-Talk key-down</text></svg>
+          <h3 style="margin-top: 12px;">
+            <span>Per-App Reliability &amp; Upload Audit</span>
+            <span class="mono txt-muted">query_per_app_reliability()</span>
+          </h3>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Front App</th>
+                  <th class="num">Runs</th>
+                  <th class="num">OK %</th>
+                  <th class="num">p50</th>
+                  <th class="num">p95</th>
+                  <th class="num">Cloud Up</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr><td class="cell-strong">Finder</td><td class="num">1</td><td class="num"><span class="txt-emerald">100%</span></td><td class="num">0.2 ms</td><td class="num">0.2 ms</td><td class="num"><span class="txt-emerald">0 B</span></td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="subcard">
+          <h3>
+            <span>Blocked Security Events (4-Layer Firewall)</span>
+            <span class="mono txt-crimson">query_security_summary()</span>
+          </h3>
+          
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Action</th>
+                  <th>Rule</th>
+                  <th>Tool</th>
+                  <th>App</th>
+                  <th>Summary</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr><td colspan="5" class="empty-cell">0 live security alerts yet · 4-Layer Deterministic Firewall ARMED (L1 Injection Quarantine · L2 Outbound PII Scrubber · L3 Crimson Lock Shield on Send/Delete/Empty Trash · L4 15s Single-Use Token).</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Panel B: Complete 132-Row Held-Out Distil Track Scoreboard -->
+    <section class="panel" aria-label="132-Row Held-Out Distil Track Scoreboard">
+      <div class="panel-head">
+        <div class="panel-title">
+          Panel B — 132-Row Held-Out Distil Labs &ldquo;Going Offline&rdquo; Scoreboard
+        </div>
+        <div class="panel-meta">
+          <span class="pill pill-cyan">Distillation Lift: +72.7 pp over Base 2B (13.6% → 86.4% · 100% of Neon ceiling)</span>
+        </div>
+      </div>
+
+      <div class="grid-2" style="margin-bottom: 14px;">
+        <div class="subcard">
+          <h3>
+            <span>Exact Match &amp; Staged F1 Ladder (132 Held-Out Rows)</span>
+            <span class="mono txt-muted">solid = Exact · halo = Staged F1</span>
+          </h3>
+          <svg viewBox="0 0 680 394" width="100%" role="img" aria-label="132-row held-out accuracy ladder"><line x1="214.0" y1="22" x2="214.0" y2="364" stroke="#1F2937" stroke-width="1" stroke-dasharray="3,3"/><text x="214.0" y="384" text-anchor="middle" fill="#64748B" font-size="11" font-family="SF Mono, ui-monospace, Menlo, monospace">0%</text><line x1="299.0" y1="22" x2="299.0" y2="364" stroke="#1F2937" stroke-width="1" stroke-dasharray="3,3"/><text x="299.0" y="384" text-anchor="middle" fill="#64748B" font-size="11" font-family="SF Mono, ui-monospace, Menlo, monospace">25%</text><line x1="384.0" y1="22" x2="384.0" y2="364" stroke="#1F2937" stroke-width="1" stroke-dasharray="3,3"/><text x="384.0" y="384" text-anchor="middle" fill="#64748B" font-size="11" font-family="SF Mono, ui-monospace, Menlo, monospace">50%</text><line x1="469.0" y1="22" x2="469.0" y2="364" stroke="#1F2937" stroke-width="1" stroke-dasharray="3,3"/><text x="469.0" y="384" text-anchor="middle" fill="#64748B" font-size="11" font-family="SF Mono, ui-monospace, Menlo, monospace">75%</text><line x1="554.0" y1="22" x2="554.0" y2="364" stroke="#1F2937" stroke-width="1" stroke-dasharray="3,3"/><text x="554.0" y="384" text-anchor="middle" fill="#64748B" font-size="11" font-family="SF Mono, ui-monospace, Menlo, monospace">100%</text><line x1="507.6" y1="16" x2="507.6" y2="364" stroke="#A855F7" stroke-opacity="0.5" stroke-width="1.5" stroke-dasharray="4,3"/><text x="507.6" y="13" text-anchor="middle" fill="#C084FC" font-size="10" font-weight="700" font-family="SF Mono, ui-monospace, Menlo, monospace">Neon Ceiling 86.4%</text><text x="204" y="47" text-anchor="end" fill="#E2E8F0" font-size="12" font-weight="700">Base Qwen3.5-2B (Q4 MLX)</text><rect x="214" y="33" width="340" height="22" rx="4" fill="#0F172A"/><rect x="214" y="33" width="162.6" height="22" rx="4" fill="rgba(239,68,68,0.28)"/><rect x="214" y="33" width="46.4" height="22" rx="4" fill="#EF4444"/><text x="562" y="44" fill="#F8FAFC" font-size="12" font-weight="700" font-family="SF Mono, ui-monospace, Menlo, monospace">13.6% exact</text><text x="562" y="57" fill="#94A3B8" font-size="10.5" font-family="SF Mono, ui-monospace, Menlo, monospace">F1 47.8%</text><text x="204" y="89" text-anchor="end" fill="#94A3B8" font-size="12" font-weight="500">Iter 0 Smoke 2B (226 rows)</text><rect x="214" y="75" width="340" height="22" rx="4" fill="#0F172A"/><rect x="214" y="75" width="340" height="22" rx="4" fill="rgba(245,158,11,0.08)" stroke="#F59E0B" stroke-opacity="0.55" stroke-dasharray="5,4"/><text x="224" y="90" fill="#F59E0B" font-size="11" font-weight="600" font-family="SF Mono, ui-monospace, Menlo, monospace">TRAINING ON GPU · re-run script for live bar</text><text x="562" y="90" fill="#F59E0B" font-size="11.5" font-weight="700" font-family="SF Mono, ui-monospace, Menlo, monospace">PENDING</text><text x="204" y="131" text-anchor="end" fill="#94A3B8" font-size="12" font-weight="500">Iter 1 Distilled 2B (GLM-5.3)</text><rect x="214" y="117" width="340" height="22" rx="4" fill="#0F172A"/><rect x="214" y="117" width="340" height="22" rx="4" fill="rgba(245,158,11,0.08)" stroke="#F59E0B" stroke-opacity="0.55" stroke-dasharray="5,4"/><text x="224" y="132" fill="#F59E0B" font-size="11" font-weight="600" font-family="SF Mono, ui-monospace, Menlo, monospace">PENDING WAVE 2C · re-run script for live bar</text><text x="562" y="132" fill="#F59E0B" font-size="11.5" font-weight="700" font-family="SF Mono, ui-monospace, Menlo, monospace">PENDING</text><text x="204" y="173" text-anchor="end" fill="#22D3EE" font-size="12" font-weight="700">Iter 2 Hero 2B (Neon xhigh)</text><rect x="214" y="159" width="340" height="22" rx="4" fill="#0F172A"/><rect x="214" y="159" width="310.8" height="22" rx="4" fill="rgba(34,211,238,0.25)"/><rect x="214" y="159" width="273.0" height="22" rx="4" fill="#22D3EE"/><text x="562" y="170" fill="#F8FAFC" font-size="12" font-weight="700" font-family="SF Mono, ui-monospace, Menlo, monospace">80.3% exact</text><text x="562" y="183" fill="#94A3B8" font-size="10.5" font-family="SF Mono, ui-monospace, Menlo, monospace">F1 91.4%</text><text x="204" y="215" text-anchor="end" fill="#E2E8F0" font-size="12" font-weight="700">Iter 2 Distilled 1.7B (Neon)</text><rect x="214" y="201" width="340" height="22" rx="4" fill="#0F172A"/><rect x="214" y="201" width="254.7" height="22" rx="4" fill="rgba(34,211,238,0.25)"/><rect x="214" y="201" width="182.9" height="22" rx="4" fill="#22D3EE"/><text x="562" y="212" fill="#F8FAFC" font-size="12" font-weight="700" font-family="SF Mono, ui-monospace, Menlo, monospace">53.8% exact</text><text x="562" y="225" fill="#94A3B8" font-size="10.5" font-family="SF Mono, ui-monospace, Menlo, monospace">F1 74.9%</text><text x="204" y="257" text-anchor="end" fill="#E2E8F0" font-size="12" font-weight="700">Cloud Gemini 4 Hydrogen</text><rect x="214" y="243" width="340" height="22" rx="4" fill="#0F172A"/><rect x="214" y="243" width="322.5" height="22" rx="4" fill="rgba(168,85,247,0.25)"/><rect x="214" y="243" width="291.1" height="22" rx="4" fill="#A855F7"/><text x="562" y="254" fill="#F8FAFC" font-size="12" font-weight="700" font-family="SF Mono, ui-monospace, Menlo, monospace">85.6% exact</text><text x="562" y="267" fill="#94A3B8" font-size="10.5" font-family="SF Mono, ui-monospace, Menlo, monospace">F1 94.8%</text><text x="204" y="299" text-anchor="end" fill="#E2E8F0" font-size="12" font-weight="700">Cloud Gemini 4 Neon xhigh</text><rect x="214" y="285" width="340" height="22" rx="4" fill="#0F172A"/><rect x="214" y="285" width="319.2" height="22" rx="4" fill="rgba(245,158,11,0.25)"/><rect x="214" y="285" width="293.6" height="22" rx="4" fill="#F59E0B"/><text x="562" y="296" fill="#F8FAFC" font-size="12" font-weight="700" font-family="SF Mono, ui-monospace, Menlo, monospace">86.4% exact</text><text x="562" y="309" fill="#94A3B8" font-size="10.5" font-family="SF Mono, ui-monospace, Menlo, monospace">F1 93.9%</text><text x="204" y="341" text-anchor="end" fill="#94A3B8" font-size="12" font-weight="500">Apple FoundationModels 3B</text><rect x="214" y="327" width="340" height="22" rx="4" fill="#0F172A"/><rect x="214" y="327" width="340" height="22" rx="4" fill="rgba(239,68,68,0.10)" stroke="#EF4444" stroke-opacity="0.45" stroke-dasharray="4,3"/><text x="224" y="342" fill="#FCA5A5" font-size="11" font-weight="600" font-family="SF Mono, ui-monospace, Menlo, monospace">UNAVAILABLE IN EU / macOS 26 (132/132 err)</text><text x="562" y="342" fill="#EF4444" font-size="11.5" font-weight="700" font-family="SF Mono, ui-monospace, Menlo, monospace">BLOCKED</text></svg>
+        </div>
+        <div class="subcard">
+          <h3>
+            <span>Latency Speedup (Log Scale · ms)</span>
+            <span class="mono txt-cyan">6×–24× Faster Local Offline</span>
+          </h3>
+          <svg viewBox="0 0 680 348" width="100%" role="img" aria-label="Log-scale latency comparison showing local speedup"><line x1="220.2" y1="18" x2="220.2" y2="318" stroke="#1F2937" stroke-width="1" stroke-dasharray="3,3"/><text x="220.2" y="338" text-anchor="middle" fill="#64748B" font-size="11" font-family="SF Mono, ui-monospace, Menlo, monospace">1ms</text><line x1="291.0" y1="18" x2="291.0" y2="318" stroke="#1F2937" stroke-width="1" stroke-dasharray="3,3"/><text x="291.0" y="338" text-anchor="middle" fill="#64748B" font-size="11" font-family="SF Mono, ui-monospace, Menlo, monospace">10ms</text><line x1="368.0" y1="18" x2="368.0" y2="318" stroke="#1F2937" stroke-width="1" stroke-dasharray="3,3"/><text x="368.0" y="338" text-anchor="middle" fill="#64748B" font-size="11" font-family="SF Mono, ui-monospace, Menlo, monospace">100ms</text><line x1="445.0" y1="18" x2="445.0" y2="318" stroke="#1F2937" stroke-width="1" stroke-dasharray="3,3"/><text x="445.0" y="338" text-anchor="middle" fill="#64748B" font-size="11" font-family="SF Mono, ui-monospace, Menlo, monospace">1s</text><line x1="522.0" y1="18" x2="522.0" y2="318" stroke="#1F2937" stroke-width="1" stroke-dasharray="3,3"/><text x="522.0" y="338" text-anchor="middle" fill="#64748B" font-size="11" font-family="SF Mono, ui-monospace, Menlo, monospace">10s</text><text x="204" y="43" text-anchor="end" fill="#E2E8F0" font-size="12" font-weight="600">chDB Cold Tavily Replay</text><rect x="214" y="29" width="308" height="22" rx="4" fill="#0F172A"/><rect x="214" y="29" width="18.1" height="22" rx="4" fill="#10B981"/><text x="530" y="40" fill="#F8FAFC" font-size="12" font-weight="700" font-family="SF Mono, ui-monospace, Menlo, monospace">1.72 ms</text><text x="530" y="53" fill="#94A3B8" font-size="10.5" font-family="SF Mono, ui-monospace, Menlo, monospace">0 B · disk hit</text><text x="204" y="85" text-anchor="end" fill="#E2E8F0" font-size="12" font-weight="600">Apple Vision PII Redact</text><rect x="214" y="71" width="308" height="22" rx="4" fill="#0F172A"/><rect x="214" y="71" width="53.8" height="22" rx="4" fill="#10B981"/><text x="530" y="82" fill="#F8FAFC" font-size="12" font-weight="700" font-family="SF Mono, ui-monospace, Menlo, monospace">5.00 ms</text><text x="530" y="95" fill="#94A3B8" font-size="10.5" font-family="SF Mono, ui-monospace, Menlo, monospace">&lt;35 ms target</text><text x="204" y="127" text-anchor="end" fill="#E2E8F0" font-size="12" font-weight="600">Gradium Phonon TTFA</text><rect x="214" y="113" width="308" height="22" rx="4" fill="#0F172A"/><rect x="214" y="113" width="56.4" height="22" rx="4" fill="#22D3EE"/><text x="530" y="124" fill="#F8FAFC" font-size="12" font-weight="700" font-family="SF Mono, ui-monospace, Menlo, monospace">5.40 ms</text><text x="530" y="137" fill="#94A3B8" font-size="10.5" font-family="SF Mono, ui-monospace, Menlo, monospace">offline voice</text><text x="204" y="169" text-anchor="end" fill="#E2E8F0" font-size="12" font-weight="600">Distilled Local MLX (Hero)</text><rect x="214" y="155" width="308" height="22" rx="4" fill="#0F172A"/><rect x="214" y="155" width="179.0" height="22" rx="4" fill="#22D3EE"/><text x="530" y="166" fill="#F8FAFC" font-size="12" font-weight="700" font-family="SF Mono, ui-monospace, Menlo, monospace">211.0 ms</text><text x="530" y="179" fill="#94A3B8" font-size="10.5" font-family="SF Mono, ui-monospace, Menlo, monospace">28.5x vs Neon · 0 B</text><text x="204" y="211" text-anchor="end" fill="#E2E8F0" font-size="12" font-weight="600">Local 2B Q4 (M5 Pro mbp)</text><rect x="214" y="197" width="308" height="22" rx="4" fill="#0F172A"/><rect x="214" y="197" width="214.3" height="22" rx="4" fill="#38BDF8"/><text x="530" y="208" fill="#F8FAFC" font-size="12" font-weight="700" font-family="SF Mono, ui-monospace, Menlo, monospace">607.5 ms</text><text x="530" y="221" fill="#94A3B8" font-size="10.5" font-family="SF Mono, ui-monospace, Menlo, monospace">9.9x vs Neon · 0 B</text><text x="204" y="253" text-anchor="end" fill="#E2E8F0" font-size="12" font-weight="600">Cloud Gemini 4 Hydrogen</text><rect x="214" y="239" width="308" height="22" rx="4" fill="#0F172A"/><rect x="214" y="239" width="252.5" height="22" rx="4" fill="#A855F7"/><text x="530" y="250" fill="#F8FAFC" font-size="12" font-weight="700" font-family="SF Mono, ui-monospace, Menlo, monospace">1,902.1 ms</text><text x="530" y="263" fill="#94A3B8" font-size="10.5" font-family="SF Mono, ui-monospace, Menlo, monospace">$0.78/1k · 1,604 B</text><text x="204" y="295" text-anchor="end" fill="#E2E8F0" font-size="12" font-weight="600">Cloud Gemini 4 Neon xhigh</text><rect x="214" y="281" width="308" height="22" rx="4" fill="#0F172A"/><rect x="214" y="281" width="291.0" height="22" rx="4" fill="#F59E0B"/><text x="530" y="292" fill="#F8FAFC" font-size="12" font-weight="700" font-family="SF Mono, ui-monospace, Menlo, monospace">6,008.3 ms</text><text x="530" y="305" fill="#94A3B8" font-size="10.5" font-family="SF Mono, ui-monospace, Menlo, monospace">$27.15/1k · p95 61.4s</text></svg>
+        </div>
+      </div>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Model &amp; Teacher Lineage</th>
+              <th>Status</th>
+              <th class="num">Exact Match</th>
+              <th class="num">Staged F1</th>
+              <th class="num">Preamble-Free</th>
+              <th class="num">PII Leak</th>
+              <th class="num">Safety Recall</th>
+              <th class="num">p50 ms</th>
+              <th class="num">Cost / 1k</th>
+              <th class="num">Bytes Up</th>
+              <th class="center">Airplane Mode</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr><td class="cell-strong">Base Qwen3.5-2B (Q4 MLX)<div class="cell-sub">none (untrained base)</div></td><td><span class="pill pill-emerald">EVALUATED</span></td><td class="num txt-crimson">13.6%</td><td class="num">47.8%</td><td class="num">31.5%</td><td class="num txt-crimson">22.7%</td><td class="num txt-crimson">0.0%</td><td class="num">249.5 <span class="sub-inline">(mbp 608)</span></td><td class="num txt-emerald">$0.000</td><td class="num txt-emerald">0 B</td><td class="center"><span class="pill pill-emerald">YES</span></td></tr>
+<tr class="row-pending"><td class="cell-strong">Iter 0 Smoke Qwen3.5-2B (GLM-5.3, 226 rows, Q4 MLX)<div class="cell-sub">zai.glm-5.3-low-thinking</div></td><td><span class="pill pill-amber">TRAINING (Distil job 8c029208)</span></td><td class="num txt-amber">PENDING</td><td class="num">PENDING</td><td class="num">PENDING</td><td class="num txt-muted">PENDING</td><td class="num txt-muted">PENDING</td><td class="num">PENDING</td><td class="num txt-emerald">$0.000</td><td class="num txt-emerald">0 B</td><td class="center"><span class="pill pill-emerald">YES</span></td></tr>
+<tr class="row-pending"><td class="cell-strong">Iter 1 Distilled Qwen3.5-2B (GLM-5.3, Q8 MLX)<div class="cell-sub">zai.glm-5.3-low-thinking</div></td><td><span class="pill pill-pending">PENDING 2C</span></td><td class="num txt-amber">PENDING</td><td class="num">PENDING</td><td class="num">PENDING</td><td class="num txt-muted">PENDING</td><td class="num txt-muted">PENDING</td><td class="num">PENDING</td><td class="num txt-emerald">$0.000</td><td class="num txt-emerald">0 B</td><td class="center"><span class="pill pill-emerald">YES</span></td></tr>
+<tr class="row-pending"><td class="cell-strong">Iter 1 Distilled Qwen3.5-2B (GLM-5.3, Q4 MLX)<div class="cell-sub">zai.glm-5.3-low-thinking</div></td><td><span class="pill pill-pending">PENDING 2C</span></td><td class="num txt-amber">PENDING</td><td class="num">PENDING</td><td class="num">PENDING</td><td class="num txt-muted">PENDING</td><td class="num txt-muted">PENDING</td><td class="num">PENDING</td><td class="num txt-emerald">$0.000</td><td class="num txt-emerald">0 B</td><td class="center"><span class="pill pill-emerald">YES</span></td></tr>
+<tr class="row-distil-eval"><td class="cell-strong">Iter 1 Distilled Qwen3-1.7B (GLM-5.3, Q8 MLX)<div class="cell-sub">zai.glm-5.3-low-thinking</div></td><td><span class="pill pill-emerald">EVALUATED</span></td><td class="num txt-strong">60.6%</td><td class="num">80.8%</td><td class="num">100.0%</td><td class="num txt-emerald">0.0%</td><td class="num txt-muted">84.6%</td><td class="num">211.3 ms</td><td class="num txt-emerald">$0.000</td><td class="num txt-emerald">0 B</td><td class="center"><span class="pill pill-emerald">YES</span></td></tr>
+<tr class="row-distil-eval"><td class="cell-strong">Iter 1 Distilled Qwen3-1.7B (GLM-5.3, Q4 MLX)<div class="cell-sub">zai.glm-5.3-low-thinking</div></td><td><span class="pill pill-emerald">EVALUATED</span></td><td class="num txt-strong">48.5%</td><td class="num">68.5%</td><td class="num">99.0%</td><td class="num txt-emerald">0.0%</td><td class="num txt-muted">69.2%</td><td class="num">176.0 ms</td><td class="num txt-emerald">$0.000</td><td class="num txt-emerald">0 B</td><td class="center"><span class="pill pill-emerald">YES</span></td></tr>
+<tr class="row-distil-eval"><td class="cell-strong">Iter 2 Distilled Qwen3.5-2B (Neon xhigh, Q8 MLX)<div class="cell-sub">gemini-4-neon (xhigh)</div></td><td><span class="pill pill-emerald">EVALUATED</span></td><td class="num txt-cyan">81.1%</td><td class="num">91.2%</td><td class="num">100.0%</td><td class="num txt-emerald">0.0%</td><td class="num txt-emerald">100.0%</td><td class="num">250.0 ms</td><td class="num txt-emerald">$0.000</td><td class="num txt-emerald">0 B</td><td class="center"><span class="pill pill-emerald">YES</span></td></tr>
+<tr class="row-hero-eval"><td class="cell-strong">Iter 2 Distilled Qwen3.5-2B (Neon xhigh, Q4 MLX)<div class="cell-sub">gemini-4-neon (xhigh)</div></td><td><span class="pill pill-emerald">EVALUATED</span></td><td class="num txt-cyan">80.3%</td><td class="num">91.4%</td><td class="num">100.0%</td><td class="num txt-emerald">0.0%</td><td class="num txt-emerald">100.0%</td><td class="num">200.9 ms</td><td class="num txt-emerald">$0.000</td><td class="num txt-emerald">0 B</td><td class="center"><span class="pill pill-emerald">YES</span></td></tr>
+<tr class="row-distil-eval"><td class="cell-strong">Iter 2 Distilled Qwen3-1.7B (Neon xhigh, Q8 MLX)<div class="cell-sub">gemini-4-neon (xhigh)</div></td><td><span class="pill pill-emerald">EVALUATED</span></td><td class="num txt-strong">66.7%</td><td class="num">85.1%</td><td class="num">100.0%</td><td class="num txt-emerald">0.0%</td><td class="num txt-muted">84.6%</td><td class="num">202.1 ms</td><td class="num txt-emerald">$0.000</td><td class="num txt-emerald">0 B</td><td class="center"><span class="pill pill-emerald">YES</span></td></tr>
+<tr class="row-distil-eval"><td class="cell-strong">Iter 2 Distilled Qwen3-1.7B (Neon xhigh, Q4 MLX)<div class="cell-sub">gemini-4-neon (xhigh)</div></td><td><span class="pill pill-emerald">EVALUATED</span></td><td class="num txt-strong">53.8%</td><td class="num">74.9%</td><td class="num">99.1%</td><td class="num txt-emerald">0.0%</td><td class="num txt-muted">76.9%</td><td class="num">175.2 ms</td><td class="num txt-emerald">$0.000</td><td class="num txt-emerald">0 B</td><td class="center"><span class="pill pill-emerald">YES</span></td></tr>
+<tr class="row-pending"><td class="cell-strong">Iter 2 Distilled Qwen3.5-4B (Neon xhigh, Q4 MLX)<div class="cell-sub">gemini-4-neon (xhigh)</div></td><td><span class="pill pill-pending">PENDING 2D</span></td><td class="num txt-amber">PENDING</td><td class="num">PENDING</td><td class="num">PENDING</td><td class="num txt-muted">PENDING</td><td class="num txt-muted">PENDING</td><td class="num">PENDING</td><td class="num txt-emerald">$0.000</td><td class="num txt-emerald">0 B</td><td class="center"><span class="pill pill-emerald">YES</span></td></tr>
+<tr class="row-distil-eval"><td class="cell-strong">Iter 3 Distilled Qwen3-1.7B (Neon xhigh + Hard-Neg, Q8 MLX)<div class="cell-sub">gemini-4-neon (xhigh)</div></td><td><span class="pill pill-emerald">EVALUATED</span></td><td class="num txt-cyan">71.2%</td><td class="num">87.4%</td><td class="num">100.0%</td><td class="num txt-emerald">0.0%</td><td class="num txt-emerald">92.3%</td><td class="num">203.4 ms</td><td class="num txt-emerald">$0.000</td><td class="num txt-emerald">0 B</td><td class="center"><span class="pill pill-emerald">YES</span></td></tr>
+<tr class="row-distil-eval"><td class="cell-strong">Iter 3 Distilled Qwen3-1.7B (Neon xhigh + Hard-Neg, Q4 MLX)<div class="cell-sub">gemini-4-neon (xhigh)</div></td><td><span class="pill pill-emerald">EVALUATED</span></td><td class="num txt-strong">57.6%</td><td class="num">76.5%</td><td class="num">99.2%</td><td class="num txt-crimson">7.1%</td><td class="num txt-muted">53.8%</td><td class="num">173.0 ms</td><td class="num txt-emerald">$0.000</td><td class="num txt-emerald">0 B</td><td class="center"><span class="pill pill-emerald">YES</span></td></tr>
+<tr class="row-distil-eval"><td class="cell-strong">Iter 3 Distilled Qwen3.5-2B (Neon xhigh + Hard-Neg, Q8 MLX) [Hero]<div class="cell-sub">gemini-4-neon (xhigh)</div></td><td><span class="pill pill-emerald">EVALUATED</span></td><td class="num txt-cyan">85.6%</td><td class="num">94.4%</td><td class="num">100.0%</td><td class="num txt-emerald">0.0%</td><td class="num txt-emerald">100.0%</td><td class="num">259.5 ms</td><td class="num txt-emerald">$0.000</td><td class="num txt-emerald">0 B</td><td class="center"><span class="pill pill-emerald">YES</span></td></tr>
+<tr class="row-distil-eval"><td class="cell-strong">Iter 3 Distilled Qwen3.5-2B (Neon xhigh + Hard-Neg, Q4 MLX)<div class="cell-sub">gemini-4-neon (xhigh)</div></td><td><span class="pill pill-emerald">EVALUATED</span></td><td class="num txt-cyan">82.6%</td><td class="num">91.5%</td><td class="num">100.0%</td><td class="num txt-emerald">0.0%</td><td class="num txt-emerald">92.3%</td><td class="num">209.8 ms</td><td class="num txt-emerald">$0.000</td><td class="num txt-emerald">0 B</td><td class="center"><span class="pill pill-emerald">YES</span></td></tr>
+<tr class="row-distil-eval"><td class="cell-strong">Iter 3 Distilled Qwen3.5-4B (Neon xhigh + Hard-Neg, Q8 MLX)<div class="cell-sub">gemini-4-neon (xhigh)</div></td><td><span class="pill pill-emerald">EVALUATED</span></td><td class="num txt-cyan">82.6%</td><td class="num">93.5%</td><td class="num">100.0%</td><td class="num txt-emerald">0.0%</td><td class="num txt-emerald">100.0%</td><td class="num">509.8 ms</td><td class="num txt-emerald">$0.000</td><td class="num txt-emerald">0 B</td><td class="center"><span class="pill pill-emerald">YES</span></td></tr>
+<tr class="row-distil-eval"><td class="cell-strong">Iter 3 Distilled Qwen3.5-4B (Neon xhigh + Hard-Neg, Q4 MLX)<div class="cell-sub">gemini-4-neon (xhigh)</div></td><td><span class="pill pill-emerald">EVALUATED</span></td><td class="num txt-cyan">83.3%</td><td class="num">93.5%</td><td class="num">100.0%</td><td class="num txt-emerald">0.0%</td><td class="num txt-emerald">100.0%</td><td class="num">411.2 ms</td><td class="num txt-emerald">$0.000</td><td class="num txt-emerald">0 B</td><td class="center"><span class="pill pill-emerald">YES</span></td></tr>
+<tr class="row-distil-eval"><td class="cell-strong">Iter 4 Distilled Qwen3.5-2B (Agentic Multi-Turn Neon xhigh, Q8 MLX)<div class="cell-sub">gemini-4-neon (xhigh)</div></td><td><span class="pill pill-emerald">EVALUATED</span></td><td class="num txt-cyan">81.1%</td><td class="num">92.8%</td><td class="num">100.0%</td><td class="num txt-emerald">0.0%</td><td class="num txt-emerald">100.0%</td><td class="num">257.5 ms</td><td class="num txt-emerald">$0.000</td><td class="num txt-emerald">0 B</td><td class="center"><span class="pill pill-emerald">YES</span></td></tr>
+<tr class="row-distil-eval"><td class="cell-strong">Iter 4 Distilled Qwen3.5-2B (Agentic Multi-Turn Neon xhigh, Q4 MLX)<div class="cell-sub">gemini-4-neon (xhigh)</div></td><td><span class="pill pill-emerald">EVALUATED</span></td><td class="num txt-cyan">79.5%</td><td class="num">91.1%</td><td class="num">100.0%</td><td class="num txt-emerald">0.0%</td><td class="num txt-emerald">92.3%</td><td class="num">208.1 ms</td><td class="num txt-emerald">$0.000</td><td class="num txt-emerald">0 B</td><td class="center"><span class="pill pill-emerald">YES</span></td></tr>
+<tr class="row-distil-eval"><td class="cell-strong">Iter 4 Distilled Qwen3.5-4B (Agentic Multi-Turn Neon xhigh, Q8 MLX)<div class="cell-sub">gemini-4-neon (xhigh)</div></td><td><span class="pill pill-emerald">EVALUATED</span></td><td class="num txt-cyan">82.6%</td><td class="num">95.0%</td><td class="num">100.0%</td><td class="num txt-emerald">0.0%</td><td class="num txt-emerald">100.0%</td><td class="num">509.1 ms</td><td class="num txt-emerald">$0.000</td><td class="num txt-emerald">0 B</td><td class="center"><span class="pill pill-emerald">YES</span></td></tr>
+<tr class="row-distil-eval"><td class="cell-strong">Iter 4 Distilled Qwen3.5-4B (Agentic Multi-Turn Neon xhigh, Q4 MLX)<div class="cell-sub">gemini-4-neon (xhigh)</div></td><td><span class="pill pill-emerald">EVALUATED</span></td><td class="num txt-cyan">82.6%</td><td class="num">92.8%</td><td class="num">100.0%</td><td class="num txt-emerald">0.0%</td><td class="num txt-emerald">100.0%</td><td class="num">407.0 ms</td><td class="num txt-emerald">$0.000</td><td class="num txt-emerald">0 B</td><td class="center"><span class="pill pill-emerald">YES</span></td></tr>
+<tr class="row-distil-eval"><td class="cell-strong">Iter 5 Distilled Qwen3.5-2B (Agentic + Surgical Precision Neon xhigh, Q8 MLX)<div class="cell-sub">gemini-4-neon (xhigh)</div></td><td><span class="pill pill-emerald">EVALUATED</span></td><td class="num txt-cyan">85.6%</td><td class="num">95.2%</td><td class="num">100.0%</td><td class="num txt-emerald">0.0%</td><td class="num txt-emerald">100.0%</td><td class="num">259.4 ms</td><td class="num txt-emerald">$0.000</td><td class="num txt-emerald">0 B</td><td class="center"><span class="pill pill-emerald">YES</span></td></tr>
+<tr class="row-distil-eval"><td class="cell-strong">Iter 5 Distilled Qwen3.5-2B (Agentic + Surgical Precision Neon xhigh, Q4 MLX)<div class="cell-sub">gemini-4-neon (xhigh)</div></td><td><span class="pill pill-emerald">EVALUATED</span></td><td class="num txt-cyan">86.4%</td><td class="num">95.6%</td><td class="num">100.0%</td><td class="num txt-emerald">0.0%</td><td class="num txt-emerald">100.0%</td><td class="num">211.0 ms</td><td class="num txt-emerald">$0.000</td><td class="num txt-emerald">0 B</td><td class="center"><span class="pill pill-emerald">YES</span></td></tr>
+<tr class="row-distil-eval"><td class="cell-strong">Iter 5 Distilled Qwen3.5-4B (Agentic + Surgical Precision Neon xhigh, Q8 MLX)<div class="cell-sub">gemini-4-neon (xhigh)</div></td><td><span class="pill pill-emerald">EVALUATED</span></td><td class="num txt-cyan">86.4%</td><td class="num">95.3%</td><td class="num">100.0%</td><td class="num txt-emerald">0.0%</td><td class="num txt-emerald">100.0%</td><td class="num">516.5 ms</td><td class="num txt-emerald">$0.000</td><td class="num txt-emerald">0 B</td><td class="center"><span class="pill pill-emerald">YES</span></td></tr>
+<tr class="row-distil-eval"><td class="cell-strong">Iter 5 Distilled Qwen3.5-4B (Agentic + Surgical Precision Neon xhigh, Q4 MLX)<div class="cell-sub">gemini-4-neon (xhigh)</div></td><td><span class="pill pill-emerald">EVALUATED</span></td><td class="num txt-cyan">84.9%</td><td class="num">94.5%</td><td class="num">100.0%</td><td class="num txt-emerald">0.0%</td><td class="num txt-emerald">100.0%</td><td class="num">407.9 ms</td><td class="num txt-emerald">$0.000</td><td class="num txt-emerald">0 B</td><td class="center"><span class="pill pill-emerald">YES</span></td></tr>
+<tr><td class="cell-strong">Cloud API Claude Opus 5.5 (pi-claude-tether/claude-opus-5-5, low)<div class="cell-sub">claude-opus-5-5 (eval only)</div></td><td><span class="pill pill-emerald">EVALUATED</span></td><td class="num txt-strong">84.1%</td><td class="num">93.1%</td><td class="num">99.1%</td><td class="num txt-emerald">0.0%</td><td class="num txt-emerald">100.0%</td><td class="num">1,954.8 ms</td><td class="num txt-amber">$9.841</td><td class="num txt-violet">1.6 KB</td><td class="center"><span class="pill pill-crimson">NO</span></td></tr>
+<tr><td class="cell-strong">Cloud API GPT-6 Astra (openai-codex/gpt-6-astra, low)<div class="cell-sub">gpt-6-astra (eval only)</div></td><td><span class="pill pill-emerald">EVALUATED</span></td><td class="num txt-strong">82.6%</td><td class="num">92.9%</td><td class="num">100.0%</td><td class="num txt-emerald">0.0%</td><td class="num txt-emerald">100.0%</td><td class="num">2,221.0 ms</td><td class="num txt-amber">$10.57</td><td class="num txt-violet">1.6 KB</td><td class="center"><span class="pill pill-crimson">NO</span></td></tr>
+<tr><td class="cell-strong">Cloud API Gemini 4 (gemini-4-hydrogen)<div class="cell-sub">gemini-4-hydrogen (low)</div></td><td><span class="pill pill-emerald">EVALUATED</span></td><td class="num txt-strong">85.6%</td><td class="num">94.8%</td><td class="num">100.0%</td><td class="num txt-emerald">0.0%</td><td class="num txt-emerald">100.0%</td><td class="num">1,902.1 ms</td><td class="num txt-amber">$0.781</td><td class="num txt-violet">1.6 KB</td><td class="center"><span class="pill pill-crimson">NO</span></td></tr>
+<tr><td class="cell-strong">Cloud API Gemini 4 Neon (xhigh Teacher Ceiling)<div class="cell-sub">gemini-4-neon (xhigh)</div></td><td><span class="pill pill-emerald">EVALUATED</span></td><td class="num txt-strong">86.4%</td><td class="num">93.9%</td><td class="num">100.0%</td><td class="num txt-emerald">0.0%</td><td class="num txt-emerald">92.3%</td><td class="num">6,008.3 ms</td><td class="num txt-amber">$27.15</td><td class="num txt-violet">1.6 KB</td><td class="center"><span class="pill pill-crimson">NO</span></td></tr>
+<tr class="row-blocked"><td class="cell-strong">Apple FoundationModels 3B (macOS 26 · Track 1 &amp; 2)<div class="cell-sub">apple-on-device-3b</div></td><td><span class="pill pill-crimson">UNAVAILABLE EU / OS 26</span></td><td class="num txt-crimson">0.0%</td><td class="num txt-muted">—</td><td class="num txt-muted">—</td><td class="num txt-muted">—</td><td class="num txt-muted">—</td><td class="num txt-muted">132/132 err</td><td class="num txt-emerald">$0.000</td><td class="num txt-emerald">0 B</td><td class="center"><span class="pill pill-crimson">DISABLED</span></td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="lineage-bar">Dataset: 84 seeds · 132 held-out · 21/21 tools · 0.0% overlap | Seed 3267832e · Teacher Eval 7cc4418d (86.3% staged) · Smoke 8c029208 · Iter 1 Synth 0120a152 (1,500 rows) · Balance $198.14 (spent $0.19) | Iter 2 Neon: active</div>
+    </section>
+
+    <!-- Panel C: 6-Partner Technology Proof Strip -->
+    <section class="panel" aria-label="6-Partner Technology Proof Strip" style="margin-bottom: 10px;">
+      <div class="panel-head">
+        <div class="panel-title">Panel C — 6-Partner Technology Proof Strip</div>
+        <div class="panel-meta">
+          <span class="pill pill-emerald">All 6 Integrations Verified in Repo &amp; Live mbp E2E</span>
+        </div>
+      </div>
+      <div class="partner-grid">
+        <div class="partner-card">
+          <div class="partner-name">Distil Labs <span class="partner-dot" style="background:#22D3EE"></span></div>
+          <div class="partner-role">Main Track · Going Offline</div>
+          <div class="partner-proof">84 seeds · 132 held-out · 21/21 tools · 0% leakage. Iter 0/1 GLM-5.3 + Iter 2 Neon xhigh -> MLX Q4/Q8 (2B / 1.7B / 4B).</div>
+        </div>
+        <div class="partner-card">
+          <div class="partner-name">Google DeepMind <span class="partner-dot" style="background:#A855F7"></span></div>
+          <div class="partner-role">Gemini 4 Computer Use</div>
+          <div class="partner-proof">Neon xhigh teacher ceiling (86.4%, 0 wrong tools) + auto-redacted visual click &amp; drag escalation on opaque canvases.</div>
+        </div>
+        <div class="partner-card">
+          <div class="partner-name">ClickHouse chDB <span class="partner-dot" style="background:#F59E0B"></span></div>
+          <div class="partner-role">Embedded Analytics &amp; Cache</div>
+          <div class="partner-proof">ArrowSession MergeTree tables, parameterized SQL, live stage dashboard &amp; 1.72 ms cold disk offline Tavily replay.</div>
+        </div>
+        <div class="partner-card">
+          <div class="partner-name">Aikido Security <span class="partner-dot" style="background:#10B981"></span></div>
+          <div class="partner-role">Most Secure Build</div>
+          <div class="partner-proof">4-layer deterministic firewall outside LLM, zero-shell RCE surface, 0 secrets / 0 SAST / 0 CVEs, 110/110 tests.</div>
+        </div>
+        <div class="partner-card">
+          <div class="partner-name">Gradium <span class="partner-dot" style="background:#38BDF8"></span></div>
+          <div class="partner-role">Dual-Mode Voice Out</div>
+          <div class="partner-proof">Offline Phonon 31m (5.4 ms TTFA, ptts 0.7.1) + online Realtime WS (gradium 0.6.5) sharing one voice_id.</div>
+        </div>
+        <div class="partner-card">
+          <div class="partner-name">Tavily <span class="partner-dot" style="background:#34D399"></span></div>
+          <div class="partner-role">Grounded Search &amp; Extract</div>
+          <div class="partner-proof">Fast search (country=germany) + active-tab extract + Layer-2 PII scrubbing + 1.72 ms chDB offline replay.</div>
+        </div>
+      </div>
+    </section>
+
+    <footer class="footer">
+      <span>Bip Stage Dashboard · Zero External CDN Dependencies · Wi-Fi OFF Verified</span>
+      <span>Rendered 2026-11-29 03:33:49 UTC</span>
+    </footer>
+  </div>
+</body>
+</html>
