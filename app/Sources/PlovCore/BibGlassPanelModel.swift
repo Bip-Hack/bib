@@ -247,6 +247,8 @@ public struct BibGlassPanelMetrics: Sendable, Equatable {
     public var headerHeight: CGFloat = 64
     /// Footer strip holding mute / input / keyboard and the waveform.
     public var footerHeight: CGFloat = 66
+    /// Extra footer headroom reserved when the live waveform sits in its own lane above the follow-up bar.
+    public var stackedWaveformLaneHeight: CGFloat = 28
     public var minConversationHeight: CGFloat = 236
     public var compactMaxHeight: CGFloat = 600
     public var expandedMaxHeight: CGFloat = 760
@@ -268,13 +270,18 @@ public struct BibGlassPanelMetrics: Sendable, Equatable {
         return min(preferred, available)
     }
 
+    public func effectiveFooterHeight(showsFollowUpBar: Bool, showsWaveform: Bool) -> CGFloat {
+        footerHeight + (showsFollowUpBar && showsWaveform ? stackedWaveformLaneHeight : 0)
+    }
+
     /// Panel height for a conversation whose scrollable content measures `contentHeight`.
     public func conversationHeight(
         contentHeight: CGFloat,
         isExpanded: Bool,
-        visibleScreenHeight: CGFloat
+        visibleScreenHeight: CGFloat,
+        extraChrome: CGFloat = 0
     ) -> CGFloat {
-        let chrome = headerHeight + footerHeight
+        let chrome = headerHeight + footerHeight + max(0, extraChrome)
         let desired = chrome + max(0, contentHeight.isFinite ? contentHeight : 0)
         let upper = maxHeight(isExpanded: isExpanded, visibleScreenHeight: visibleScreenHeight)
         return min(upper, max(minConversationHeight, desired))

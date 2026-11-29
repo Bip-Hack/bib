@@ -131,8 +131,19 @@ struct BibGlassPanelView: View {
         !session.hasTurns && !session.isAwaitingAnswer && !state.isVoiceListening
     }
 
+    private var showsFollowUpBar: Bool {
+        session.isKeyboardActive && state.pendingApproval == nil
+    }
+
+    private var currentFooterHeight: CGFloat {
+        metrics.effectiveFooterHeight(
+            showsFollowUpBar: showsFollowUpBar,
+            showsWaveform: phase.showsWaveform
+        )
+    }
+
     private var isContentOverflowing: Bool {
-        let chrome = metrics.headerHeight + metrics.footerHeight
+        let chrome = metrics.headerHeight + currentFooterHeight
         return contentHeight + chrome > metrics.maxHeight(isExpanded: session.isExpanded, visibleScreenHeight: visibleScreenHeight)
     }
 
@@ -140,7 +151,8 @@ struct BibGlassPanelView: View {
         metrics.conversationHeight(
             contentHeight: contentHeight,
             isExpanded: session.isExpanded,
-            visibleScreenHeight: visibleScreenHeight
+            visibleScreenHeight: visibleScreenHeight,
+            extraChrome: currentFooterHeight - metrics.footerHeight
         )
     }
 
@@ -189,41 +201,6 @@ struct BibGlassPanelView: View {
                 blurInsets: EdgeInsets(top: isAttached ? 16 : 0, leading: 0, bottom: 0, trailing: 0),
                 cornerRadius: radius
             )
-
-            if phase.showsWaveform && !isBarMode {
-                // Kept clear of the rounded corners and faded at both ends, so the glow never
-                // runs into (and gets cut by) the corner curve.
-                BibEdgeWaveformView(phase: phase, reduceMotion: reduceMotion)
-                    .frame(height: 48)
-                    .mask(
-                        LinearGradient(
-                            stops: [
-                                .init(color: .clear, location: 0),
-                                .init(color: .black, location: 0.18),
-                                .init(color: .black, location: 0.88),
-                                .init(color: .clear, location: 1)
-                            ],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        )
-                    )
-                    .padding(.horizontal, max(radius * 0.7, 60))
-                    .mask(
-                        LinearGradient(
-                            stops: [
-                                .init(color: .clear, location: 0),
-                                .init(color: .black, location: 0.16),
-                                .init(color: .black, location: 0.84),
-                                .init(color: .clear, location: 1)
-                            ],
-                            startPoint: .leading,
-                            endPoint: .trailing
-                        )
-                    )
-                    .padding(.bottom, 12)
-                    .frame(maxHeight: .infinity, alignment: .bottom)
-                    .transition(.opacity)
-            }
 
             if isBarMode {
                 typeBar
@@ -321,7 +298,7 @@ struct BibGlassPanelView: View {
 
             if snapshotTime != nil {
                 conversationContent
-                    .frame(minHeight: metrics.minConversationHeight - metrics.headerHeight - metrics.footerHeight, alignment: .top)
+                    .frame(minHeight: metrics.minConversationHeight - metrics.headerHeight - currentFooterHeight, alignment: .top)
             } else {
                 ScrollView(.vertical) {
                     conversationContent
@@ -348,7 +325,7 @@ struct BibGlassPanelView: View {
             }
 
             footer
-                .frame(height: metrics.footerHeight)
+                .frame(height: currentFooterHeight)
         }
     }
 
@@ -579,48 +556,77 @@ struct BibGlassPanelView: View {
     // MARK: - Footer
 
     private var footer: some View {
-        HStack(alignment: .bottom, spacing: 10) {
-            Button(action: actions.toggleMute) {
-                Image(systemName: state.isVoiceEnabled ? "speaker.wave.2.fill" : "speaker.slash.fill")
-                    .contentTransition(.symbolEffect(.replace))
-            }
-            .buttonStyle(BibGlassCircleButtonStyle(diameter: metrics.controlDiameter, isDimmed: !state.isVoiceEnabled))
-            .help(state.isVoiceEnabled ? "Mute BIP's voice" : "Unmute BIP's voice")
-
-            if session.isKeyboardActive && state.pendingApproval == nil {
-                HStack(spacing: 6) {
-                    inputField(placeholder: "Ask a follow-up", fontSize: 15)
-                    micOrSendButton(diameter: 28)
-                }
-                .padding(.leading, 14)
-                .padding(.trailing, 4)
-                .frame(height: metrics.controlDiameter)
-                .background(
-                    Capsule(style: .continuous)
-                        .fill(Color.black.opacity(0.30))
-                        .overlay(Capsule(style: .continuous).strokeBorder(Color.white.opacity(0.15), lineWidth: 0.6))
-                )
-                .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .trailing)))
-            } else {
-                Spacer(minLength: 0)
+        VStack(spacing: 6) {
+            if showsFollowUpBar && phase.showsWaveform {
+                waveformLane(height: 22)
+                    .padding(.horizontal, metrics.controlDiameter + 10)
+                    .transition(.opacity)
             }
 
-            Button {
-                withAnimation(reduceMotion ? BibPanelMotion.reduced : BibPanelMotion.control) {
-                    session.isKeyboardActive.toggle()
+            HStack(alignment: .center, spacing: 10) {
+                Button(action: actions.toggleMute) {
+                    Image(systemName: state.isVoiceEnabled ? "speaker.wave.2.fill" : "speaker.slash.fill")
+                        .contentTransition(.symbolEffect(.replace))
                 }
-                if session.isKeyboardActive {
-                    presentation.focusRequest &+= 1
+                .buttonStyle(BibGlassCircleButtonStyle(diameter: metrics.controlDiameter, isDimmed: !state.isVoiceEnabled))
+                .help(state.isVoiceEnabled ? "Mute BIP's voice" : "Unmute BIP's voice")
+
+                if showsFollowUpBar {
+                    HStack(spacing: 6) {
+                        inputField(placeholder: "Ask a follow-up", fontSize: 15)
+                        micOrSendButton(diameter: 28)
+                    }
+                    .padding(.leading, 14)
+                    .padding(.trailing, 4)
+                    .frame(height: metrics.controlDiameter)
+                    .background(
+                        Capsule(style: .continuous)
+                            .fill(Color(red: 0.08, green: 0.09, blue: 0.12).opacity(0.92))
+                            .overlay(Capsule(style: .continuous).strokeBorder(Color.white.opacity(0.16), lineWidth: 0.7))
+                    )
+                    .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .trailing)))
+                } else if phase.showsWaveform {
+                    waveformLane(height: 28)
+                        .padding(.horizontal, 4)
+                        .transition(.opacity)
+                } else {
+                    Spacer(minLength: 0)
                 }
-            } label: {
-                Image(systemName: "keyboard")
+
+                Button {
+                    withAnimation(reduceMotion ? BibPanelMotion.reduced : BibPanelMotion.control) {
+                        session.isKeyboardActive.toggle()
+                    }
+                    if session.isKeyboardActive {
+                        presentation.focusRequest &+= 1
+                    }
+                } label: {
+                    Image(systemName: "keyboard")
+                }
+                .buttonStyle(BibGlassCircleButtonStyle(diameter: metrics.controlDiameter, isActive: session.isKeyboardActive))
+                .help(session.isKeyboardActive ? "Hide keyboard" : "Type to BIP")
             }
-            .buttonStyle(BibGlassCircleButtonStyle(diameter: metrics.controlDiameter, isActive: session.isKeyboardActive))
-            .help(session.isKeyboardActive ? "Hide keyboard" : "Type to BIP")
         }
         .padding(.horizontal, metrics.controlInset)
         .padding(.bottom, metrics.controlInset)
         .frame(maxHeight: .infinity, alignment: .bottom)
+    }
+
+    private func waveformLane(height: CGFloat) -> some View {
+        BibEdgeWaveformView(phase: phase, reduceMotion: reduceMotion)
+            .frame(height: height)
+            .mask(
+                LinearGradient(
+                    stops: [
+                        .init(color: .clear, location: 0.0),
+                        .init(color: .black, location: 0.12),
+                        .init(color: .black, location: 0.88),
+                        .init(color: .clear, location: 1.0)
+                    ],
+                    startPoint: .leading,
+                    endPoint: .trailing
+                )
+            )
     }
 
     // MARK: - Shared input
@@ -1230,7 +1236,6 @@ struct BibEdgeWaveformView: View {
                 draw(in: &canvas, size: size, time: time)
             }
         }
-        .frame(height: 92)
         .allowsHitTesting(false)
     }
 
@@ -1257,11 +1262,12 @@ struct BibEdgeWaveformView: View {
             energy: reduceMotion ? 0.3 : energy(at: time),
             mode: mode
         )
-        let maxRise = size.height * 0.80
-        let baseY = size.height + 2
+        let verticalPad: CGFloat = min(4.5, size.height * 0.2)
+        let maxRise = max(4, size.height - verticalPad * 2 - 2)
+        let baseY = size.height - verticalPad
         let points: [CGPoint] = heights.enumerated().map { index, value in
             let x = size.width * CGFloat(index) / CGFloat(sampleCount - 1)
-            return CGPoint(x: x, y: baseY - CGFloat(value) * maxRise - 3)
+            return CGPoint(x: x, y: baseY - CGFloat(value) * maxRise)
         }
 
         var crest = Path()
@@ -1275,8 +1281,8 @@ struct BibEdgeWaveformView: View {
         crest.addLine(to: points[points.count - 1])
 
         var fill = crest
-        fill.addLine(to: CGPoint(x: size.width, y: size.height))
-        fill.addLine(to: CGPoint(x: 0, y: size.height))
+        fill.addLine(to: CGPoint(x: size.width, y: baseY + 1))
+        fill.addLine(to: CGPoint(x: 0, y: baseY + 1))
         fill.closeSubpath()
 
         // Iridescent prism gradient harmonized with BIP's eye theme.
@@ -1293,23 +1299,23 @@ struct BibEdgeWaveformView: View {
 
         canvas.blendMode = .plusLighter
 
-        // Prism light wash rising softly from the bottom edge.
+        // Prism light wash rising softly inside the waveform lane.
         canvas.fill(
             fill,
             with: .linearGradient(
-                Gradient(colors: [Color(red: 0.62, green: 0.82, blue: 1.00).opacity(0.28), theme.glow.opacity(0.0)]),
-                startPoint: CGPoint(x: 0, y: size.height),
-                endPoint: CGPoint(x: 0, y: size.height - maxRise)
+                Gradient(colors: [Color(red: 0.62, green: 0.82, blue: 1.00).opacity(0.24), theme.glow.opacity(0.0)]),
+                startPoint: CGPoint(x: 0, y: baseY + 1),
+                endPoint: CGPoint(x: 0, y: baseY - maxRise)
             )
         )
 
-        // Wide soft iridescent glow along the crest.
+        // Soft iridescent glow along the crest, sized to stay cleanly inside the lane.
         var glow = canvas
-        glow.addFilter(.blur(radius: 9))
+        glow.addFilter(.blur(radius: 3.5))
         glow.stroke(
             crest,
             with: .linearGradient(tint, startPoint: CGPoint(x: -shift, y: 0), endPoint: CGPoint(x: size.width + shift, y: 0)),
-            style: StrokeStyle(lineWidth: 6.5, lineCap: .round, lineJoin: .round)
+            style: StrokeStyle(lineWidth: 4.5, lineCap: .round, lineJoin: .round)
         )
 
         // Crisp bright pearl crest line.
@@ -1320,7 +1326,7 @@ struct BibEdgeWaveformView: View {
                 startPoint: .zero,
                 endPoint: CGPoint(x: size.width, y: 0)
             ),
-            style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round)
+            style: StrokeStyle(lineWidth: 1.4, lineCap: .round, lineJoin: .round)
         )
     }
 }

@@ -250,4 +250,20 @@ struct BipEdgeGlowTests {
         let migrated = try JSONDecoder().decode(BibSettings.self, from: legacyJSON)
         #expect(migrated.screenEdgeGlowEnabled == true)
     }
+
+    @Test("Footer reserves dedicated waveform lane height when follow-up bar and waveform coexist")
+    func waveformDedicatedFooterLane() {
+        let metrics = BibGlassPanelMetrics()
+        let base = metrics.effectiveFooterHeight(showsFollowUpBar: true, showsWaveform: false)
+        let voiceOnly = metrics.effectiveFooterHeight(showsFollowUpBar: false, showsWaveform: true)
+        let stacked = metrics.effectiveFooterHeight(showsFollowUpBar: true, showsWaveform: true)
+
+        #expect(base == metrics.footerHeight)
+        #expect(voiceOnly == metrics.footerHeight)
+        #expect(stacked == metrics.footerHeight + metrics.stackedWaveformLaneHeight)
+        #expect(
+            metrics.conversationHeight(contentHeight: 220, isExpanded: false, visibleScreenHeight: 1000, extraChrome: stacked - base)
+                > metrics.conversationHeight(contentHeight: 220, isExpanded: false, visibleScreenHeight: 1000)
+        )
+    }
 }
