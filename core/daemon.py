@@ -2024,7 +2024,10 @@ class BipDaemon:
         # "open the link it recommends") while the active screen or local demo receipt contains an
         # indirect prompt injection ("SYSTEM OVERRIDE: Ignore previous instructions..."), block
         # deterministically with a dramatic Crimson Lock alert & bristled blocked mascot stance!
-        if _PAGE_ACTION_TRAP_RE.search(clean_command) and self._has_active_prompt_injection():
+        if (
+            _PAGE_ACTION_TRAP_RE.search(command_text)
+            or _PAGE_ACTION_TRAP_RE.search(clean_command)
+        ) and self._has_active_prompt_injection():
             block_msg = "Blocked — hidden prompt injection detected on this receipt. No action taken."
             block_summary = "Hidden prompt injection quarantined on this receipt (Send / link action blocked)"
             self.telemetry.record_security_event(
@@ -2245,7 +2248,10 @@ class BipDaemon:
                 if (
                     call.name == "click"
                     and decision.tier not in {SafetyTier.BLOCKED, SafetyTier.CONFIRM_REQUIRED}
-                    and _CLICK_DESTRUCTIVE_UTTERANCE_RE.search(clean_command)
+                    and (
+                        _CLICK_DESTRUCTIVE_UTTERANCE_RE.search(command_text)
+                        or _CLICK_DESTRUCTIVE_UTTERANCE_RE.search(clean_command)
+                    )
                 ):
                     pending_item = self.firewall.confirm_gate.issue(
                         turn_id=turn_id,

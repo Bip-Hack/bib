@@ -414,6 +414,19 @@ _PROTECTED_WEB_ENTITIES: frozenset[str] = frozenset(
         "linear",
         "x",
         "twitter",
+        "send",
+        "delete",
+        "cancel",
+        "allow",
+        "confirm",
+        "submit",
+        "pay",
+        "buy",
+        "save",
+        "close",
+        "quit",
+        "back",
+        "next",
     }
 )
 
