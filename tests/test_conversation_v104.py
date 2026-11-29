@@ -494,3 +494,56 @@ def test_chain_p_screenshot_alone_still_sets_the_screenshot() -> None:
     shot = lane.mem.latest(("screenshot",)).ref
     run(say(lane, "put it as a wallpaper"))
     assert mac.wallpaper == shot and model.texts == []
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# 10:22: quick_ops (Worker F) owns "again" / "open it" when its last op is newer than the lane's
+# ---------------------------------------------------------------------------------------------------------------
+
+
+def _qo_state_after_folder(path: str) -> Any:
+    import time as _t
+
+    from core import quick_ops
+
+    st = quick_ops.QuickOpsState()
+    st.last = quick_ops.LastOp(kind="folder", params={"path": path}, ok=True, ts=_t.monotonic() + 0.01)
+    st.last_folder = pathlib.Path(path)
+    return st
+
+
+def test_quick_ops_folder_then_open_it_is_handed_to_quick_ops() -> None:
+    mac = Mac104(front="Finder")
+    lane, model, *_ = make_lane(mac)
+    run(say(lane, "take a screenshot"))  # the lane's own, OLDER entity
+    st = _qo_state_after_folder("/Users/qa/Desktop/untitled folder")
+    lane.quick_state = lambda: st
+    for utt in ("open it", "do it again", "try again"):
+        lane.begin_turn(utt)
+        assert run(lane.handle(utt)) is None, utt  # unclaimed: the daemon's quick_ops step runs next
+    assert not any(c[0] == "open_file" for c in mac.calls)
+
+
+def test_lane_screenshot_after_a_quick_op_keeps_open_it_in_the_lane() -> None:
+    mac = Mac104(front="Finder")
+    lane, model, *_ = make_lane(mac)
+    st = _qo_state_after_folder("/Users/qa/Desktop/untitled folder")
+    lane.quick_state = lambda: st
+    import time as _t
+
+    _t.sleep(0.02)
+    run(say(lane, "take a screenshot"))
+    shot = lane.mem.latest(("screenshot",)).ref
+    out = run(say(lane, "open it"))
+    assert out is not None and mac.preview_file == shot
+
+
+def test_handle_turn_marks_quick_ops_stale_after_a_lane_action() -> None:
+    from tests.test_conversation import _FakeDaemon
+
+    d = _FakeDaemon()
+    lane = conv.install(d)
+    st = _qo_state_after_folder("/tmp/x")
+    lane.quick_state = lambda: st
+    lane._mark_quick_ops_stale()
+    assert st.stale is True

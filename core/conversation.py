@@ -2253,6 +2253,7 @@ class ConversationLane:
         self.turn_shaped: dict[str, str] = {}
         self.turn_seen: set[str] = set()
         self.shaper = SpeechShaper()
+        self.quick_state: Callable[[], Any] = lambda: None  # install(): quick_ops.get_state(daemon)
         self.shaping = os.environ.get("BIP_SPEECH_SHAPING", "on").strip().lower() not in {"off", "0", "false", "no"}
         self.pending_observe: Action | None = None
         self.confirm_pending: Callable[[], bool] = lambda: False
@@ -2439,6 +2440,30 @@ class ConversationLane:
     def abort(self) -> None:
         self.executor.abort.set()
 
+    def _quick_ops_owns(self, utterance: str) -> bool:
+        """'again' / 'do it again' / 'open it' belong to Worker F's quick_ops when its last op is newer than ours."""
+        try:
+            st = self.quick_state()
+            if st is None or st.last is None or st.stale:
+                return False
+            from core import quick_ops as _qo
+
+            text = _qo._clean(utterance)
+            if not (_qo._RETRY_RE.match(text) or _qo._OPEN_IT_RE.match(text)):
+                return False
+            ours = max([self.mem.last_ts] + [e.ts for e in self.mem.entities])
+            return float(st.last.ts) > ours
+        except Exception:  # noqa: BLE001 - never block the lane on another module's state
+            return False
+
+    def _mark_quick_ops_stale(self) -> None:
+        try:
+            st = self.quick_state()
+            if st is not None and st.last is not None:
+                st.stale = True  # the lane acted after quick_ops' last op: its "again" / "open it" is no longer current
+        except Exception:  # noqa: BLE001
+            pass
+
     async def _front(self) -> str:
         try:
             return await self.fx.front_app()
@@ -2465,6 +2490,9 @@ class ConversationLane:
             self.executor.pending_send = False
             if re.fullmatch(r"(?:yes|yeah|yep|sure|ok|okay|do it|go ahead|send it|send)(?:\s+(?:please|send it|do it))?", _normalize(utterance)):
                 return await self.run_plan(utterance, [PlannedSegment(text=utterance, action=Action("send_composer", {"confirmed": True}))], stt_ms=stt_ms)
+        if self._quick_ops_owns(utterance):
+            self._log(f"[conversation] quick_ops' last op is newer: handing over {utterance[:60]!r}")
+            return None
         deduped = dedupe_repeated_sentence(utterance)
         if deduped != utterance:
             self._log(f"[stt] deduped repeated sentence: {utterance[:80]!r}")
@@ -3731,6 +3759,13 @@ def install(daemon: Any) -> ConversationLane:
     daemon.trace.record = _annotated_record
     daemon.ipc.broadcast = _gated_broadcast
     lane.effects = effects  # type: ignore[attr-defined]
+
+    def _quick_state() -> Any:
+        from core import quick_ops as _qo
+
+        return _qo.get_state(daemon)
+
+    lane.quick_state = _quick_state
     return lane
 
 
@@ -3753,6 +3788,8 @@ async def handle_turn(daemon: Any, lane: ConversationLane, command_text: str, *,
     out = await lane.handle(command_text, stt_ms=stt_ms)
     if out is None:
         return None
+    if out.get("grammar_segments"):
+        lane._mark_quick_ops_stale()
     await lane.speak_result(out)
     latency = {
         "type": "latency",
