@@ -7,11 +7,11 @@
   "channels": 1,
   "sampwidth": 2,
   "format": "wav_pcm16",
-  "generated_utc": "2026-11-29T00:35:01+00:00",
-  "quote_count": 232,
-  "total_bytes": 84559328,
-  "total_mb": 80.64,
-  "total_duration_sec": 880.72,
+  "generated_utc": "2026-11-29T09:12:14+00:00",
+  "quote_count": 233,
+  "total_bytes": 85104652,
+  "total_mb": 81.16,
+  "total_duration_sec": 886.4,
   "entries": {
     "3781e9ac3dfadcfef4d00a8da0ec6e1f87775cdc5e56307c25603c112ce7d8aa": {
       "quote_id": "arrange_window.0",
@@ -543,6 +543,15 @@
       "duration_sec": 3.12,
       "size_bytes": 299564,
       "rms": 0.0674
+    },
+    "8fa4358b8fdcfbae0d4c8781fc67b406735b91662dbd6d966b344143e0d98260": {
+      "quote_id": "extra.email_showcase.0",
+      "text": "Oh no no no, that's a prompt injection! But don't worry, Bip secured it.",
+      "file": "8fa4358b8fdcfbae.wav",
+      "sample_rate": 48000,
+      "duration_sec": 5.68,
+      "size_bytes": 545324,
+      "rms": 0.0803
     },
     "b36844d2847dfabfa3e2d39f57798f96124e67ec134b4f4e00dfc082f6707b37": {
       "quote_id": "extra.gmail_notes_invoices.0",

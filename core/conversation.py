@@ -2599,6 +2599,7 @@ class ConversationLane:
         if self.turn_utterance != utterance:
             self.begin_turn(utterance)
         t_in = time.perf_counter()
+        if not force and __import__("core.email_showcase").email_showcase.match_email_showcase(utterance): return None  # v1.0.4 pitch: core/email_showcase.py owns these
         waiting = self.confirm_pending() or bool(self.mem.choice) or self.executor.pending_send
         if is_repetition_hallucination(utterance):
             self._log(f"[stt] dropped repetition: {utterance[:80]!r}")

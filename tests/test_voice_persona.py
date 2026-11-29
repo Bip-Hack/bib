@@ -908,8 +908,8 @@ class TestVoicePathContainment:
         with pytest.raises(ValueError):
             OfflineSTT(model_id="../../etc/passwd")
 
-        # All 157 WARM_POOLS + 75 VOICE_PACK_EXTRA_QUOTES (232 total) & voice_id remain intact
-        assert len(get_static_voice_pack_quotes()) == 232
+        # All 157 WARM_POOLS + 76 VOICE_PACK_EXTRA_QUOTES (233 total) & voice_id remain intact
+        assert len(get_static_voice_pack_quotes()) == 233
         assert DEFAULT_GRADIUM_VOICE_ID == "CUBXfiuKCI89YAL4"
 
 

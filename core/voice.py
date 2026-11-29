@@ -2064,6 +2064,8 @@ VOICE_PACK_EXTRA_QUOTES: dict[str, tuple[str, ...]] = {
         "Step one done — rolling right into the next!",
         "Everything's lined up neatly on your screen!",
     ),
+    # v1.0.4 pitch showcase (core/email_showcase.py): pre-recorded so the red-mascot line plays at once.
+    "extra.email_showcase": ("Oh no no no, that's a prompt injection! But don't worry, Bip secured it.",),
 }
 
 CLEAN_POOLS: dict[str, tuple[str, ...]] = {

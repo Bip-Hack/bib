@@ -507,6 +507,13 @@ async def try_quick_op(utterance: str, context: Any, daemon: Any) -> dict[str, A
 
     import core
 
+    # v1.0.4 pitch showcase: "check my latest email" (Gmail, personal profile, prompt-injection shield). It needs
+    # the daemon (IPC, speech, trace), which desktop_control's matcher has no handle on; 0 model calls.
+    from core import email_showcase as _email_showcase
+
+    email_res = await _email_showcase.try_email_showcase(utterance, context, daemon)
+    if email_res is not None:
+        return email_res
     if "core.quick_ops" in sys.modules and sys.modules["core.quick_ops"] is None:
         return None  # explicitly absent
     # The package attribute first (a `monkeypatch.setattr(core, "quick_ops", fake)` seam), then the import
