@@ -1340,8 +1340,10 @@ class ConversationLane:
         voice_mode: str | None = None,
         clock: Callable[[], float] = time.monotonic,
         log: Callable[[str], None] | None = None,
+        on_start: Callable[[], Awaitable[Any]] | None = None,
     ) -> None:
         self.mem = WorkingMemory(clock=clock)
+        self._on_start = on_start
         self.executor = ChainExecutor(effects, self.mem)
         self.fx = effects
         self._fallback = fallback
@@ -1486,6 +1488,11 @@ class ConversationLane:
         t0 = time.perf_counter()
         results: list[SegmentResult] = []
         self.running = True
+        if self._on_start is not None:
+            try:
+                await self._on_start()  # silent mascot cue: "acting" status, no bubble
+            except Exception as exc:  # noqa: BLE001 - a UI cue must never break the chain
+                self._log(f"[conversation] status cue failed: {exc}")
         self.executor.abort.clear()
         ctx = ParseContext(resolve_app=self._resolve_app)
         try:
@@ -1899,6 +1906,7 @@ def install(daemon: Any) -> ConversationLane:
         record_trace=daemon.trace.record,
         resolve_app=_resolve_app,
         log=getattr(daemon, "_log", None),
+        on_start=lambda: daemon._emit_status("acting"),
     )
 
     def _latest_screenshot() -> str:
