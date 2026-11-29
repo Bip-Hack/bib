@@ -852,6 +852,8 @@ final class SpeechInputController {
 
         streamTurnTask = Task { @MainActor [weak self] in
             guard let self else { return }
+            var receivedDelta = false
+            var spokenSentences: [String] = []
             do {
                 try await PlovEngineHTTPClient.streamVoiceTurn(
                     baseURL: baseURL,
@@ -877,9 +879,18 @@ final class SpeechInputController {
                         self.state.syncNotchActivity()
                         self.onSyncOverlay()
                     case "delta":
+                        receivedDelta = true
                         if let text = chunk.text, !text.isEmpty {
                             self.state.speech = text
                             self.state.panelSession.setBibText(text)
+                            self.onSyncOverlay()
+                        }
+                    case "sentence":
+                        if !receivedDelta, let sentence = chunk.sentence?.trimmingCharacters(in: .whitespacesAndNewlines), !sentence.isEmpty {
+                            spokenSentences.append(sentence)
+                            let joined = spokenSentences.joined(separator: " ")
+                            self.state.speech = joined
+                            self.state.panelSession.setBibText(joined)
                             self.onSyncOverlay()
                         }
                     case "audio_started":

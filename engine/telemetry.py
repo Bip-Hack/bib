@@ -44,6 +44,7 @@ SECONDS_SAVED_BY_ACTION: dict[str, int] = {
     "scroll": 12,
     "point": 15,
     "highlight": 15,
+    "open_app": 15,
     "answer": 12,
     "speak": 12,
     "done": 10,
@@ -84,7 +85,7 @@ def _chdb_seconds_saved_expr() -> str:
         "action = 'type', 20, "
         "action IN ('click', 'double_click'), 18, "
         "action = 'hotkey', 16, "
-        "action IN ('point', 'highlight'), 15, "
+        "action IN ('point', 'highlight', 'open_app'), 15, "
         "action IN ('answer', 'speak', 'scroll'), 12, "
         "10)"
     )

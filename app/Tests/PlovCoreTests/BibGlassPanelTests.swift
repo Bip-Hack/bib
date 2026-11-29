@@ -164,3 +164,96 @@ struct BibAnswerTextTests {
         #expect(BibAnswerText.latencyLabel(milliseconds: -5) == "0 ms")
     }
 }
+
+@Suite("BibCommandRouting")
+struct BibCommandRoutingTests {
+    @Test("Notch UI never routes simple launch or single-step commands to 8B walkthrough")
+    func simpleCommandsBypassTeachWalkthrough() {
+        let simplePrompts = [
+            "open spotify",
+            "open safari",
+            "switch to finder",
+            "open final cut",
+            "launch vs code",
+            "start premiere",
+            "go to chrome",
+            "open up Spotify",
+            "fire up Final Cut Pro",
+            "boot up Xcode",
+            "bring up Terminal",
+            "pull up Slack",
+            "activate Safari",
+            "focus Finder",
+            "jump to Obsidian",
+            "opne spotfy",
+            "lauch safri",
+            "swich to finer",
+            "open chorme",
+            "open vscdoe",
+            "Hey Bib, open Spotify please",
+            "BIP switch to Finder",
+            "öffne Spotify",
+            "öffne den Taschenrechner",
+            "Taschenrechner öffnen",
+            "Kannst du bitte den Taschenrechner öffnen?",
+            "wechsle zum Finder",
+            "open settings",
+            "open calc",
+            "starte Safari",
+            "wechsle zu Finder",
+            "geh zu Chrome",
+            "click Export",
+            "scroll down",
+            "press cmd+k",
+            "undo",
+            "hey",
+        ]
+        for prompt in simplePrompts {
+            #expect(BibCommandRouting.isSimpleCommand(prompt), "Expected simple command: \(prompt)")
+            #expect(BibCommandRouting.effectiveTeachMode(for: prompt, isTeachModeEnabled: true) == nil)
+            #expect(BibCommandRouting.effectiveTeachMode(for: prompt, isTeachModeEnabled: false) == nil)
+        }
+    }
+
+    @Test("Genuine walkthrough questions and multi-step chains preserve Teach Mode")
+    func walkthroughPromptsKeepTeachModeWhenEnabled() {
+        let walkthroughs = [
+            "How do I export this document as PDF?",
+            "Walk me through changing my wallpaper",
+            "Show me how to create a filter",
+            "Open File then Export as PDF then Save",
+            "Zeig mir wie ich das als PDF exportiere",
+        ]
+        for prompt in walkthroughs {
+            #expect(!BibCommandRouting.isSimpleCommand(prompt), "Expected walkthrough prompt: \(prompt)")
+            #expect(BibCommandRouting.effectiveTeachMode(for: prompt, isTeachModeEnabled: true) == true)
+            #expect(BibCommandRouting.effectiveTeachMode(for: prompt, isTeachModeEnabled: false) == nil)
+        }
+    }
+
+    @Test("PlovEvent and PlanPreview support explicit open_app action")
+    func openAppEventAndPlanPreview() throws {
+        let json = """
+        {"type":"result","state":"default","beam":"done","action":"open_app","app":"Spotify","text":"Spotify","speech":"Opened Spotify.","executed":true,"not_installed":false,"latency_ms":18}
+        """
+        let event = try JSONDecoder().decode(PlovEvent.self, from: Data(json.utf8))
+        #expect(event.action == "open_app")
+        #expect(event.executed == true)
+        #expect(event.notInstalled == false)
+        #expect(event.speech == "Opened Spotify.")
+
+        let plan = PlanPreview.build(
+            action: "open_app",
+            targetLabel: "Spotify",
+            appName: "Spotify",
+            text: "Spotify",
+            keys: nil,
+            query: nil,
+            risk: "safe",
+            requiresConfirmation: false,
+            safetyReason: nil
+        )
+        #expect(plan.headline == "I'll open Spotify")
+        #expect(plan.isSerious == false)
+    }
+}

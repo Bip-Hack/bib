@@ -89,6 +89,15 @@ public struct PlanPreview: Sendable, Equatable {
                 "Point at it on your screen"
             ]
             outcome = "You see exactly where to click"
+        case "open_app":
+            let appTarget = (text ?? trimmedTarget).trimmingCharacters(in: .whitespacesAndNewlines)
+            let named = appTarget.isEmpty ? app : appTarget
+            headline = "I'll open \(named)"
+            steps = [
+                "Locate \(named) on this Mac",
+                "Bring \(named) to the front"
+            ]
+            outcome = "\(named) open and active"
         case "web_search", "search":
             let searchQuery = (query ?? text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             let quoted = searchQuery.isEmpty ? "it" : "“\(Self.shortened(searchQuery, limit: 40))”"

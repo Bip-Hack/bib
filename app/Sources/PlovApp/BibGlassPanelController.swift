@@ -614,24 +614,19 @@ final class BibGlassPanelController {
         Task { @MainActor [weak self] in
             guard let self else { return }
             do {
-                let event: PlovEvent
-                if teachEnabled {
-                    event = try await PlovEngineHTTPClient.submitTeach(
-                        baseURL: baseURL,
-                        prompt: prompt,
-                        pid: targetPID,
-                        maxSteps: 4
-                    )
-                } else {
-                    event = try await PlovEngineHTTPClient.submitCommand(
-                        baseURL: baseURL,
-                        prompt: prompt,
-                        pid: targetPID,
-                        requireApproval: true,
-                        compare: compareEnabled,
-                        confirmed: confirmed
-                    )
-                }
+                let effectiveTeach = BibCommandRouting.effectiveTeachMode(
+                    for: prompt,
+                    isTeachModeEnabled: teachEnabled
+                )
+                let event = try await PlovEngineHTTPClient.submitCommand(
+                    baseURL: baseURL,
+                    prompt: prompt,
+                    pid: targetPID,
+                    requireApproval: true,
+                    teachMode: effectiveTeach,
+                    compare: compareEnabled,
+                    confirmed: confirmed
+                )
                 self.state.isCommandSubmitting = false
                 self.state.apply(event: event)
                 self.presentAnswer(for: event, prompt: prompt)
@@ -657,6 +652,9 @@ final class BibGlassPanelController {
             session.setBibText(reply.isEmpty ? "Done." : reply)
         }
         session.finishBibTurn()
+        if event.action?.lowercased() == "open_app", event.executed {
+            scheduleAutoDismiss(afterSeconds: 1.6)
+        }
     }
 
     static func approvalSentence(for approval: PendingApproval) -> String {
@@ -664,6 +662,9 @@ final class BibGlassPanelController {
         let target = approval.targetLabel.isEmpty ? "that" : "“\(approval.targetLabel)”"
         let plan: String
         switch approval.action {
+        case "open_app":
+            let appTarget = approval.targetLabel.isEmpty ? (approval.text ?? approval.appName) : approval.targetLabel
+            plan = "I'll open \(appTarget)."
         case "type":
             plan = "I'll type “\(approval.text ?? "")” into \(target)."
         case "hotkey":

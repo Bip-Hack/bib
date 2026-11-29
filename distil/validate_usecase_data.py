@@ -42,6 +42,7 @@ ALLOWED_ACTIONS = {
     "hotkey",
     "scroll",
     "point",
+    "open_app",
     "answer",
     "web_search",
     "confirm_2fa",
@@ -236,6 +237,9 @@ def validate_jsonl_file(
             elif act == "type":
                 if tid is None or not (isinstance(txt, str) and txt.strip()) or kys is not None or qry is not None:
                     errors.append(f"{prefix}: type field mismatch")
+            elif act == "open_app":
+                if tid is not None or not (isinstance(txt, str) and txt.strip()) or kys is not None or qry is not None:
+                    errors.append(f"{prefix}: open_app field mismatch")
             elif act == "hotkey":
                 if tid is not None or txt is not None or not (isinstance(kys, str) and kys.strip()) or qry is not None:
                     errors.append(f"{prefix}: hotkey field mismatch")

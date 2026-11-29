@@ -13,8 +13,8 @@ Every row in `distil/data/batch_*.jsonl` and `distil/data/usecase_seeds.jsonl` i
 
 | Metric | Value |
 |---|---:|
-| **Verified Training Seed Rows (`distil/data/usecase_seeds.jsonl`)** | **638** |
-| **Delivered Training Batches in `distil/data/`** | **5** (`batch_01_everyday_mac_apps.jsonl, batch_02_pro_creative_and_browser.jsonl, batch_03_teach_persona_clarify_safety.jsonl, batch_04_youtube_and_spotify.jsonl, batch_05_make_reel_captions.jsonl`) |
+| **Verified Training Seed Rows (`distil/data/usecase_seeds.jsonl`)** | **664** |
+| **Delivered Training Batches in `distil/data/`** | **6** (`batch_01_everyday_mac_apps.jsonl, batch_02_pro_creative_and_browser.jsonl, batch_03_teach_persona_clarify_safety.jsonl, batch_04_youtube_and_spotify.jsonl, batch_05_make_reel_captions.jsonl, batch_06_open_app.jsonl`) |
 | **Separate Unseen YouTube + Spotify Held-Out Split (`youtube_spotify_heldout.jsonl`)** | **34** *(never in training)* |
 | **Unique macOS & Web Applications Covered** | **27** |
 | **Real Mac Studio AX Captures (`distil/data/usecase_ax_captures.jsonl`)** | **31** |
@@ -59,8 +59,9 @@ Every row in `distil/data/batch_*.jsonl` and `distil/data/usecase_seeds.jsonl` i
 | YouTube & Spotify Priority — YouTube in Chrome (Skip Ad, Like, Channel & Subscribe) | **18** | `chrome-devtools-axi-live (Mac Studio)` (18) |
 | YouTube & Spotify Priority — YouTube in Safari (Search & Player Shortcuts) | **20** | `chrome-devtools-axi-workspace (Mac Studio)` (20) |
 | Video Reels & Animated Captions (`make-reel` skill, English-only) | **36** | `plov-ax-window (Mac Studio)` (36) |
+| Desktop Application Launch & Switch (`open_app` action: aliases, typos, DE/EN) | **26** | `plov-ax-window (Mac Studio)` (26) |
 | YouTube & Spotify Priority — YouTube in Safari (Skip Ad, Like, Channel & Subscribe) | **18** | `chrome-devtools-axi-workspace (Mac Studio)` (18) |
-| **Total Training Seeds** | **602** | **100% Pass-2 Gemini Verified** |
+| **Total Training Seeds** | **664** | **100% Pass-2 Gemini Verified** |
 
 ---
 
@@ -85,6 +86,8 @@ Every row in `distil/data/batch_*.jsonl` and `distil/data/usecase_seeds.jsonl` i
 | [`distil/data/batch_02_pro_creative_and_browser.jsonl`](../distil/data/batch_02_pro_creative_and_browser.jsonl) | **156** | Safari, Chrome, Browser tasks (`open`, `search`, `fill`, `scroll`, `read` + PII-scrubbed `web_search`), Pages, Keynote, Final Cut Pro basic edits, Xcode, VS Code, Slack, Figma web |
 | [`distil/data/batch_03_teach_persona_clarify_safety.jsonl`](../distil/data/batch_03_teach_persona_clarify_safety.jsonl) | **164** | Teach-me step-by-step requests (paired with drawing plans), Spicy persona greetings/jokes/banter & short voice answers, clarifying questions for ambiguous commands, PII-scrubbed `web_search`, 2FA refusals, AX prompt injections & safe `Cancel`/`Save Draft` controls |
 | [`distil/data/batch_04_youtube_and_spotify.jsonl`](../distil/data/batch_04_youtube_and_spotify.jsonl) | **119** | Captain Priority: Fast YouTube (Safari & Chrome) + Spotify desktop app shortest-path training seeds (Spotify `cmd+l`, `space`, `cmd+right`, `cmd+up`/`cmd+down`, direct search `type`, Like; YouTube `/`, `k`, `j`, `l`, `f`, `m`, `c`, direct search `type`, `Skip Ad`, `Like`, `Open channel`, `Subscribe` with approval + paid `Join` 2FA; DE+EN, casual voice & typos) |
+| [`distil/data/batch_05_make_reel_captions.jsonl`](../distil/data/batch_05_make_reel_captions.jsonl) | **36** | Video reels & animated captions (`make-reel` skill) |
+| [`distil/data/batch_06_open_app.jsonl`](../distil/data/batch_06_open_app.jsonl) | **26** | Explicit `open_app` Contract v2 launch & switch actions (`Spotify`, `Safari`, `Finder`, `Final Cut Pro`, `Adobe Premiere Pro`, `Visual Studio Code`, `Google Chrome`, `Cursor`, `Xcode`, `Terminal`, `Slack`, `Notes`, `Calculator`/`Taschenrechner`, `Calendar`, `Activity Monitor`, `System Settings`/`settings`, aliases & typos) |
 
 ---
 

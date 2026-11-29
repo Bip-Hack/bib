@@ -142,6 +142,8 @@ public struct PlovEvent: Sendable, Equatable, Decodable {
     public var keys: String?
     public var query: String?
     public var delivery: String?
+    public var executed: Bool
+    public var notInstalled: Bool
     public var requiresApproval: Bool
     public var requiresConfirmation: Bool
     public var safetyReason: String?
@@ -217,6 +219,8 @@ public struct PlovEvent: Sendable, Equatable, Decodable {
         keys: String? = nil,
         query: String? = nil,
         delivery: String? = nil,
+        executed: Bool = false,
+        notInstalled: Bool = false,
         requiresApproval: Bool = false,
         requiresConfirmation: Bool = false,
         safetyReason: String? = nil,
@@ -287,6 +291,8 @@ public struct PlovEvent: Sendable, Equatable, Decodable {
         self.keys = keys
         self.query = query
         self.delivery = delivery
+        self.executed = executed
+        self.notInstalled = notInstalled
         self.requiresApproval = requiresApproval
         self.requiresConfirmation = requiresConfirmation
         self.safetyReason = safetyReason
@@ -360,6 +366,8 @@ public struct PlovEvent: Sendable, Equatable, Decodable {
         case hotkey
         case query
         case delivery
+        case executed
+        case notInstalled = "not_installed"
         case requiresApproval = "requires_approval"
         case requiresConfirmation = "requires_confirmation"
         case safetyReason = "safety_reason"
@@ -477,6 +485,8 @@ public struct PlovEvent: Sendable, Equatable, Decodable {
         self.keys = decodedKeys ?? decodedHotkey
         self.query = try container.decodeIfPresent(String.self, forKey: .query)
         self.delivery = try container.decodeIfPresent(String.self, forKey: .delivery)
+        self.executed = try container.decodeIfPresent(Bool.self, forKey: .executed) ?? false
+        self.notInstalled = try container.decodeIfPresent(Bool.self, forKey: .notInstalled) ?? false
         self.requiresApproval = try container.decodeIfPresent(Bool.self, forKey: .requiresApproval) ?? false
         self.requiresConfirmation = try container.decodeIfPresent(Bool.self, forKey: .requiresConfirmation) ?? false
         self.safetyReason = try container.decodeIfPresent(String.self, forKey: .safetyReason)

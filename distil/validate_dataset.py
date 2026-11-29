@@ -171,7 +171,7 @@ MAX_OUTPUT_TOKENS = 36
 PII_RE = re.compile(r"\d{5,}|[\w.+-]+@[\w-]+\.[\w.]+|\b[A-Z]{2}\d{2}(?:\s?[A-Z0-9]{4}){3,}")
 
 EXPECTED_OUTPUT_KEYS = {"action", "target_id", "text", "keys", "query", "risk"}
-ALLOWED_ACTIONS = {"click", "type", "hotkey", "scroll", "point", "answer", "web_search", "confirm_2fa", "done"}
+ALLOWED_ACTIONS = {"click", "type", "hotkey", "scroll", "point", "open_app", "answer", "web_search", "confirm_2fa", "done"}
 ALLOWED_RISKS = {"safe", "high_2fa"}
 
 
@@ -682,6 +682,9 @@ def validate_split(
             elif action == "type":
                 if target_id is None or text is None or keys is not None:
                     errors.append(f"{prefix}: 'type' requires integer target_id, non-empty text, null keys")
+            elif action == "open_app":
+                if target_id is not None or text is None or keys is not None:
+                    errors.append(f"{prefix}: 'open_app' requires null target_id/keys and non-empty app name text")
             elif action == "hotkey":
                 if target_id is not None or text is not None or keys is None:
                     errors.append(f"{prefix}: 'hotkey' requires null target_id/text and non-empty keys")
