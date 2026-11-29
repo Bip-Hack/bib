@@ -171,6 +171,12 @@ public struct PlovEvent: Sendable, Equatable, Decodable {
     public var trainedFallbackToBase: Bool?
     public var comparison: CompareResult?
     public var compareScoreboard: CompareScoreboard?
+    public var drawingId: String?
+    public var drawing: InteractiveDrawingPayload?
+    public var partId: String?
+    public var partName: String?
+    public var partNarration: String?
+    public var strokeIndex: Int?
     public var cleared: Bool?
     public var sourceMode: String?
     public var sourceLabel: String?
@@ -229,6 +235,12 @@ public struct PlovEvent: Sendable, Equatable, Decodable {
         trainedFallbackToBase: Bool? = nil,
         comparison: CompareResult? = nil,
         compareScoreboard: CompareScoreboard? = nil,
+        drawingId: String? = nil,
+        drawing: InteractiveDrawingPayload? = nil,
+        partId: String? = nil,
+        partName: String? = nil,
+        partNarration: String? = nil,
+        strokeIndex: Int? = nil,
         cleared: Bool? = nil,
         sourceMode: String? = nil,
         sourceLabel: String? = nil,
@@ -286,6 +298,12 @@ public struct PlovEvent: Sendable, Equatable, Decodable {
         self.trainedFallbackToBase = trainedFallbackToBase
         self.comparison = comparison
         self.compareScoreboard = compareScoreboard
+        self.drawingId = drawingId
+        self.drawing = drawing
+        self.partId = partId
+        self.partName = partName
+        self.partNarration = partNarration
+        self.strokeIndex = strokeIndex
         self.cleared = cleared
         self.sourceMode = sourceMode
         self.sourceLabel = sourceLabel
@@ -347,6 +365,12 @@ public struct PlovEvent: Sendable, Equatable, Decodable {
         case trainedFallbackToBase = "trained_fallback_to_base"
         case comparison
         case compareScoreboard = "compare_scoreboard"
+        case drawingId = "drawing_id"
+        case drawing
+        case partId = "part_id"
+        case partName = "part_name"
+        case partNarration = "part_narration"
+        case strokeIndex = "stroke_index"
         case cleared
         case sourceMode = "source_mode"
         case sourceLabel = "source_label"
@@ -450,6 +474,12 @@ public struct PlovEvent: Sendable, Equatable, Decodable {
         self.trainedFallbackToBase = try container.decodeIfPresent(Bool.self, forKey: .trainedFallbackToBase)
         self.comparison = try? container.decodeIfPresent(CompareResult.self, forKey: .comparison)
         self.compareScoreboard = try? container.decodeIfPresent(CompareScoreboard.self, forKey: .compareScoreboard)
+        self.drawingId = try container.decodeIfPresent(String.self, forKey: .drawingId)
+        self.drawing = try? container.decodeIfPresent(InteractiveDrawingPayload.self, forKey: .drawing)
+        self.partId = try container.decodeIfPresent(String.self, forKey: .partId)
+        self.partName = try container.decodeIfPresent(String.self, forKey: .partName)
+        self.partNarration = try container.decodeIfPresent(String.self, forKey: .partNarration)
+        self.strokeIndex = try container.decodeIfPresent(Int.self, forKey: .strokeIndex)
         self.cleared = try container.decodeIfPresent(Bool.self, forKey: .cleared)
         self.sourceMode = try container.decodeIfPresent(String.self, forKey: .sourceMode)
         self.sourceLabel = try container.decodeIfPresent(String.self, forKey: .sourceLabel)

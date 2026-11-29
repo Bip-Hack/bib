@@ -7,6 +7,7 @@ import { RevealingText, SourceLine, Waveform } from './Answer';
 import { Approval } from './Approval';
 import { BipMascot } from './BipMascot';
 import { CompareLine } from './Compare';
+import { InteractiveDrawingCanvas } from './InteractiveDrawingCanvas';
 import { Morph } from './Morph';
 import { SafetyHold } from './SafetyHold';
 
@@ -100,6 +101,20 @@ export function OverlayView({ engine, eye, reducedMotion }: OverlayViewProps) {
               {thinking || listening ? answer : <RevealingText text={answer} reducedMotion={reducedMotion} />}
             </p>
             <Waveform className="line__wave" mode={wave} reducedMotion={reducedMotion} />
+            {(engine.activeDrawing || engine.drawingStreaming) && (
+              <InteractiveDrawingCanvas
+                drawing={engine.activeDrawing}
+                streaming={engine.drawingStreaming}
+                streamingStrokeCount={engine.drawingStrokeCount}
+                highlightedPartId={engine.highlightedPartId}
+                drawStatus={engine.drawStatus}
+                reducedMotion={reducedMotion}
+                compact
+                onHighlightPart={(pid, speak) => void engine.highlightDrawingPart(pid, speak)}
+                onClear={() => void engine.clearDrawing()}
+                onChangeMode={(mode) => void engine.setDrawMode(mode)}
+              />
+            )}
             {engine.compareEnabled && (
               <CompareLine comparison={engine.lastComparison} scoreboard={engine.compareScoreboard} />
             )}

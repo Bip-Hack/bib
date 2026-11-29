@@ -36,6 +36,7 @@ Every claim in the captions comes from the code or from [`docs/QA.md`](../QA.md)
 - Base vs Bib shows "Base Fallback": the trained model did not load. Do not record the compare shot with it; give its time to the Teach shot and show the README Results table instead, only if it has real numbers.
 - The Vonage SMS does not arrive: keep the offline freeze and the spoken-yes refusal from 0:48, and drop the SMS from 1:32.
 - Teach Mode picks the wrong first step: retry once after a warm-up turn; QA shows the 8B planner takes 7 to 13 s.
+- Optional F13 drawing shot: if `GET /api/draw/status` shows a live F13 key, it may replace the chDB shot; ask "draw how these tables relate" and caption it "F13". Without a live key the drawing comes from the local Drawing DSL; caption it that way and do not call it F13.
 - The offline previews (`⌥⌘T` Teach preview, `⌥⌘G` glass panel, `BIB_PANEL_DEMO`) are scripted. Use them only as B-roll with the caption "preview", never as a live result.
 
 ## After recording

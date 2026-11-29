@@ -96,8 +96,8 @@ The full component-by-component walkthrough, with request sequence diagrams, eve
 
 ## Features
 
-Offline by default: the safety freeze with 2FA, Teach Mode, the lasso, the notch, multi-step plans, browser reading and tab control, dictation, chDB memory and Base vs Bib.
-Opt-in online: Tavily and Gemini research, Cloud Brain, SMS codes, and opening or searching pages in browser mode.
+Offline by default: the safety freeze with 2FA, Teach Mode, the lasso, the notch, multi-step plans, live drawings from the local Drawing DSL, browser reading and tab control, dictation, chDB memory and Base vs Bib.
+Opt-in online: Tavily and Gemini research, F13 drawings with a live key, Cloud Brain, SMS codes, and opening or searching pages in browser mode.
 
 ### Safety freeze with 2FA
 
@@ -214,7 +214,8 @@ See [`distil/README.md`](distil/README.md) for the base-vs-tuned comparison mode
 
 | Partner | In Bib | Offline behavior | Where |
 |---|---|---|---|
-| **Distil Labs** | Trains the on-device decision model: a small Qwen student learns the 6-key action contract from a teacher, including the safety rule that destructive or injected requests return `confirm_2fa`. Runtime traces can be exported back as Distil-ready JSONL (`GET /api/traces/export`). | The trained model runs fully local. | [`distil/`](distil/README.md) |
+| **Distil Labs** | Trains the on-device decision model: a small Qwen student learns the 6-key action contract from a teacher, including the safety rule that destructive or injected requests return `confirm_2fa`. Runtime traces can be exported back as Distil-ready JSONL (`GET /api/traces/export`), and `distil/data/drawing/` packages Bib's compact Drawing DSL dataset for `Qwen3.5-4B`. | The trained model runs fully local. | [`distil/`](distil/README.md), [`distil/data/drawing/`](distil/data/drawing/README.md) |
+| **F13** | Interactive vector graphics for live explanations. When a live `f13_sk_live_*` key is configured, Bib streams editable SVGs from `POST https://api.f13.com/v1/generations` (SSE `delta` + `diagram.parts`), sanitizes and indexes every part, and renders an interactive draw-on overlay where users hover/click parts and Bib points at each part while speaking. | Automatically falls back to Bib's local fast **Drawing DSL** (`Qwen` streaming strokes + <1 ms deterministic DSL fallback, 0 cloud bytes). | [`engine/f13_draw.py`](engine/f13_draw.py), [`engine/drawing_dsl.py`](engine/drawing_dsl.py), [`buddy-ui/src/components/InteractiveDrawingCanvas.tsx`](buddy-ui/src/components/InteractiveDrawingCanvas.tsx) |
 | **Gradium** | **Phonon** is Bib's offline voice, loaded in-process and streamed sentence by sentence. With a `GRADIUM_API_KEY`, Bib can switch to **Gradium Realtime** TTS over WebSocket, and uses Gradium ASR as a fallback when local transcription fails. | Phonon is the default. | [`engine/voice.py`](engine/voice.py) |
 | **Vonage** | **Verify v2** is the circuit breaker for high-risk actions: Bib freezes, sends a one-time code by SMS, and the action only proceeds after the code checks out. | Falls back to a local one-time code, so the gate still holds without a network. | [`engine/vonage_2fa.py`](engine/vonage_2fa.py) |
 | **ClickHouse** | **chDB** is embedded in the engine process: actions, latency breakdowns, security events and training traces land in local MergeTree tables and power Bib's memory answers and the stats popover. | Fully local and in-process. Cloud sync is opt-in. | [`engine/telemetry.py`](engine/telemetry.py) |
@@ -223,7 +224,6 @@ See [`distil/README.md`](distil/README.md) for the base-vs-tuned comparison mode
 | **Aikido** | Repository policy plus a CI workflow for secret scanning, loopback-bind checks and dependency audit on every push. The Aikido Local Scanner job runs only once the `AIKIDO_API_KEY` repository secret is set; until then it is skipped. | Not part of the runtime. | [`.aikido`](.aikido), [`docs/aikido.md`](docs/aikido.md) |
 
 Details, endpoints, test commands and the demo moment that proves each integration: [`docs/partners.md`](docs/partners.md#partner-proof).
-F13 is not on `main`; its status is in [`docs/partners.md`](docs/partners.md#8-f13--not-on-main-yet).
 
 ---
 

@@ -68,3 +68,31 @@ struct NotchAnswerLayoutTests {
         #expect(NotchAnswerLayout.depth(for: "Hi.", headerBand: 0) >= 30)
     }
 }
+
+@Suite("Notch wings")
+struct NotchWingTests {
+    /// MacBook Air 15": the camera cutout is about 200 pt wide.
+    private let air15 = HardwareCutout(width: 200, height: 32)
+
+    @Test("Wing content never reaches the camera cutout", arguments: [
+        NotchPresentation.folded, .peek, .stage, .open
+    ])
+    func wingsClearCutout(presentation: NotchPresentation) {
+        let body = NotchLayout.bodySize(edge: .top, presentation: presentation, cutout: air15)
+        let wings = NotchLayout.wingMetrics(bodyLength: body.length, cutoutWidth: air15.width)
+        let wing = (body.length - air15.width) / 2
+        #expect(wings.outerInset + wings.contentWidth + wings.cutoutClearance == wing)
+        #expect(wings.cutoutClearance >= 10)
+    }
+
+    @Test("Each wing has room for what it shows")
+    func wingsFitTheirContent() {
+        func content(_ presentation: NotchPresentation) -> CGFloat {
+            let body = NotchLayout.bodySize(edge: .top, presentation: presentation, cutout: air15)
+            return NotchLayout.wingMetrics(bodyLength: body.length, cutoutWidth: air15.width).contentWidth
+        }
+        #expect(content(.folded) >= 24)   // small eyes / status dot
+        #expect(content(.peek) >= 76)     // eyes + "BIP", keycap
+        #expect(content(.stage) >= 62)    // listening eyes, live indicator
+    }
+}

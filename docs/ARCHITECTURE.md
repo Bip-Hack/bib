@@ -1219,6 +1219,17 @@ It runs in the app only and makes no LLM call unless the utterance starts with a
 - Paste: `ReliablePasteController` puts the text on the pasteboard, posts `Cmd+V`, optionally Return, and restores the previous clipboard.
 - History: `DictationHistoryStore` keeps up to 200 entries locally.
 
+### 4.24 Live drawings (F13 and the local Drawing DSL)
+
+Added by [Bip-Hack/bib#16](https://github.com/Bip-Hack/bib/pull/16).
+- Routing: `is_draw_prompt` in [`../engine/drawing_dsl.py`](../engine/drawing_dsl.py) catches draw, diagram, chart and "explain how these tables relate" requests (and lasso-anchored explain requests), and `POST /api/command` hands them to `F13DrawManager` in [`../engine/f13_draw.py`](../engine/f13_draw.py) without bypassing the safety guard.
+- Live F13: with `F13_ENABLED=auto` (default) and an `f13_sk_live_*` key (`F13_API_KEY` or `F13_KEY_PATH`), the manager streams SVG from `POST {F13_API_BASE_URL}/v1/generations` over SSE and counts the bytes sent.
+- Local path: otherwise, or on any F13 error, local Qwen emits the compact Drawing DSL (box, arrow, bar, circle, step, callout, line), parsed shape by shape as it streams, with a deterministic template as the instant fallback.
+- Every SVG, from either path, goes through `sanitize_and_index_svg` (no scripts, `foreignObject`, event handlers or `javascript:` URLs) and gets `data-part-id` parts that the UI can highlight.
+- Endpoints: `GET /api/draw/status` (active mode), `POST /api/draw/mode` (`auto`, `f13`, `local`), `GET /api/draw/samples`, `POST /api/draw`, `POST /api/draw/stream` (SSE), `POST /api/draw/highlight`, `POST /api/draw/clear`.
+- Rendering: [`../buddy-ui/src/components/InteractiveDrawingCanvas.tsx`](../buddy-ui/src/components/InteractiveDrawingCanvas.tsx) in the web panel and `DrawingOverlayView.swift` in the native overlay.
+- Measured time-to-first-stroke per path: [`../distil/data/drawing/README.md`](../distil/data/drawing/README.md).
+
 ---
 
 ## 5. Configuration

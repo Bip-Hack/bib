@@ -13,7 +13,7 @@ Placeholders in `[brackets]` are filled only from the README Results table after
 | Distil Labs | Real-world usefulness | 30% | Problem (0:00), Teach Mode and safety (1:00, 1:30) |
 | Distil Labs | Creativity | 30% | BIP in the notch, Teach drawing, compare overlay (throughout) |
 | Distil Labs | Bonus: vibes | - | Spicy persona, the spoken-yes refusal |
-| F13 | Creativity 70%, solves a real problem 30% | - | Only if [Bip-Hack/bib#16](https://github.com/Bip-Hack/bib/pull/16) is merged and a live F13 drawing works; otherwise do not mention F13 |
+| F13 | Creativity 70%, solves a real problem 30% | - | Drawing code is on `main` ([Bip-Hack/bib#16](https://github.com/Bip-Hack/bib/pull/16)). Pitch it as F13 only if `GET /api/draw/status` shows a live F13 key on stage; otherwise call the drawing "local Drawing DSL" and do not claim F13 output |
 
 ## Stage setup
 
