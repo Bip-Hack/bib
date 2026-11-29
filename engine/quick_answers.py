@@ -127,16 +127,17 @@ _GERMAN_HINT_RE = re.compile(r"\b(?:wie|welcher|welches|ist|heute|spät|uhr)\b",
 
 
 def try_clock(prompt: str, now: datetime | None = None) -> str | None:
+    # No %-I / %-d: Windows strftime rejects the glibc/BSD no-padding flag.
     current = now or datetime.now()
     german = bool(_GERMAN_HINT_RE.search(prompt or "")) and not re.search(r"\b(what|the|is it)\b", prompt or "", re.I)
     if _TIME_RE.search(prompt or ""):
         if german:
             return f"Es ist {current:%H:%M}. Pünktlich wie ein Schweizer, nur lokaler."
-        return f"It's {current:%-I:%M %p}. Straight from your Mac's clock, no cloud needed."
+        return f"It's {current.hour % 12 or 12}:{current:%M %p}. Straight from your Mac's clock, no cloud needed."
     if _DATE_RE.search(prompt or ""):
         if german:
-            return f"Heute ist {current:%A, der %-d. %B}."
-        return f"It's {current:%A, %B %-d}. You're welcome, calendar."
+            return f"Heute ist {current:%A}, der {current.day}. {current:%B}."
+        return f"It's {current:%A, %B} {current.day}. You're welcome, calendar."
     return None
 
 
