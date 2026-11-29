@@ -45,6 +45,7 @@ ANSWER_MAX_WORDS = 25  # the lane gate speaks <= 2 sentences / 25 words; longer 
 ANSWER_MAX_SENTENCES = 2
 ANSWER_TIMEOUT_S = 4.0
 HISTORY_TURNS = 6
+EXTRA_SYSTEM_PROMPTS: list[str] = []  # other static system prompts to KV-cache at load (core/agent_mode.py's planner)
 FOLLOWUP_WINDOW_S = 120.0  # a bare "another one" is a joke request only this soon after a chat answer
 
 PERSONA = (
@@ -281,8 +282,7 @@ class ChatBrain:
         self._model: Any = None
         self._tokenizer: Any = None
         self._sampler: Any = None
-        self._sys_text = ""  # the rendered persona prefix; its KV cache is prefilled once at load
-        self._base_cache: Any = None
+        self._prefixes: list[tuple[str, Any]] = []  # (rendered system prefix, its KV cache), prefilled once at load
         self.load_ms = 0.0
         self.last_stats: dict[str, float] = {}
         if generate_fn is not None:
@@ -305,7 +305,8 @@ class ChatBrain:
 
             self._model, self._tokenizer = mlx_lm.load(self.model_path)
             self._sampler = make_sampler(temp=0.7, top_p=0.9)
-            self._init_prefix_cache()
+            for system in (PERSONA, *EXTRA_SYSTEM_PROMPTS):
+                self._init_prefix_cache(system)
             self._generate_mlx([{"role": "user", "content": "hi"}], time.monotonic() + 30.0, threading.Event(),
                                think_budget=4, answer_tokens=4)
             self.load_ms = (time.perf_counter() - t0) * 1000.0
@@ -324,21 +325,21 @@ class ChatBrain:
         except TypeError:
             return tok.apply_chat_template(messages, add_generation_prompt=True, tokenize=False)
 
-    def _init_prefix_cache(self) -> None:
-        """Prefill the static persona once; each request deep-copies it and feeds only the rest (~5x faster)."""
+    def _init_prefix_cache(self, system: str) -> None:
+        """Prefill a static system prompt once; each request deep-copies it and feeds only the rest (~5x faster)."""
         import mlx.core as mx
         from mlx_lm.models.cache import make_prompt_cache
 
-        probe = self._render([{"role": "system", "content": PERSONA}, {"role": "user", "content": "x"}],
+        probe = self._render([{"role": "system", "content": system}, {"role": "user", "content": "x"}],
                              thinking=True)
         cut = probe.find("<|im_start|>user")
         if cut <= 0:
             return
-        self._sys_text = probe[:cut]
+        sys_text = probe[:cut]
         cache = make_prompt_cache(self._model)
-        self._model(mx.array([self._encode(self._sys_text)]), cache=cache)
+        self._model(mx.array([self._encode(sys_text)]), cache=cache)
         mx.eval([c.state for c in cache])
-        self._base_cache = cache
+        self._prefixes.append((sys_text, cache))
 
     def _encode(self, text: str) -> list[int]:
         try:
@@ -354,9 +355,11 @@ class ChatBrain:
 
         kwargs: dict[str, Any] = {"max_tokens": max_tokens, "sampler": self._sampler}
         feed: Any = prompt
-        if self._base_cache is not None and self._sys_text and prompt.startswith(self._sys_text):
-            kwargs["prompt_cache"] = copy.deepcopy(self._base_cache)
-            feed = self._encode(prompt[len(self._sys_text):])
+        for sys_text, base in self._prefixes:
+            if prompt.startswith(sys_text):
+                kwargs["prompt_cache"] = copy.deepcopy(base)
+                feed = self._encode(prompt[len(sys_text):])
+                break
         text, n = "", 0
         t0 = time.perf_counter()
         for resp in mlx_lm.stream_generate(self._model, self._tokenizer, feed, **kwargs):
@@ -374,6 +377,12 @@ class ChatBrain:
                       think_budget: int = THINK_BUDGET, answer_tokens: int = ANSWER_MAX_TOKENS) -> str:
         self.last_stats = {}
         t0 = time.perf_counter()
+        if think_budget <= 0:  # no thought at all (plans after results, summaries)
+            prompt = self._render(messages, thinking=False)
+            out, n_ans, _ = self._stream(prompt, answer_tokens, deadline, cancel)
+            self.last_stats.update(think_tokens=0.0, answer_tokens=float(n_ans),
+                                   total_ms=(time.perf_counter() - t0) * 1000.0)
+            return "" if cancel.is_set() else out
         prompt = self._render(messages, thinking=True)
         opened = prompt.rstrip().endswith("<think>")
         # Phase 1: think (the template may already have opened <think>); stop at </think> or the budget.
@@ -397,10 +406,31 @@ class ChatBrain:
             return ""
         return answer
 
-    def _run(self, messages: list[dict[str, str]], deadline: float, cancel: threading.Event) -> str:
+    def _run(self, messages: list[dict[str, str]], deadline: float, cancel: threading.Event,
+             think_budget: int = THINK_BUDGET, answer_tokens: int = ANSWER_MAX_TOKENS) -> str:
         if self._generate_fn is not None:
             return self._generate_fn(messages, deadline, cancel)
-        return self._generate_mlx(messages, deadline, cancel)
+        return self._generate_mlx(messages, deadline, cancel, think_budget=think_budget, answer_tokens=answer_tokens)
+
+    async def complete(self, messages: list[dict[str, str]], *, think_budget: int, max_tokens: int,
+                       timeout: float) -> str | None:
+        """Raw completion (thought stripped) for other modules, e.g. core/agent_mode.py's planner; None on timeout."""
+        if not self.ready() or timeout <= 0:
+            return None
+        cancel = threading.Event()
+        deadline = time.monotonic() + timeout
+        fut = asyncio.get_running_loop().run_in_executor(self._pool, self._run, messages, deadline, cancel,
+                                                         think_budget, max_tokens)
+        try:
+            raw = await asyncio.wait_for(asyncio.shield(fut), timeout=timeout)
+        except TimeoutError:
+            cancel.set()
+            self._log(f"[chat] completion timed out after {timeout:.1f} s")
+            return None
+        except Exception as exc:  # noqa: BLE001
+            self._log(f"[chat] completion failed: {exc!r}")
+            return None
+        return None if cancel.is_set() else strip_thinking(raw or "").strip()
 
     async def answer(self, utterance: str, context: Mapping[str, Any], history: Sequence[Any], *,
                      timeout: float = ANSWER_TIMEOUT_S) -> str | None:
@@ -491,6 +521,14 @@ async def answer(utterance: str, context: Mapping[str, Any], history: Sequence[A
     return out
 
 
+async def complete(messages: list[dict[str, str]], *, think_budget: int, max_tokens: int,
+                   timeout: float) -> str | None:
+    brain = _STATE.brain
+    if brain is None:
+        return None
+    return await brain.complete(messages, think_budget=think_budget, max_tokens=max_tokens, timeout=timeout)
+
+
 def daemon_history(daemon: Any) -> list[tuple[str, str]]:
     """The last HISTORY_TURNS exchanges: chat answers from this module merged with the daemon's action turns."""
     items: list[tuple[float, str, str]] = list(_STATE.history)
@@ -527,6 +565,24 @@ def _dlog(daemon: Any, msg: str) -> None:
         log(msg)
 
 
+async def speak_answer(daemon: Any, line: str, utterance: str, turn_id: str) -> float:
+    """Card + speech through the daemon's gated `_speak_line`, marked as an answer so quiet mode speaks it too."""
+    lane = getattr(daemon, "conversation", None)
+    if lane is not None:
+        try:  # the lane's gate speaks it as an answer (quiet mode too), shaped to <= 2 sentences / 25 words
+            shaped = lane.shaper.shape(line, "answer", utterance)
+            lane.turn_shaped[" ".join(line.split())] = shaped
+            lane.turn_speech_reason = "answer"
+        except Exception as exc:  # noqa: BLE001
+            _dlog(daemon, f"[chat] speech gate hint failed: {exc!r}")
+    try:
+        await daemon.ipc.broadcast({"type": "answer_card", "turn_id": turn_id, "source": "local", "text": line,
+                                    "cached_age_sec": 0, "citations": []})
+    except Exception as exc:  # noqa: BLE001
+        _dlog(daemon, f"[chat] answer card failed: {exc!r}")
+    return float(await daemon._speak_line(line) or 0.0)
+
+
 async def handle(daemon: Any, utterance: str, *, turn_id: str | None = None, stt_ms: float = 0.0) -> dict[str, Any] | None:
     """Daemon hook: None unless `utterance` is chat and the chat model is ready; else think, answer, speak, report."""
     if not ready() or not wants_chat(utterance):
@@ -550,19 +606,7 @@ async def handle(daemon: Any, utterance: str, *, turn_id: str | None = None, stt
             return None
         source = "canned"
     llm_ms = (time.perf_counter() - t0) * 1000.0
-    if lane is not None:
-        try:  # the lane's gate speaks it as an answer (quiet mode too), shaped to <= 2 sentences / 25 words
-            shaped = lane.shaper.shape(line, "answer", utterance)
-            lane.turn_shaped[" ".join(line.split())] = shaped
-            lane.turn_speech_reason = "answer"
-        except Exception as exc:  # noqa: BLE001
-            _dlog(daemon, f"[chat] speech gate hint failed: {exc!r}")
-    try:
-        await daemon.ipc.broadcast({"type": "answer_card", "turn_id": turn_id, "source": "local", "text": line,
-                                    "cached_age_sec": 0, "citations": []})
-    except Exception as exc:  # noqa: BLE001
-        _dlog(daemon, f"[chat] answer card failed: {exc!r}")
-    tts_ttfb_ms = await daemon._speak_line(line)
+    tts_ttfb_ms = await speak_answer(daemon, line, utterance, turn_id)
     total_ms = (time.perf_counter() - t0) * 1000.0 + stt_ms
     stats = dict(getattr(_STATE.brain, "last_stats", {}) or {})
     latency = {"type": "latency", "turn_id": turn_id, "model": "chat", "offline": True,

@@ -97,6 +97,7 @@ from core.security import (
     sanitize_screen_elements,
     validate_tool_call,
 )
+from core import agent_mode as _agent_mode
 from core import chat_brain as _chat_brain
 from core import conversation as _conversation
 from core import ui_intents as _ui_intents
@@ -2386,7 +2387,9 @@ class BipDaemon:
           2. Live BipNative AX context refresh before inference (when not preceded by an explicit snapshot).
           3. Full EntityResolver -> MLXBrain -> SecurityFirewall -> Tool execution -> VoiceOut turn.
         """
-        aborted = _conversation.try_abort(self.conversation, command_text)
+        aborted = _agent_mode.try_abort(command_text, self.conversation) or _conversation.try_abort(
+            self.conversation, command_text
+        )
         if aborted is not None:  # "stop" / "cancel" / "wait" ends a running chain without queueing
             return aborted
         async with self._get_turn_lock():
@@ -2421,6 +2424,10 @@ class BipDaemon:
             elif refresh_context and self.native_client is not None:
                 await self.refresh_context(timeout=1.2)
 
+            if _agent_mode.wants_agent(command_text) and _chat_brain.ready():  # agent mode, trigger 1 (rules)
+                agent_res = await _agent_mode.run(self, command_text, reason="request", stt_ms=stt_ms)
+                if agent_res is not None:
+                    return agent_res
             return await self._run_text_turn_unlocked(command_text, stt_ms=stt_ms)
 
     async def run_text_turn(
@@ -3032,6 +3039,11 @@ class BipDaemon:
             if guard.blocked:
                 self._log(f"[ui_guard] blocked {guard.blocked}")
                 tool_calls = guard.calls
+                if not tool_calls:  # agent mode, trigger 2: every 2B call was blocked -> the smart model plans once
+                    agent_res = await _agent_mode.escalate(self, clean_command, reason="blocked", turn_id=turn_id,
+                                                           stt_ms=stt_ms)
+                    if agent_res is not None:
+                        return agent_res
                 if guard.line:
                     plain_text = guard.line
         else:
@@ -3632,6 +3644,17 @@ class BipDaemon:
         unverified_steps = [
             s for s in trace_steps if s.get("outcome") == "ok" and s.get("verified") is False
         ]
+        if (
+            not security_ack
+            and turn_status != "denied"
+            and ui_plan is None
+            and recipe_match is None
+            and not dual_split
+            and ((unsupported_tools and not ok_calls) or unrecovered_failures)
+        ):  # agent mode, trigger 2: the 2B's call failed -> the smart model plans once instead of "can't do that"
+            agent_res = await _agent_mode.escalate(self, clean_command, reason="failed", turn_id=turn_id, stt_ms=stt_ms)
+            if agent_res is not None:
+                return agent_res
         if security_ack:
             spoken_ack = security_ack
         elif unsupported_tools and not ok_calls:
