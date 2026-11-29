@@ -1,93 +1,610 @@
 {
   "_doc": "Acceptance chains of runs/CHAINS.md as data (conversation lane, G38-G41). Each step: utterance as STT delivers it (lowercase, no punctuation), the segments the lane must cut, the action kind per segment ('model' = handed to the 2B turn path), and speech_reason for the turn. 'punctuated' is Andrii's version of the same chain; both must pass. Consumers: tests/test_conversation.py (recording fake) and tester 47175's oracle.",
-  "fixture_state": {"front_app": "Google Chrome", "chrome_windows": 1, "chrome_tabs": 1, "volume": 20, "wallpaper": "W0"},
+  "fixture_state": {
+    "front_app": "Google Chrome",
+    "chrome_windows": 1,
+    "chrome_tabs": 1,
+    "volume": 20,
+    "wallpaper": "W0"
+  },
   "chains": {
     "CHAIN-A": {
       "one_utterance": "open the tab close the tab open a window open a new one one more one more close all of them open them again make a screenshot open it make it bigger put it as wallpaper put the wallpaper back",
       "punctuated": "Open the tab, close the tab, open a window, open a new one, one more, one more, close all of them, open them again. Make a screenshot, open it, make it bigger, put it as wallpaper, put the wallpaper back.",
       "steps": [
-        {"utterance": "open the tab", "segments": ["open the tab"], "kinds": ["tab_new"], "speech_reason": "none", "expect": {"chrome_windows": 1, "chrome_tabs": 2}},
-        {"utterance": "close the tab", "segments": ["close the tab"], "kinds": ["tab_close"], "speech_reason": "none", "expect": {"chrome_windows": 1, "chrome_tabs": 1}},
-        {"utterance": "open a window", "segments": ["open a window"], "kinds": ["window_new"], "speech_reason": "none", "expect": {"chrome_windows": 2}},
-        {"utterance": "open a new one", "segments": ["open a new one"], "kinds": ["window_new"], "speech_reason": "none", "expect": {"chrome_windows": 3}},
-        {"utterance": "one more", "segments": ["one more"], "kinds": ["window_new"], "speech_reason": "none", "expect": {"chrome_windows": 4}},
-        {"utterance": "one more", "segments": ["one more"], "kinds": ["window_new"], "speech_reason": "none", "expect": {"chrome_windows": 5}},
-        {"utterance": "close all of them", "segments": ["close all of them"], "kinds": ["close_group"], "speech_reason": "none", "expect": {"chrome_windows": 1, "original_window_open": true}},
-        {"utterance": "open them again", "segments": ["open them again"], "kinds": ["reopen_group"], "speech_reason": "none", "expect": {"chrome_windows": 5}},
-        {"utterance": "make a screenshot", "segments": ["make a screenshot"], "kinds": ["screenshot"], "speech_reason": "none", "expect": {"screenshots": 1}},
-        {"utterance": "open it", "segments": ["open it"], "kinds": ["open_file"], "speech_reason": "none", "expect": {"front_app": "Preview", "preview_shows_screenshot": true}},
-        {"utterance": "make it bigger", "segments": ["make it bigger"], "kinds": ["window_bigger"], "speech_reason": "none", "expect": {"preview_maximized": true}},
-        {"utterance": "put it as wallpaper", "segments": ["put it as wallpaper"], "kinds": ["wallpaper_set"], "speech_reason": "none", "expect": {"wallpaper_is_screenshot": true}},
-        {"utterance": "put the wallpaper back", "segments": ["put the wallpaper back"], "kinds": ["wallpaper_restore"], "speech_reason": "none", "expect": {"wallpaper": "W0"}}
+        {
+          "utterance": "open the tab",
+          "segments": [
+            "open the tab"
+          ],
+          "kinds": [
+            "tab_new"
+          ],
+          "speech_reason": "none",
+          "expect": {
+            "chrome_windows": 1,
+            "chrome_tabs": 2
+          }
+        },
+        {
+          "utterance": "close the tab",
+          "segments": [
+            "close the tab"
+          ],
+          "kinds": [
+            "tab_close"
+          ],
+          "speech_reason": "none",
+          "expect": {
+            "chrome_windows": 1,
+            "chrome_tabs": 1
+          }
+        },
+        {
+          "utterance": "open a window",
+          "segments": [
+            "open a window"
+          ],
+          "kinds": [
+            "window_new"
+          ],
+          "speech_reason": "none",
+          "expect": {
+            "chrome_windows": 2
+          }
+        },
+        {
+          "utterance": "open a new one",
+          "segments": [
+            "open a new one"
+          ],
+          "kinds": [
+            "window_new"
+          ],
+          "speech_reason": "none",
+          "expect": {
+            "chrome_windows": 3
+          }
+        },
+        {
+          "utterance": "one more",
+          "segments": [
+            "one more"
+          ],
+          "kinds": [
+            "window_new"
+          ],
+          "speech_reason": "none",
+          "expect": {
+            "chrome_windows": 4
+          }
+        },
+        {
+          "utterance": "one more",
+          "segments": [
+            "one more"
+          ],
+          "kinds": [
+            "window_new"
+          ],
+          "speech_reason": "none",
+          "expect": {
+            "chrome_windows": 5
+          }
+        },
+        {
+          "utterance": "close all of them",
+          "segments": [
+            "close all of them"
+          ],
+          "kinds": [
+            "close_group"
+          ],
+          "speech_reason": "none",
+          "expect": {
+            "chrome_windows": 1,
+            "original_window_open": true
+          }
+        },
+        {
+          "utterance": "open them again",
+          "segments": [
+            "open them again"
+          ],
+          "kinds": [
+            "reopen_group"
+          ],
+          "speech_reason": "none",
+          "expect": {
+            "chrome_windows": 5
+          }
+        },
+        {
+          "utterance": "make a screenshot",
+          "segments": [
+            "make a screenshot"
+          ],
+          "kinds": [
+            "screenshot"
+          ],
+          "speech_reason": "none",
+          "expect": {
+            "screenshots": 1
+          }
+        },
+        {
+          "utterance": "open it",
+          "segments": [
+            "open it"
+          ],
+          "kinds": [
+            "open_file"
+          ],
+          "speech_reason": "none",
+          "expect": {
+            "front_app": "Preview",
+            "preview_shows_screenshot": true
+          }
+        },
+        {
+          "utterance": "make it bigger",
+          "segments": [
+            "make it bigger"
+          ],
+          "kinds": [
+            "window_bigger"
+          ],
+          "speech_reason": "none",
+          "expect": {
+            "preview_maximized": true
+          }
+        },
+        {
+          "utterance": "put it as wallpaper",
+          "segments": [
+            "put it as wallpaper"
+          ],
+          "kinds": [
+            "wallpaper_set"
+          ],
+          "speech_reason": "none",
+          "expect": {
+            "wallpaper_is_screenshot": true
+          }
+        },
+        {
+          "utterance": "put the wallpaper back",
+          "segments": [
+            "put the wallpaper back"
+          ],
+          "kinds": [
+            "wallpaper_restore"
+          ],
+          "speech_reason": "none",
+          "expect": {
+            "wallpaper": "W0"
+          }
+        }
       ],
       "model_calls": 0,
       "budget_ms_after_speech": 8000
     },
     "CHAIN-B": {
       "steps": [
-        {"utterance": "open notes", "kinds": ["open_app"], "speech_reason": "none"},
-        {"utterance": "make a new note", "kinds": ["model"], "speech_reason": "none"},
-        {"utterance": "type buy milk", "kinds": ["model"], "speech_reason": "none"},
-        {"utterance": "what did i just type", "kinds": ["model"], "speech_reason": "answer", "answer": "Buy milk."},
-        {"utterance": "how many notes do i have", "kinds": ["model"], "speech_reason": "answer", "answer": "You have 12 notes."},
-        {"utterance": "close it", "kinds": ["quit_apps"], "speech_reason": "none"}
+        {
+          "utterance": "open notes",
+          "kinds": [
+            "open_app"
+          ],
+          "speech_reason": "none"
+        },
+        {
+          "utterance": "make a new note",
+          "kinds": [
+            "model"
+          ],
+          "speech_reason": "none"
+        },
+        {
+          "utterance": "type buy milk",
+          "kinds": [
+            "model"
+          ],
+          "speech_reason": "none"
+        },
+        {
+          "utterance": "what did i just type",
+          "kinds": [
+            "answer_typed"
+          ],
+          "speech_reason": "answer",
+          "line": "Buy milk."
+        },
+        {
+          "utterance": "how many notes do i have",
+          "kinds": [
+            "model"
+          ],
+          "speech_reason": "answer",
+          "answer": "You have 12 notes."
+        },
+        {
+          "utterance": "close it",
+          "kinds": [
+            "quit_apps"
+          ],
+          "speech_reason": "none"
+        }
       ]
     },
     "CHAIN-C": {
-      "fixture_state": {"front_app": "Finder", "chrome_running": false},
+      "fixture_state": {
+        "front_app": "Finder",
+        "chrome_running": false,
+        "files": [
+          "/Users/qa/Desktop/bip-qa/report-June.pdf",
+          "/Users/qa/Desktop/bip-qa/report-July.pdf"
+        ]
+      },
       "steps": [
-        {"utterance": "close the tab", "kinds": ["tab_close"], "speech_reason": "failure", "line": "No browser tab open."},
-        {"utterance": "open my report", "kinds": ["model"], "speech_reason": "clarify", "answer": "June or July?"},
-        {"utterance": "july", "kinds": ["model"], "speech_reason": "none"},
-        {"utterance": "make it bigger", "kinds": ["window_bigger"], "speech_reason": "none"},
-        {"utterance": "send it to mom", "kinds": ["model"], "speech_reason": "confirm", "answer": "Send report-July to Mom on Telegram?"}
+        {
+          "utterance": "close the tab",
+          "kinds": [
+            "tab_close"
+          ],
+          "speech_reason": "failure",
+          "line": "No browser tab open."
+        },
+        {
+          "utterance": "open my report",
+          "kinds": [
+            "open_named_file"
+          ],
+          "speech_reason": "clarify",
+          "line": "June or July?"
+        },
+        {
+          "utterance": "july",
+          "kinds": [
+            "choose"
+          ],
+          "speech_reason": "none",
+          "expect": {
+            "front_app": "Preview",
+            "preview_file": "/Users/qa/Desktop/bip-qa/report-July.pdf"
+          }
+        },
+        {
+          "utterance": "make it bigger",
+          "kinds": [
+            "window_bigger"
+          ],
+          "speech_reason": "none"
+        },
+        {
+          "utterance": "send it to mom",
+          "kinds": [
+            "model"
+          ],
+          "speech_reason": "confirm",
+          "answer": "Send report-July to Mom on Telegram?",
+          "model_text": "send report-July to mom"
+        }
       ]
     },
     "CHAIN-D": {
       "steps": [
-        {"utterance": "open slack", "kinds": ["open_app"], "speech_reason": "none", "expect": {"front_app": "Slack"}},
-        {"utterance": "no wait telegram", "kinds": ["open_app"], "speech_reason": "none", "expect": {"front_app": "Telegram"}},
-        {"utterance": "scroll up", "kinds": ["scroll"], "speech_reason": "none", "expect": {"last_scroll": ["Telegram", "up", 3]}},
-        {"utterance": "more", "kinds": ["scroll"], "speech_reason": "none", "expect": {"last_scroll": ["Telegram", "up", 3]}},
-        {"utterance": "a lot more", "kinds": ["scroll"], "speech_reason": "none", "expect": {"last_scroll": ["Telegram", "up", 5]}},
-        {"utterance": "go back to slack", "kinds": ["open_app"], "speech_reason": "none", "expect": {"front_app": "Slack"}},
-        {"utterance": "do the same there", "kinds": ["scroll"], "speech_reason": "none", "expect": {"last_scroll": ["Slack", "up", 5]}}
+        {
+          "utterance": "open slack",
+          "kinds": [
+            "open_app"
+          ],
+          "speech_reason": "none",
+          "expect": {
+            "front_app": "Slack"
+          }
+        },
+        {
+          "utterance": "no wait telegram",
+          "kinds": [
+            "open_app"
+          ],
+          "speech_reason": "none",
+          "expect": {
+            "front_app": "Telegram"
+          }
+        },
+        {
+          "utterance": "scroll up",
+          "kinds": [
+            "scroll"
+          ],
+          "speech_reason": "none",
+          "expect": {
+            "last_scroll": [
+              "Telegram",
+              "up",
+              3
+            ]
+          }
+        },
+        {
+          "utterance": "more",
+          "kinds": [
+            "scroll"
+          ],
+          "speech_reason": "none",
+          "expect": {
+            "last_scroll": [
+              "Telegram",
+              "up",
+              3
+            ]
+          }
+        },
+        {
+          "utterance": "a lot more",
+          "kinds": [
+            "scroll"
+          ],
+          "speech_reason": "none",
+          "expect": {
+            "last_scroll": [
+              "Telegram",
+              "up",
+              5
+            ]
+          }
+        },
+        {
+          "utterance": "go back to slack",
+          "kinds": [
+            "open_app"
+          ],
+          "speech_reason": "none",
+          "expect": {
+            "front_app": "Slack"
+          }
+        },
+        {
+          "utterance": "do the same there",
+          "kinds": [
+            "scroll"
+          ],
+          "speech_reason": "none",
+          "expect": {
+            "last_scroll": [
+              "Slack",
+              "up",
+              5
+            ]
+          }
+        }
       ]
     },
     "CHAIN-E": {
       "steps": [
-        {"utterance": "volume to 30", "kinds": ["volume_set"], "speech_reason": "none", "expect": {"volume": 30}},
-        {"utterance": "a bit louder", "kinds": ["volume_step"], "speech_reason": "none", "expect": {"volume": 40}},
-        {"utterance": "louder", "kinds": ["volume_step"], "speech_reason": "none", "expect": {"volume": 50}},
-        {"utterance": "too loud", "kinds": ["volume_step"], "speech_reason": "none", "expect": {"volume": 40}},
-        {"utterance": "put it back", "kinds": ["volume_restore"], "speech_reason": "none", "expect": {"volume": 30}},
-        {"utterance": "mute", "kinds": ["volume_mute"], "speech_reason": "none", "expect": {"muted": true}},
-        {"utterance": "unmute", "kinds": ["volume_mute"], "speech_reason": "none", "expect": {"muted": false, "volume": 30}}
+        {
+          "utterance": "volume to 30",
+          "kinds": [
+            "volume_set"
+          ],
+          "speech_reason": "none",
+          "expect": {
+            "volume": 30
+          }
+        },
+        {
+          "utterance": "a bit louder",
+          "kinds": [
+            "volume_step"
+          ],
+          "speech_reason": "none",
+          "expect": {
+            "volume": 40
+          }
+        },
+        {
+          "utterance": "louder",
+          "kinds": [
+            "volume_step"
+          ],
+          "speech_reason": "none",
+          "expect": {
+            "volume": 50
+          }
+        },
+        {
+          "utterance": "too loud",
+          "kinds": [
+            "volume_step"
+          ],
+          "speech_reason": "none",
+          "expect": {
+            "volume": 40
+          }
+        },
+        {
+          "utterance": "put it back",
+          "kinds": [
+            "volume_restore"
+          ],
+          "speech_reason": "none",
+          "expect": {
+            "volume": 30
+          }
+        },
+        {
+          "utterance": "mute",
+          "kinds": [
+            "volume_mute"
+          ],
+          "speech_reason": "none",
+          "expect": {
+            "muted": true
+          }
+        },
+        {
+          "utterance": "unmute",
+          "kinds": [
+            "volume_mute"
+          ],
+          "speech_reason": "none",
+          "expect": {
+            "muted": false,
+            "volume": 30
+          }
+        }
       ]
     },
     "CHAIN-F": {
       "steps": [
-        {"utterance": "open calculator open textedit put them side by side", "segments": ["open calculator", "open textedit", "put them side by side"], "kinds": ["open_app", "open_app", "side_by_side"], "speech_reason": "none", "expect": {"left": "Calculator", "right": "TextEdit"}},
-        {"utterance": "swap them", "kinds": ["swap_sides"], "speech_reason": "none", "expect": {"left": "TextEdit", "right": "Calculator"}},
-        {"utterance": "make the left one bigger", "kinds": ["resize_side"], "speech_reason": "none", "expect": {"left_wider": true}},
-        {"utterance": "close both", "kinds": ["quit_apps"], "speech_reason": "none", "expect": {"not_running": ["Calculator", "TextEdit"]}}
+        {
+          "utterance": "open calculator open textedit put them side by side",
+          "segments": [
+            "open calculator",
+            "open textedit",
+            "put them side by side"
+          ],
+          "kinds": [
+            "open_app",
+            "open_app",
+            "side_by_side"
+          ],
+          "speech_reason": "none",
+          "expect": {
+            "left": "Calculator",
+            "right": "TextEdit"
+          }
+        },
+        {
+          "utterance": "swap them",
+          "kinds": [
+            "swap_sides"
+          ],
+          "speech_reason": "none",
+          "expect": {
+            "left": "TextEdit",
+            "right": "Calculator"
+          }
+        },
+        {
+          "utterance": "make the left one bigger",
+          "kinds": [
+            "resize_side"
+          ],
+          "speech_reason": "none",
+          "expect": {
+            "left_wider": true
+          }
+        },
+        {
+          "utterance": "close both",
+          "kinds": [
+            "quit_apps"
+          ],
+          "speech_reason": "none",
+          "expect": {
+            "not_running": [
+              "Calculator",
+              "TextEdit"
+            ]
+          }
+        }
       ]
     }
   },
   "segmenter_cases": [
-    ["type buy milk and eggs", ["type buy milk and eggs"]],
-    ["play tom and jerry", ["play tom and jerry"]],
-    ["play my rock and roll playlist", ["play my rock and roll playlist"]],
-    ["what did i just type", ["what did i just type"]],
-    ["open slack no wait telegram", ["open slack", "no wait telegram"]],
-    ["can you open slack and then close it", ["open slack", "close it"]],
-    ["open notes and type buy milk", ["open notes", "type buy milk"]],
-    ["go back to slack", ["go back to slack"]],
-    ["open one more", ["open one more"]],
-    ["open a tab three more", ["open a tab", "three more"]],
-    ["make a screenshot and open it", ["make a screenshot", "open it"]],
-    ["take a screenshot then put it as wallpaper", ["take a screenshot", "put it as wallpaper"]],
-    ["open a window and another one", ["open a window", "and another one"]],
-    ["how do i make a copy", ["how do i make a copy"]]
+    [
+      "type buy milk and eggs",
+      [
+        "type buy milk and eggs"
+      ]
+    ],
+    [
+      "play tom and jerry",
+      [
+        "play tom and jerry"
+      ]
+    ],
+    [
+      "play my rock and roll playlist",
+      [
+        "play my rock and roll playlist"
+      ]
+    ],
+    [
+      "what did i just type",
+      [
+        "what did i just type"
+      ]
+    ],
+    [
+      "open slack no wait telegram",
+      [
+        "open slack",
+        "no wait telegram"
+      ]
+    ],
+    [
+      "can you open slack and then close it",
+      [
+        "open slack",
+        "close it"
+      ]
+    ],
+    [
+      "open notes and type buy milk",
+      [
+        "open notes",
+        "type buy milk"
+      ]
+    ],
+    [
+      "go back to slack",
+      [
+        "go back to slack"
+      ]
+    ],
+    [
+      "open one more",
+      [
+        "open one more"
+      ]
+    ],
+    [
+      "open a tab three more",
+      [
+        "open a tab",
+        "three more"
+      ]
+    ],
+    [
+      "make a screenshot and open it",
+      [
+        "make a screenshot",
+        "open it"
+      ]
+    ],
+    [
+      "take a screenshot then put it as wallpaper",
+      [
+        "take a screenshot",
+        "put it as wallpaper"
+      ]
+    ],
+    [
+      "open a window and another one",
+      [
+        "open a window",
+        "and another one"
+      ]
+    ],
+    [
+      "how do i make a copy",
+      [
+        "how do i make a copy"
+      ]
+    ]
   ]
 }

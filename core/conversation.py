@@ -373,6 +373,8 @@ class WorkingMemory:
     frame_app: str = ""
     last_reversible: str = ""  # wallpaper | volume | frame | close
     pair: list[str] = field(default_factory=list)  # apps put side by side, [left, right]
+    choice: list[tuple[str, str]] = field(default_factory=list)  # pending clarify: (distinguishing word, path)
+    choice_ts: float = 0.0
 
     def expire(self) -> None:
         if self.last_ts and self.clock() - self.last_ts > self.ttl_sec:
@@ -394,6 +396,7 @@ class WorkingMemory:
         self.frame_app = ""
         self.last_reversible = ""
         self.pair.clear()
+        self.choice.clear()
 
     def touch(self) -> None:
         self.last_ts = self.clock()
@@ -463,6 +466,40 @@ _KEY_GRAMMAR: tuple[tuple[str, str, str], ...] = (
 )
 
 
+_NOT_FILE_WORDS = frozenset(
+    {"desktop", "documents", "downloads", "applications", "apps", "home", "pictures", "photos", "music", "movies",
+     "trash", "folder", "finder", "tab", "window", "browser", "inbox", "email", "mail", "messages", "calendar",
+     "notes", "last", "camera", "screenshot", "wallpaper", "settings", "deck", "presentation", "it", "that", "this"}
+)
+_ORDINALS = {"first": 0, "1st": 0, "one": 0, "second": 1, "2nd": 1, "two": 1, "third": 2, "3rd": 2, "three": 2}
+
+
+def _pick_choice(s: str, choice: Sequence[tuple[str, str]]) -> str:
+    text = re.sub(r"^(?:the|no|um|uh|ok|okay|yes)\s+", "", s).strip()
+    text = re.sub(r"\s+(?:one|file|please)$", "", text).strip()
+    for word, path in choice:
+        if text == word.lower() or text == f"the {word.lower()}":
+            return path
+    if text in _ORDINALS and _ORDINALS[text] < len(choice):
+        return choice[_ORDINALS[text]][1]
+    if text in {"last", "the last", "latest", "newest"}:
+        return choice[-1][1]
+    if text in {"other", "the other", "other one"} and len(choice) == 2:
+        return choice[1][1]
+    return ""
+
+
+def distinguishing_words(names: Sequence[str]) -> list[str]:
+    """['report-June.pdf', 'report-July.pdf'] -> ['June', 'July'] (the word each name has and the others lack)."""
+    toks = [[t for t in re.split(r"[\s_.\-()]+", pathlib.Path(n).stem) if t] for n in names]
+    common = set.intersection(*[{t.lower() for t in tk} for tk in toks]) if toks else set()
+    out = []
+    for tk, n in zip(toks, names, strict=True):
+        diff = [t for t in tk if t.lower() not in common]
+        out.append(" ".join(diff) if diff else pathlib.Path(n).stem)
+    return out
+
+
 def _count_from(text: str, default: int = 1) -> int:
     m = re.search(r"\b(\d+|one|two|three|four|five|six|seven|eight|nine|ten|couple|few)\s+(?:more|times|time)\b", text)
     if m:
@@ -510,6 +547,16 @@ def parse_segment(segment: str, mem: WorkingMemory, ctx: ParseContext) -> Action
 
     if is_stop_command(s):
         return Action("stop")
+
+    # --- a pending choice ("June or July?") -> "july" / "the july one" / "the second one" / "the other one"
+    if mem.choice and mem.clock() - mem.choice_ts <= 120.0:
+        picked = _pick_choice(s, mem.choice)
+        if picked:
+            return Action("choose", {"path": picked})
+
+    # --- answers from working memory
+    if re.fullmatch(r"what\s+(?:did|have)\s+i\s+(?:just\s+)?(?:typed?|written|write|wrote|entered)(?:\s+(?:just\s+)?now)?|what\s+was\s+(?:that|the\s+last\s+thing)\s+i\s+typed|read\s+(?:me\s+)?(?:back\s+)?what\s+i\s+(?:just\s+)?typed", s):
+        return Action("answer_typed")
     if s in {"new topic", "forget that", "start over", "fresh start"}:
         return Action("forget")
 
@@ -732,6 +779,10 @@ def parse_segment(segment: str, mem: WorkingMemory, ctx: ParseContext) -> Action
         app = _resolve_app_name(m.group(1), ctx)
         if app:
             return Action("open_app", {"app": app})
+        # "open my report" / "open the invoice pdf": a file by name (Spotlight), never a folder or a web service.
+        f = re.fullmatch(r"(?:open|show)\s+(?:my|the)\s+(?:last\s+|latest\s+)?([a-z0-9][a-z0-9 _.-]{1,40}?)(?:\s+(?:file|document|doc|pdf))?", s)
+        if f and f.group(1).split()[0] not in _NOT_FILE_WORDS:
+            return Action("open_named_file", {"name": f.group(1).strip()})
         return None
     m = re.fullmatch(r"(?:quit|close|kill|exit)\s+(.+)", s)
     if m:
@@ -1064,23 +1115,33 @@ class ChainExecutor:
             self._tools.append({"tool": "take_screenshot", "args": {"path": path}, "ok": ok, "ms": 0.0})
             return ok
         if k == "open_file":
-            path = str(a.get("path", ""))
-            if not path:
-                raise ActionFailed("Nothing to open.")
-            res = await self._tool("open_file", {"path": path})
-            if not res.get("ok", True):
-                raise ActionFailed("Couldn't open it.")
-            app = "Preview" if path.lower().endswith((".png", ".jpg", ".jpeg", ".heic", ".pdf", ".gif", ".tiff")) else ""
+            return await self._open_path(str(a.get("path", "")))
+        return await self._run_once_rest(act)
 
-            async def _front_shows() -> bool:
-                return not app or (await self.fx.front_app()) == app
+    async def _open_path(self, path: str) -> bool | None:
+        mem = self.mem
+        if not path:
+            raise ActionFailed("Nothing to open.")
+        res = await self._tool("open_file", {"path": path})
+        if not res.get("ok", True):
+            raise ActionFailed("Couldn't open it.")
+        app = "Preview" if path.lower().endswith((".png", ".jpg", ".jpeg", ".heic", ".pdf", ".gif", ".tiff")) else ""
 
-            ok = await wait_for(_front_shows, CAP_APP)
-            front = app or await self.fx.front_app()
-            mem.push(Entity(kind="window", app=front, ref=""))
-            if front:
-                mem.apps = [front] + [x for x in mem.apps if x != front]
-            return ok
+        async def _front_shows() -> bool:
+            return not app or (await self.fx.front_app()) == app
+
+        ok = await wait_for(_front_shows, CAP_APP)
+        front = app or await self.fx.front_app()
+        mem.push(Entity(kind="file", ref=path))
+        mem.push(Entity(kind="window", app=front, ref=""))
+        if front:
+            mem.apps = [front] + [x for x in mem.apps if x != front]
+        return ok
+
+    async def _run_once_rest(self, act: Action) -> bool | None:  # noqa: C901
+        k = act.kind
+        a = act.args
+        mem = self.mem
         if k in {"window_bigger", "window_smaller"}:
             ent = mem.latest(("window", "app"))
             app = ent.app if ent is not None and ent.app else await self.fx.front_app()
@@ -1233,6 +1294,32 @@ class ChainExecutor:
             await self._place(right, "right_half")
             mem.pair = [left, right]
             return True
+        if k == "answer_typed":
+            ent = mem.latest(("text",))
+            if ent is None or not ent.ref:
+                raise ActionFailed("You haven't typed anything yet.", reason="answer")
+            txt = ent.ref.strip()
+            raise ActionFailed((txt[:1].upper() + txt[1:]).rstrip(".") + ".", reason="answer")
+        if k == "open_named_file":
+            name = str(a.get("name", ""))
+            res = await self._tool("find_files", {"query": name})
+            files = res.get("files") or (res.get("data") or {}).get("files") or []
+            key = re.sub(r"[\s_-]+", "", name.lower())
+            hits = [str(f) for f in files if key in re.sub(r"[\s_-]+", "", pathlib.Path(str(f)).name.lower())
+                    and "/Library/" not in str(f) and ".app/" not in str(f)]
+            if not hits:
+                raise ActionFailed(f"I couldn't find your {name}.")
+            if len(hits) > 1:
+                hits = hits[:3]
+                words = distinguishing_words([pathlib.Path(h).name for h in hits])
+                mem.choice = list(zip(words, hits, strict=True))
+                mem.choice_ts = mem.clock()
+                line = (", ".join(words[:-1]) + " or " + words[-1] + "?") if len(words) > 1 else f"{words[0]}?"
+                raise ActionFailed(line[:1].upper() + line[1:], reason="clarify")
+            return await self._open_path(hits[0])
+        if k == "choose":
+            mem.choice = []
+            return await self._open_path(str(a.get("path", "")))
         if k == "keys":
             if a.get("scope") == "browser":
                 app = await self._browser_target(must_exist=True, what="window")
@@ -1337,6 +1424,8 @@ class PlannedSegment:
     action: Action | None
 
 
+_FILE_VERB_RE = re.compile(r"^(?:please\s+)?(?:send|share|attach|mail|email|forward|rename|print|upload|airdrop)\s+(?:it|that|this)\b")
+_TYPED_RE = re.compile(r"^(?:type|write|enter)\s+(?!in\b|into\b|it\b|that\b)(.+)$")
 _PRONOUN_IN_TEXT_RE = re.compile(r"\b(it|that|them|there)\b")
 # A single segment of these kinds stays on the existing turn path, which owns richer behaviour for it (Spotify
 # routing, G1 snapshot refresh after open_app, quit confirmations, smart scroll, screenshot episodic records). The
@@ -1452,6 +1541,9 @@ class ConversationLane:
         if act is None or str(status) not in _OK_TURN_STATUSES:
             return
         mem = self.mem
+        if act.kind == "typed":
+            mem.push(Entity(kind="text", ref=str(act.args.get("text", ""))))
+            return
         if act.kind == "open_app":
             mem.note_app(str(act.args.get("app", "")))
         elif act.kind == "quit_apps":
@@ -1508,9 +1600,23 @@ class ConversationLane:
     def resolve_for_model(self, text: str) -> str:
         """Give the model the resolved context of earlier segments ("close it" -> "close Notes")."""
         app = self.mem.apps[0] if self.mem.apps else ""
+        file_resolved = self.resolve_file_pronoun(text)
+        if file_resolved != text:
+            return file_resolved
         if not app:
             return text
         return _PRONOUN_IN_TEXT_RE.sub(lambda m: app if m.group(1) in {"it", "there"} else m.group(1), text, count=1)
+
+    def resolve_file_pronoun(self, text: str) -> str:
+        """'send it to mom' after opening report-July.pdf -> 'send report-July to mom' (file verbs only)."""
+        last = self.mem.latest(("file", "screenshot", "window", "app"))
+        if last is None or last.kind not in {"file", "screenshot"} or not last.ref:
+            last = self.mem.latest(("file", "screenshot"))
+            if last is None or self.mem.latest(("window",)) is None:
+                return text
+        if not _FILE_VERB_RE.search(text):
+            return text
+        return re.sub(r"\b(?:it|that|this)\b", pathlib.Path(last.ref).stem, text, count=1)
 
     def abort(self) -> None:
         self.executor.abort.set()
@@ -1539,6 +1645,11 @@ class ConversationLane:
         if not planned:
             return None
         if not force and not any(p.action is not None for p in planned):
+            typed = _TYPED_RE.match(_normalize(planned[0].text)) if len(planned) == 1 else None
+            if typed:
+                self.pending_observe = Action("typed", {"text": typed.group(1)})
+            if len(planned) == 1 and self.resolve_file_pronoun(planned[0].text) != planned[0].text:
+                return await self.run_plan(utterance, planned, stt_ms=stt_ms)  # model gets the resolved file
             return None  # nothing for the grammar: the existing path owns it untouched
         if not self.running and all(p.action is not None and p.action.kind == "stop" for p in planned):
             return None  # an idle "stop" keeps its old meaning (media, timers) on the existing path
@@ -1596,9 +1707,17 @@ class ConversationLane:
                     res.ok = False
                     res.kind = "aborted"
                 except ActionFailed as exc:
-                    res.ok = False
                     res.line = exc.line
                     res.speech_reason = exc.reason
+                    # answer: spoken, the chain goes on; clarify/confirm: spoken, waits for the user; failure: stops.
+                    res.ok = exc.reason in {"answer", "clarify", "confirm"}
+                    if exc.reason in {"clarify", "confirm"}:
+                        res.tools = list(self.executor._tools)
+                        res.ms = (time.perf_counter() - st) * 1000.0
+                        results.append(res)
+                        for rest in planned[idx + 1 :]:
+                            results.append(SegmentResult(text=rest.text, kind="skipped", args={}, route="control", ok=False))
+                        break
                 except NeedsModel:
                     results.append(await self._run_model_segment(self._as_command(action, seg.text), st, original=seg.text))
                     continue
@@ -1654,6 +1773,9 @@ class ConversationLane:
             self._log(f"[conversation] model segment '{text}' error: {exc}")
             out = {"status": "error"}
         res.ok = str(out.get("status", "ok")) in {"ok", "awaiting_confirm", "confirm_required", "pending"}
+        typed = _TYPED_RE.match(_normalize(text))
+        if res.ok and typed:
+            self.mem.push(Entity(kind="text", ref=typed.group(1)))
         res.tools = [{"tool": t} for t in out.get("tools", [])] if isinstance(out.get("tools"), list) else []
         res.ms = (time.perf_counter() - st) * 1000.0
         # The model path spoke through the gate already; take its reason for this segment.
@@ -1666,11 +1788,15 @@ class ConversationLane:
     def _finish(self, utterance: str, results: list[SegmentResult], *, t0: float, stt_ms: float) -> dict[str, Any]:
         total_ms = (time.perf_counter() - t0) * 1000.0
         lines = [r.line for r in results if r.line]
+        if len(lines) > 1:
+            lines = [" ".join(lines)]
         reason = self.turn_speech_reason
         for r in results:
             reason = merge_speech_reason(reason, r.speech_reason)
         grammar = [r for r in results if r.route == "grammar"]
-        status = "ok" if all(r.ok for r in results) else "error"
+        status = "ok" if all(r.ok or (r.kind == "skipped" and reason in {"clarify", "confirm"}) for r in results) else "error"
+        if reason == "clarify" and status == "ok":
+            status = "clarify"
         if any(r.kind == "aborted" for r in results):
             status = "aborted"
         turn_id = f"t_{uuid.uuid4().hex[:8]}"

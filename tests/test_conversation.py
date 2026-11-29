@@ -56,6 +56,7 @@ class FakeMac:
         self.preview_file = ""
         self.scrolls: list[tuple[str, str, int]] = []
         self.press_gate: asyncio.Event | None = None
+        self.spotlight: list[str] = []
 
     def _new_id(self) -> int:
         self._next_id += 1
@@ -87,6 +88,9 @@ class FakeMac:
             if self.front == app:
                 self.front = "Finder"
             return {"ok": True}
+        if name == "find_files":
+            q = str(args["query"]).lower()
+            return {"ok": True, "data": {"files": [f for f in self.spotlight if q in f.lower()]}}
         if name == "open_file":
             self.preview_file = str(args["path"])
             if "Preview" not in self.running:
@@ -263,6 +267,11 @@ async def say(lane: ConversationLane, text: str) -> dict[str, Any] | None:
         await lane.speak_result(out)
         return out
     pending = lane.pending_observe
+    if pending is not None and pending.kind == "typed":
+        assert lane._fallback is not None
+        await lane._fallback(text)  # the model types; the lane only remembers what was typed
+        trace = lane.annotate_turn_trace({"status": "ok", "spoken_ack": ""})
+        return {"segments": [{"kind": "model", "route": "model", "ok": True}], "speech_reason": trace["speech_reason"], "model_calls": 1}
     if pending is not None:
         legacy = conv.ChainExecutor(lane.fx, copy.deepcopy(lane.mem))  # the existing path knows the last photo
         await legacy.run(pending.copy())
@@ -291,6 +300,8 @@ def check_expect(mac: FakeMac, expect: dict[str, Any]) -> None:  # noqa: C901
             assert len(mac.files) == val
         elif key == "front_app":
             assert mac.front == val
+        elif key == "preview_file":
+            assert mac.preview_file == val
         elif key == "preview_shows_screenshot":
             assert mac.preview_file in mac.files
         elif key == "preview_maximized":
@@ -501,18 +512,20 @@ def test_chain_b_questions_answer_actions_silent() -> None:
     mac = FakeMac()
     answers = {s["utterance"]: s["answer"] for s in CHAINS["CHAIN-B"]["steps"] if "answer" in s}
     lane, model, spoken = _run_chain("CHAIN-B", mac, answers=answers)
-    assert model.spoken == ["Buy milk.", "You have 12 notes."]
-    assert spoken == []
+    assert model.spoken == ["You have 12 notes."]
+    assert spoken == ["Buy milk."]  # answered from working memory, 0 model calls
     assert "Notes" not in mac.running
-    assert model.texts == ["make a new note", "type buy milk", "what did i just type", "how many notes do i have"]
+    assert model.texts == ["make a new note", "type buy milk", "how many notes do i have"]
 
 
 def test_chain_c_failures_and_choices_speak_briefly() -> None:
     mac = FakeMac(chrome=False, front="Finder")
-    answers = {s["utterance"]: s["answer"] for s in CHAINS["CHAIN-C"]["steps"] if "answer" in s}
+    mac.spotlight = list(CHAINS["CHAIN-C"]["fixture_state"]["files"])
+    answers = {"send report-July to mom": "Send report-July to Mom on Telegram?"}
     _lane, model, spoken = _run_chain("CHAIN-C", mac, answers=answers)
-    assert spoken == ["No browser tab open."]
-    assert model.spoken == ["June or July?", "Send report-July to Mom on Telegram?"]
+    assert spoken == ["No browser tab open.", "June or July?"]
+    assert model.texts == ["send report-July to mom"]  # "it" resolved to the opened file
+    assert model.spoken == ["Send report-July to Mom on Telegram?"]
     assert mac.frames["Preview"] == SCREEN
     assert not [c for c in mac.calls if c[0] == "press_keys"]
 
@@ -866,3 +879,27 @@ def test_bare_fullscreen_keeps_the_legacy_video_route() -> None:
     lane, *_ = make_lane(FakeMac())
     lane.begin_turn("fullscreen")
     assert run(lane.handle("fullscreen")) is None
+
+
+def test_open_named_file_single_hit_opens_and_ordinal_choice() -> None:
+    mac = FakeMac()
+    mac.spotlight = ["/Users/qa/Desktop/bip-qa/invoice.pdf"]
+    lane, _model, _traces, spoken = make_lane(mac)
+    run(say(lane, "open my invoice"))
+    assert mac.preview_file.endswith("invoice.pdf") and spoken == []
+    mac.spotlight = ["/Users/qa/a/notes-old.txt", "/Users/qa/a/notes-new.txt"]
+    run(say(lane, "open the meeting"))
+    assert spoken[-1] == "I couldn't find your meeting."
+    mac.spotlight = ["/Users/qa/Desktop/bip-qa/plan-a.pdf", "/Users/qa/Desktop/bip-qa/plan-b.pdf"]
+    run(say(lane, "open my plan"))
+    assert spoken[-1] == "A or b?"
+    run(say(lane, "the second one"))
+    assert mac.preview_file.endswith("plan-b.pdf")
+    # folders stay on the legacy desktop_control path
+    lane.begin_turn("open my downloads")
+    assert run(lane.handle("open my downloads")) is None
+
+
+def test_distinguishing_words() -> None:
+    assert conv.distinguishing_words(["report-June.pdf", "report-July.pdf"]) == ["June", "July"]
+    assert conv.distinguishing_words(["Q1 budget.xlsx", "Q2 budget.xlsx"]) == ["Q1", "Q2"]
