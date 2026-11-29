@@ -50,6 +50,15 @@ except ImportError:
 VoiceMode = Literal["auto", "offline_phonon", "online_gradium"]
 PlaybackOutcome = Literal["played", "cancelled", "failed"]
 
+
+def _windows_voice() -> Any:
+    """Windows backends (SAPI voice, winsound, faster-whisper), imported only on win32."""
+    try:
+        from . import voice_windows
+    except ImportError:
+        import voice_windows  # type: ignore[no-redef]
+    return voice_windows
+
 GRADIUM_TTS_WS_URL = os.environ.get("GRADIUM_TTS_WS_URL", "wss://api.gradium.ai/api/speech/tts")
 GRADIUM_ASR_WS_URL = os.environ.get("GRADIUM_ASR_WS_URL", "wss://api.gradium.ai/api/speech/asr")
 DEFAULT_GRADIUM_VOICE_ID = os.environ.get("GRADIUM_VOICE_ID", "YTpq7expH9539ERJ")
@@ -602,6 +611,8 @@ class HybridVoiceDaemon:
 
     @property
     def macos_say_available(self) -> bool:
+        if sys.platform == "win32":
+            return _windows_voice().sapi_available()  # SAPI is the Windows system voice
         return sys.platform == "darwin" and shutil.which("say") is not None
 
     @property
@@ -691,7 +702,8 @@ class HybridVoiceDaemon:
             "phonon_loaded": self.phonon_loaded,
             "phonon_model": DEFAULT_PHONON_MODEL,
             "phonon_error": self._phonon_error,
-            "whisper_local_ready": bool(whisper_bin and whisper_model),
+            "whisper_local_ready": bool(whisper_bin and whisper_model)
+            or (sys.platform == "win32" and _windows_voice().faster_whisper_available()),
             "ws_tts_url": GRADIUM_TTS_WS_URL,
             "ws_asr_url": GRADIUM_ASR_WS_URL,
             "last_latency_ms": self._last_latency_ms,
@@ -749,6 +761,8 @@ class HybridVoiceDaemon:
             return
         if os.environ.get("PYTEST_CURRENT_TEST"):
             return
+        if sys.platform == "win32":
+            _windows_voice().preload_whisper_in_background()
         if pref == "auto" and not _phonon_cache_present() and not self.enabled:
             # Avoid unexpected 55 MB download on cold startup unless cached or explicitly requested.
             return
@@ -953,6 +967,8 @@ class HybridVoiceDaemon:
     ) -> dict[str, Any]:
         """Transcribe WAV/audio bytes 100% locally via persistent whisper-server (whisper-cli fallback)."""
         whisper_bin, model_path = discover_whisper_cli()
+        if sys.platform == "win32" and not whisper_bin and audio_bytes:
+            return await asyncio.to_thread(_windows_voice().transcribe_audio, audio_bytes, language)
         if not whisper_bin or not model_path:
             return {
                 "ok": False,
@@ -1188,6 +1204,13 @@ class HybridVoiceDaemon:
         stop_existing: bool = True,
         on_started: Callable[[], Any] | None = None,
     ) -> PlaybackOutcome:
+        if sys.platform == "win32" and wav_bytes:
+            return await self._play_windows_outcome(
+                lambda cancelled: _windows_voice().play_wav_blocking(wav_bytes, cancelled),
+                expected_gen=expected_gen,
+                stop_existing=stop_existing,
+                on_started=on_started,
+            )
         if not wav_bytes or sys.platform != "darwin":
             return "failed"
         afplay_bin = shutil.which("afplay")
@@ -1274,6 +1297,12 @@ class HybridVoiceDaemon:
         stop_existing: bool = True,
     ) -> PlaybackOutcome:
         """Last-resort macOS `/usr/bin/say` fallback used ONLY when Phonon synthesis is unavailable."""
+        if sys.platform == "win32" and text:
+            return await self._play_windows_outcome(
+                lambda cancelled: _windows_voice().speak_blocking(text, cancelled),
+                expected_gen=expected_gen,
+                stop_existing=stop_existing,
+            )
         if not text or sys.platform != "darwin":
             return "failed"
         say_bin = shutil.which("say")
@@ -1327,6 +1356,40 @@ class HybridVoiceDaemon:
             if self._active_proc is proc:
                 self._active_proc = None
                 self._set_speaking(False)
+
+    async def _play_windows_outcome(
+        self,
+        play_fn: Callable[[Callable[[], bool]], bool],
+        *,
+        expected_gen: int | None = None,
+        stop_existing: bool = True,
+        on_started: Callable[[], Any] | None = None,
+    ) -> PlaybackOutcome:
+        """Windows playback (SAPI voice or winsound WAV) with the same barge-in generations."""
+        if stop_existing:
+            my_gen = self.stop_playback()
+        else:
+            my_gen = expected_gen if expected_gen is not None else self._playback_gen
+            if my_gen != self._playback_gen:
+                return "cancelled"
+        self._set_speaking(True)
+        if on_started is not None:
+            try:
+                on_started()
+            except Exception:
+                pass
+        try:
+            finished = await asyncio.get_running_loop().run_in_executor(
+                _windows_voice().AUDIO_EXECUTOR, play_fn, lambda: my_gen != self._playback_gen
+            )
+        except Exception:
+            finished = False
+        finally:
+            if my_gen == self._playback_gen:
+                self._set_speaking(False)
+        if my_gen != self._playback_gen:
+            return "cancelled"
+        return "played" if finished else "failed"
 
     async def _play_macos_say(self, text: str) -> bool:
         """Compatibility wrapper around `_play_macos_say_outcome`."""

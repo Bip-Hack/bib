@@ -2331,6 +2331,9 @@ export function usePlovEngine(): PlovEngineSnapshot {
     setBeamMode('idle');
     setAction('CANCELLED');
     setSpeech('Left it alone. Nothing changed.');
+    // Tell the engine too, so every other screen surface (the Windows Tk overlay, the native
+    // Mac overlay) drops its red freeze: the cancel endpoint broadcasts beam=idle for any id.
+    void fetch(`${ENGINE_HTTP_BASE}/api/actions/confirmation/cancel`, { method: 'POST' }).catch(() => {});
   }, []);
 
   const requestDrawing = useCallback(
