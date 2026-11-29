@@ -1,6 +1,6 @@
 {
   "id": "chess-coach",
-  "name": "Bib Chess Coach",
+  "name": "BIP Chess Coach",
   "description": "Offline tactical buddy for Chess.app, Lichess, and Chess.com — points out controls, hints, and board moves.",
   "author": "plov-team",
   "triggers": ["chess", "mate", "knight", "bishop", "queen", "rook", "pawn", "castle", "blunder", "move", "board", "opening", "tactic"],

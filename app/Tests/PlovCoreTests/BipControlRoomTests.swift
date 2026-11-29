@@ -31,10 +31,12 @@ struct BipControlRoomTests {
         #expect(BipRoomPhase.danger.label == "On hold")
     }
 
-    @Test("Model names drop paths, .gguf and quant suffixes")
+    @Test("Model names drop paths, .gguf and quant suffixes and format BIP Distil chips")
     func modelNames() {
         #expect(BipModelName.display("/models/Qwen3.5-2B-Q4_K_M.gguf") == "Qwen3.5-2B")
-        #expect(BipModelName.display("Bib-Qwen3.5-2B-Distil") == "Bib-Qwen3.5-2B-Distil")
+        #expect(BipModelName.display("Bib-Qwen3.5-2B-Distil") == "BIP 2B · Distil")
+        #expect(BipModelName.display("BIP-Qwen3.5-2B-Distil") == "BIP 2B · Distil")
+        #expect(BipModelName.display("bib-distil-8b-lora.gguf") == "BIP 8B · Distil")
         #expect(BipModelName.display("Qwen3.5-2B · Metal") == "Qwen3.5-2B")
         #expect(BipModelName.display(nil) == "")
     }

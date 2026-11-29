@@ -43,7 +43,7 @@ struct PlovCoreTests {
           "speech": "Gmail is open. Step 1: open the search options.",
           "text": "1. Open the search options.",
           "source_label": "Online · Safari",
-          "model": "Bib Browser Mode"
+          "model": "BIP Browser Mode"
         }
         """
 
@@ -247,8 +247,8 @@ struct PlovCoreTests {
             },
             "bib": {
               "side": "bib",
-              "label": "Bib (Distil)",
-              "model": "bib-qwen3.5-2b-distil",
+              "label": "BIP (Distil)",
+              "model": "BIP-Qwen3.5-2B-Distil",
               "action": "point",
               "target_id": 2,
               "target_label": "Export PNG",

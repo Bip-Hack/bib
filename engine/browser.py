@@ -212,7 +212,7 @@ class BrowserIntent:
 
 
 _POLITE_PREFIX_RE = re.compile(
-    r"^(?:(?:hey|ok|okay)\s+bib[,\s]+|bib[,\s]+)?(?:(?:can|could|would|will)\s+you\s+|please\s+|pls\s+|kannst du\s+|bitte\s+)*",
+    r"^(?:(?:hey|ok|okay)\s+(?:bip|bib)[,\s]+|(?:bip|bib)[,\s]+)?(?:(?:can|could|would|will)\s+you\s+|please\s+|pls\s+|kannst du\s+|bitte\s+)*",
     re.IGNORECASE,
 )
 _TRAILING_POLITE_RE = re.compile(r"[\s,]*(?:please|pls|bitte|for me|thanks|thank you)?[\s.!?]*$", re.IGNORECASE)
@@ -938,7 +938,7 @@ WEB_GUIDES: tuple[WebGuide, ...] = (
         steps=(
             GuideStep(labels=("Compose", "Schreiben"), instruction="Press Compose at the top left.", roles=("AXButton",)),
             GuideStep(labels=("To", "An", "Recipients", "Empfänger"), instruction="Add the recipient, a subject and your message.", roles=("AXTextField", "AXComboBox")),
-            GuideStep(labels=("Send", "Senden"), instruction="Press Send when you are ready. Bib will not send it for you without 2FA.", roles=("AXButton",)),
+            GuideStep(labels=("Send", "Senden"), instruction="Press Send when you are ready. BIP will not send it for you without 2FA.", roles=("AXButton",)),
         ),
     ),
     WebGuide(

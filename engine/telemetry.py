@@ -62,11 +62,11 @@ def _format_saved_summary(actions_today: int, seconds_saved_today: int) -> str:
     if actions_today <= 0 or seconds_saved_today <= 0:
         return "Ready to save you time today"
     if seconds_saved_today < 60:
-        return f"Bib saved you ~{seconds_saved_today}s today"
+        return f"BIP saved you ~{seconds_saved_today}s today"
     minutes = round(seconds_saved_today / 60.0, 1)
     if minutes.is_integer():
-        return f"Bib saved you {int(minutes)} min today"
-    return f"Bib saved you {minutes:.1f} min today"
+        return f"BIP saved you {int(minutes)} min today"
+    return f"BIP saved you {minutes:.1f} min today"
 
 
 def _seconds_saved_for_action(action: str, success: int | bool) -> int:
@@ -880,18 +880,18 @@ class TelemetryStore:
                 r"\b(?:how\s+much\s+time|how\s+many\s+minutes?|time\s+saved|minutes?\s+saved)\b",
                 cleaned,
             )
-            and re.search(r"\b(?:bib|plov|save|saved|today|me|you)\b", cleaned)
+            and re.search(r"\b(?:bip|bib|plov|save|saved|today|me|you)\b", cleaned)
         )
         asks_apps = bool(
             re.search(
                 r"\b(?:which\s+apps?|what\s+apps?|top\s+apps?|apps?\s+i\s+(?:use|need\s+help))\b",
                 cleaned,
             )
-            and re.search(r"\b(?:bib|plov|help|most|with|memory|stats|used)\b", cleaned)
+            and re.search(r"\b(?:bip|bib|plov|help|most|with|memory|stats|used)\b", cleaned)
         )
         asks_recent = bool(
             re.search(
-                r"\b(?:recent\s+actions?|my\s+(?:bib\s+)?(?:memory|history|stats)|what\s+did\s+(?:we|i|bib)\s+(?:do|run)\s+(?:recently|today))\b",
+                r"\b(?:recent\s+actions?|my\s+(?:(?:bip|bib)\s+)?(?:memory|history|stats)|what\s+did\s+(?:we|i|bip|bib)\s+(?:do|run)\s+(?:recently|today))\b",
                 cleaned,
             )
         )
@@ -915,7 +915,7 @@ class TelemetryStore:
                 f"{a['app_name']} ({a['actions']}×)" for a in top_apps[:3]
             )
             return (
-                f"From local {mem['engine']}: you ask Bib for help most in {app_bits}. "
+                f"From local {mem['engine']}: you ask BIP for help most in {app_bits}. "
                 f"{mem['saved_summary']} across {today} actions."
             )
 
@@ -925,7 +925,7 @@ class TelemetryStore:
                 for r in recent[:3]
             )
             return (
-                f"Recent Bib actions ({mem['engine']}): {snippets}. "
+                f"Recent BIP actions ({mem['engine']}): {snippets}. "
                 f"{mem['saved_summary']} ({mem['p50_ms']:.0f} ms p50)."
             )
 

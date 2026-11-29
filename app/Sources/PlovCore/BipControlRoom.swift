@@ -68,6 +68,13 @@ public enum BipModelName {
         if let slash = name.lastIndex(of: "/") {
             name = String(name[name.index(after: slash)...])
         }
+        let lower = name.lowercased()
+        if lower.contains("distil") {
+            if lower.contains("2b") { return "BIP 2B · Distil" }
+            if lower.contains("8b") { return "BIP 8B · Distil" }
+            if lower.contains("4b") { return "BIP 4B · Distil" }
+            if lower.contains("0.8b") { return "BIP 0.8B · Distil" }
+        }
         if name.lowercased().hasSuffix(".gguf") {
             name = String(name.dropLast(5))
         }
@@ -77,6 +84,9 @@ public enum BipModelName {
         }
         for tail in [" · Metal", " (Local Metal)"] where name.hasSuffix(tail) {
             name = String(name.dropLast(tail.count))
+        }
+        if let range = name.range(of: #"^bib(?=[\s\-]|$)"#, options: [.regularExpression, .caseInsensitive]) {
+            name.replaceSubrange(range, with: "BIP")
         }
         let trimmed = name.trimmingCharacters(in: .whitespaces)
         return trimmed.isEmpty ? raw : trimmed

@@ -140,7 +140,7 @@ public enum VoicePermissionIssue: String, Sendable, Equatable {
     /// TCC prompt of its own: macOS attributes the request to the launching terminal.
     public func detail(isRunningFromAppBundle: Bool) -> String {
         guard isRunningFromAppBundle else {
-            return "macOS can only ask Bib.app for the mic, not a raw binary. Quit and relaunch with start-sample.sh."
+            return "macOS can only ask BIP for the mic when launched as an app bundle, not a raw binary. Quit and relaunch with start-sample.sh."
         }
         switch self {
         case .microphone:

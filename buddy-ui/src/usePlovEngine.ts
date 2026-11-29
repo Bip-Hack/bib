@@ -516,7 +516,7 @@ function buildSimulatedResult(
   const isRisky = RISKY_KEYWORDS.test(trimmed) && !confirmed;
   const isBase = compareMode === 'base';
 
-  if (/^\s*(hey|hi|hello|hallo|servus|moin|yo|heya)([\s,!?.]+(bib|plov|plovik|buddy))?[\s,!?.]*$/i.test(trimmed)) {
+  if (/^\s*(hey|hi|hello|hallo|servus|moin|yo|heya)([\s,!?.]+(bip|bib|plov|plovik|buddy))?[\s,!?.]*$/i.test(trimmed)) {
     return {
       action: 'ANSWER',
       speech: "Hey. I'm BIP, running entirely on your Mac. What do you need?",
@@ -1089,7 +1089,7 @@ export function usePlovEngine(): PlovEngineSnapshot {
       }
       if (typeof event.action === 'string' && event.action.trim().length > 0) {
         const rawAct = event.action.trim();
-        setAction(rawAct === 'compare_preview' ? 'BASE vs BIB' : rawAct.toUpperCase());
+        setAction(rawAct === 'compare_preview' ? 'BASE vs BIP' : rawAct.toUpperCase());
       }
       if (typeof event.latency_ms === 'number' && Number.isFinite(event.latency_ms)) {
         setLatencyMs(Math.round(event.latency_ms));

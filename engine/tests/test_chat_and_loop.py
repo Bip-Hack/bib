@@ -150,8 +150,9 @@ def test_plain_chat_hey_returns_real_answer_and_text_not_placeholder(
             assert d1["action"] == "answer"
             assert d1["text"] == "I can guide you around Finder, point at buttons, and answer questions offline."
             assert d1["speech"] == d1["text"]
-            assert server.BASE_SYSTEM_PROMPT.startswith("You are Bib,")
-            assert server.CONVERSATIONAL_SYSTEM_PROMPT.startswith("You are Bib,")
+            assert server.BASE_SYSTEM_PROMPT.startswith("You are BIP,")
+            assert server.CONVERSATIONAL_SYSTEM_PROMPT.startswith("You are BIP,")
+            assert server._is_plain_greeting("hey bip") is True
             assert server._is_plain_greeting("hey bib") is True
             assert d1["speech"] != "Answering locally from screen context."
             assert d1["target_rect"] is None

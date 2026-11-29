@@ -416,7 +416,7 @@ def test_spicy_toggle_defaults_api_health_and_ws(
     try:
         with TestClient(server.app) as client:
             health = client.get("/api/health").json()
-            assert health["persona_name"] == "Bib"
+            assert health["persona_name"] == "BIP"
             assert health["spicy_mode"] is True
             assert health["persona_mode"] == "spicy"
             assert health["active_tier"] == "2B"
@@ -425,7 +425,7 @@ def test_spicy_toggle_defaults_api_health_and_ws(
             with client.websocket_connect("/ws") as ws:
                 hello = ws.receive_json()
                 assert hello["spicy_mode"] is True
-                assert hello["persona_name"] == "Bib"
+                assert hello["persona_name"] == "BIP"
                 assert hello["active_tier"] == "2B"
 
                 # 1-click switch to Clean mode via /api/persona/spicy

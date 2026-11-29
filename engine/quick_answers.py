@@ -32,7 +32,7 @@ _OPERATOR_WORDS = [
 ]
 
 _MATH_QUESTION_RE = re.compile(
-    r"^\s*(?:(?:hey\s+)?bib[,\s]+)?(?:what(?:'s| is)|how much is|calculate|compute|was ist|wie viel ist|rechne)\s+(.+?)\s*[?.!]*$",
+    r"^\s*(?:(?:hey\s+)?(?:bip|bib)[,\s]+)?(?:what(?:'s| is)|how much is|calculate|compute|was ist|wie viel ist|rechne)\s+(.+?)\s*[?.!]*$",
     re.IGNORECASE,
 )
 _PERCENT_RE = re.compile(r"^\s*(\d+(?:[.,]\d+)?)\s*(?:%|percent|prozent)\s+(?:of|von)\s+(\d+(?:[.,]\d+)?)\s*$", re.I)

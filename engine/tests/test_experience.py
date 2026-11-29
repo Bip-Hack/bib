@@ -59,7 +59,9 @@ def test_approval_replies_only_count_with_a_pending_action() -> None:
 
 def test_wake_name_mishears_are_stripped_and_greetings_fixed() -> None:
     assert intent.strip_wake_name("Hey big, open Downloads") == "open Downloads"
-    assert intent.normalize_greeting("Hey big.") == "Hey Bib."
+    assert intent.normalize_greeting("Hey big.") == "Hey BIP."
+    assert intent.normalize_greeting("Hey Bib.") == "Hey BIP."
+    assert intent.classify_turn("BIP open Safari").prompt == "open Safari"
     assert intent.classify_turn("Bib open Safari").prompt == "open Safari"
 
 

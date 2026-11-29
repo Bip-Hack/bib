@@ -105,13 +105,20 @@ export function phaseLabel(phase: Phase): string {
 
 /** Strip quantisation suffixes so the model reads as a name, not a filename. */
 export function formatModelName(rawModel: string): string {
-  const cleaned = rawModel
-    .trim()
-    .replace(/^.*\//, '')
+  const base = rawModel.trim().replace(/^.*\//, '');
+  const lower = base.toLowerCase();
+  if (lower.includes('distil')) {
+    if (lower.includes('2b')) return 'BIP 2B · Distil';
+    if (lower.includes('8b')) return 'BIP 8B · Distil';
+    if (lower.includes('4b')) return 'BIP 4B · Distil';
+    if (lower.includes('0.8b')) return 'BIP 0.8B · Distil';
+  }
+  const cleaned = base
     .replace(/\.gguf$/i, '')
     .replace(/-(?:IQ\d+_[A-Z0-9_]+|Q\d+_[A-Z0-9_]+|Q\d+_\d+|BF16|F16|FP16)$/i, '')
     .replace(/\s*·\s*Metal$/i, '')
     .replace(/\s*\(Local Metal\)$/i, '')
+    .replace(/^bib(?=[\s-]|$)/i, 'BIP')
     .trim();
   return cleaned || rawModel;
 }
