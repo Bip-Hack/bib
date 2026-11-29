@@ -38,6 +38,8 @@ try:
         CompareSideResult,
         evaluate_prediction_correctness,
     )
+    from .drawing_dsl import is_draw_prompt
+    from .f13_draw import F13DrawManager
     from .lasso import (
         format_lasso_prompt_hint,
         format_lasso_voice_context,
@@ -104,6 +106,8 @@ except ImportError:
         CompareSideResult,
         evaluate_prediction_correctness,
     )
+    from drawing_dsl import is_draw_prompt
+    from f13_draw import F13DrawManager
     from lasso import (
         format_lasso_prompt_hint,
         format_lasso_voice_context,
@@ -442,6 +446,7 @@ class CommandRequest(BaseModel):
     confirmed: bool = False
     require_approval: bool = False
     teach_mode: bool | None = None
+    draw_mode: bool | None = None
     max_steps: int = Field(default=MAX_TEACH_STEPS, ge=1, le=MAX_TEACH_STEPS)
     skill: str | None = None
     mode: Literal["local", "base", "distil"] = "local"
@@ -491,6 +496,32 @@ class ResearchSearchRequest(BaseModel):
     max_results: int = Field(default=4, ge=1, le=6)
     time_range: Literal["day", "week", "month", "year"] | None = None
     voice_enabled: bool | None = None
+
+
+class DrawRequest(BaseModel):
+    prompt: str = Field(..., min_length=1, max_length=1500)
+    mode: Literal["auto", "f13", "local"] | None = None
+    accent: str | None = "#4FD1FF"
+    include_screen: bool = False
+    use_llm: bool = True
+    pid: int | None = None
+    app: str | None = None
+    max_nodes: int = Field(default=80, ge=20, le=200)
+    lasso_rect: TargetRect | None = None
+    elements: list[dict[str, Any]] | None = None
+    app_name: str | None = None
+    window_title: str | None = None
+    voice_enabled: bool | None = None
+    walkthrough: bool = False
+
+
+class DrawModeRequest(BaseModel):
+    mode: Literal["auto", "f13", "local"]
+
+
+class DrawHighlightRequest(BaseModel):
+    part_id: str | None = None
+    speak: bool = False
 
 
 class SpicyToggleRequest(BaseModel):
@@ -1554,6 +1585,7 @@ voice_daemon = HybridVoiceDaemon(on_speaking_change=_schedule_voice_state_broadc
 twofa_gate = Vonage2FAGate()
 tavily_client = TavilyResearchClient()
 gemini_client = GeminiAnswerClient()
+f13_draw_manager = F13DrawManager()
 ax_adapter = AgentDesktopAdapter(plov_ax_bin=AX_BIN_PATH, fallback_runner=_plov_ax_fallback_runner)
 persona_state = PersonaState()
 model_router = ModelRouter(fast_url=LLAMA_BASE_URL)
@@ -2077,6 +2109,7 @@ async def get_health() -> dict[str, Any]:
     voice_status = voice_daemon.get_status()
     twofa_status = twofa_gate.get_status()
     research_status = tavily_client.get_status()
+    draw_status = f13_draw_manager.get_status()
     router_status = await model_router.get_status(
         http_client,
         fast_ready=llama_ready,
@@ -2137,6 +2170,11 @@ async def get_health() -> dict[str, Any]:
         "research": research_status,
         "cloud_brain": cloud_status,
         "settings": settings_store.to_dict(),
+        "draw_mode": draw_status["draw_mode"],
+        "f13_configured": draw_status["f13_configured"],
+        "f13_live_ready": draw_status["f13_live_ready"],
+        "f13_key_status": draw_status["f13_key_status"],
+        "f13_draw": draw_status,
         "version": "0.3.0",
     }
 
@@ -2676,6 +2714,26 @@ async def run_command_endpoint(req: CommandRequest) -> Any:
             voice_enabled=req.voice_enabled,
             spicy_mode=req.spicy_mode,
         )
+
+    if (
+        req.draw_mode is True
+        or (
+            req.draw_mode is None
+            and not is_safety_context(req.prompt)
+            and _find_destructive_keyword(req.prompt) is None
+            and is_draw_prompt(req.prompt, has_lasso=req.lasso_rect is not None)
+        )
+    ):
+        draw_req = DrawRequest(
+            prompt=req.prompt,
+            include_screen=req.lasso_rect is not None,
+            pid=req.pid,
+            app=req.app,
+            max_nodes=min(req.max_nodes, 120),
+            lasso_rect=req.lasso_rect,
+            voice_enabled=req.voice_enabled,
+        )
+        return await _run_draw_pipeline(draw_req)
 
     total_start = time.perf_counter()
     effective_spicy = persona_state.spicy_mode if req.spicy_mode is None else bool(req.spicy_mode)
@@ -4296,6 +4354,336 @@ async def clear_active_teach() -> dict[str, Any]:
 @app.post("/api/teach/{session_id}/clear")
 async def clear_teach_session(session_id: str) -> dict[str, Any]:
     return await _clear_teach_impl(session_id)
+
+
+# ---------------------------------------------------------------------------
+# F13 Interactive Vector Graphics + Fast Local Drawing DSL Endpoints
+# ---------------------------------------------------------------------------
+
+_active_draw_walkthrough_task: asyncio.Task[Any] | None = None
+
+
+async def _run_draw_walkthrough_bg(drawing: dict[str, Any], should_speak: bool) -> None:
+    """Point Bib at each interactive part in sequence while narrating."""
+    parts = drawing.get("parts") or []
+    drawing_id = drawing.get("drawing_id")
+    for idx, part in enumerate(parts):
+        pid = part.get("id")
+        if not pid:
+            continue
+        f13_draw_manager.highlighted_part_id = pid
+        narr = str(part.get("narration") or part.get("name") or "").strip()
+        evt = {
+            "type": "draw_highlight",
+            "state": "working" if idx < len(parts) - 1 else "default",
+            "beam": "active" if idx < len(parts) - 1 else "done",
+            "drawing_id": drawing_id,
+            "part_id": pid,
+            "part_index": idx,
+            "part_name": part.get("name"),
+            "part_narration": narr,
+            "cx_norm": part.get("cx_norm", 0.5),
+            "cy_norm": part.get("cy_norm", 0.5),
+            "target_rect": part.get("anchor_rect"),
+            "speech": narr,
+            "timestamp": _utc_now(),
+        }
+        await hub.broadcast(evt, update_last_event=False)
+        if should_speak and narr:
+            voice_daemon.speak_nonblocking(narr, play=True)
+        await asyncio.sleep(2.1)
+
+
+async def _prepare_draw_screen_context(
+    req: DrawRequest,
+) -> tuple[str, str, list[dict[str, Any]], dict[str, Any] | None, float]:
+    ax_start = time.perf_counter()
+    elements = list(req.elements or [])
+    app_name = req.app_name or ""
+    window_title = req.window_title or ""
+    lasso_match: dict[str, Any] | None = None
+
+    if not elements and (req.include_screen or req.lasso_rect is not None):
+        try:
+            snap = await ax_adapter.snapshot_async(
+                app=req.app,
+                compact=True,
+                max_nodes=req.max_nodes,
+                pid=req.pid,
+            )
+            if snap.get("ok"):
+                app_name = app_name or str(snap.get("app") or "")
+                window_title = window_title or str(snap.get("window_title") or "")
+                elements = list(snap.get("elements") or [])
+        except Exception:
+            pass
+
+    if req.lasso_rect is not None and elements:
+        lasso_match = match_lasso_to_ax_elements(
+            req.lasso_rect.model_dump(),
+            elements,
+        )
+
+    ax_ms = round((time.perf_counter() - ax_start) * 1000.0, 2)
+    return app_name, window_title, elements, lasso_match, ax_ms
+
+
+async def _run_draw_pipeline(req: DrawRequest) -> dict[str, Any]:
+    global _active_draw_walkthrough_task
+    assert http_client is not None
+    if _active_draw_walkthrough_task and not _active_draw_walkthrough_task.done():
+        _active_draw_walkthrough_task.cancel()
+
+    app_name, window_title, elements, lasso_match, ax_ms = await _prepare_draw_screen_context(req)
+    llama_ready, model_info = await check_llama_health(http_client)
+    model_label = model_info.get("model_name") or "Qwen3.5-2B"
+    should_speak = req.voice_enabled if req.voice_enabled is not None else voice_daemon.enabled
+
+    final_drawing: dict[str, Any] | None = None
+    async for ev in f13_draw_manager.stream_generate(
+        req.prompt,
+        mode=req.mode,
+        llama_url=LLAMA_BASE_URL,
+        model_label=model_label,
+        app_name=app_name,
+        window_title=window_title,
+        elements=elements,
+        lasso_match=lasso_match,
+        accent=req.accent,
+        use_llm=bool(req.use_llm and llama_ready),
+        client=http_client,
+    ):
+        kind = ev.get("event")
+        if kind == "start":
+            await hub.broadcast(
+                {
+                    "type": "draw_start",
+                    "state": "working",
+                    "beam": "active",
+                    "action": "draw",
+                    "drawing_id": ev.get("drawing_id"),
+                    "provider": ev.get("provider"),
+                    "source_mode": ev.get("source_mode"),
+                    "source_label": ev.get("source_label"),
+                    "prompt": req.prompt,
+                    "bytes_sent_cloud": ev.get("bytes_sent_cloud", 0),
+                    "timestamp": _utc_now(),
+                },
+                update_last_event=False,
+            )
+        elif kind == "stroke":
+            await hub.broadcast(
+                {
+                    "type": "draw_stroke",
+                    "state": "working",
+                    "beam": "active",
+                    "action": "draw",
+                    "drawing_id": ev.get("drawing_id"),
+                    "provider": ev.get("provider"),
+                    "stroke_index": ev.get("stroke_index"),
+                    "part": ev.get("part"),
+                    "part_svg": ev.get("part_svg"),
+                    "partial_svg": ev.get("partial_svg"),
+                    "ttfs_ms": ev.get("ttfs_ms"),
+                    "timestamp": _utc_now(),
+                },
+                update_last_event=False,
+            )
+        elif kind == "complete":
+            final_drawing = ev.get("drawing")
+
+    if final_drawing is None:
+        raise HTTPException(status_code=500, detail="Drawing generation returned no output")
+
+    speech = str(final_drawing.get("summary") or f"Drew {final_drawing.get('title', 'diagram')}.")
+    bytes_sent = int(final_drawing.get("bytes_sent_cloud") or 0)
+    total_ms = float(final_drawing.get("total_ms") or 0)
+    try:
+        telemetry_store.log_action(
+            app_name=app_name or "Bib Canvas",
+            prompt=req.prompt,
+            action="draw",
+            target_id=lasso_match.get("target_id") if lasso_match else None,
+            ax_ms=ax_ms,
+            llm_ms=total_ms,
+            total_ms=round(ax_ms + total_ms, 2),
+            model_mode=str(final_drawing.get("provider") or "local-dsl"),
+            ax_backend="f13" if final_drawing.get("provider") == "f13" else "local_dsl",
+            success=True,
+            bytes_sent_cloud=bytes_sent,
+        )
+    except Exception as exc:
+        print(f"[plov-telemetry] failed to log draw action: {exc}")
+
+    first_part = (final_drawing.get("parts") or [None])[0]
+    target_rect = (
+        (first_part or {}).get("anchor_rect")
+        or (lasso_match.get("target_rect") if lasso_match else None)
+    )
+    event_payload: dict[str, Any] = {
+        "type": "draw_complete",
+        "state": "default",
+        "beam": "done",
+        "action": "draw",
+        "action_id": final_drawing.get("drawing_id"),
+        "drawing_id": final_drawing.get("drawing_id"),
+        "drawing": final_drawing,
+        "target_rect": target_rect,
+        "target_label": (lasso_match or {}).get("target_label") or final_drawing.get("title"),
+        "speech": speech,
+        "text": speech,
+        "model": final_drawing.get("model"),
+        "latency_ms": final_drawing.get("total_ms"),
+        "ttfs_ms": final_drawing.get("ttfs_ms"),
+        "ax_ms": ax_ms,
+        "risk": "safe",
+        "source_mode": final_drawing.get("source_mode", "offline"),
+        "source_label": final_drawing.get("source_label"),
+        "bytes_sent_cloud": bytes_sent,
+        "prompt": req.prompt,
+        "app": app_name or "Bib Canvas",
+        "timestamp": _utc_now(),
+    }
+    await hub.broadcast(event_payload)
+
+    if req.walkthrough and final_drawing.get("parts"):
+        _active_draw_walkthrough_task = asyncio.create_task(
+            _run_draw_walkthrough_bg(final_drawing, should_speak)
+        )
+    elif should_speak and speech:
+        voice_daemon.speak_nonblocking(speech, play=True)
+
+    return {"ok": True, **event_payload}
+
+
+@app.get("/api/draw/status")
+async def get_draw_status() -> dict[str, Any]:
+    return f13_draw_manager.get_status()
+
+
+@app.post("/api/draw/mode")
+async def set_draw_mode(req: DrawModeRequest) -> dict[str, Any]:
+    try:
+        status = f13_draw_manager.set_mode(req.mode)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    await hub.broadcast(
+        {
+            "type": "draw_mode",
+            **status,
+            "timestamp": _utc_now(),
+        },
+        update_last_event=False,
+    )
+    return status
+
+
+@app.get("/api/draw/samples")
+async def get_draw_samples() -> dict[str, Any]:
+    return {"samples": f13_draw_manager.list_samples()}
+
+
+@app.post("/api/draw")
+async def create_drawing(req: DrawRequest) -> dict[str, Any]:
+    return await _run_draw_pipeline(req)
+
+
+@app.post("/api/draw/stream")
+async def stream_drawing(req: DrawRequest) -> StreamingResponse:
+    """True SSE stream emitting progressive strokes (`start` -> `stroke`* -> `complete`)."""
+    assert http_client is not None
+    app_name, window_title, elements, lasso_match, _ = await _prepare_draw_screen_context(req)
+    llama_ready, model_info = await check_llama_health(http_client)
+    model_label = model_info.get("model_name") or "Qwen3.5-2B"
+
+    async def _gen():
+        async for ev in f13_draw_manager.stream_generate(
+            req.prompt,
+            mode=req.mode,
+            llama_url=LLAMA_BASE_URL,
+            model_label=model_label,
+            app_name=app_name,
+            window_title=window_title,
+            elements=elements,
+            lasso_match=lasso_match,
+            accent=req.accent,
+            use_llm=bool(req.use_llm and llama_ready),
+            client=http_client,
+        ):
+            if ev.get("event") == "stroke":
+                await hub.broadcast(
+                    {
+                        "type": "draw_stroke",
+                        "state": "working",
+                        "beam": "active",
+                        "action": "draw",
+                        **{k: v for k, v in ev.items() if k != "event"},
+                        "timestamp": _utc_now(),
+                    },
+                    update_last_event=False,
+                )
+            elif ev.get("event") == "complete":
+                drawing = ev["drawing"]
+                await hub.broadcast(
+                    {
+                        "type": "draw_complete",
+                        "state": "default",
+                        "beam": "done",
+                        "action": "draw",
+                        "drawing_id": drawing.get("drawing_id"),
+                        "drawing": drawing,
+                        "speech": drawing.get("summary"),
+                        "latency_ms": drawing.get("total_ms"),
+                        "ttfs_ms": drawing.get("ttfs_ms"),
+                        "bytes_sent_cloud": drawing.get("bytes_sent_cloud", 0),
+                        "timestamp": _utc_now(),
+                    }
+                )
+            yield f"data: {json.dumps(ev, ensure_ascii=False)}\n\n"
+
+    return StreamingResponse(_gen(), media_type="text/event-stream")
+
+
+@app.post("/api/draw/highlight")
+async def highlight_drawing_part(req: DrawHighlightRequest) -> dict[str, Any]:
+    part = f13_draw_manager.highlight_part(req.part_id)
+    drawing = f13_draw_manager.active_drawing
+    narr = str((part or {}).get("narration") or (part or {}).get("name") or "")
+    evt = {
+        "type": "draw_highlight",
+        "state": "default",
+        "beam": "active" if part else "idle",
+        "drawing_id": drawing.get("drawing_id") if drawing else None,
+        "part_id": req.part_id,
+        "part_name": (part or {}).get("name"),
+        "part_narration": narr,
+        "cx_norm": (part or {}).get("cx_norm", 0.5),
+        "cy_norm": (part or {}).get("cy_norm", 0.5),
+        "target_rect": (part or {}).get("anchor_rect"),
+        "speech": narr if req.speak else None,
+        "timestamp": _utc_now(),
+    }
+    await hub.broadcast(evt, update_last_event=False)
+    if req.speak and narr:
+        voice_daemon.speak_nonblocking(narr, play=True)
+    return {"ok": True, "part": part, **evt}
+
+
+@app.post("/api/draw/clear")
+async def clear_drawing() -> dict[str, Any]:
+    global _active_draw_walkthrough_task
+    if _active_draw_walkthrough_task and not _active_draw_walkthrough_task.done():
+        _active_draw_walkthrough_task.cancel()
+    f13_draw_manager.clear()
+    evt = {
+        "type": "draw_clear",
+        "state": "default",
+        "beam": "idle",
+        "cleared": True,
+        "timestamp": _utc_now(),
+    }
+    await hub.broadcast(evt, update_last_event=False)
+    return {"ok": True, **evt}
 
 
 # ---------------------------------------------------------------------------

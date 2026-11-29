@@ -15,7 +15,7 @@ struct OverlayCanvasView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var shouldRenderOverlay: Bool {
-        state.beamMode.isVisible || state.isVoiceListening || state.lassoSession.isVisible || state.activeComparison != nil
+        state.beamMode.isVisible || state.isVoiceListening || state.lassoSession.isVisible || state.activeComparison != nil || state.drawingOverlay.isVisible
     }
 
     private var effectiveBeamMode: BeamMode {
@@ -184,6 +184,14 @@ struct OverlayCanvasView: View {
                     liveTranscript: state.liveTranscript
                 )
                 .transition(.opacity)
+            }
+
+            if isPrimaryScreen && state.drawingOverlay.isVisible {
+                DrawingOverlayCardView(drawingState: state.drawingOverlay)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+                    .padding(.top, max(54, topSafeInset + 22))
+                    .padding(.trailing, 24)
+                    .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .topTrailing)))
             }
 
             // No screen-edge activation glow: the notch itself is BIP's signal, and a light
