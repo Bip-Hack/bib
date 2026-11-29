@@ -238,13 +238,14 @@ _MESSAGE_URL_RE = re.compile(r"#(?:inbox|all|imp|search/[^/]+|label/[^/]+)/[A-Za
 
 
 def is_message_view(snap: Mapping[str, Any]) -> bool:
-    if _MESSAGE_URL_RE.search(_snap_url(snap)):
-        return True
-    labels = {_el_text(e).strip().lower() for e in snap.get("elements") or []}
+    """True only when a conversation is really open: its Reply/Forward or Back-to-inbox controls are on screen, or
+    the URL names a message and no inbox list is visible. A window title alone never counts (29.11: a title match
+    declared 'opened' 76 ms after the click while the inbox was still on screen, so Bip went red from the row)."""
+    elements = snap.get("elements") or []
+    labels = {_el_text(e).strip().lower() for e in elements}
     if {"reply", "forward"} <= labels or "back to inbox" in labels:
         return True
-    title = str(snap.get("window_title") or "").strip().lower()
-    return bool(title) and "gmail" in title and not title.startswith("inbox")
+    return bool(_MESSAGE_URL_RE.search(_snap_url(snap))) and not find_inbox_rows(elements)
 
 
 def message_text(snap: Mapping[str, Any], *, limit: int = 6000) -> str:
@@ -612,6 +613,13 @@ async def run_email_showcase(utterance: str, context: Mapping[str, Any] | None, 
     if not is_message_view(view):
         await run.native_tool("press_keys", {"keys": "return"}, view.get("snapshot_id") or inbox.get("snapshot_id"))
         view = await run.wait_for(is_message_view, "email body", OPEN_WAIT_SEC / 2)
+    if not is_message_view(view):
+        # Second click on a fresh snapshot of the same (newest) row.
+        again = await run.snapshot("gmail inbox")
+        fresh = find_inbox_rows(again.get("elements") or []) if is_gmail_snapshot(again) else []
+        if fresh:
+            await run.native_tool("click", {"ref": fresh[0][0]}, again.get("snapshot_id"))
+            view = await run.wait_for(is_message_view, "email body", OPEN_WAIT_SEC / 2)
     opened_view = is_message_view(view)
     run.mark("email_opened")
 
