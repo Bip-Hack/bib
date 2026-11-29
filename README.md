@@ -1,28 +1,42 @@
-<div align="center">
+<p align="center">
+  <img src="docs/assets/team/bip-loaf.gif" width="170" alt="Bip, a dark fluffy cat with glowing eyes, cycling through its moods">
+</p>
 
-<img src="docs/assets/bip-cat-eyes.gif" width="240" alt="Bip's cat eyes cycling through idle, listening, thinking, acting, speaking, and blocked, when the fur turns red and bristles">
+<h1 align="center">Bip</h1>
 
-# Bip
-
-**Computer use today is slow, and it isn't private. Bip fixes both.**<br>
+<p align="center"><b>Computer use today is slow, and it isn't private. Bip fixes both.</b><br>
 Cloud agents send your screen to a server and take 2 to 6 seconds per action.<br>
-Bip runs on your Mac with Wi-Fi off and acts in 259 ms.
+Bip runs on your Mac with Wi-Fi off and acts in 259 ms.</p>
 
-**A 2B model distilled on Distil Labs for $7.10 that beats its teacher, Gemini 4 Neon<br>
-(85.9% vs 83.9% on held-out tests), and runs 23x faster.**
+<p align="center"><b>A 2B model distilled on Distil Labs for $7.10 that beats its teacher, Gemini 4 Neon<br>
+(85.9% vs 83.9% on held-out tests), and runs 23x faster.</b></p>
 
-[![Track: Distil Labs, Going Offline](https://img.shields.io/badge/track-Distil%20Labs%3A%20Going%20Offline-6f42c1)](#why-bip-stands-out)
-[![Accuracy: 85.9% vs teacher 83.9%](https://img.shields.io/badge/accuracy-85.9%25%20vs%20teacher%2083.9%25-2ea44f)](#results-at-a-glance)
-[![23x faster than its teacher](https://img.shields.io/badge/speed-23x%20faster%20than%20its%20teacher-2ea44f)](#results-at-a-glance)
-[![Training cost: $7.10](https://img.shields.io/badge/training%20cost-%247.10-blue)](distil/provenance/distil_spend.md)
-[![Cloud bytes: 0](https://img.shields.io/badge/cloud%20bytes-0-2ea44f)](#prove-it-is-offline)
-[![Live scenarios: 29/30](https://img.shields.io/badge/live%20scenarios-29%2F30-2ea44f)](#demo-readiness)
-[![Tests: 2,194](https://img.shields.io/badge/tests-2%2C194-blue)](#quickstart)
-[![macOS 26 on Apple Silicon](https://img.shields.io/badge/macOS%2026-Apple%20Silicon-111?logo=apple)](#quickstart)
+<p align="center">
+  <a href="#results-at-a-glance"><img src="https://img.shields.io/badge/track-Distil%20Labs%3A%20Going%20Offline-6f42c1" alt="Track: Distil Labs, Going Offline"></a>
+  <a href="#results-at-a-glance"><img src="https://img.shields.io/badge/vs%20its%20teacher-85.9%25%20vs%2083.9%25%2C%2023x%20faster-2ea44f" alt="Beats its teacher: 85.9% vs 83.9%, 23x faster"></a>
+  <a href="distil/provenance/distil_spend.md"><img src="https://img.shields.io/badge/training%20cost-%247.10-blue" alt="Training cost: $7.10"></a>
+  <a href="#prove-it-is-offline"><img src="https://img.shields.io/badge/cloud%20bytes-0-2ea44f" alt="Cloud bytes: 0"></a>
+  <a href="#demo-readiness"><img src="https://img.shields.io/badge/live%20scenarios-29%2F30-2ea44f" alt="Live scenarios: 29/30"></a>
+  <a href="#quickstart"><img src="https://img.shields.io/badge/macOS%2026-Apple%20Silicon-black?logo=apple" alt="macOS 26 on Apple Silicon"></a>
+</p>
 
-[Why Bip](#why-bip-stands-out) · [Results](#results-at-a-glance) · [Demo readiness](#demo-readiness) · [What it controls](#what-bip-controls) · [Prove it is offline](#prove-it-is-offline) · [How it works](#how-it-works) · [Partners](#how-partners-powered-bip) · [Quickstart](#quickstart)
+<p align="center">
+  <a href="#results-at-a-glance">Results</a> ·
+  <a href="#demo-readiness">Demo readiness</a> ·
+  <a href="#how-we-trained-it">How we trained it</a> ·
+  <a href="#prove-it-is-offline">Prove it is offline</a> ·
+  <a href="#how-it-works">How it works</a> ·
+  <a href="#quickstart">Quickstart</a>
+</p>
 
-</div>
+<p align="center">
+  <img src="docs/assets/team/bip-demo.gif" width="760" alt="Bip demo: it listens in the notch, points at the right control, asks before acting and freezes on a risky action">
+</p>
+
+Hold `⌥B`, speak, let go. Bip reads the app in front of you through macOS Accessibility, picks the actions with a
+Qwen3.5-2B model we distilled on Distil Labs, runs it on the Mac with MLX, and acts in your real apps. Destructive
+requests wait for your yes. Prompt injections are caught outside the model. Your voice and your screen never leave
+the machine.
 
 ## Results at a glance
 
@@ -63,48 +77,11 @@ screen never leave the machine.
 
 Built at **Big Berlin Hack 2026** for the Distil Labs track, "Going Offline".
 
-## Why Bip stands out
+## Bip lives in the notch
 
-Laid out the way the track is judged.
-
-### 1. Technical execution (40%): the student beats its teacher, measured on held-out tests
-
-- **Training made the difference.** The untrained Qwen3.5-2B gets 13.6% of 132 held-out commands exactly right,
-  stops none of the unsafe ones and has a 22.7% PII leak rate. After five rounds on Distil Labs: **85.6%**
-  exact, **100%** of unsafe requests stopped, **0%** PII leaks ([`out/eval/scoreboard.json`](out/eval/scoreboard.json)).
-- **It beats the model that taught it.** Gemini 4 Neon (thinking xhigh) wrote the training data. On all 192 held-out
-  tests Bip scores **85.9% vs 83.9%**, on multi-step tasks **86.7% vs 78.3%**, and answers **23x faster**, for $0
-  instead of $27.15 per 1,000 commands.
-- **It beats frontier cloud models.** GPT-6 Astra scores 76.0% and Claude Opus 5.5 76.6% on the same 192 tests.
-- **Cheap and reproducible.** $7.10 of Distil Labs credits for 27 jobs and 10 student models
-  ([spend](distil/provenance/distil_spend.md)). Every prediction file, the training data with its
-  [overlap check](distil/README.md#leakage-and-overlap-check), and the
-  [model weights](https://github.com/B0yko/bip/releases/tag/models-iter5) are in this repo.
-
-### 2. Real-world usefulness (30%): everyday Mac work by voice, offline
-
-- **The apps people open every day.** 35 apps by name and any installed app, 30 web services in your own browser
-  profile, 28 System Settings panes, through 21 typed tools ([What Bip controls](#what-bip-controls)).
-- **Talk the way you talk.** One breath can hold several commands ("dark mode, volume twenty-five, five minute
-  timer"), and Bip remembers what "one more", "all of them" and "put it back" refer to ([`docs/CHAINS.md`](docs/CHAINS.md)).
-- **Tested end to end on a real Mac.** 29 of 30 scripted desktop scenarios pass in the installed app
-  ([Demo readiness](#demo-readiness)).
-- **Safe by design.** "delete all files in Desktop" gets "Are you sure?". An email with a hidden prompt injection
-  turns Bip red and nothing in it runs.
-
-### 3. Creativity (30%): an agent with a face, in the notch
-
-<p align="center"><img src="docs/assets/bip-notch.png" width="880" alt="Bip's eyes docked in the MacBook notch; on the right, Bip blocks a prompt injection: the eyes turn into red bars, red fur bristles out of the notch, and a bubble says Nope. That's a prompt injection. Blocked it.">
-
-<br><sub>Rendered by the app itself (`BipOverlay --snapshot`): the eyes live in the notch and follow your pointer. When Bip blocks an attack, the fur bristles red.</sub></p>
-
-- **It lives in the notch.** Drag the eyes into the MacBook notch and they dock there; drag them out and they float.
-  They look at your pointer, listen, think and speak.
-- **It gets angry.** On a blocked attack the eyes turn into red bars and red fur bristles out of the notch.
-- **It reads the screen as text.** The Accessibility tree gives Bip numbered controls (`e1..eN`); screenshots are a
-  fallback and are redacted on the Mac before anything goes online.
-- **Its own voice, offline.** A custom Gradium voice with 233 pre-recorded lines and a local speech model. Bip is
-  quiet by default and speaks to answer, to say what failed, or to ask.
+<p align="center">
+  <img src="docs/assets/team/bip-states.jpg" width="880" alt="Bip's states in the MacBook notch: idle, listening, thinking, pointing, speaking, asks first, blocked">
+</p>
 
 ## Demo readiness
 
@@ -127,107 +104,23 @@ More checks: the headless brain oracle routes 98 of 101 recorded commands correc
 (trash, restore, undo, find) were verified on disk; every deploy to the demo MacBook must answer a smoke command
 before it counts ([`benchmarks/`](benchmarks/README.md)).
 
-## How partners powered Bip
+## How we trained it
 
-| Partner | What it did for Bip | What it got us | Offline | Evidence |
-|---|---|---|---|---|
-| **Distil Labs** | Trained every action model: 27 jobs, 10 students (Qwen3-1.7B to Qwen3.5-4B), 5 iterations during the hackathon | 13.6% → 85.6% exact, a 2B model that beats its teacher, for **$7.10** of the $200 credits | The trained model runs on the Mac | [`distil/provenance/`](distil/provenance/), [data card](distil/README.md) |
-| **Google Gemini 4 Neon** | The teacher: wrote the 4,569-row Iter 5 training set with xhigh thinking; also the cloud ceiling we score against | A strong teacher: the student now beats it on the held-out sets (85.9% vs 83.9%) at 23x the speed | Training only; never called offline | [data card](distil/README.md) |
-| **Gradium** | Bip's voice: a custom voice, 233 pre-recorded clips for offline speech, streaming when online | Bip talks with Wi-Fi off, in its own voice | Pre-recorded clips and a local voice model | [`assets/voice_pack/`](assets/voice_pack/), [`core/voice.py`](core/voice.py) |
-| **ClickHouse chDB** | Embedded database inside the daemon: offline search cache, telemetry, eval dashboard | Online answers replay offline; no server to run | In-process, always local | [`core/online.py`](core/online.py), [`core/telemetry.py`](core/telemetry.py) |
-| **Tavily** | Grounded web search and page extraction when online, cached in chDB | Answers with sources, still available after Wi-Fi drops | Online only; cached answers replay from chDB | [`core/online.py`](core/online.py) |
-| **Aikido Security** | SAST scans of the whole repo, findings fixed in `e942361` and `85fed57..e88aad8` | 0 Critical / 0 High / 0 Medium / 0 Low at `88c1645` | Static scan of the code | [audit](benchmarks/live-qa/aikido_audit.md) |
+| Iteration | Training data | Teacher | Best student | Exact, 132 held-out commands |
+|---|---|---|---|---:|
+| 0 | none (untrained Qwen3.5-2B) | | | 13.6% |
+| 1 | 1,500 rows | GLM-5.3 | Qwen3-1.7B | 60.6% |
+| 2 | 2,284 rows | Gemini 4 Neon xhigh | Qwen3.5-2B | 81.1% |
+| 3 | + 520 hard negatives (2,804 rows) | Gemini 4 Neon xhigh | Qwen3.5-2B | 85.6% |
+| 4 | + multi-turn agentic traces (4,089 rows) | Gemini 4 Neon xhigh | Qwen3.5-4B | 82.6% |
+| **5** | **+ targeted gap patch (4,569 rows)** | **Gemini 4 Neon xhigh** | **Qwen3.5-2B, shipped** | **85.6%** (86.7% multi-step) |
+
+- 27 training jobs and 10 student models on Distil Labs for **$7.10** ([spend](distil/provenance/distil_spend.md)).
+- Every dataset, config and job log: the [data card](distil/README.md) and [`distil/provenance/`](distil/provenance/).
+- Held-out tests never used in training, with the [overlap check](distil/README.md#leakage-and-overlap-check).
+- Weights: [models-iter5 release](https://github.com/B0yko/bip/releases/tag/models-iter5).
 
 ## What Bip controls
-
-**56 Mac apps shown here, and any other installed app.** Bip opens them and works inside them through Accessibility.
-
-<p align="center">
-  <img src="docs/assets/apps/finder.png" width="40" alt="Finder" title="Finder">
-  <img src="docs/assets/apps/safari.png" width="40" alt="Safari" title="Safari">
-  <img src="docs/assets/apps/google-chrome.png" width="40" alt="Google Chrome" title="Google Chrome">
-  <img src="docs/assets/apps/slack.png" width="40" alt="Slack" title="Slack">
-  <img src="docs/assets/apps/mail.png" width="40" alt="Mail" title="Mail">
-  <img src="docs/assets/apps/messages.png" width="40" alt="Messages" title="Messages">
-  <img src="docs/assets/apps/notes.png" width="40" alt="Notes" title="Notes">
-  <img src="docs/assets/apps/calendar.png" width="40" alt="Calendar" title="Calendar">
-  <img src="docs/assets/apps/reminders.png" width="40" alt="Reminders" title="Reminders">
-  <img src="docs/assets/apps/photos.png" width="40" alt="Photos" title="Photos">
-  <img src="docs/assets/apps/photo-booth.png" width="40" alt="Photo Booth" title="Photo Booth">
-  <img src="docs/assets/apps/preview.png" width="40" alt="Preview" title="Preview">
-  <img src="docs/assets/apps/music.png" width="40" alt="Music" title="Music">
-  <img src="docs/assets/apps/spotify.png" width="40" alt="Spotify" title="Spotify">
-  <img src="docs/assets/apps/system-settings.png" width="40" alt="System Settings" title="System Settings">
-  <img src="docs/assets/apps/telegram.png" width="40" alt="Telegram" title="Telegram">
-  <img src="docs/assets/apps/whatsapp.png" width="40" alt="Whatsapp" title="Whatsapp">
-  <img src="docs/assets/apps/chatgpt.png" width="40" alt="ChatGPT" title="ChatGPT">
-  <img src="docs/assets/apps/claude.png" width="40" alt="Claude" title="Claude">
-  <img src="docs/assets/apps/cursor.png" width="40" alt="Cursor" title="Cursor">
-  <img src="docs/assets/apps/visual-studio-code.png" width="40" alt="Visual Studio Code" title="Visual Studio Code">
-  <img src="docs/assets/apps/xcode.png" width="40" alt="Xcode" title="Xcode">
-  <img src="docs/assets/apps/terminal.png" width="40" alt="Terminal" title="Terminal">
-  <img src="docs/assets/apps/keynote.png" width="40" alt="Keynote" title="Keynote">
-  <img src="docs/assets/apps/numbers.png" width="40" alt="Numbers" title="Numbers">
-  <img src="docs/assets/apps/pages.png" width="40" alt="Pages" title="Pages">
-  <img src="docs/assets/apps/microsoft-word.png" width="40" alt="Microsoft Word" title="Microsoft Word">
-  <img src="docs/assets/apps/microsoft-excel.png" width="40" alt="Microsoft Excel" title="Microsoft Excel">
-  <img src="docs/assets/apps/maps.png" width="40" alt="Maps" title="Maps">
-  <img src="docs/assets/apps/facetime.png" width="40" alt="FaceTime" title="FaceTime">
-  <img src="docs/assets/apps/contacts.png" width="40" alt="Contacts" title="Contacts">
-  <img src="docs/assets/apps/app-store.png" width="40" alt="App Store" title="App Store">
-  <img src="docs/assets/apps/textedit.png" width="40" alt="TextEdit" title="TextEdit">
-  <img src="docs/assets/apps/quicktime-player.png" width="40" alt="QuickTime Player" title="QuickTime Player">
-  <img src="docs/assets/apps/podcasts.png" width="40" alt="Podcasts" title="Podcasts">
-  <img src="docs/assets/apps/tv.png" width="40" alt="TV" title="TV">
-  <img src="docs/assets/apps/news.png" width="40" alt="News" title="News">
-  <img src="docs/assets/apps/weather.png" width="40" alt="Weather" title="Weather">
-  <img src="docs/assets/apps/clock.png" width="40" alt="Clock" title="Clock">
-  <img src="docs/assets/apps/calculator.png" width="40" alt="Calculator" title="Calculator">
-  <img src="docs/assets/apps/freeform.png" width="40" alt="Freeform" title="Freeform">
-  <img src="docs/assets/apps/shortcuts.png" width="40" alt="Shortcuts" title="Shortcuts">
-  <img src="docs/assets/apps/stocks.png" width="40" alt="Stocks" title="Stocks">
-  <img src="docs/assets/apps/home.png" width="40" alt="Home" title="Home">
-  <img src="docs/assets/apps/voice-memos.png" width="40" alt="Voice Memos" title="Voice Memos">
-  <img src="docs/assets/apps/garageband.png" width="40" alt="GarageBand" title="GarageBand">
-  <img src="docs/assets/apps/steam.png" width="40" alt="Steam" title="Steam">
-  <img src="docs/assets/apps/ticktick.png" width="40" alt="TickTick" title="TickTick">
-  <img src="docs/assets/apps/stickies.png" width="40" alt="Stickies" title="Stickies">
-  <img src="docs/assets/apps/journal.png" width="40" alt="Journal" title="Journal">
-  <img src="docs/assets/apps/dictionary.png" width="40" alt="Dictionary" title="Dictionary">
-  <img src="docs/assets/apps/font-book.png" width="40" alt="Font Book" title="Font Book">
-  <img src="docs/assets/apps/image-capture.png" width="40" alt="Image Capture" title="Image Capture">
-  <img src="docs/assets/apps/activity-monitor.png" width="40" alt="Activity Monitor" title="Activity Monitor">
-  <img src="docs/assets/apps/disk-utility.png" width="40" alt="Disk Utility" title="Disk Utility">
-  <img src="docs/assets/apps/screenshot.png" width="40" alt="Screenshot" title="Screenshot">
-</p>
-
-**Web services, opened in your own browser profile.**
-
-<p align="center">
-  <img src="docs/assets/web/gmail.svg" width="40" alt="Gmail" title="Gmail">
-  <img src="docs/assets/web/google.svg" width="40" alt="Google" title="Google">
-  <img src="docs/assets/web/googlecalendar.svg" width="40" alt="Google Calendar" title="Google Calendar">
-  <img src="docs/assets/web/googledocs.svg" width="40" alt="Google Docs" title="Google Docs">
-  <img src="docs/assets/web/googledrive.svg" width="40" alt="Google Drive" title="Google Drive">
-  <img src="docs/assets/web/googlemaps.svg" width="40" alt="Google Maps" title="Google Maps">
-  <img src="docs/assets/web/youtube.svg" width="40" alt="YouTube" title="YouTube">
-  <img src="docs/assets/web/github.svg" width="40" alt="GitHub" title="GitHub">
-  <img src="docs/assets/web/notion.svg" width="40" alt="Notion" title="Notion">
-  <img src="docs/assets/web/figma.svg" width="40" alt="Figma" title="Figma">
-  <img src="docs/assets/web/linear.svg" width="40" alt="Linear" title="Linear">
-  <img src="docs/assets/web/discord.svg" width="40" alt="Discord" title="Discord">
-  <img src="docs/assets/web/zoom.svg" width="40" alt="Zoom" title="Zoom">
-  <img src="docs/assets/web/trello.svg" width="40" alt="Trello" title="Trello">
-  <img src="docs/assets/web/miro.svg" width="40" alt="Miro" title="Miro">
-  <img src="docs/assets/web/perplexity.svg" width="40" alt="Perplexity" title="Perplexity">
-  <img src="docs/assets/web/reddit.svg" width="40" alt="Reddit" title="Reddit">
-  <img src="docs/assets/web/x.svg" width="40" alt="X" title="X">
-  <img src="docs/assets/web/instagram.svg" width="40" alt="Instagram" title="Instagram">
-  <img src="docs/assets/web/facebook.svg" width="40" alt="Facebook" title="Facebook">
-  <img src="docs/assets/web/netflix.svg" width="40" alt="Netflix" title="Netflix">
-</p>
-
-The counts below come from the code, not estimates.
 
 - **21 tools** ([`core/tools_schema.py`](core/tools_schema.py)): `open_app`, `quit_app`, `arrange_window`,
   `set_volume`, `system_toggle`, `media_control`, `find_files`, `open_file`, `create_reminder`, `create_event`,
@@ -341,6 +234,33 @@ The firewall has four layers:
 
 Online features are optional. With no network, Bip keeps working and replays cached search answers from chDB.
 
+## Safety
+
+<p align="center">
+  <img src="docs/assets/team/safety-freeze.gif" width="640" alt="Bip moving from a normal approval card to a crimson freeze on a risky action">
+</p>
+
+- API keys come from environment variables or the macOS Keychain. None are in git; `scripts/check_secrets.py` runs in
+  `make check`.
+- Offline, nothing leaves the Mac. Online, outbound queries pass the PII scrubber and screenshots are redacted locally
+  first.
+- The model cannot run shell commands. It can only emit calls from the 21-tool schema, and the firewall checks each one.
+- Static analysis: 0 Critical / 0 High / 0 Medium / 0 Low on the local Aikido SAST profile at `88c1645`
+  ([audit](benchmarks/live-qa/aikido_audit.md)).
+- Live check of the installed app on a MacBook Air: 29/30 scripted scenarios passed in 70.3 s
+  ([report](benchmarks/live-qa/visual_qa/scenario_report.md)).
+
+## How partners powered Bip
+
+| Partner | What it did for Bip | What it got us | Offline | Evidence |
+|---|---|---|---|---|
+| **Distil Labs** | Trained every action model: 27 jobs, 10 students (Qwen3-1.7B to Qwen3.5-4B), 5 iterations during the hackathon | 13.6% → 85.6% exact, a 2B model that beats its teacher, for **$7.10** of the $200 credits | The trained model runs on the Mac | [`distil/provenance/`](distil/provenance/), [data card](distil/README.md) |
+| **Google Gemini 4 Neon** | The teacher: wrote the 4,569-row Iter 5 training set with xhigh thinking; also the cloud ceiling we score against | A strong teacher: the student now beats it on the held-out sets (85.9% vs 83.9%) at 23x the speed | Training only; never called offline | [data card](distil/README.md) |
+| **Gradium** | Bip's voice: a custom voice, 233 pre-recorded clips for offline speech, streaming when online | Bip talks with Wi-Fi off, in its own voice | Pre-recorded clips and a local voice model | [`assets/voice_pack/`](assets/voice_pack/), [`core/voice.py`](core/voice.py) |
+| **ClickHouse chDB** | Embedded database inside the daemon: offline search cache, telemetry, eval dashboard | Online answers replay offline; no server to run | In-process, always local | [`core/online.py`](core/online.py), [`core/telemetry.py`](core/telemetry.py) |
+| **Tavily** | Grounded web search and page extraction when online, cached in chDB | Answers with sources, still available after Wi-Fi drops | Online only; cached answers replay from chDB | [`core/online.py`](core/online.py) |
+| **Aikido Security** | SAST scans of the whole repo, findings fixed in `e942361` and `85fed57..e88aad8` | 0 Critical / 0 High / 0 Medium / 0 Low at `88c1645` | Static scan of the code | [audit](benchmarks/live-qa/aikido_audit.md) |
+
 ## Quickstart
 
 Requirements: macOS 26 on Apple Silicon, Xcode command line tools, [uv](https://github.com/astral-sh/uv).
@@ -378,18 +298,6 @@ Tests today: 1,952 Python tests (`make check`), 116 BipNative and 126 BipOverlay
 | `docs/` | Tool schema, IPC contract, deploy notes, [`docs/CHAINS.md`](docs/CHAINS.md) (voice chains), [`docs/research/`](docs/research/) |
 | `scripts/` | Install, run, live QA and verification scripts |
 | `tests/` | Python tests |
-
-## Security
-
-- API keys come from environment variables or the macOS Keychain. None are in git; `scripts/check_secrets.py` runs in
-  `make check`.
-- Offline, nothing leaves the Mac. Online, outbound queries pass the PII scrubber and screenshots are redacted locally
-  first.
-- The model cannot run shell commands. It can only emit calls from the 21-tool schema, and the firewall checks each one.
-- Static analysis: 0 Critical / 0 High / 0 Medium / 0 Low on the local Aikido SAST profile at `88c1645`
-  ([audit](benchmarks/live-qa/aikido_audit.md)).
-- Live check of the installed app on a MacBook Air: 29/30 scripted scenarios passed in 70.3 s
-  ([report](benchmarks/live-qa/visual_qa/scenario_report.md)).
 
 ## Known limits
 
