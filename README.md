@@ -303,6 +303,16 @@ python3 distil/data/drawing/validate_drawing_dataset.py
 python3 -m unittest distil/test_pipeline.py distil/test_usecase_data.py -q  # 9 passed
 ```
 
+**Windows 11**
+
+```powershell
+powershell -ExecutionPolicy Bypass -File windows\start-windows.ps1 -Setup
+```
+
+The same engine runs on Windows with UI Automation instead of the macOS Accessibility helper, a CUDA `llama-server` tuned for an 8 GB laptop, local `faster-whisper` speech-to-text and the Gradium voice (Realtime with `GRADIUM_API_KEY` in `.env`, Phonon offline).
+Hold `Ctrl+Alt+Space` to talk; `windows\check.ps1` verifies the setup and runs a 60-second smoke test.
+Setup, the differences from the Mac build, a manual test plan and troubleshooting are in [docs/WINDOWS.md](docs/WINDOWS.md).
+
 ---
 
 ## Project Structure
@@ -319,6 +329,7 @@ bib/
 │   ├── skills/            Drop-in JSON skill plugins (hot-reloaded)
 │   └── tests/             180 engine & partner tests
 ├── buddy-ui/              React + Vite buddy overlay & web control panel fallback
+├── windows/               Windows 11 launcher and shell: BIP panel, click-through overlay, push-to-talk
 ├── distil/                Distil Labs v0.43 configs, Contract v2 & Drawing DSL datasets,
 │                          zero-leakage validators, eval harnesses & raw benchmark JSONs
 ├── web/                   Static showcase landing page

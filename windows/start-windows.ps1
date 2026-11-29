@@ -1,0 +1,172 @@
+<#
+.SYNOPSIS
+  Starts Bib on Windows 11: llama-server (CUDA, :8080), the engine (:8765), the optional
+  buddy-ui dev server (:5173) and the Windows shell (panel, overlay, push-to-talk).
+
+.EXAMPLE
+  powershell -ExecutionPolicy Bypass -File windows\start-windows.ps1 -Setup
+  powershell -ExecutionPolicy Bypass -File windows\start-windows.ps1
+  powershell -ExecutionPolicy Bypass -File windows\start-windows.ps1 -ModelPath C:\models\bib-trained.gguf
+#>
+param(
+    [switch]$Setup,               # create the venv and download llama.cpp + the 2B model if missing
+    [string]$ModelPath = $env:PLOV_MODEL_PATH,
+    [string]$TrainedModelPath = $env:BIB_TRAINED_MODEL_PATH,
+    [string]$LlamaServer = $env:PLOV_LLAMA_BIN,
+    [switch]$NoUi,                # skip the buddy-ui dev server (built-in panel is used)
+    [switch]$NoShell,             # start services only (for tests and check.ps1)
+    [switch]$SetupUI,             # one-time: npm ci in buddy-ui (downloads npm packages)
+    [int]$Context = 4096,         # llama-server context; 4096 fits Contract v2 prompts with room to spare
+    [int]$Threads = 4,            # CPU threads for llama-server; all layers run on the GPU anyway
+    [int]$IdleSeconds = 600       # unload the model after this much idle time (0 = never)
+)
+
+$ErrorActionPreference = "Stop"
+$Root = Split-Path -Parent $PSScriptRoot
+$Engine = Join-Path $Root "engine"
+$BuddyUi = Join-Path $Root "buddy-ui"
+$BinCache = Join-Path $env:USERPROFILE ".cache\plov-bin"
+$ModelCache = Join-Path $env:USERPROFILE ".cache\plov-models"
+$LlamaBuild = "b12843"
+$LlamaZipUrl = "https://github.com/ggml-org/llama.cpp/releases/download/$LlamaBuild/llama-$LlamaBuild-bin-win-cuda-13.5-x64.zip"
+$CudartZipUrl = "https://github.com/ggml-org/llama.cpp/releases/download/$LlamaBuild/cudart-llama-bin-win-cuda-13.5-x64.zip"
+$ModelUrl = "https://huggingface.co/unsloth/Qwen3.5-2B-GGUF/resolve/main/Qwen3.5-2B-Q4_K_M.gguf"
+$Python = Join-Path $Engine ".venv\Scripts\python.exe"
+$LogDir = Join-Path $env:TEMP "bib-windows"
+$LlamaPort, $EnginePort, $UiPort = 8080, 8765, 5173
+New-Item -ItemType Directory -Force $LogDir | Out-Null
+
+function Write-Bib([string]$Message) { Write-Host "[bib] $Message" }
+
+function Wait-Http([string]$Url, [string]$Label, [int]$Seconds = 90) {
+    $deadline = (Get-Date).AddSeconds($Seconds)
+    while ((Get-Date) -lt $deadline) {
+        try { Invoke-WebRequest $Url -UseBasicParsing -TimeoutSec 10 | Out-Null; Write-Bib "$Label ready ($Url)"; return $true } catch { Start-Sleep -Milliseconds 400 }
+    }
+    Write-Bib "ERROR: $Label did not become ready at $Url (logs: $LogDir)"
+    return $false
+}
+
+function Get-Download([string]$Url, [string]$OutFile) {
+    Write-Bib "Downloading $(Split-Path -Leaf $OutFile)..."
+    & curl.exe -fL -C - --progress-bar -o "$OutFile.part" $Url
+    if ($LASTEXITCODE -ne 0) { throw "Download failed: $Url" }
+    Move-Item -Force "$OutFile.part" $OutFile
+}
+
+# 1. Python venv (Python 3.12 via uv) with the Windows requirements.
+if (-not (Test-Path $Python)) {
+    if (-not $Setup) { throw "No venv at engine\.venv. Run once with -Setup." }
+    Write-Bib "Creating Python 3.12 venv in engine\.venv..."
+    & uv venv --python 3.12 (Join-Path $Engine ".venv")
+    & uv pip install --python $Python -r (Join-Path $PSScriptRoot "requirements.txt")
+    if ($LASTEXITCODE -ne 0) { throw "pip install failed" }
+}
+
+# 2. llama-server (llama.cpp Windows CUDA build, kept outside the repo).
+if (-not $LlamaServer) {
+    $found = Get-ChildItem $BinCache -Filter llama-server.exe -Recurse -ErrorAction SilentlyContinue |
+        Sort-Object LastWriteTime -Descending | Select-Object -First 1
+    if ($found) { $LlamaServer = $found.FullName }
+}
+if (-not $LlamaServer -or -not (Test-Path $LlamaServer)) {
+    if (-not $Setup) { throw "llama-server.exe not found under $BinCache. Run with -Setup or pass -LlamaServer." }
+    $dest = Join-Path $BinCache "llama-$LlamaBuild"
+    New-Item -ItemType Directory -Force (Join-Path $BinCache "dl"), $dest | Out-Null
+    $zip = Join-Path $BinCache "dl\llama-cuda.zip"; $cudart = Join-Path $BinCache "dl\cudart.zip"
+    if (-not (Test-Path $zip)) { Get-Download $LlamaZipUrl $zip }
+    if (-not (Test-Path $cudart)) { Get-Download $CudartZipUrl $cudart }
+    Expand-Archive $zip -DestinationPath $dest -Force
+    Expand-Archive $cudart -DestinationPath $dest -Force
+    $LlamaServer = Join-Path $dest "llama-server.exe"
+}
+
+# 3. GGUF model: explicit path (e.g. the Distil-trained model) or the cached Qwen3.5-2B.
+if (-not $ModelPath) {
+    $ModelPath = Join-Path $ModelCache "Qwen3.5-2B-Q4_K_M.gguf"
+    if (-not (Test-Path $ModelPath)) {
+        if (-not $Setup) { throw "No model at $ModelPath. Run with -Setup or pass -ModelPath." }
+        New-Item -ItemType Directory -Force $ModelCache | Out-Null
+        Get-Download $ModelUrl $ModelPath
+    }
+}
+if (-not (Test-Path $ModelPath)) { throw "Model not found: $ModelPath" }
+
+$procs = @()
+try {
+    # 4. llama-server on 127.0.0.1 with the same flags as start-sample.sh (JSON schema is sent per request).
+    $llamaUp = $false
+    try { Invoke-WebRequest "http://127.0.0.1:$LlamaPort/health" -UseBasicParsing -TimeoutSec 1 | Out-Null; $llamaUp = $true } catch {}
+    if ($llamaUp) {
+        Write-Bib "Reusing llama-server already listening on 127.0.0.1:$LlamaPort"
+    } else {
+        Write-Bib "Starting llama-server (CUDA) on 127.0.0.1:$LlamaPort with $(Split-Path -Leaf $ModelPath)..."
+        # Tuned for a hot 8 GB laptop: every layer on the GPU, few CPU threads that sleep
+        # instead of spinning (--poll 0), a small host prompt cache (RAM is usually full),
+        # and the model unloaded when idle (the next request reloads it in a few seconds).
+        $llamaArgs = @("-m", "`"$ModelPath`"", "--host", "127.0.0.1", "--port", "$LlamaPort", "-ngl", "99",
+            "--flash-attn", "on", "--offline", "--reasoning", "off", "--reasoning-budget", "0",
+            "--parallel", "1", "-c", "$Context", "-t", "$Threads", "-tb", "$Threads", "--poll", "0",
+            "--cache-ram", "512")
+        if ($IdleSeconds -gt 0) { $llamaArgs += @("--sleep-idle-seconds", "$IdleSeconds") }
+        $procs += Start-Process -FilePath $LlamaServer -WindowStyle Hidden -PassThru `
+            -RedirectStandardOutput "$LogDir\llama.out.log" -RedirectStandardError "$LogDir\llama.log" `
+            -ArgumentList $llamaArgs
+        if (-not (Wait-Http "http://127.0.0.1:$LlamaPort/health" "llama-server" 120)) { throw "llama-server failed" }
+    }
+
+    # 5. Engine on 127.0.0.1:8765 (UIA backend is picked automatically on Windows).
+    $env:PLOV_LLAMA_URL = "http://127.0.0.1:$LlamaPort"
+    $env:PLOV_LLAMA_BIN = $LlamaServer
+    $env:PLOV_MODEL_PATH = $ModelPath
+    $env:PLOV_MODEL_NAME = [IO.Path]::GetFileNameWithoutExtension($ModelPath)
+    $env:PLOV_AX_BACKEND = "plov-ax"
+    if (-not $env:PLOV_VOICE_ENABLED) { $env:PLOV_VOICE_ENABLED = "1" }
+    # Gradium is Bib's voice: Realtime (cloud) when GRADIUM_API_KEY is in .env, else Phonon
+    # offline when ptts is installed; Windows SAPI is only the last-resort fallback.
+    if (-not $env:PLOV_VOICE_MODE) { $env:PLOV_VOICE_MODE = "auto" }
+    if (-not $env:BIB_WHISPER_THREADS) { $env:BIB_WHISPER_THREADS = "$Threads" }
+    if ($TrainedModelPath) { $env:BIB_TRAINED_MODEL_PATH = $TrainedModelPath }
+    Write-Bib "Starting Bib engine on 127.0.0.1:$EnginePort..."
+    $procs += Start-Process -FilePath $Python -WindowStyle Hidden -PassThru -WorkingDirectory $Root `
+        -RedirectStandardOutput "$LogDir\engine.out.log" -RedirectStandardError "$LogDir\engine.log" `
+        -ArgumentList @("-m", "uvicorn", "server:app", "--app-dir", "`"$Engine`"", "--host", "127.0.0.1",
+            "--port", "$EnginePort", "--log-level", "warning")
+    if (-not (Wait-Http "http://127.0.0.1:$EnginePort/health" "Bib engine" 60)) { throw "engine failed" }
+
+    # 6. buddy-ui dev server, only when its dependencies are installed (-SetupUI runs npm ci once).
+    $env:BIB_UI_URL = "http://127.0.0.1:$UiPort/?mode=overlay"
+    if ($SetupUI -and -not (Test-Path (Join-Path $BuddyUi "node_modules"))) {
+        Write-Bib "Installing buddy-ui dependencies (npm ci, one time)..."
+        Push-Location $BuddyUi
+        try { & npm ci --no-audit --no-fund; if ($LASTEXITCODE -ne 0) { throw "npm ci failed" } } finally { Pop-Location }
+    }
+    if (-not $NoUi -and (Test-Path (Join-Path $BuddyUi "node_modules"))) {
+        Write-Bib "Starting buddy-ui on 127.0.0.1:$UiPort..."
+        $procs += Start-Process -FilePath "cmd.exe" -WindowStyle Hidden -PassThru -WorkingDirectory $BuddyUi `
+            -RedirectStandardOutput "$LogDir\buddy-ui.log" -RedirectStandardError "$LogDir\buddy-ui.err.log" `
+            -ArgumentList @("/c", "npm", "run", "dev", "--", "--host", "127.0.0.1", "--port", "$UiPort", "--strictPort")
+        Wait-Http "http://127.0.0.1:$UiPort" "buddy-ui" 40 | Out-Null
+    } else {
+        Write-Bib "buddy-ui not installed; using the built-in panel. Run once with -SetupUI (npm ci in buddy-ui) for the full buddy UI."
+    }
+
+    Write-Host ""
+    Write-Host "  BIB ON WINDOWS - 100% LOCAL ON 127.0.0.1"
+    Write-Host "  Model:   http://127.0.0.1:$LlamaPort  ($(Split-Path -Leaf $ModelPath), CUDA)"
+    Write-Host "  Engine:  http://127.0.0.1:$EnginePort/api/health"
+    Write-Host "  Talk:    hold Ctrl+Alt+Space, ask, release. Logs: $LogDir"
+    Write-Host ""
+
+    if ($NoShell) {
+        Write-Bib "Services running (-NoShell). Press Ctrl+C to stop."
+        while ($true) { Start-Sleep -Seconds 3600 }
+    }
+    # 7. Windows shell in the foreground; closing it stops everything.
+    & $Python (Join-Path $PSScriptRoot "bib_windows.py")
+} finally {
+    Write-Bib "Stopping local services..."
+    foreach ($p in $procs) {
+        if ($p -and -not $p.HasExited) { & taskkill.exe /PID $p.Id /T /F | Out-Null }
+    }
+}
