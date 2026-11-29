@@ -9,6 +9,7 @@ Nothing here asks you to score us any particular way: check the evidence and jud
 
 | Claim | Evidence | Check |
 |---|---|---|
+| Gain over the base model: 13.6% → 85.6% exact match (+72.0 points) on 132 held-out commands | [`out/eval/score_base_qwen35_2b.json`](out/eval/score_base_qwen35_2b.json), [`out/eval/score_distil_iter5_qwen35_2b_q8.json`](out/eval/score_distil_iter5_qwen35_2b_q8.json) | compare `tool_call_exact_match` |
 | 2B distilled model: 85.9% exact match on 192 held-out tests; teacher Gemini 4 Neon 83.9% | [`out/eval/scoreboard.json`](out/eval/scoreboard.json), [`out/eval/distil_proof.md`](out/eval/distil_proof.md) | `python3 -m json.tool out/eval/scoreboard.json` |
 | Multi-step tasks: 86.7% vs 60.0% (Opus 5.5) and 61.7% (GPT-6 Astra) | `out/eval/score_agentic60_*.json`, raw predictions `out/eval/preds_agentic60_*.jsonl` | rescore from the preds files |
 | Held-out tests do not overlap training data | [`distil/README.md#leakage-and-overlap-check`](distil/README.md#leakage-and-overlap-check) | training sets: `distil/*.jsonl`, `distil/iter4/*.jsonl` |
