@@ -124,13 +124,40 @@ QUIT_CONFIRM_APPS: frozenset[str] = frozenset(
 _UNSAVED_TITLE_RE = re.compile(r"(?:\bedited\b|\u2014\s*edited|\bunsaved\b|^\s*\u2022|\*\s*$)", re.IGNORECASE)
 
 
-def quit_needs_confirm(app: str, *, active_app: str = "", window_title: str = "") -> bool:
-    """G25: confirm a quit only for QUIT_CONFIRM_APPS or when the app's front window shows unsaved edits."""
+_APP_NAME_FILLER: frozenset[str] = frozenset({"google", "microsoft", "apple", "adobe", "app", "the", "for", "mac", "macos"})
+_QUIT_WORD_RE = re.compile(r"\b(?:quit|exit|kill|terminate|shut\s+down)\b", re.IGNORECASE)
+
+
+def utterance_names_app(utterance: str, app: str) -> bool:
+    """True when the user's words name `app` ("close chrome" names "Google Chrome"; "close all of them" names none)."""
+    said = " ".join(re.findall(r"[a-z0-9]+", utterance.lower()))
+    if not said or not app.strip():
+        return False
+    words = re.findall(r"[a-z0-9]+", app.lower())
+    full = " ".join(words)
+    if full and (f" {full} " in f" {said} " or full.replace(" ", "") in said.split()):
+        return True
+    said_words = set(said.split())
+    return any(w in said_words for w in words if len(w) >= 4 and w not in _APP_NAME_FILLER)
+
+
+def quit_needs_confirm(
+    app: str, *, active_app: str = "", window_title: str = "", utterance: str | None = None
+) -> bool:
+    """G25 + G50: quit without asking only when the user's own words asked to quit THIS app.
+
+    Confirm when the target is unknown, on QUIT_CONFIRM_APPS, shows unsaved edits, or when the utterance is unknown
+    (None) or neither names the app nor says "quit" (G50: "close all of them" made the model quit Chrome and Finder).
+    """
     target = (app or active_app).strip().lower()
     if not target or target in QUIT_CONFIRM_APPS:  # unknown target app: fail safe
         return True
     is_front = bool(active_app) and target == active_app.strip().lower()
-    return is_front and bool(window_title) and bool(_UNSAVED_TITLE_RE.search(window_title))
+    if is_front and bool(window_title) and bool(_UNSAVED_TITLE_RE.search(window_title)):
+        return True
+    if utterance is None:
+        return True
+    return not (utterance_names_app(utterance, target) or _QUIT_WORD_RE.search(utterance))
 
 
 _CONFIRM_KEY_CHORDS: frozenset[str] = frozenset(
@@ -821,6 +848,7 @@ def evaluate_policy(
     turn_id: str = "",
     confirm_gate: ConfirmationGate | None = None,
     auto_escalate: bool = True,
+    utterance: str | None = None,
 ) -> PolicyDecision:
     """Layer 3 deterministic safety & privacy classification."""
     all_elements: list[ScreenElement] = []
@@ -938,7 +966,7 @@ def evaluate_policy(
     if tool == "quit_app":
         app_arg = str(args.get("app", "") or "")
         app_name = app_arg or active_app or "the front app"
-        if quit_needs_confirm(app_arg, active_app=active_app, window_title=window_title):
+        if quit_needs_confirm(app_arg, active_app=active_app, window_title=window_title, utterance=utterance):
             return _require_confirm(
                 risk="DESTRUCTIVE",
                 summary=f"Quit {app_name} (running work or unsaved edits may be lost)",
@@ -994,7 +1022,9 @@ def evaluate_policy(
     if tool == "press_keys":
         raw_keys = str(args.get("keys", ""))
         normalized = normalize_key_chord(raw_keys)
-        if normalized == "cmd+q" and quit_needs_confirm(active_app, active_app=active_app, window_title=window_title):
+        if normalized == "cmd+q" and quit_needs_confirm(
+            active_app, active_app=active_app, window_title=window_title, utterance=utterance
+        ):
             return _require_confirm(
                 risk="DESTRUCTIVE",
                 summary=f"Quit {active_app} with cmd+q (running work may stop)",
@@ -1012,7 +1042,9 @@ def evaluate_policy(
     if tool == "invoke_menu":
         path = args.get("path") or []
         joined = " > ".join(str(p) for p in path)
-        if _QUIT_MENU_RE.search(joined) and quit_needs_confirm(active_app, active_app=active_app, window_title=window_title):
+        if _QUIT_MENU_RE.search(joined) and quit_needs_confirm(
+            active_app, active_app=active_app, window_title=window_title, utterance=utterance
+        ):
             return _require_confirm(
                 risk="DESTRUCTIVE",
                 summary=f"Invoke menu '{joined}' (running work may stop)",
@@ -1077,6 +1109,7 @@ class SecurityFirewall:
         turn_id: str = "",
         enforce_snapshot_refs: bool = True,
         auto_escalate: bool | None = None,
+        utterance: str | None = None,
     ) -> tuple[ValidationResult, PolicyDecision]:
         elems = list(screen_elements) if screen_elements is not None else []
         elems_by_ref = {el.ref: el for el in elems}
@@ -1124,5 +1157,6 @@ class SecurityFirewall:
             turn_id=turn_id,
             confirm_gate=self.confirm_gate,
             auto_escalate=effective_auto,
+            utterance=utterance,
         )
         return validation, decision

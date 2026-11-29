@@ -3999,17 +3999,17 @@ def test_daemon_gmail_handsfree_pronoun_and_camera() -> None:
                 assert r_cam["action"] == "open_camera"
                 assert executed == [("open_app", {"app": "Photo Booth"})]
 
-                # 4. Open Calculator -> "close it" emits quit_app("Calculator") and quits at once (G25: a graceful
-                #    quit of an app off the QUIT_CONFIRM_APPS list never asks; Andrii 29.11 07:24)
+                # 4. Open Calculator -> "close it" emits quit_app("Calculator") -> Crimson Lock confirm
+                #    (G50: "close it" neither names the app nor says quit, so the quit asks first)
                 executed.clear()
                 r_calc = await daemon.run_text_turn("open Calculator")
                 assert r_calc["status"] == "ok"
                 assert executed == [("open_app", {"app": "Calculator"})]
                 r_close = await daemon.run_text_turn("close it")
                 assert "quit_app" in r_close["tools"]
-                assert daemon._state != "confirm"
-                assert not daemon._pending_turn_meta
-                assert executed == [("open_app", {"app": "Calculator"}), ("quit_app", {"app": "Calculator"})]
+                assert daemon._state == "confirm"
+                assert len(daemon._pending_turn_meta) == 1
+                assert executed == [("open_app", {"app": "Calculator"})]
             finally:
                 await daemon.stop()
                 telemetry.close()

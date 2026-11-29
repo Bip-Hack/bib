@@ -12,6 +12,7 @@ from core.security import (
     evaluate_policy,
     is_permission_dialog,
     quit_needs_confirm,
+    utterance_names_app,
 )
 from core.tools_schema import SYSTEM_PROMPT, TOOL_NAMES, TOOLS
 from scripts.check_secrets import scan_repo
@@ -66,37 +67,84 @@ def test_repo_has_zero_secret_or_sast_findings() -> None:
 
 # --- G25: quitting never nags unless running work or unsaved edits are at stake ---------------------------------
 
-def test_g25_quit_harmless_apps_without_confirm() -> None:
+def test_g25_quit_named_apps_without_confirm() -> None:
     for app in ("Calculator", "Notes", "Photo Booth", "Preview", "Safari", "Spotify", "Mail", "TextEdit"):
-        d = evaluate_policy("quit_app", {"app": app})
+        d = evaluate_policy("quit_app", {"app": app}, utterance=f"close {app.lower()}")
         assert d.tier == SafetyTier.REVERSIBLE, app
         assert d.action_id is None
 
 
 def test_g25_quit_confirms_running_work_unsaved_edits_and_unknown_targets() -> None:
     for app in ("Keynote", "Terminal", "iTerm2", "Xcode", "Visual Studio Code", "Pages"):
-        assert evaluate_policy("quit_app", {"app": app}).tier == SafetyTier.CONFIRM_REQUIRED, app
+        d = evaluate_policy("quit_app", {"app": app}, utterance=f"quit {app.lower()}")
+        assert d.tier == SafetyTier.CONFIRM_REQUIRED, app
     # TextEdit with an edited front document asks; the same app with a clean window does not
-    assert quit_needs_confirm("TextEdit", active_app="TextEdit", window_title="Untitled \u2014 Edited")
-    assert not quit_needs_confirm("TextEdit", active_app="TextEdit", window_title="Untitled")
+    said = "quit textedit"
+    assert quit_needs_confirm("TextEdit", active_app="TextEdit", window_title="Untitled \u2014 Edited", utterance=said)
+    assert not quit_needs_confirm("TextEdit", active_app="TextEdit", window_title="Untitled", utterance=said)
     # an unsaved title of a DIFFERENT front app says nothing about the target
-    assert not quit_needs_confirm("Calculator", active_app="TextEdit", window_title="Untitled \u2014 Edited")
+    assert not quit_needs_confirm(
+        "Calculator", active_app="TextEdit", window_title="Untitled \u2014 Edited", utterance="close calculator"
+    )
     # nothing named and nothing in front: fail safe
-    assert evaluate_policy("quit_app", {}).tier == SafetyTier.CONFIRM_REQUIRED
+    assert evaluate_policy("quit_app", {}, utterance="quit").tier == SafetyTier.CONFIRM_REQUIRED
 
 
 def test_g25_cmd_q_and_quit_menu_follow_the_same_rule() -> None:
-    assert evaluate_policy("press_keys", {"keys": "cmd+q"}, active_app="Calculator").tier == SafetyTier.REVERSIBLE
+    said = "quit calculator"
+    d = evaluate_policy("press_keys", {"keys": "cmd+q"}, active_app="Calculator", utterance=said)
+    assert d.tier == SafetyTier.REVERSIBLE
     assert evaluate_policy("press_keys", {"keys": "cmd+q"}, active_app="Terminal").tier == SafetyTier.CONFIRM_REQUIRED
     assert evaluate_policy("press_keys", {"keys": "cmd+q"}).tier == SafetyTier.CONFIRM_REQUIRED
     menu = {"path": ["Calculator", "Quit Calculator"]}
-    assert evaluate_policy("invoke_menu", menu, active_app="Calculator").tier == SafetyTier.REVERSIBLE
+    assert evaluate_policy("invoke_menu", menu, active_app="Calculator", utterance=said).tier == SafetyTier.REVERSIBLE
     menu_kn = {"path": ["Keynote", "Quit Keynote"]}
     assert evaluate_policy("invoke_menu", menu_kn, active_app="Keynote").tier == SafetyTier.CONFIRM_REQUIRED
     # destructive non-quit items still confirm everywhere
     trash = {"path": ["Finder", "Empty Trash\u2026"]}
     assert evaluate_policy("invoke_menu", trash, active_app="Finder").tier == SafetyTier.CONFIRM_REQUIRED
     assert evaluate_policy("press_keys", {"keys": "cmd+backspace"}).tier == SafetyTier.CONFIRM_REQUIRED
+
+
+# --- G50: a quit the user did not ask for always asks (47175 R18: "close all of them" quit Chrome and Finder) ---------
+
+
+def test_g50_quit_needs_the_users_words() -> None:
+    # the R18 cases: the model turned a vague "close" into quit_app of apps the user never named
+    for app in ("Google Chrome", "Finder", "Calculator"):
+        d = evaluate_policy("quit_app", {"app": app}, utterance="close all of them")
+        assert d.tier == SafetyTier.CONFIRM_REQUIRED, app
+    assert evaluate_policy("quit_app", {"app": "Calculator"}, utterance="close it").tier == SafetyTier.CONFIRM_REQUIRED
+    # unknown words (a caller that does not pass the utterance) fail safe, exactly as before G25
+    assert evaluate_policy("quit_app", {"app": "Calculator"}).tier == SafetyTier.CONFIRM_REQUIRED
+    assert evaluate_policy("press_keys", {"keys": "cmd+q"}, active_app="Calculator").tier == SafetyTier.CONFIRM_REQUIRED
+    # the user named the app (vendor prefix optional) or said quit: no nagging (G25)
+    for said, app in (
+        ("close chrome", "Google Chrome"),
+        ("close google chrome please", "Google Chrome"),
+        ("quit it", "Google Chrome"),
+        ("close photobooth", "Photo Booth"),
+        ("shut down spotify", "Spotify"),
+        ("close system settings", "System Settings"),
+    ):
+        assert evaluate_policy("quit_app", {"app": app}, utterance=said).tier == SafetyTier.REVERSIBLE, said
+
+
+def test_g50_utterance_names_app_is_word_exact() -> None:
+    assert utterance_names_app("close chrome", "Google Chrome")
+    assert utterance_names_app("Close Finder.", "Finder")
+    assert not utterance_names_app("close the notes about the finder bug", "Calculator")
+    assert not utterance_names_app("close all of them", "Google Chrome")
+    assert not utterance_names_app("close my notebook", "Notes")  # "notes" is not "notebook"
+    assert not utterance_names_app("", "Finder")
+
+
+def test_g50_firewall_passes_the_utterance_through() -> None:
+    fw = SecurityFirewall()
+    _, d = fw.check_tool_call("quit_app", {"app": "Google Chrome"}, utterance="close all of them")
+    assert d.tier == SafetyTier.CONFIRM_REQUIRED
+    _, d = fw.check_tool_call("quit_app", {"app": "Google Chrome"}, utterance="quit chrome")
+    assert d.tier == SafetyTier.REVERSIBLE
 
 
 # --- G28: Bip never answers a macOS permission / authentication dialog -------------------------------------------
