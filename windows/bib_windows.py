@@ -160,6 +160,14 @@ def send_ws(message: dict) -> None:
         print(f"[bip-windows] ws send failed: {exc}")
 
 
+ECHO_TAIL_SEC = 0.2  # speaker buffer plus room reverb after BIP stops talking
+
+
+def echo_guard_seconds(ms_since_audio: float) -> float:
+    """Mic audio to discard at the start of a push-to-talk so BIP does not hear its own voice."""
+    return max(0.0, ECHO_TAIL_SEC - ms_since_audio / 1000.0)
+
+
 def pcm_to_wav(pcm: np.ndarray) -> bytes:
     buffer = io.BytesIO()
     with wave.open(buffer, "wb") as wav:
@@ -186,8 +194,18 @@ class PushToTalk:
         except Exception:
             pass
 
+    @staticmethod
+    def _barge_in() -> float:
+        """Silence BIP the moment the hotkey goes down; returns seconds of mic to drop (echo guard)."""
+        try:
+            status = http_json("/api/voice/stop", {}, timeout=2)
+        except Exception:
+            return 0.0
+        return echo_guard_seconds(float(status.get("ms_since_audio", 1e9)))
+
     def _record_while_held(self) -> np.ndarray:
         chunks: list[np.ndarray] = []
+        skip_samples = int(self._barge_in() * SAMPLE_RATE)
 
         def _callback(indata, _frames, _time, _status) -> None:
             chunks.append(indata.copy())
@@ -196,7 +214,8 @@ class PushToTalk:
         with sd.InputStream(samplerate=SAMPLE_RATE, channels=1, dtype="int16", callback=_callback):
             while keyboard.is_pressed(HOTKEY) and time.monotonic() - started < MAX_RECORD_SEC:
                 time.sleep(0.02)
-        return np.concatenate(chunks).reshape(-1) if chunks else np.zeros(0, dtype=np.int16)
+        pcm = np.concatenate(chunks).reshape(-1) if chunks else np.zeros(0, dtype=np.int16)
+        return pcm[skip_samples:]
 
     def _session(self) -> None:
         with self._busy:
@@ -225,8 +244,10 @@ class PushToTalk:
         text = str(stt.get("text") or "").strip()
         print(f"[bip-windows] stt {round((time.perf_counter() - t0) * 1000)} ms: {text!r} "
               f"({stt.get('error', 'ok')})")
-        send_ws({"type": "voice_listening", "listening": False,
-                 "transcript": text or "Sorry, I did not catch that."})
+        # Off the critical path: the command (and BIP's reply) must not wait on this socket.
+        threading.Thread(target=send_ws, args=({"type": "voice_listening", "listening": False,
+                                                "transcript": text or "Sorry, I did not catch that."},),
+                         daemon=True).start()
         if text:
             self.ask(text, pid)
 
