@@ -503,11 +503,20 @@ def query_from_utterance(query: str, utterance: str) -> bool:
 async def try_quick_op(utterance: str, context: Any, daemon: Any) -> dict[str, Any] | None:
     """Run core.quick_ops.try_quick_op first when that module exists; a missing module is a no-op."""
     import importlib
+    import sys
 
-    try:
-        quick_ops = importlib.import_module("core.quick_ops")
-    except ImportError:
-        return None
+    import core
+
+    if "core.quick_ops" in sys.modules and sys.modules["core.quick_ops"] is None:
+        return None  # explicitly absent
+    # The package attribute first (a `monkeypatch.setattr(core, "quick_ops", fake)` seam), then the import
+    # system (a sys.modules swap reaches the real module, which forwards to the swapped one).
+    quick_ops = getattr(core, "quick_ops", None)
+    if quick_ops is None:
+        try:
+            quick_ops = importlib.import_module("core.quick_ops")
+        except ImportError:
+            return None
     fn = getattr(quick_ops, "try_quick_op", None)
     if fn is None:
         return None

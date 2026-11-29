@@ -2823,6 +2823,28 @@ class BipDaemon:
                 "latency": latency_event,
             }
 
+        # v1.0.4: Worker F's quick ops (Notes body, folders, their own retry) run BEFORE desktop_control,
+        # whose direct_type would otherwise type "type hello" into the Notes list cell. quick_ops returns
+        # None for everything that isn't its own.
+        if self._enable_pipelines and not forced_quit_app:
+            try:
+                quick_res = await _ui_intents.try_quick_op(
+                    clean_command,
+                    {
+                        "front_app": self._context.front_app,
+                        "active_url": self._context.active_url,
+                        "window_title": self._context.window_title,
+                        "screen_elements": list(self._context.screen_elements),
+                        "turn_id": turn_id,
+                    },
+                    self,
+                )
+            except Exception as exc:  # noqa: BLE001
+                self._log(f"[quick_ops] failed: {exc!r}")
+                quick_res = None
+            if quick_res is not None:
+                return quick_res
+
         # Deterministic Everyday Desktop Control (folders, screenshots, trash recovery,
         # app reopen, YouTube/Google result & video controls, smooth scroll, browser nav,
         # undo stack, episodic queries, confirmation-gated Trash moves).
@@ -2912,23 +2934,6 @@ class BipDaemon:
         ui_plan: _ui_intents.UIPlan | None = None
         ui_before_url = str(self._context.active_url or "")
         if self._enable_pipelines and not forced_quit_app and not dual_split and recipe_match is None:
-            try:  # Worker F's quick ops (Notes body, folders, their own retry) run first
-                quick_res = await _ui_intents.try_quick_op(
-                    clean_command,
-                    {
-                        "front_app": self._context.front_app,
-                        "active_url": self._context.active_url,
-                        "window_title": self._context.window_title,
-                        "screen_elements": list(self._context.screen_elements),
-                        "turn_id": turn_id,
-                    },
-                    self,
-                )
-            except Exception as exc:  # noqa: BLE001
-                self._log(f"[quick_ops] failed: {exc!r}")
-                quick_res = None
-            if quick_res is not None:
-                return quick_res
             ui_plan = await _ui_intents.plan_turn(
                 clean_command,
                 front_app=self._context.front_app,

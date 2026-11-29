@@ -439,7 +439,10 @@ async def test_quick_op_runs_before_ui_routes_and_model(tmp_path: pathlib.Path, 
         return {"turn_id": "t_q", "status": "ok", "tools": ["type_text"], "bytes_uploaded": 0, "redacted_pii_boxes": 0}
 
     fake.try_quick_op = try_quick_op  # type: ignore[attr-defined]
-    monkeypatch.setitem(sys.modules, "core.quick_ops", fake)
+    import core
+
+    monkeypatch.setattr(core, "quick_ops", fake, raising=False)  # package-attribute seam
+    monkeypatch.setitem(sys.modules, "core.quick_ops", fake)  # and the sys.modules seam together
     res, executed, brain, _voice = await _daemon_turn(tmp_path, "you can press Accept All", "TextEdit", COOKIES, [])
     assert seen == ["you can press Accept All"] and res["turn_id"] == "t_q"
     assert brain.n == 0 and executed == []
@@ -600,3 +603,93 @@ def test_meta_talk_and_stale_web_query_get_no_tool() -> None:
     assert ui.guard_tool_calls("what's the weather in Berlin", [fresh], []).calls == [fresh]
     assert ui.is_meta_talk("why did you open that")
     assert not ui.is_meta_talk("open the weather app")
+
+
+def _seam_fake(seen: list[str]) -> Any:
+    import types
+
+    fake = types.ModuleType("core.quick_ops")
+
+    async def try_quick_op(utterance: str, context: Any, daemon: Any) -> dict[str, Any] | None:
+        seen.append(utterance)
+        return {"turn_id": "t_f", "status": "ok", "tools": [], "bytes_uploaded": 0, "redacted_pii_boxes": 0}
+
+    fake.try_quick_op = try_quick_op  # type: ignore[attr-defined]
+    return fake
+
+
+@pytest.mark.parametrize("seam", ["setattr", "sys_modules"])
+def test_quick_op_both_seams_reach_the_fake(monkeypatch: pytest.MonkeyPatch, seam: str) -> None:
+    import sys
+
+    import core
+
+    seen: list[str] = []
+    fake = _seam_fake(seen)
+    if seam == "setattr":
+        monkeypatch.setattr(core, "quick_ops", fake, raising=False)
+    else:
+        monkeypatch.setitem(sys.modules, "core.quick_ops", fake)
+    res = asyncio.run(ui.try_quick_op("type hello", {}, None))
+    assert seen == ["type hello"] and res is not None and res["turn_id"] == "t_f"
+
+
+def _spy_routes(monkeypatch: pytest.MonkeyPatch) -> tuple[list[bool], list[Any]]:
+    """Spy on the real quick_ops (claimed or not) and on desktop_control's matcher."""
+    import core
+    from core import daemon as daemon_mod
+    from core import quick_ops as real_qo
+
+    claimed: list[bool] = []
+    dc_hits: list[Any] = []
+    real_fn = real_qo.try_quick_op
+    spy = types_module("core.quick_ops")
+
+    async def spy_quick_op(utterance: str, context: Any, daemon: Any) -> dict[str, Any] | None:
+        res = await real_fn(utterance, context, daemon)
+        claimed.append(res is not None)
+        return res
+
+    spy.try_quick_op = spy_quick_op  # type: ignore[attr-defined]
+    monkeypatch.setattr(core, "quick_ops", spy, raising=False)
+    real_detect = daemon_mod.detect_desktop_intent
+
+    def spy_detect(*a: Any, **k: Any) -> Any:
+        hit = real_detect(*a, **k)
+        dc_hits.append(hit)
+        return hit
+
+    monkeypatch.setattr(daemon_mod, "detect_desktop_intent", spy_detect)
+    return claimed, dc_hits
+
+
+def types_module(name: str) -> Any:
+    import types
+
+    return types.ModuleType(name)
+
+
+@pytest.mark.asyncio
+async def test_notes_type_hello_goes_to_quick_ops_before_desktop_control(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    claimed, dc_hits = _spy_routes(monkeypatch)
+    els = [el("e1", "AXCell", "Shopping list", focused=True), el("e2", "AXTextArea", "Note body")]
+    _res, executed, brain, _voice = await _daemon_turn(tmp_path, "type hello", "Notes", els, [])
+    assert claimed == [True]
+    assert dc_hits == []  # desktop_control never saw it, so the list cell is never typed into
+    assert brain.n == 0
+    assert not any(t == "type_text" and a.get("ref") == "e1" for t, a in executed)
+
+
+@pytest.mark.asyncio
+async def test_chrome_type_hello_keeps_the_desktop_control_route(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    claimed, dc_hits = _spy_routes(monkeypatch)
+    els = [el("e1", "AXTextField", "Address and search bar"), el("e2", "AXTextArea", "Comment", focused=True)]
+    _res, executed, brain, _voice = await _daemon_turn(tmp_path, "type hello", "Google Chrome", els, [])
+    assert claimed == [False]
+    assert dc_hits and dc_hits[0] is not None  # desktop_control's direct typing claimed it, as before
+    assert brain.n == 0
+    assert any(t in {"type_text", "type_raw"} and a.get("text") == "hello" for t, a in executed)
