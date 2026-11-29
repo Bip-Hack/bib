@@ -1,6 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { parseTeachSession } from './teach';
 import {
+  ENGINE_OFF_HOLD_MESSAGE,
+  LOCAL_PREVIEW_2FA_PREFIX,
+  OFFLINE_DEMO_2FA_PIN,
+  previewCodeReleases,
+} from './safetyGate';
+import {
   matchOfflinePreviewDrawing,
   type DrawStatusInfo,
   type InteractiveDrawing,
@@ -58,7 +64,6 @@ const VOICE_MUTED_STORAGE_KEY = 'plov.voice.muted';
 const SPICY_MODE_STORAGE_KEY = 'bib.persona.spicy';
 const COMPARE_ENABLED_STORAGE_KEY = 'bib.compare.enabled';
 const CLOUD_BASELINE_MS = 3000;
-const OFFLINE_DEMO_2FA_PIN = '281126';
 const GENERIC_ANSWER_PLACEHOLDER = 'Answering locally from screen context.';
 
 const EMPTY_COMPARE_SCOREBOARD: CompareScoreboard = {
@@ -201,7 +206,7 @@ export interface PlovEngineSnapshot {
     code: string,
     demoCode?: string,
   ) => Promise<VonageVerifyResult>;
-  sendCommand: (prompt: string, options?: { confirmed?: boolean }) => Promise<void>;
+  sendCommand: (prompt: string, options?: { confirmed?: boolean; twofaRequestId?: string }) => Promise<void>;
   approvePendingAction: () => Promise<void>;
   cancelPendingAction: () => Promise<void>;
   confirmPending: () => Promise<void>;
@@ -1718,60 +1723,60 @@ export function usePlovEngine(): PlovEngineSnapshot {
   }, [sendVoiceStreamTurn, stopVoicePlayback]);
 
   const startVonage2FA = useCallback(async (): Promise<VonageStartResult> => {
+    // Only the offline simulation's own hold uses the preview code. A hold the engine raised
+    // needs a code the engine issues and checks; if the engine is gone, it stays blocked.
+    if (pendingConfirmation?.preview) {
+      return {
+        requestId: `${LOCAL_PREVIEW_2FA_PREFIX}${Date.now()}`,
+        channel: 'SMS / Offline Sim',
+        maskedTarget: 'Vonage Verify v2 · Demo Gate',
+        demoCode: OFFLINE_DEMO_2FA_PIN,
+        liveFromEngine: false,
+      };
+    }
+
     const currentAction = pendingConfirmation?.action ?? 'HIGH_RISK';
     const currentPrompt = pendingConfirmation?.prompt ?? lastPromptRef.current;
+    const currentReason = (pendingConfirmation?.reason || 'High-risk action').slice(0, 500);
 
+    let res: Response;
     try {
       const controller = new AbortController();
       const timeout = window.setTimeout(() => controller.abort(), 4500);
-      const res = await fetch(`${ENGINE_HTTP_BASE}/api/2fa/start`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          action: currentAction,
-          prompt: currentPrompt,
-          channel: 'sms',
-        }),
-        signal: controller.signal,
-      });
-      window.clearTimeout(timeout);
-
-      if (res.ok) {
-        const data = (await res.json()) as Record<string, unknown>;
-        const requestId = String(
-          data.request_id ?? data.verification_id ?? data.id ?? 'vonage-live-req',
-        );
-        const channel = String(data.channel ?? 'SMS');
-        const maskedTarget = String(
-          data.masked_phone ?? data.to ?? data.destination ?? 'Vonage Verify v2',
-        );
-        const demoCode =
-          typeof data.demo_code === 'string'
-            ? data.demo_code
-            : typeof data.mock_code === 'string'
-              ? data.mock_code
-              : typeof data.code === 'string'
-                ? data.code
-                : undefined;
-
-        return {
-          requestId,
-          channel,
-          maskedTarget,
-          demoCode,
-          liveFromEngine: true,
-        };
+      try {
+        res = await fetch(`${ENGINE_HTTP_BASE}/api/2fa/start`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action_id: `web-hold-${Date.now()}`,
+            reason: currentReason,
+            action: currentAction,
+            prompt: currentPrompt,
+            channel: 'sms',
+          }),
+          signal: controller.signal,
+        });
+      } finally {
+        window.clearTimeout(timeout);
       }
     } catch {
-      // Fall through to offline demo simulation if engine hasn't mounted /api/2fa/start yet.
+      throw new Error(ENGINE_OFF_HOLD_MESSAGE);
     }
 
+    const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+    const requestId = data.request_id ?? data.verification_id;
+    if (!res.ok || typeof requestId !== 'string' || !requestId) {
+      throw new Error('Couldn’t send a code. Try again, or cancel.');
+    }
+    const demoCode = [data.sandbox_hint, data.demo_code, data.mock_code].find(
+      (value): value is string => typeof value === 'string' && /^\d{6}$/.test(value),
+    );
     return {
-      requestId: `local-vonage-${Date.now()}`,
-      channel: 'SMS / Offline Sim',
-      maskedTarget: 'Vonage Verify v2 · Demo Gate',
-      demoCode: OFFLINE_DEMO_2FA_PIN,
-      liveFromEngine: false,
+      requestId,
+      channel: String(data.channel ?? 'SMS'),
+      maskedTarget: String(data.masked_phone ?? data.to ?? 'Vonage Verify v2'),
+      demoCode,
+      liveFromEngine: true,
     };
   }, [pendingConfirmation]);
 
@@ -1976,7 +1981,7 @@ export function usePlovEngine(): PlovEngineSnapshot {
   }, []);
 
   const sendCommand = useCallback(
-    async (rawPrompt: string, options?: { confirmed?: boolean }) => {
+    async (rawPrompt: string, options?: { confirmed?: boolean; twofaRequestId?: string }) => {
       const prompt = rawPrompt.trim();
       if (!prompt) return;
 
@@ -2008,6 +2013,7 @@ export function usePlovEngine(): PlovEngineSnapshot {
               prompt,
               dry_run: dryRun,
               confirmed,
+              twofa_request_id: options?.twofaRequestId,
               require_approval: !dryRun && !confirmed,
               online_research: onlineResearchEnabled,
               mode: compareModeRef.current,
@@ -2154,6 +2160,7 @@ export function usePlovEngine(): PlovEngineSnapshot {
             prompt,
             action: sim.action,
             reason: sim.speech,
+            preview: true,
           });
           return;
         }
@@ -2260,76 +2267,62 @@ export function usePlovEngine(): PlovEngineSnapshot {
     async (
       requestId: string,
       rawCode: string,
-      demoCode?: string,
+      _demoCode?: string,
     ): Promise<VonageVerifyResult> => {
       const code = rawCode.replace(/\s+/g, '').trim();
       if (!/^\d{6}$/.test(code)) {
         return { ok: false, error: 'The code has 6 digits.' };
       }
-
-      const currentAction = pendingConfirmation?.action ?? 'HIGH_RISK';
-      const currentPrompt = pendingConfirmation?.prompt ?? lastPromptRef.current;
-
-      try {
-        const controller = new AbortController();
-        const timeout = window.setTimeout(() => controller.abort(), 4500);
-        const res = await fetch(`${ENGINE_HTTP_BASE}/api/2fa/verify`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            request_id: requestId,
-            code,
-            action: currentAction,
-            prompt: currentPrompt,
-          }),
-          signal: controller.signal,
-        });
-        window.clearTimeout(timeout);
-
-        if (res.ok) {
-          const data = (await res.json()) as Record<string, unknown>;
-          const verified =
-            data.verified !== false &&
-            data.ok !== false &&
-            data.status !== 'invalid' &&
-            data.status !== 'failed';
-          if (!verified) {
-            return {
-              ok: false,
-              error: String(data.error ?? data.detail ?? 'Invalid 6-digit code.'),
-            };
-          }
-          await confirmPending();
-          return { ok: true };
-        }
-
-        if (res.status === 400 || res.status === 401 || res.status === 403) {
-          let errMsg = 'Invalid 6-digit verification code.';
-          try {
-            const errBody = (await res.json()) as Record<string, unknown>;
-            if (typeof errBody.detail === 'string') errMsg = errBody.detail;
-            else if (typeof errBody.error === 'string') errMsg = errBody.error;
-          } catch {
-            // Keep default message.
-          }
-          return { ok: false, error: errMsg };
-        }
-      } catch {
-        // Offline or /api/2fa/verify not mounted — validate against local demo gate.
+      const pending = pendingConfirmation;
+      if (!pending) {
+        return { ok: false, error: 'Nothing is waiting for a code.' };
       }
 
-      const expectedPin = demoCode ?? OFFLINE_DEMO_2FA_PIN;
-      if (code === expectedPin || code === '123456') {
-        await confirmPending();
+      // The offline simulation's own hold: checked here, and releasing it runs nothing, so the
+      // public preview code can never push a real command through.
+      if (pending.preview) {
+        if (!previewCodeReleases(pending, requestId, code)) {
+          return { ok: false, error: `That code doesn’t match. In preview it’s ${OFFLINE_DEMO_2FA_PIN}.` };
+        }
+        setPendingConfirmation(null);
+        setBusy(false);
+        setBeamMode('done');
+        setAction('PREVIEW');
+        setSpeech('Verified. This is the preview, so nothing ran.');
+        scheduleIdleSettle(2100);
         return { ok: true };
       }
 
-      return {
-        ok: false,
-        error: `That code doesn’t match. In preview it’s ${expectedPin}.`,
-      };
+      // A hold the engine raised: only the engine's verdict releases it. No local fallback.
+      let res: Response;
+      try {
+        const controller = new AbortController();
+        const timeout = window.setTimeout(() => controller.abort(), 4500);
+        try {
+          res = await fetch(`${ENGINE_HTTP_BASE}/api/2fa/verify`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ request_id: requestId, code }),
+            signal: controller.signal,
+          });
+        } finally {
+          window.clearTimeout(timeout);
+        }
+      } catch {
+        return { ok: false, error: ENGINE_OFF_HOLD_MESSAGE };
+      }
+
+      const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+      if (res.ok && data.verified === true) {
+        await sendCommand(pending.prompt, { confirmed: true, twofaRequestId: requestId });
+        return { ok: true };
+      }
+      const message = [data.message, data.detail, data.error].find(
+        (value): value is string => typeof value === 'string' && value.length > 0,
+      );
+      return { ok: false, error: message ?? 'That code doesn’t match.' };
     },
-    [confirmPending, pendingConfirmation],
+    [pendingConfirmation, scheduleIdleSettle, sendCommand],
   );
 
   const cancelPending = useCallback(() => {

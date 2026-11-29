@@ -45,19 +45,115 @@ export interface DrawStatusInfo {
   avg_local_ttfs_ms: number | null;
 }
 
-const SCRIPT_TAG_RE = /<(script|foreignObject|iframe|object|embed)\b[^>]*>[\s\S]*?<\/\1>/gi;
-const SELF_CLOSING_BAD_RE = /<(script|foreignObject|iframe|object|embed)\b[^>]*\/>/gi;
-const EVENT_HANDLER_RE = /\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi;
-const JS_URL_RE = /(?:href|xlink:href)\s*=\s*(?:"\s*javascript:[^"]*"|'\s*javascript:[^']*')/gi;
+// Allow-lists, not block-lists (mirrors `sanitize_and_index_svg` in engine/drawing_dsl.py).
+// The markup is rebuilt from tokens: only listed elements and attributes survive, a dropped
+// element takes its subtree with it, and every text and attribute value is re-escaped. The
+// result goes into `dangerouslySetInnerHTML`, and script in this WebView could call the engine.
+const MAX_SVG_CHARS = 400_000;
+const ALLOWED_TAGS = new Set([
+  'svg', 'g', 'defs', 'title', 'desc', 'path', 'rect', 'circle', 'ellipse', 'line',
+  'polyline', 'polygon', 'text', 'tspan', 'lineargradient', 'radialgradient', 'stop',
+  'pattern', 'marker', 'clippath', 'mask', 'symbol', 'use',
+]);
+const ALLOWED_ATTRS = new Set([
+  'id', 'class', 'viewbox', 'width', 'height', 'x', 'y', 'x1', 'y1', 'x2', 'y2',
+  'cx', 'cy', 'r', 'rx', 'ry', 'fx', 'fy', 'fr', 'd', 'points', 'transform',
+  'fill', 'fill-opacity', 'fill-rule', 'stroke', 'stroke-width', 'stroke-opacity',
+  'stroke-linecap', 'stroke-linejoin', 'stroke-dasharray', 'stroke-dashoffset',
+  'stroke-miterlimit', 'opacity', 'style', 'font-size', 'font-family', 'font-weight',
+  'font-style', 'text-anchor', 'dominant-baseline', 'alignment-baseline',
+  'letter-spacing', 'dx', 'dy', 'rotate', 'textlength', 'lengthadjust', 'offset',
+  'stop-color', 'stop-opacity', 'gradientunits', 'gradienttransform', 'spreadmethod',
+  'patternunits', 'patterncontentunits', 'patterntransform', 'preserveaspectratio',
+  'markerwidth', 'markerheight', 'markerunits', 'refx', 'refy', 'orient', 'clip-path',
+  'clip-rule', 'clippathunits', 'mask', 'maskunits', 'maskcontentunits', 'marker-start',
+  'marker-mid', 'marker-end', 'visibility', 'display', 'paint-order', 'vector-effect',
+  'shape-rendering', 'role', 'tabindex', 'href',
+]);
+const SAFE_ATTR_NAME_RE = /^(?:data|aria)-[a-z0-9_.-]+$/;
+const LOCAL_REF_RE = /^#[\w.:-]+$/;
+const LOCAL_URL_RE = /url\(\s*['"]?#[\w.:-]+['"]?\s*\)/gi;
+const UNSAFE_STYLE_RE = /expression|@import|javascript|behavior|binding|\\|position\s*:/i;
+// Comment | CDATA | doctype/PI | close tag | open tag | stray "<" | text. Quoted values stop at
+// "<" so a malformed tag can never make one token scan past the next one (linear time).
+const TOKEN_RE =
+  /<!--[\s\S]*?(?:-->|$)|<!\[CDATA\[[\s\S]*?(?:\]\]>|$)|<[!?][^>]*(?:>|$)|<\/([A-Za-z][\w:.-]*)\s*>|<([A-Za-z][\w:.-]*)((?:\s+[^\s"'<>/=]+(?:\s*=\s*(?:"[^"<]*"|'[^'<]*'|[^\s"'<>=`]+))?)*)\s*(\/?)>|<|[^<]+/g;
+const ATTR_RE = /([^\s"'<>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'<>=`]+)))?/g;
+const NAMED_ENTITIES: Record<string, string> = { quot: '"', apos: "'", lt: '<', gt: '>', amp: '&', nbsp: ' ' };
 
-/** Client-side defense-in-depth SVG sanitizer before rendering live F13 or DSL vectors. */
+function decodeEntities(value: string): string {
+  return value.replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (whole, body: string) => {
+    if (body[0] !== '#') return NAMED_ENTITIES[body.toLowerCase()] ?? whole;
+    const code = body[1] === 'x' || body[1] === 'X' ? Number.parseInt(body.slice(2), 16) : Number.parseInt(body.slice(1), 10);
+    return Number.isFinite(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : '';
+  });
+}
+
+function escapeMarkup(value: string): string {
+  return value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
+function svgAttrAllowed(name: string, value: string): boolean {
+  if (!ALLOWED_ATTRS.has(name) && !SAFE_ATTR_NAME_RE.test(name)) return false;
+  if (name === 'href' && !LOCAL_REF_RE.test(value.trim())) return false;
+  // CSS escapes could spell url( or javascript; only free-text data-/aria- values may hold them.
+  if (value.includes('\\') && !SAFE_ATTR_NAME_RE.test(name)) return false;
+  if (value.replace(LOCAL_URL_RE, '').replace(/\s/g, '').toLowerCase().includes('url(')) return false;
+  if (name === 'style' && UNSAFE_STYLE_RE.test(value)) return false;
+  return true;
+}
+
+function cleanAttrs(rawAttrs: string, isRoot: boolean): string {
+  const seen = new Set<string>();
+  let out = '';
+  for (const m of rawAttrs.matchAll(ATTR_RE)) {
+    const rawName = m[1];
+    let name = rawName.toLowerCase();
+    if (name === 'xlink:href') name = 'href';
+    const value = decodeEntities(m[2] ?? m[3] ?? m[4] ?? '');
+    if (seen.has(name) || (isRoot && name === 'style') || !svgAttrAllowed(name, value)) continue;
+    seen.add(name);
+    out += ` ${name === 'href' ? 'href' : rawName}="${escapeMarkup(value)}"`;
+  }
+  return out;
+}
+
+/** Allow-list SVG sanitizer run on every live F13 or DSL vector before it is rendered. */
 export function sanitizeSvgMarkup(rawSvg: string): string {
-  if (!rawSvg) return '';
-  return rawSvg
-    .replace(SCRIPT_TAG_RE, '')
-    .replace(SELF_CLOSING_BAD_RE, '')
-    .replace(EVENT_HANDLER_RE, '')
-    .replace(JS_URL_RE, '');
+  if (!rawSvg || rawSvg.length > MAX_SVG_CHARS) return '';
+  const out: string[] = [];
+  const open: string[] = [];
+  let skipDepth = 0;
+  for (const m of rawSvg.matchAll(TOKEN_RE)) {
+    const [token, closeName, openName, rawAttrs, selfClosing] = m;
+    if (closeName !== undefined) {
+      if (skipDepth > 0) {
+        skipDepth -= 1;
+        continue;
+      }
+      const at = open.map((name) => name.toLowerCase()).lastIndexOf(closeName.toLowerCase());
+      if (at === -1) continue;
+      while (open.length > at) out.push(`</${open.pop()}>`);
+      continue;
+    }
+    if (openName !== undefined) {
+      const isSelfClosing = selfClosing === '/';
+      const lower = openName.toLowerCase();
+      // The first element must be <svg>; anything not listed is dropped with its subtree.
+      const allowed = skipDepth === 0 && ALLOWED_TAGS.has(lower) && (open.length > 0 || lower === 'svg');
+      if (!allowed) {
+        if (!isSelfClosing) skipDepth += 1;
+        continue;
+      }
+      out.push(`<${openName}${cleanAttrs(rawAttrs ?? '', open.length === 0)}${isSelfClosing ? '/>' : '>'}`);
+      if (!isSelfClosing) open.push(openName);
+      continue;
+    }
+    if (skipDepth > 0 || open.length === 0 || token.startsWith('<!') || token.startsWith('<?')) continue;
+    out.push(token === '<' ? '&lt;' : escapeMarkup(decodeEntities(token)));
+  }
+  while (open.length > 0) out.push(`</${open.pop()}>`);
+  return out.join('');
 }
 
 /** Extract interactive `data-part-*` metadata from any normalized SVG string. */

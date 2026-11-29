@@ -288,6 +288,8 @@ export interface PendingConfirmation {
   prompt: string;
   action: string;
   reason: string;
+  /** Raised by the offline simulation, not the engine: only this kind takes the preview code. */
+  preview?: boolean;
 }
 
 export interface DemoPrompt {

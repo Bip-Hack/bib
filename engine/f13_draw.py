@@ -29,6 +29,7 @@ try:
     from .drawing_dsl import (
         DRAWING_DSL_JSON_SCHEMA,
         DRAWING_DSL_SYSTEM_PROMPT,
+        MAX_SVG_CHARS,
         DrawingSpec,
         IncrementalPartParser,
         build_instant_drawing_dsl,
@@ -41,6 +42,7 @@ except ImportError:
     from drawing_dsl import (
         DRAWING_DSL_JSON_SCHEMA,
         DRAWING_DSL_SYSTEM_PROMPT,
+        MAX_SVG_CHARS,
         DrawingSpec,
         IncrementalPartParser,
         build_instant_drawing_dsl,
@@ -413,7 +415,8 @@ class F13DrawManager:
 
         t0 = time.perf_counter()
         ttfs_ms: int | None = None
-        svg_chunks: list[str] = []
+        svg_text = ""
+        scan_from = 0
         diagram_meta: dict[str, Any] | None = None
         saved_asset: dict[str, Any] | None = None
         stroke_count = 0
@@ -466,21 +469,31 @@ class F13DrawManager:
                         if ftype == "delta":
                             delta_text = str(payload.get("text") or "")
                             if delta_text:
-                                svg_chunks.append(delta_text)
-                                joined = "".join(svg_chunks)
-                                matches = list(_SVG_STROKE_TAG_RE.finditer(joined))
-                                if len(matches) > stroke_count:
+                                svg_text += delta_text
+                                if len(svg_text) > MAX_SVG_CHARS:
+                                    yield {
+                                        "event": "fallback",
+                                        "reason": "f13_svg_too_large",
+                                        "detail": "F13 sent more SVG than Bib renders; falling back locally.",
+                                    }
+                                    return
+                                # Count only new tags, so a long stream stays linear.
+                                new_matches = list(_SVG_STROKE_TAG_RE.finditer(svg_text, scan_from))
+                                if new_matches:
+                                    scan_from = new_matches[-1].end()
                                     if ttfs_ms is None:
                                         ttfs_ms = int(round((time.perf_counter() - t0) * 1000))
-                                    stroke_count = len(matches)
+                                    stroke_count += len(new_matches)
+                                    # No raw SVG here: it is unsanitized until the stream completes.
                                     yield {
                                         "event": "stroke",
                                         "drawing_id": drawing_id,
                                         "provider": "f13",
                                         "stroke_index": stroke_count - 1,
-                                        "partial_svg": joined,
                                         "ttfs_ms": ttfs_ms,
                                     }
+                                else:
+                                    scan_from = max(scan_from, len(svg_text) - 4096)
                         elif ftype == "diagram":
                             diagram_meta = payload.get("diagram") or {}
                         elif ftype == "saved":
@@ -505,7 +518,7 @@ class F13DrawManager:
             if owns_client:
                 await http.aclose()
 
-        raw_svg = "".join(svg_chunks).strip()
+        raw_svg = svg_text.strip()
         if "<svg" not in raw_svg.lower():
             yield {
                 "event": "fallback",
@@ -761,8 +774,15 @@ class F13DrawManager:
         accent: str | None = "#4FD1FF",
         use_llm: bool = True,
         client: httpx.AsyncClient | None = None,
+        allow_cloud: bool = True,
+        share_screen_context: bool = False,
     ) -> AsyncIterator[dict[str, Any]]:
-        """Unified streaming entry point: tries F13 when enabled & live-ready, else fast local DSL."""
+        """Unified streaming entry point: tries F13 when enabled & live-ready, else fast local DSL.
+
+        `allow_cloud=False` (Offline only, or no network) keeps every request on this Mac, even
+        when `mode="f13"`. Screen context (app, window title, visible labels, circled control)
+        goes to F13 only with `share_screen_context=True`; the local DSL always gets it.
+        """
         effective_mode = (mode or self.mode).strip().lower()
         key, _ = _read_f13_key_runtime()
         compat = inspect_f13_key_compatibility(key, base_url=self.base_url)
@@ -770,14 +790,23 @@ class F13DrawManager:
         try_f13 = effective_mode == "f13" or (effective_mode == "auto" and compat["live_ready"])
         fallback_note: dict[str, Any] | None = None
 
+        if try_f13 and not allow_cloud:
+            try_f13 = False
+            fallback_note = {
+                "event": "fallback",
+                "reason": "cloud_blocked",
+                "detail": "Offline only is on (or there is no network), so the drawing stayed on this Mac.",
+            }
+            yield fallback_note
+
         if try_f13:
             completed = False
             async for ev in self.stream_f13_online(
                 prompt,
-                app_name=app_name,
-                window_title=window_title,
-                elements=elements,
-                lasso_match=lasso_match,
+                app_name=app_name if share_screen_context else "",
+                window_title=window_title if share_screen_context else "",
+                elements=elements if share_screen_context else None,
+                lasso_match=lasso_match if share_screen_context else None,
                 accent=accent,
                 client=client,
             ):
