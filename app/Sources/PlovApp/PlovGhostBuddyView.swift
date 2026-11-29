@@ -117,24 +117,19 @@ struct PlovGhostBuddyView: View {
 
     @Environment(\.bipEyeTheme) private var theme
 
-    /// BIP stand-in for the full buddy: a black loaf (soft cat ears, the founder's "Loaf" pick)
-    /// carrying BIP's lidded warm eyes. A proper fur renderer can replace `BipLoafBody` later;
-    /// every caller keeps this API.
+    /// The full buddy: the founder's "Loaf" cat, the same fur as the website's live cat, carrying
+    /// BIP's lidded warm eyes. Every caller keeps this API.
     var body: some View {
         let mood = Self.mood(for: posture)
         let offset = explicitEyeOffset ?? .zero
-        ZStack {
-            BipLoafBody(theme: theme, isDanger: mood == .danger)
-                .frame(width: size, height: size)
-
-            BipEyes(
-                mood: mood,
-                eyeHeight: size * 0.26,
-                cursorAnchor: tracksGlobalCursor ? NSEvent.mouseLocation : nil,
-                isLive: animateContinuously && !reduceMotion
-            )
-            .offset(x: CGFloat(offset.dx) * size * 0.07, y: size * 0.06 + CGFloat(offset.dy) * size * 0.05)
-        }
+        // The real Loaf (the website cat's fur plate) with BIP's live eyes on it.
+        BipLoafPortrait(
+            size: size,
+            mood: mood,
+            eyeOffset: CGVector(dx: CGFloat(offset.dx), dy: CGFloat(offset.dy)),
+            tracksCursor: tracksGlobalCursor,
+            isLive: animateContinuously && !reduceMotion
+        )
         .frame(width: size, height: size)
         .accessibilityElement()
         .accessibilityLabel("BIP, \(posture.rawValue)")

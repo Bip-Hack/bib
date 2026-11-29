@@ -250,6 +250,36 @@ public enum NotchLayout {
     public static let tooltipSize = BodySize(length: 236, depth: 70)
     public static let clearPillSize = CGSize(width: 76, height: 26)
 
+    /// Wing widths (one side) when joined to a hardware notch.
+    public static let foldedWing: CGFloat = 50
+    public static let peekWing: CGFloat = 104
+    public static let stageWing: CGFloat = 96
+    /// Nothing is drawn closer than this to the camera cutout.
+    public static let cutoutClearance: CGFloat = 10
+
+    /// The usable content box on each wing of a body joined to a hardware notch.
+    public struct WingMetrics: Sendable, Equatable {
+        /// Inset from the outer (flared) end of the wing.
+        public var outerInset: CGFloat
+        /// Width available for content on one wing.
+        public var contentWidth: CGFloat
+        /// Gap kept clear between content and the cutout edge.
+        public var cutoutClearance: CGFloat
+    }
+
+    /// Splits a joined body into two wings either side of the camera. Content laid out in
+    /// `contentWidth` can never reach the cutout: outer + content + clearance == wing.
+    public static func wingMetrics(bodyLength: CGFloat, cutoutWidth: CGFloat) -> WingMetrics {
+        let wing = max(0, (bodyLength - cutoutWidth) / 2)
+        let outer = min(cutoutFilletRadius + 8, wing)
+        let clearance = min(cutoutClearance, max(0, wing - outer))
+        return WingMetrics(
+            outerInset: outer,
+            contentWidth: max(0, wing - outer - clearance),
+            cutoutClearance: clearance
+        )
+    }
+
     /// The hover region around the folded tab is larger than the tab itself.
     public static let foldedHotZone: CGFloat = 12
 
@@ -273,12 +303,15 @@ public enum NotchLayout {
         if let cutout, edge == .top {
             // Joined to the hardware notch: wings either side of the camera.
             switch presentation {
+            // Each wing is sized so its content clears the camera by `cutoutClearance`
+            // (see `wingMetrics`): folded holds small eyes, peek eyes + name, stage eyes
+            // on the left and the live indicator on the right.
             case .folded:
-                return BodySize(length: cutout.width + 2 * 38, depth: cutout.height)
+                return BodySize(length: cutout.width + 2 * Self.foldedWing, depth: cutout.height)
             case .peek:
-                return BodySize(length: cutout.width + 2 * 96, depth: cutout.height)
+                return BodySize(length: cutout.width + 2 * Self.peekWing, depth: cutout.height)
             case .stage:
-                return BodySize(length: cutout.width + 2 * 112, depth: cutout.height)
+                return BodySize(length: cutout.width + 2 * Self.stageWing, depth: cutout.height)
             case .open:
                 return BodySize(length: max(460, cutout.width + 2 * 130), depth: cutout.height + 106)
             }

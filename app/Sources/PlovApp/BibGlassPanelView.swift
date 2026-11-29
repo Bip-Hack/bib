@@ -14,6 +14,10 @@ final class BibPanelPresentation {
     var focusRequest: Int = 0
     /// Text in the type-to-Bib field (owned here so the host can prefill or clear it).
     var draft: String = ""
+    /// The panel hangs from the notch (top edge): no gap, concave top corners, no second eyes.
+    var isAttachedToNotch: Bool = false
+    /// The notch is on screen and already shows BIP's eyes, so the panel never draws a second pair.
+    var notchCarriesEyes: Bool = false
 }
 
 /// Actions the panel can trigger. The host wires these to the engine.
@@ -26,6 +30,8 @@ struct BibGlassPanelActions {
     var toggleCompare: @MainActor () -> Void
     var tapMic: @MainActor () -> Void
     var panelFrameChanged: @MainActor (CGRect) -> Void
+    /// Takes away what BIP is showing on screen or saying (the notch's Clear, moved inside).
+    var clear: @MainActor () -> Void = {}
 }
 
 /// Motion tokens for the glass panel, measured from the Apple Intelligence reference and tuned
@@ -81,8 +87,18 @@ struct BibGlassPanelView: View {
             .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }) { frame in
                 actions.panelFrameChanged(frame)
             }
-            .scaleEffect(visible || reduceMotion ? 1 : 0.92, anchor: .top)
-            .offset(y: visible || reduceMotion ? 0 : -10)
+            // Attached to the notch, the black flows down out of it (a growing reveal from the
+            // top seam); floating, it materializes.
+            .mask(alignment: .top) {
+                Rectangle()
+                    .frame(
+                        width: width + 80,
+                        height: isAttached && !visible && !reduceMotion ? 18 : height + 120
+                    )
+                    .offset(y: -40)
+            }
+            .scaleEffect(visible || reduceMotion || isAttached ? 1 : 0.92, anchor: .top)
+            .offset(y: visible || reduceMotion || isAttached ? 0 : -10)
             .opacity(visible ? 1 : 0)
             .padding(.top, metrics.windowMargin)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -147,14 +163,49 @@ struct BibGlassPanelView: View {
 
     // MARK: - Panel shell
 
+    private var isAttached: Bool { presentation.isAttachedToNotch }
+    private var hidesEyes: Bool { presentation.isAttachedToNotch || presentation.notchCarriesEyes }
+
     @ViewBuilder
     private func panelBody(radius: CGFloat) -> some View {
-        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        let shape = BipPanelShape(cornerRadius: radius, ear: isAttached ? 12 : 0)
         ZStack {
             BibGlassBackground(reduceTransparency: reduceTransparency)
 
             if phase.showsWaveform && !isBarMode {
+                // Kept clear of the rounded corners and faded at both ends, so the glow never
+                // runs into (and gets cut by) the corner curve.
+                // Live test: hugging the bottom edge, the glow was cut flat by the panel's edge.
+                // It now floats between the speaker and keyboard buttons and fades out top and
+                // bottom, so nothing touches an edge.
                 BibEdgeWaveformView(phase: phase, reduceMotion: reduceMotion)
+                    .frame(height: 44)
+                    .mask(
+                        LinearGradient(
+                            stops: [
+                                .init(color: .clear, location: 0),
+                                .init(color: .black, location: 0.2),
+                                .init(color: .black, location: 0.86),
+                                .init(color: .clear, location: 1)
+                            ],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    )
+                    .padding(.horizontal, max(radius * 0.7, 64))
+                    .mask(
+                        LinearGradient(
+                            stops: [
+                                .init(color: .clear, location: 0),
+                                .init(color: .black, location: 0.18),
+                                .init(color: .black, location: 0.82),
+                                .init(color: .clear, location: 1)
+                            ],
+                            startPoint: .leading,
+                            endPoint: .trailing
+                        )
+                    )
+                    .padding(.bottom, 14)
                     .frame(maxHeight: .infinity, alignment: .bottom)
                     .transition(.opacity)
             }
@@ -168,7 +219,9 @@ struct BibGlassPanelView: View {
             }
         }
         .clipShape(shape)
-        .overlay(BibGlassRim(shape: shape, isDanger: isDangerApproval))
+        // The flared top corners sit outside the frame; fill them with the same black.
+        .background(shape.fill(BipInk.ink0))
+        .overlay(BibGlassRim(shape: shape, isDanger: isDangerApproval, fadesTop: isAttached))
         .compositingGroup()
         .shadow(color: .black.opacity(0.32), radius: 28, y: 16)
         .shadow(color: .black.opacity(0.18), radius: 3, y: 1)
@@ -179,11 +232,16 @@ struct BibGlassPanelView: View {
 
     private var typeBar: some View {
         HStack(spacing: 12) {
-            Button(action: actions.tapMic) {
-                BibPanelAvatar(mood: eyeMood, size: 30, reduceMotion: reduceMotion)
+            if hidesEyes {
+                // The notch carries BIP's eyes; the bar's own mic button sits on the right.
+                Color.clear.frame(width: 10, height: 1)
+            } else {
+                Button(action: actions.tapMic) {
+                    BibPanelAvatar(mood: eyeMood, size: 30, reduceMotion: reduceMotion)
+                }
+                .buttonStyle(.plain)
+                .help("Talk to BIP (or hold ⌥Space)")
             }
-            .buttonStyle(.plain)
-            .help("Talk to BIP (or hold ⌥Space)")
 
             inputField(placeholder: state.isTeachModeEnabled ? "Ask BIP how to do something" : "Ask BIP", fontSize: 18)
 
@@ -283,13 +341,40 @@ struct BibGlassPanelView: View {
 
             Spacer(minLength: 0)
 
-            Button(action: actions.tapMic) {
-                BibPanelAvatar(mood: eyeMood, size: 36, reduceMotion: reduceMotion)
-            }
-            .buttonStyle(.plain)
-            .help(state.isVoiceListening ? "Stop listening" : "Talk to BIP")
+            if !hidesEyes {
+                Button(action: actions.tapMic) {
+                    BibPanelAvatar(mood: eyeMood, size: 36, reduceMotion: reduceMotion)
+                }
+                .buttonStyle(.plain)
+                .help(state.isVoiceListening ? "Stop listening" : "Talk to BIP")
 
-            Spacer(minLength: 0)
+                Spacer(minLength: 0)
+            }
+
+            if BibNotchScene.hasClearable(state: state) {
+                // Clear lives inside the panel (never half over its edge).
+                Button(action: actions.clear) {
+                    HStack(spacing: 5) {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 9, weight: .bold))
+                        Text("Clear")
+                            .font(.system(size: 12, weight: .semibold))
+                    }
+                    .foregroundStyle(BipInk.bone.opacity(0.9))
+                    .padding(.horizontal, 12)
+                    .frame(height: metrics.controlDiameter - 8)
+                    .background(
+                        Capsule(style: .continuous)
+                            .fill(BipInk.ink2)
+                            .overlay(Capsule(style: .continuous).strokeBorder(BipInk.line, lineWidth: 0.5))
+                    )
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(BipPressStyle())
+                .padding(.top, 4)
+                .padding(.trailing, 8)
+                .help("Clear what BIP is showing")
+            }
 
             Button {
                 withAnimation(reduceMotion ? BibPanelMotion.reduced : BibPanelMotion.morph) {
@@ -566,6 +651,69 @@ struct BibGlassPanelView: View {
     }
 }
 
+// MARK: - Panel shape
+
+/// The panel body: a continuous rounded rectangle, or, when it hangs from the notch, a flat top
+/// whose corners flare outward (concave, like the notch's own) so notch and panel are one shape.
+struct BipPanelShape: InsettableShape {
+    var cornerRadius: CGFloat
+    /// Concave flare at the top corners; 0 means an ordinary rounded rectangle.
+    var ear: CGFloat = 0
+    var insetAmount: CGFloat = 0
+
+    var animatableData: AnimatablePair<CGFloat, CGFloat> {
+        get { AnimatablePair(cornerRadius, ear) }
+        set {
+            cornerRadius = newValue.first
+            ear = newValue.second
+        }
+    }
+
+    func path(in rect: CGRect) -> Path {
+        let r = rect.insetBy(dx: insetAmount, dy: insetAmount)
+        let corner = max(0, min(cornerRadius, r.width / 2, r.height / 2))
+        guard ear > 0.5 else {
+            return RoundedRectangle(cornerRadius: corner, style: .continuous).path(in: r)
+        }
+        let flare = min(ear, r.height / 3)
+        let handle = corner * 0.45
+        var path = Path()
+        path.move(to: CGPoint(x: r.minX - flare, y: r.minY))
+        path.addLine(to: CGPoint(x: r.maxX + flare, y: r.minY))
+        path.addCurve(
+            to: CGPoint(x: r.maxX, y: r.minY + flare),
+            control1: CGPoint(x: r.maxX + flare * 0.38, y: r.minY),
+            control2: CGPoint(x: r.maxX, y: r.minY + flare * 0.62)
+        )
+        path.addLine(to: CGPoint(x: r.maxX, y: r.maxY - corner))
+        path.addCurve(
+            to: CGPoint(x: r.maxX - corner, y: r.maxY),
+            control1: CGPoint(x: r.maxX, y: r.maxY - handle),
+            control2: CGPoint(x: r.maxX - handle, y: r.maxY)
+        )
+        path.addLine(to: CGPoint(x: r.minX + corner, y: r.maxY))
+        path.addCurve(
+            to: CGPoint(x: r.minX, y: r.maxY - corner),
+            control1: CGPoint(x: r.minX + handle, y: r.maxY),
+            control2: CGPoint(x: r.minX, y: r.maxY - handle)
+        )
+        path.addLine(to: CGPoint(x: r.minX, y: r.minY + flare))
+        path.addCurve(
+            to: CGPoint(x: r.minX - flare, y: r.minY),
+            control1: CGPoint(x: r.minX, y: r.minY + flare * 0.62),
+            control2: CGPoint(x: r.minX - flare * 0.38, y: r.minY)
+        )
+        path.closeSubpath()
+        return path
+    }
+
+    func inset(by amount: CGFloat) -> BipPanelShape {
+        var shape = self
+        shape.insetAmount += amount
+        return shape
+    }
+}
+
 // MARK: - Liquid black material
 
 /// Kept for hosts that still want a behind-window blur; the BIP panel itself is solid black.
@@ -597,14 +745,18 @@ struct BibGlassBackground: View {
 struct BibGlassRim<S: InsettableShape>: View {
     let shape: S
     var isDanger: Bool = false
+    /// Attached to the notch: no rim along the top seam, so notch and panel read as one shape.
+    var fadesTop: Bool = false
 
     var body: some View {
         shape
             .strokeBorder(
                 LinearGradient(
                     colors: isDanger
-                        ? [BipInk.danger.opacity(0.9), BipInk.danger.opacity(0.55)]
-                        : [Color.white.opacity(0.15), Color.white.opacity(0.05)],
+                        ? [BipInk.danger.opacity(fadesTop ? 0 : 0.9), BipInk.danger.opacity(0.75)]
+                        : (fadesTop
+                            ? [Color.white.opacity(0), Color.white.opacity(0.10)]
+                            : [Color.white.opacity(0.15), Color.white.opacity(0.05)]),
                     startPoint: .top,
                     endPoint: .bottom
                 ),

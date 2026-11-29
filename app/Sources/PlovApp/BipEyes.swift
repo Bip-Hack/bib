@@ -96,14 +96,14 @@ struct BipEyePose: VectorArithmetic, Sendable {
             pose[.dx] = 0.05
             pose[.life] = 0.6
         case .listening:
-            // Fully open tall capsules, a waveform between them.
-            pose[.height] = 1.15
+            // Fully open, taller, brighter capsules that breathe with the mic level. The eyes
+            // alone say "listening"; the live waveform lives in the notch's right wing.
+            pose[.height] = 1.18
             pose[.width] = 1.0
-            pose[.gap] = 2.5
-            pose[.glow] = 0.9
-            pose[.life] = 0.45
+            pose[.gap] = 1.15
+            pose[.glow] = 1.0
+            pose[.life] = 0.4
             pose[.listen] = 1
-            pose[.wave] = 1
         case .thinking:
             // Narrow and sliding sideways together.
             pose[.height] = 0.66
@@ -257,7 +257,8 @@ private struct BipEyesCanvas: View, Animatable {
         let pulse = allowsLife ? pose[.pulse] : 0
         let pulseScale = 1 - 0.22 * pulse + 0.34 * pulse * syllable
         let voiceLevel = max(0, min(1, level ?? (0.45 + 0.35 * sin(time * tau * 1.3) * sin(time * tau * 0.37))))
-        let listenScale = 1 + 0.22 * pose[.listen] * voiceLevel
+        // A subtle swell with the voice: a few percent of height, a little more light.
+        let listenScale = 1 + 0.09 * pose[.listen] * voiceLevel
 
         var hop = 0.0
         if let moodStart, allowsLife {
@@ -346,7 +347,7 @@ private struct BipEyesCanvas: View, Animatable {
         }
 
         context.opacity = max(0, min(1, pose[.opacity]))
-        let glow = max(0, pose[.glow])
+        let glow = max(0, pose[.glow]) * (1 + 0.35 * pose[.listen] * voiceLevel)
         let eyeAmount = 1 - min(1, arcAmount)
 
         func fillLight(_ path: Path, amount: Double, coreOpacity: Double) {

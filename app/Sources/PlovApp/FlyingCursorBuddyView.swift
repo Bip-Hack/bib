@@ -329,21 +329,14 @@ struct FlyingCursorBuddyView: View {
 
         // Position directional pointer tip along the vector from Bib toward the target center.
         let aimAngle = atan2(landing.lookTarget.y - position.y, landing.lookTarget.x - position.x)
-        let tipDistance: CGFloat = 23
+        let tipDistance: CGFloat = 33
         let tipOffset = CGSize(
             width: cos(aimAngle) * tipDistance,
             height: sin(aimAngle) * tipDistance
         )
 
         ZStack {
-            // Speech-synced warm/aurora halo ring when Bib is actively speaking at this target.
-            if speechPulse > 0.01 {
-                Circle()
-                    .stroke(palette.primary, lineWidth: 1.5)
-                    .frame(width: 48 + CGFloat(speechPulse) * 14, height: 48 + CGFloat(speechPulse) * 14)
-                    .blur(radius: 2.5)
-                    .opacity(0.24 + speechPulse * 0.42)
-            }
+            // (No halo ring: on the fur cat a hard circle read as a UI widget. Speaking shows in the eyes.)
 
             // Luminous Boreal directional pointer chevron aimed dead-center at target.
             // The droplet becomes the pointer: black, hairline rim, BIP's light at the tip.
@@ -358,9 +351,9 @@ struct FlyingCursorBuddyView: View {
                 .shadow(color: palette.primary.opacity(0.55), radius: 5)
                 .offset(tipOffset)
 
-            // BIP (black loaf, lidded eyes) with subtle flight bank & speed stretch.
+            // BIP (the Loaf cat, lidded eyes) with subtle flight bank & speed stretch.
             PlovGhostBuddyView(
-                size: isTeachMode ? 40 : 42,
+                size: isTeachMode ? 52 : 56,
                 posture: posture,
                 explicitEyeOffset: lookAtTarget,
                 tracksGlobalCursor: false,

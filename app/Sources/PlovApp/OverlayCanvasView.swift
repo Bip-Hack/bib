@@ -69,7 +69,9 @@ struct OverlayCanvasView: View {
             Color.clear
 
             if shouldRenderOverlay {
-                if !panelOwnsGlow {
+                // The notch is BIP's signal for listening, thinking and done. The window/screen
+                // edge beam stays only for the safety freeze, where a still red edge means stop.
+                if !panelOwnsGlow && state.beamMode == .alert {
                     perimeterOrWindowBeam
                         .transition(.opacity)
                 }
@@ -184,14 +186,8 @@ struct OverlayCanvasView: View {
                 .transition(.opacity)
             }
 
-            if let panelRect = localPanelRect {
-                BibActivationGlowView(
-                    activationCount: state.panelSession.activationCount,
-                    panelRect: panelRect,
-                    screenSize: screenFrame.size,
-                    theme: state.eyeTheme
-                )
-            }
+            // No screen-edge activation glow: the notch itself is BIP's signal, and a light
+            // sweeping in from the screen border read as a glitch in live use.
         }
         .frame(width: screenFrame.width, height: screenFrame.height)
         .environment(\.bipEyeTheme, state.eyeTheme)

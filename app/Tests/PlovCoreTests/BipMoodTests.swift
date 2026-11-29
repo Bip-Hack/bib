@@ -48,3 +48,51 @@ struct BipMoodTests {
         #expect(BipEyeTheme.load(from: defaults) == .porcelain)
     }
 }
+
+@Suite("NotchAnswerLayout")
+struct NotchAnswerLayoutTests {
+    @Test("Short replies fit in the notch, long ones go to the panel")
+    func fitRule() {
+        #expect(NotchAnswerLayout.fits("Not much, just keeping your screen company. What's up with you?"))
+        #expect(!NotchAnswerLayout.fits(String(repeating: "This is a long answer that keeps going. ", count: 8)))
+        #expect(!NotchAnswerLayout.fits("One\nTwo\nThree\nFour\nFive"))
+        #expect(!NotchAnswerLayout.fits("   "))
+    }
+
+    @Test("Notch answer height follows the text and stays bounded")
+    func depthFollowsText() {
+        let one = NotchAnswerLayout.depth(for: "Hi.", headerBand: 32)
+        let three = NotchAnswerLayout.depth(for: String(repeating: "word ", count: 30), headerBand: 32)
+        #expect(one < three)
+        #expect(three <= 32 + CGFloat(NotchAnswerLayout.maxLines) * NotchAnswerLayout.lineHeight + 60)
+        #expect(NotchAnswerLayout.depth(for: "Hi.", headerBand: 0) >= 30)
+    }
+}
+
+@Suite("Notch wings")
+struct NotchWingTests {
+    /// MacBook Air 15": the camera cutout is about 200 pt wide.
+    private let air15 = HardwareCutout(width: 200, height: 32)
+
+    @Test("Wing content never reaches the camera cutout", arguments: [
+        NotchPresentation.folded, .peek, .stage, .open
+    ])
+    func wingsClearCutout(presentation: NotchPresentation) {
+        let body = NotchLayout.bodySize(edge: .top, presentation: presentation, cutout: air15)
+        let wings = NotchLayout.wingMetrics(bodyLength: body.length, cutoutWidth: air15.width)
+        let wing = (body.length - air15.width) / 2
+        #expect(wings.outerInset + wings.contentWidth + wings.cutoutClearance == wing)
+        #expect(wings.cutoutClearance >= 10)
+    }
+
+    @Test("Each wing has room for what it shows")
+    func wingsFitTheirContent() {
+        func content(_ presentation: NotchPresentation) -> CGFloat {
+            let body = NotchLayout.bodySize(edge: .top, presentation: presentation, cutout: air15)
+            return NotchLayout.wingMetrics(bodyLength: body.length, cutoutWidth: air15.width).contentWidth
+        }
+        #expect(content(.folded) >= 24)   // small eyes / status dot
+        #expect(content(.peek) >= 76)     // eyes + "BIP", keycap
+        #expect(content(.stage) >= 62)    // listening eyes, live indicator
+    }
+}

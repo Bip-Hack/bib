@@ -203,10 +203,30 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
                 },
                 onToggleCompareMode: { [weak self] in
                     self?.toggleCompareModeAndSync()
+                },
+                onFoldAnswer: { [weak self] in
+                    self?.glassPanelController?.foldNotchAnswer()
+                },
+                onExpandAnswer: { [weak self] in
+                    self?.glassPanelController?.expandNotchAnswer()
+                },
+                onStopSpeaking: { [weak self] in
+                    self?.glassPanelController?.stopSpeaking()
                 }
             )
         )
         self.notchController = notchController
+        // Answers grow out of the notch; the panel, when needed, hangs from it.
+        glassPanelController.notchAnchor = { [weak notchController] in
+            notchController?.panelAnchor
+        }
+        glassPanelController.notchHostsAnswers = { [weak notchController, weak self] in
+            guard let notchController, let self else { return false }
+            return self.state.dockMode == .notch && notchController.isVisible && notchController.hostsAnswers
+        }
+        glassPanelController.onClear = { [weak self] in
+            self?.clearFromNotch()
+        }
         // Clicking the notch opens the glass panel out of it.
         notchController.chatPanel = glassPanelController
         glassPanelController.approvalIsDockedInNotch = { [weak self] in
@@ -376,6 +396,17 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
         }
 
         // `BIB_PANEL_DEMO=voice|typed|approval` picks the scenario (`1` means voice).
+        // `BIB_PREVIEW=teach|beam` starts the same preview as the menu item, for live testing.
+        if let preview = ProcessInfo.processInfo.environment["BIB_PREVIEW"], !preview.isEmpty {
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .seconds(1.5))
+                switch preview {
+                case "beam": self?.cycleDemoPreviewAndSync()
+                default: self?.startDemoTeachPreviewAndSync()
+                }
+            }
+        }
+
         if let demoFlag = ProcessInfo.processInfo.environment["BIB_PANEL_DEMO"], !demoFlag.isEmpty {
             let kind = BibGlassPanelController.DemoKind(rawValue: demoFlag) ?? .voice
             Task { @MainActor [weak self] in

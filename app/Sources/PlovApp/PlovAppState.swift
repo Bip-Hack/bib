@@ -42,6 +42,7 @@ public struct CommandAnswer: Sendable, Equatable {
     public var llmMs: Int?
     public var modelName: String?
     public var query: String?
+    public var sourceLabel: String? = nil
 }
 
 /// Shared UI state for the Plov macOS shell.
@@ -76,6 +77,8 @@ final class PlovAppState {
     /// The glass panel is on screen. While it owns the conversation, the screen-edge glow
     /// flows into it instead of lingering as a perimeter beam.
     var isGlassPanelOpen: Bool = false
+    /// A short answer is growing out of the notch itself (instead of the glass panel).
+    var isNotchAnswerVisible: Bool = false
     let panelSession = BibPanelSession()
     var isCommandSubmitting: Bool = false
     var isApprovalExecuting: Bool = false
@@ -618,7 +621,9 @@ final class PlovAppState {
         }
 
         let lowerAction = event.action?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
-        if lowerAction == "answer" || lowerAction == "speak" || lowerAction == "web_search" {
+        // Browser mode results (page summaries, tab lists, guides) reuse the answer card with their online/offline label.
+        let isBrowserResult = lowerAction.hasPrefix("browser_")
+        if lowerAction == "answer" || lowerAction == "speak" || lowerAction == "web_search" || isBrowserResult {
             let replyText = (event.text?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
                 ? event.text
                 : event.speech)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -631,7 +636,8 @@ final class PlovAppState {
                     latencyMs: event.latencyMs,
                     llmMs: event.llmMs,
                     modelName: event.model,
-                    query: event.query
+                    query: event.query,
+                    sourceLabel: event.sourceLabel
                 )
             }
         }
@@ -644,7 +650,7 @@ final class PlovAppState {
                     ? 6500
                     : ((lowerAction == "teach")
                         ? 2600
-                        : ((lowerAction == "point" || lowerAction == "highlight") ? 3600 : 1800))
+                        : ((lowerAction == "point" || lowerAction == "highlight" || lowerAction == "browser_guide" || lowerAction == "browser_find") ? 3600 : 1800))
                 scheduleDoneAutoFade(delayMs: fadeMs)
             }
         }
