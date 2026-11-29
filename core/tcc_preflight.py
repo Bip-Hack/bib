@@ -11,6 +11,12 @@ G37: it also reports the microphone and camera authorization of the same respons
 "authorized" / "not_determined" / "denied" / "restricted". Under the hardened runtime a missing
 com.apple.security.device.audio-input entitlement makes tccd deny the mic silently; deploy_mbp.sh --stage refuses
 anything but "authorized".
+
+G21: a granted preflight is not a capture (29.11 08:08, 5079caf: CGPreflightScreenCaptureAccess said true for a
+whole BipNative life while every capture was "declined"). So when the preflight says granted, it also takes one
+real capture in this same TCC context: `screencapture -x` of a 1x1 pixel region into a private temp file that is
+deleted at once (no pixels kept, never a prompt: it only runs after the grant is confirmed). Result:
+"screencapture_ok" true / false, null when skipped. BIP_TCC_CAPTURE_PROBE=0 skips it (tests).
 """
 
 from __future__ import annotations
@@ -18,7 +24,10 @@ from __future__ import annotations
 import ctypes
 import json
 import os
+import subprocess
 import sys
+import tempfile
+from collections.abc import Callable
 
 _FRAMEWORKS = {
     "ApplicationServices": "/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices",
@@ -84,12 +93,39 @@ def media_status() -> dict[str, str | None]:
     return out
 
 
+Runner = Callable[[list[str]], int]
+
+
+def _run_quiet(argv: list[str]) -> int:
+    return subprocess.run(argv, capture_output=True, timeout=8, check=False).returncode
+
+
+def screencapture_probe(trusted: bool | None, runner: Runner = _run_quiet) -> bool | None:
+    """One real 1x1-pixel capture in this process's TCC context; None when the preflight did not say granted."""
+    if trusted is not True:
+        return None
+    fd, path = tempfile.mkstemp(prefix="bip_tcc_probe_", suffix=".png")
+    os.close(fd)
+    os.unlink(path)  # screencapture must create it; a leftover empty file would read as success
+    try:
+        rc = runner(["/usr/sbin/screencapture", "-x", "-R0,0,1,1", "-t", "png", path])
+        return rc == 0 and os.path.exists(path) and os.path.getsize(path) > 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+    finally:
+        if os.path.exists(path):
+            os.unlink(path)
+
+
 def format_line(result: dict[str, bool | str | None]) -> str:
     return "[tcc] " + json.dumps({"pid": os.getpid(), "ppid": os.getppid(), **result}, sort_keys=True)
 
 
 def main() -> int:
-    print(format_line({**preflight(), **media_status()}), flush=True)
+    res: dict[str, bool | str | None] = {**preflight(), **media_status()}
+    if os.environ.get("BIP_TCC_CAPTURE_PROBE", "1") != "0":
+        res["screencapture_ok"] = screencapture_probe(res.get("screen_capture_trusted"))  # type: ignore[arg-type]
+    print(format_line(res), flush=True)
     return 0
 
 

@@ -191,3 +191,22 @@ def test_mic_on_deploy_checks_entitlement_and_authorization() -> None:
     assert body.index("signed WITHOUT") < body.index('log "[6/8] restart')
     assert "MIC NOT AUTHORIZED for Bip.app" in body and '[ "$MIC_STATUS" != "authorized" ]' in body
     assert "ents=%s" in body and '"mic_status")' in body
+
+
+def test_real_capture_probe_after_restart_with_one_retry() -> None:
+    """G21 (17176 08:22 F3): preflight true + every capture "declined" for a whole BipNative life; the stamp lied."""
+    body = SCRIPT.read_text()
+    assert "c.capture_window(wid, max_dimension=64, include_base64=False)" in body  # metadata only, no pixels
+    assert 'snap.get("bundle_id") == "dev.plovhack.bip"' in body  # never Bip's own window (needs no TCC)
+    assert body.count("capture_probe; capture_state") == 2, "probe, and re-probe after the one restart"
+    assert 'if [ "$CAPTURE" = "fail" ]; then' in body and "restarting the stack once (G21)" in body
+    assert "capture=%s" in body and '"capture": {"state": capture' in body
+    assert body.index("capture_probe; capture_state") < body.index('MIC_STATUS="$(printf')  # final [tcc] line
+
+
+def test_bip_repo_override_runs_a_private_copy(tmp_path: pathlib.Path) -> None:
+    copy = tmp_path / "deploy_copy.sh"
+    copy.write_text(SCRIPT.read_text())
+    res = subprocess.run([BASH, str(copy), "--ref", "no-such-ref-xyz"], capture_output=True, text=True, timeout=20,
+                         check=False, env={**os.environ, "BIP_REPO": str(REPO)})
+    assert res.returncode == 2 and "unknown ref" in res.stderr  # resolved against REPO, not the copy's folder

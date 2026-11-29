@@ -28,6 +28,13 @@ One command, no click: `scripts/deploy_mbp.sh [--ref <commit|tag>]` (default `HE
   entitlement stops the deploy before any restart, and a `mic_status` other than `authorized` fails it loudly with
   the fix (Allow the prompt, or System Settings > Privacy & Security > Microphone > Bip), then `--stage --force`. Log: `daemon.log`
   (`qa_daemon.log` is a link to it).
+- **Real captures after the restart** (G21): a granted preflight once coexisted with "The user declined TCCs"
+  captures for a whole BipNative life. So the deploy captures for real in Bip.app's context: BipNative
+  `capture_window` of an on-screen window of another app (64 px, metadata only, no pixels kept) and the daemon-context
+  1x1 `screencapture` that `core.tcc_preflight` reports as `screencapture_ok`. A failure restarts the stack once; the
+  stamp says `capture=ok`, `capture=fail` or `capture=partial:...` (for example no on-screen window to capture).
+- `BIP_REPO=<checkout>` runs a private copy of the script against the checkout (the auto-deploy loop runs
+  `git show main:scripts/deploy_mbp.sh`), so editing the working-tree script never changes a running deploy.
 - Waits for `~/Library/Caches/Bip/gui.lock` (live sweeps) before restarting; holds `deploy.lock` against parallel
   deploys; rolls `core/` back and restarts the previous daemon if the new one does not start.
 - Proof of what runs: `~/Projects/bip/DEPLOYED` (one line: sha, time, model dir, BipNative cdhash, daemon pid, gate,

@@ -31,7 +31,10 @@
 #      mic on (--stage) a mic_status other than "authorized" fails the deploy loudly (G37).
 #   7. Verifies: BipNative health (pid, accessibility, screen recording), daemon log shows the model loaded,
 #      a harmless text_command round trip on ui.sock; if the daemon does not come up, core/ is rolled back to
-#      the backup and the previous daemon command is restarted (exit 1).
+#      the backup and the previous daemon command is restarted (exit 1). Then REAL captures (G21: a granted
+#      preflight once coexisted with "user declined" captures for a whole BipNative life): BipNative capture_window
+#      of an on-screen window of another app (metadata only, no pixels kept) + the daemon-context 1x1 screencapture
+#      in the [tcc] line. A failure restarts the stack once; if it persists the stamp says capture=fail.
 #   8. Writes ~/Projects/bip/DEPLOYED (sha, time, model, BipNative cdhash, daemon pid, entitlements, TCC incl. mic) +
 #      DEPLOYED.json and prints the running commit, PIDs, start times and signature.
 #
@@ -83,7 +86,9 @@ for f in ${DFLAGS}; do
   case "$f" in --no-mic|--no-tts|--offline|--online) ;; *) echo "deploy: bad --daemon-flags token $f" >&2; exit 2;; esac
 done
 
-REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# BIP_REPO: run a private copy of this script (e.g. `git show main:scripts/deploy_mbp.sh`) against the checkout, so
+# an edit of the working-tree script can never change a deploy that is already running.
+REPO="${BIP_REPO:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 SHA="$(git -C "${REPO}" rev-parse --verify --quiet "${REF}^{commit}")" || { echo "deploy: unknown ref ${REF}" >&2; exit 2; }
 SHORT="${SHA:0:7}"
 SUBJECT="$(git -C "${REPO}" log -1 --format=%s "${SHA}")"
@@ -334,22 +339,20 @@ if ! wait_stack "$MARK"; then
 fi
 sleep 1.5
 
-NPID="$(pgrep -u "$UIDN" -f "$NPAT" | head -1 || true)"
-DPID="$(pgrep -u "$UIDN" -f "$DPAT" | head -1 || true)"
-OPID="$(pgrep -u "$UIDN" -f "$OPAT" | head -1 || true)"
-DPPID="$(ps -o ppid= -p "${DPID:-1}" | tr -d ' ')"; OPPID="$(ps -o ppid= -p "${OPID:-1}" | tr -d ' ')"
-if [ -z "$NPID" ] || [ "$DPPID" != "$NPID" ]; then
-  echo "deploy: daemon $DPID is not a child of BipNative $NPID (ppid $DPPID): TCC would not be Bip.app's" >&2; exit 1
-fi
-PARENTAGE="daemon<-BipNative"; [ "$OPPID" = "$NPID" ] && PARENTAGE="$PARENTAGE,overlay<-BipNative"
-TCC_LINE="$(tail -n +"$MARK" "$DLOG" | grep -m1 '^\[tcc\] ' | cut -c7- || true)"; [ -n "$TCC_LINE" ] || TCC_LINE='{}'
+read_stack() { # sets NPID DPID OPID PARENTAGE TCC_LINE from the launch that wrote daemon.log after line $MARK
+  NPID="$(pgrep -u "$UIDN" -f "$NPAT" | head -1 || true)"
+  DPID="$(pgrep -u "$UIDN" -f "$DPAT" | head -1 || true)"
+  OPID="$(pgrep -u "$UIDN" -f "$OPAT" | head -1 || true)"
+  DPPID="$(ps -o ppid= -p "${DPID:-1}" | tr -d ' ')"; OPPID="$(ps -o ppid= -p "${OPID:-1}" | tr -d ' ')"
+  if [ -z "$NPID" ] || [ "$DPPID" != "$NPID" ]; then
+    echo "deploy: daemon $DPID is not a child of BipNative $NPID (ppid $DPPID): TCC would not be Bip.app's" >&2; exit 1
+  fi
+  PARENTAGE="daemon<-BipNative"; [ "$OPPID" = "$NPID" ] && PARENTAGE="$PARENTAGE,overlay<-BipNative"
+  TCC_LINE="$(tail -n +"$MARK" "$DLOG" | grep -m1 '^\[tcc\] ' | cut -c7- || true)"; [ -n "$TCC_LINE" ] || TCC_LINE='{}'
+}
+read_stack
 case "$TCC_LINE" in *'"ax_trusted": false'*|*'"post_event_trusted": false'*)
   log "WARN daemon-context TCC is not fully granted: $TCC_LINE";; esac
-MIC_STATUS="$(printf '%s' "$TCC_LINE" | python3 -c 'import json, sys
-try:
-    print(json.load(sys.stdin).get("mic_status") or "unknown")
-except ValueError:
-    print("unknown")')"
 
 log "[7/8] verify"
 VERIFY="$(.venv/bin/python - "$ROOT" "$NATIVE_SOCK" "$UI_SOCK" <<'PY'
@@ -391,9 +394,83 @@ PY
 )" || VERIFY='{"error":"verify script failed"}'
 echo "  $VERIFY"
 
-python3 - "$ROOT/DEPLOYED.json" "$SHA" "$SUBJECT" "$MODEL" "$DPID" "$NPID" "$OPID" "$AUTH" "$VERIFY" "$FLAGS_STR" "$GATED" "$PARENTAGE" "$TCC_LINE" "$ENTS" <<'PY'
+# G21: real captures in Bip.app's TCC context (outputs go to files: bash 3.2 vs heredocs inside $(...))
+capture_probe() { # -> $C/capture_probe.json {"native": ok|fail|skip|error, "app", "window_id", "detail"}
+  .venv/bin/python - "$ROOT" "$NATIVE_SOCK" > "$C/capture_probe.json" 2>/dev/null <<'PY' || echo '{"native": "error"}' > "$C/capture_probe.json"
+import asyncio, json, sys
+sys.path.insert(0, sys.argv[1])
+from core.daemon import NativeUDSClient
+
+async def main() -> None:
+    c = NativeUDSClient(sys.argv[2])
+    res = {"native": "skip", "detail": "no on-screen window of another app"}
+    try:
+        for app in (None, "Finder", "Terminal", "Notes", "Safari", "Google Chrome", "TextEdit"):
+            try:  # snapshot is read-only (never activates an app)
+                snap = await (c.snapshot(app=app, max_elements=1) if app else c.snapshot(max_elements=1))
+            except Exception:
+                continue
+            wid = int(snap.get("window_id") or 0)
+            if not wid or snap.get("bundle_id") == "dev.plovhack.bip":
+                continue
+            cap = await c.capture_window(wid, max_dimension=64, include_base64=False)
+            good = bool(cap.get("ok")) and int(cap.get("width") or 0) > 0
+            res = {"native": "ok" if good else "fail", "app": snap.get("front_app"), "window_id": wid,
+                   "detail": str(cap.get("error") or "")[:160]}
+            break
+    finally:
+        await c.close()
+    print(json.dumps(res))
+
+asyncio.run(main())
+PY
+}
+capture_state() { # capture_probe.json + [tcc] screencapture_ok -> ok | fail | partial:...
+  printf '%s' "$TCC_LINE" > "$C/capture_tcc.json"
+  python3 - "$C/capture_probe.json" "$C/capture_tcc.json" > "$C/capture_state.txt" <<'PY'
+import json, sys
+def load(p):
+    try:
+        return json.load(open(p))
+    except (OSError, ValueError):
+        return {}
+native = load(sys.argv[1]).get("native", "error")
+shot = load(sys.argv[2]).get("screencapture_ok")
+if native == "fail" or shot is False:
+    print("fail")
+elif native == "ok" and shot is True:
+    print("ok")
+else:
+    print("partial:native=" + str(native) + ",screencapture=" + str(shot))
+PY
+  CAPTURE="$(cat "$C/capture_state.txt")"; CAPJ="$(cat "$C/capture_probe.json")"
+}
+capture_probe; capture_state
+if [ "$CAPTURE" = "fail" ]; then
+  log "WARN capture declined ($CAPJ; [tcc] $TCC_LINE): restarting the stack once (G21)"
+  stop "$NPAT"; stop "$DPAT"; stop "$OPAT"; rm -f "$NATIVE_SOCK" "$UI_SOCK"
+  MARK=$(( $(wc -l < "$DLOG") + 1 ))
+  launch_app "$MODEL" "$FLAGS_STR"
+  wait_stack "$MARK" || { echo "deploy: stack did not come back after the G21 capture restart" >&2; exit 1; }
+  sleep 1.5
+  read_stack
+  capture_probe; capture_state
+  [ "$CAPTURE" = "fail" ] && log "WARN capture=fail persists after one restart: screenshots and vision are dead ($CAPJ)"
+fi
+log "capture=$CAPTURE $CAPJ"
+MIC_STATUS="$(printf '%s' "$TCC_LINE" | python3 -c 'import json, sys
+try:
+    print(json.load(sys.stdin).get("mic_status") or "unknown")
+except ValueError:
+    print("unknown")')"
+
+python3 - "$ROOT/DEPLOYED.json" "$SHA" "$SUBJECT" "$MODEL" "$DPID" "$NPID" "$OPID" "$AUTH" "$VERIFY" "$FLAGS_STR" "$GATED" "$PARENTAGE" "$TCC_LINE" "$ENTS" "$CAPTURE" "$CAPJ" <<'PY'
 import json, sys, time
-p, sha, subj, model, d, n, o, auth, verify, flags, gated, parentage, tcc, ents = sys.argv[1:]
+p, sha, subj, model, d, n, o, auth, verify, flags, gated, parentage, tcc, ents, capture, capj = sys.argv[1:]
+try:
+    capj_v = json.loads(capj)
+except ValueError:
+    capj_v = {"raw": capj}
 try:
     tcc_v = json.loads(tcc)
 except ValueError:
@@ -404,7 +481,8 @@ except ValueError:
     v = {"raw": verify}
 rec = {"sha": sha, "subject": subj, "deployed_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "model": model,
        "daemon_flags": flags.split(), "pids": {"daemon": d, "bipnative": n, "overlay": o},
-       "bip_app_authority": auth, "entitlements": [e for e in ents.split(",") if e], "verify": v, "gate": gated, "parentage": parentage, "daemon_tcc": tcc_v,
+       "bip_app_authority": auth, "entitlements": [e for e in ents.split(",") if e], "verify": v,
+       "capture": {"state": capture, "native": capj_v}, "gate": gated, "parentage": parentage, "daemon_tcc": tcc_v,
        "responsible_process": "Bip.app (dev.plovhack.bip): daemon is a child of BipNative launched by LaunchServices",
        "launch": "app mode (Bip.app spawns daemon + overlay)", "daemon_log": "~/Library/Caches/Bip/daemon.log"}
 open(p, "w").write(json.dumps(rec, indent=2) + "\n")
@@ -413,10 +491,10 @@ CDHASH="$(codesign -dvvv /Applications/Bip.app 2>&1 | awk -F= '/^CDHash=/{h=$2} 
 TCC_SHORT="$(printf '%s' "$TCC_LINE" | python3 -c 'import json,sys
 try: d=json.load(sys.stdin)
 except ValueError: d={}
-print(",".join(f"{k}={d.get(k)}" for k in ("ax_trusted","post_event_trusted","screen_capture_trusted","mic_status")))')"
-printf 'sha=%s at=%s model=%s bipnative_cdhash=%s daemon_pid=%s gate=%s launch=app-mode responsible=Bip.app flags=%s ents=%s tcc=%s subject=%s\n' \
-  "$SHA" "$(date '+%FT%T%z')" "$MODEL" "$CDHASH" "$DPID" "$GATED" "${FLAGS_STR// /,}" "${ENTS:-none}" "$TCC_SHORT" "$SUBJECT" > "$ROOT/DEPLOYED"
-echo "$(date '+%F %T') $SHORT gate=$GATED $PARENTAGE model=$MODEL daemon=$DPID native=$NPID overlay=$OPID verify=$VERIFY" >> "$C/deploy.log"
+print(",".join(f"{k}={d.get(k)}" for k in ("ax_trusted","post_event_trusted","screen_capture_trusted","screencapture_ok","mic_status")))')"
+printf 'sha=%s at=%s model=%s bipnative_cdhash=%s daemon_pid=%s gate=%s launch=app-mode responsible=Bip.app flags=%s ents=%s capture=%s tcc=%s subject=%s\n' \
+  "$SHA" "$(date '+%FT%T%z')" "$MODEL" "$CDHASH" "$DPID" "$GATED" "${FLAGS_STR// /,}" "${ENTS:-none}" "$CAPTURE" "$TCC_SHORT" "$SUBJECT" > "$ROOT/DEPLOYED"
+echo "$(date '+%F %T') $SHORT gate=$GATED $PARENTAGE capture=$CAPTURE model=$MODEL daemon=$DPID native=$NPID overlay=$OPID verify=$VERIFY" >> "$C/deploy.log"
 
 log "[8/8] RUNNING ON MBP: $SHORT \"$SUBJECT\""
 ps -o pid=,lstart=,command= -p "${DPID:-1}","${NPID:-1}","${OPID:-1}" | cut -c1-200 | sed 's/^/  /'
