@@ -473,6 +473,13 @@ def resolve_teach_steps(
     return resolved
 
 
+# Intra-beat drawing order, in ms after the beat starts. The arrow leads and its head rides
+# the drawing tip; the spotlight fades in as the head nears the target; the ring is drawn
+# once the arrow lands; the badge arrives last. The macOS overlay mirrors these defaults
+# in `OverlayAnnotation.defaultRevealDelayMs(for:)`.
+REVEAL_DELAY_MS: dict[str, int] = {"arrow": 0, "spotlight": 140, "ring": 220, "step_badge": 320}
+
+
 def build_annotations_for_steps(
     steps: list[TeachStep],
     active_step_index: int = 0,
@@ -507,7 +514,7 @@ def build_annotations_for_steps(
                 status=status,
                 color=color,
                 beat_index=idx,
-                reveal_delay_ms=90,
+                reveal_delay_ms=REVEAL_DELAY_MS["spotlight"],
             )
         )
 
@@ -524,7 +531,7 @@ def build_annotations_for_steps(
                     status=status,
                     color=color,
                     beat_index=idx,
-                    reveal_delay_ms=130,
+                    reveal_delay_ms=REVEAL_DELAY_MS["ring"],
                 )
             )
 
@@ -540,7 +547,7 @@ def build_annotations_for_steps(
                 status=status,
                 color=color,
                 beat_index=idx,
-                reveal_delay_ms=0,
+                reveal_delay_ms=REVEAL_DELAY_MS["arrow"],
             )
         )
 
@@ -556,7 +563,7 @@ def build_annotations_for_steps(
                 status=status,
                 color=color,
                 beat_index=idx,
-                reveal_delay_ms=210,
+                reveal_delay_ms=REVEAL_DELAY_MS["step_badge"],
             )
         )
 

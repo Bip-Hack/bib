@@ -397,6 +397,7 @@ private struct TargetAXHighlightView: View {
             ? max(topSafeInset + 36, expanded.minY - 32)
             : min(screenSize.height - 34, expanded.maxY + (preferCaptionBelow ? 56 : 36))
         let captionX = min(max(expanded.midX, 210), max(210, screenSize.width - 210))
+        let brackets = TargetCornerBracketsShape(cornerRadius: 12, armLength: min(14, min(expanded.width, expanded.height) * 0.28))
 
         ZStack(alignment: .topLeading) {
             // Animation 3: Calm outward luminous focus ripple before/while Plovik points or acts.
@@ -423,9 +424,13 @@ private struct TargetAXHighlightView: View {
                     .fill(palette.primary.opacity(0.08))
             )
             .overlay(
-                TargetCornerBracketsShape(cornerRadius: 12, armLength: min(14, min(expanded.width, expanded.height) * 0.28))
-                    .stroke(palette.highlight.opacity(0.92), style: StrokeStyle(lineWidth: 2.0, lineCap: .round))
-                    .shadow(color: palette.secondary.opacity(0.7), radius: 4)
+                ZStack {
+                    // Dark casing: the near-white brackets otherwise vanish on white documents.
+                    brackets.stroke(Color.black.opacity(0.35), style: StrokeStyle(lineWidth: 4.2, lineCap: .round))
+                    brackets
+                        .stroke(palette.highlight.opacity(0.92), style: StrokeStyle(lineWidth: 2.0, lineCap: .round))
+                        .shadow(color: palette.secondary.opacity(0.7), radius: 4)
+                }
             )
             .position(x: expanded.midX, y: expanded.midY)
 
@@ -488,6 +493,8 @@ private struct TargetAXHighlightView: View {
 
 /// Calm dual-ring luminous focus ripple radiating outward from an acquired AXUIElement frame.
 /// Completely freezes to a subtle static aura when `accessibilityReduceMotion` is active.
+/// Runs at 30fps with no blur filter: the rings expand slowly, and the GPU is shared with
+/// `llama-server`.
 private struct TargetFocusRippleView: View {
     let size: CGSize
     let cornerRadius: CGFloat
@@ -502,7 +509,7 @@ private struct TargetFocusRippleView: View {
                 .blur(radius: 3)
                 .allowsHitTesting(false)
         } else {
-            TimelineView(.animation(minimumInterval: 1.0 / 60.0)) { timeline in
+            TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { timeline in
                 let elapsed = timeline.date.timeIntervalSinceReferenceDate
                 let period = palette.isPulsing ? 1.45 : 1.90
                 let p1 = (elapsed / period).truncatingRemainder(dividingBy: 1.0)
@@ -535,7 +542,6 @@ private struct TargetFocusRippleView: View {
                 lineWidth: lineWidth
             )
             .frame(width: size.width + extraW, height: size.height + extraH)
-            .blur(radius: 1.5 + CGFloat(eased) * 4.5)
             .opacity(opacity)
     }
 }
