@@ -21,6 +21,7 @@ BIP runs two 2B models distilled with Distil Labs on your Mac, acts in a quarter
   <img src="https://img.shields.io/badge/cost%20per%20turn-%240-2ea44f" alt="Cost per turn: $0">
   <img src="https://img.shields.io/badge/tests-407%20%2B%202%2C090-blue" alt="407 app, engine, UI and data tests plus 2,090 executor tests">
   <img src="https://img.shields.io/badge/license-MIT-blue" alt="MIT license">
+  <a href="https://github.com/Bip-Hack/bib/actions/workflows/aikido-security.yml"><img src="https://github.com/Bip-Hack/bib/actions/workflows/aikido-security.yml/badge.svg" alt="Security CI"></a>
 </p>
 
 <p align="center">
@@ -32,13 +33,15 @@ BIP runs two 2B models distilled with Distil Labs on your Mac, acts in a quarter
   <a href="#how-we-test">How we test</a> ·
   <a href="#safety-by-design">Safety</a> ·
   <a href="#where-this-goes">Where this goes</a> ·
-  <a href="#demo">Demo</a>
+  <a href="#demo">Demo</a> ·
+  <a href="EVIDENCE.md">Evidence index</a>
 </p>
 
 Hold `⌥Space` and talk.
 BIP reads the app in front of you through macOS Accessibility (text, never screenshots), and small models we distilled with Distil Labs decide what to do on your Mac's GPU.
 It points at the real button, asks before it presses anything, and freezes crimson behind a one-time code when a request is destructive or the screen hides a prompt injection.
 Turn Wi-Fi off and nothing in that loop changes, because nothing in that loop ever needed it.
+Every number in this README maps to the file that proves it in [`EVIDENCE.md`](EVIDENCE.md).
 
 ![BIP's states in the MacBook notch, rendered by the real app: idle, listening, thinking, pointing, speaking, asking first, blocked, plus the Loaf buddy moods](assets/readme/bip-states.jpg)
 

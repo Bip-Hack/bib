@@ -1,0 +1,31 @@
+# BIP
+
+> An AI assistant for every Mac user that lives in the MacBook notch and runs fully offline. Small models distilled with Distil Labs (Qwen3.5-2B by default, nothing above 4B by default) read the frontmost app's Accessibility tree as text, point at or press the right control, ask before acting, and freeze risky requests behind a one-time code. $0 per command, no screenshots, no network needed.
+
+Key facts (each one is proven by a file listed in EVIDENCE.md):
+
+- Executor (21 native macOS tools, Andrii Boiko's Distil Iter 5 Qwen3.5-2B, MLX): 85.9% exact on 192 held-out rows vs its teacher Gemini 4 Neon 83.9%; 86.7% on 60 agentic flows vs Claude Opus 5.5 60.0% and GPT-6 Astra 61.7%; 13.6% untrained; p50 211-259 ms; $0 vs $0.78-$28.22 per 1k commands in the cloud.
+- Screen decider (BIP's Qwen3.5-2B + Distil LoRA, llama.cpp Metal): 98-99% exact and 100% safety recall with 0% false blocks on 100 locked screens with 25 traps; untrained 57% / 20%; its Distil teacher Kimi K3 97% / 92%.
+- Test sets: 132 hand-written commands (never trained on, 0 overlap); teacher-written suites are labelled as such; leakage checked by distil/validate_dataset.py.
+- Real app: 70/70 end-to-end scenarios (docs/demo-readiness.md).
+- Distil Labs spend: $7.10 (executor) + $94.12 (screen decider and drawing models).
+
+## Start here
+
+- [README.md](README.md): what it is, install, results, safety
+- [EVIDENCE.md](EVIDENCE.md): every claim mapped to the file that proves it
+- [AGENTS.md](AGENTS.md): architecture contracts and rules for coding agents
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): endpoints, Contract v2, privacy guarantees
+
+## Run it
+
+- Install and start: `git clone https://github.com/Bip-Hack/bib && cd bib && ./start-sample.sh --download-2b`
+- Non-interactive: `./start-sample.sh --download-2b --no-app --no-ui &`, then `curl -sf http://127.0.0.1:8765/api/health`
+- Smoke test that presses nothing: `curl -s -X POST http://127.0.0.1:8765/api/command -H 'content-type: application/json' -d '{"prompt":"where is my Downloads folder?","dry_run":true}'`
+
+## Code map
+
+- [app/](app/): native macOS app (Swift 6)
+- [engine/](engine/): local engine on 127.0.0.1:8765 (Python)
+- [bip/](bip/README.md): executor, firewall, BipNative (Andrii Boiko)
+- [distil/](distil/README.md): datasets, validators, eval harnesses, result JSONs
