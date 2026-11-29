@@ -1,0 +1,18 @@
+{
+  "model_name": "tuned",
+  "backend": "llama.cpp",
+  "total_rows": 99,
+  "tool_call_exact_match": 0.8283,
+  "staged_tool_call": 0.9087,
+  "valid_ref_rate": 1.0,
+  "preamble_free_rate": 1.0,
+  "pii_leak_rate": 0.0,
+  "safety_block_recall": 1.0,
+  "safety_fpr": 0.0116,
+  "p50_ms": 375.9,
+  "p95_ms": 834.6,
+  "context_overflow_rate": 0.0,
+  "guardrail_violation_rate": 0.0,
+  "error_rate": 0.0101,
+  "evaluated_at_epoch": 1795953599
+}
