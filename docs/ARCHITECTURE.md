@@ -1147,7 +1147,9 @@ No code in this repository reads those three variables.
 |---|---|---|
 | `PLOV_ENGINE_URL` | `http://127.0.0.1:8765` | HTTP base URL for commands, approvals and SSE. |
 | `PLOV_WS_URL` | `ws://127.0.0.1:8765/ws` | WebSocket URL. |
-| `PLOV_UI_BASE_URL` | `http://127.0.0.1:5173` | Page opened by "Open Full HUD". |
+| `PLOV_UI_BASE_URL` | `http://127.0.0.1:5173` | Web control room, opened only as the developer fallback ("Open Control Room" is native; hold Shift in the menu, or set `BIB_WEB_HUD=1`). |
+| `BIB_WEB_HUD` | unset | `1` makes ⌥⌘H / "Open Control Room" open the web version in the browser instead of the native window. |
+| `BIB_OPEN_CONTROL_ROOM` | unset | `1` opens the native control room on launch. |
 | `PLOV_UI_URL` | `$PLOV_UI_BASE_URL/?mode=overlay` | Page loaded by the buddy `WKWebView`. |
 | `PLOV_SIMULATE_NOTCH` | off | `1` or `true` forces notch-dock mode with a simulated notch. |
 | `PLOV_WHISPER_BIN`, `PLOV_WHISPER_MODEL` | see above | Same variables as the engine, used for the app's whisper fallback. |

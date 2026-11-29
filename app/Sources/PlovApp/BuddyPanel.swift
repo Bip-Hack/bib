@@ -842,7 +842,7 @@ private struct BuddyPanelRootView: View {
                             .background(.black.opacity(0.55), in: Circle())
                     }
                     .buttonStyle(.plain)
-                    .help("Open Full HUD (⌥⌘H)")
+                    .help("Open Control Room (⌥⌘H)")
                 }
             }
             .padding(.horizontal, 14)

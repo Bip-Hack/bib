@@ -1607,7 +1607,7 @@ struct BibSettingsView: View {
 
                 BibSettingsRow(title: "Quick Actions") {
                     HStack(spacing: 8) {
-                        Button("Open Full HUD") {
+                        Button("Open Control Room") {
                             onOpenFullHUD()
                         }
                         .buttonStyle(BibSettingsSmallButtonStyle(isPrimary: false))

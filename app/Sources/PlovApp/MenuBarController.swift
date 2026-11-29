@@ -33,6 +33,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     private let onAdvanceTeachStep: @MainActor () -> Void
     private let onClearBeam: @MainActor () -> Void
     private let onOpenFullHUD: @MainActor () -> Void
+    private let onOpenWebHUD: @MainActor () -> Void
     private let onOpenSettings: @MainActor () -> Void
     private let onReloadBuddy: @MainActor () -> Void
     private let onResetBuddyPosition: @MainActor () -> Void
@@ -98,6 +99,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         onAdvanceTeachStep: @escaping @MainActor () -> Void,
         onClearBeam: @escaping @MainActor () -> Void,
         onOpenFullHUD: @escaping @MainActor () -> Void,
+        onOpenWebHUD: @escaping @MainActor () -> Void = {},
         onOpenSettings: @escaping @MainActor () -> Void = {},
         onReloadBuddy: @escaping @MainActor () -> Void,
         onResetBuddyPosition: @escaping @MainActor () -> Void,
@@ -131,6 +133,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         self.onAdvanceTeachStep = onAdvanceTeachStep
         self.onClearBeam = onClearBeam
         self.onOpenFullHUD = onOpenFullHUD
+        self.onOpenWebHUD = onOpenWebHUD
         self.onOpenSettings = onOpenSettings
         self.onReloadBuddy = onReloadBuddy
         self.onResetBuddyPosition = onResetBuddyPosition
@@ -443,13 +446,24 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         menu.addItem(openSettings)
 
         let openHUD = NSMenuItem(
-            title: "Open Full HUD in Browser",
+            title: "Open Control Room",
             action: #selector(handleOpenFullHUD),
             keyEquivalent: "h"
         )
         openHUD.keyEquivalentModifierMask = [.option, .command]
         openHUD.target = self
         menu.addItem(openHUD)
+
+        // Developer fallback, hidden: appears in place of the item above while Shift is held.
+        let openWebHUD = NSMenuItem(
+            title: "Open Web HUD in Browser (Developer)",
+            action: #selector(handleOpenWebHUD),
+            keyEquivalent: "h"
+        )
+        openWebHUD.keyEquivalentModifierMask = [.option, .command, .shift]
+        openWebHUD.isAlternate = true
+        openWebHUD.target = self
+        menu.addItem(openWebHUD)
 
         let reloadBuddy = NSMenuItem(
             title: "Reload Buddy Overlay",
@@ -1183,6 +1197,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     @objc private func handleAdvanceTeachStep() { onAdvanceTeachStep() }
     @objc private func handleClearBeam() { onClearBeam() }
     @objc private func handleOpenFullHUD() { onOpenFullHUD() }
+    @objc private func handleOpenWebHUD() { onOpenWebHUD() }
     @objc private func handleOpenSettings() { onOpenSettings() }
     @objc private func handleReloadBuddy() { onReloadBuddy() }
     @objc private func handleResetPosition() { onResetBuddyPosition() }

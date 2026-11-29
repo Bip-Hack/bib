@@ -806,6 +806,10 @@ struct BipLoafPortrait: View {
     let mood: BipMood
     var eyeOffset: CGVector = .zero
     var tracksCursor: Bool = false
+    /// Screen point the eyes should treat as "where BIP is" (overrides `tracksCursor`'s anchor).
+    var cursorAnchor: CGPoint? = nil
+    /// Live mic level for listening eyes.
+    var levelProvider: (() -> Double)? = nil
     var isLive: Bool = true
 
     var body: some View {
@@ -829,7 +833,8 @@ struct BipLoafPortrait: View {
             BipEyes(
                 mood: mood,
                 eyeHeight: size * 0.175,
-                cursorAnchor: tracksCursor ? NSEvent.mouseLocation : nil,
+                levelProvider: levelProvider,
+                cursorAnchor: cursorAnchor ?? (tracksCursor ? NSEvent.mouseLocation : nil),
                 isLive: isLive
             )
             .position(

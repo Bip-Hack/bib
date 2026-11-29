@@ -185,6 +185,8 @@ public struct PlovEvent: Sendable, Equatable, Decodable {
     public var cloudProvider: String?
     public var handoffStatus: String?
     public var bytesSentCloud: Int?
+    /// Web sources behind an Online Research answer (Tavily), empty for local answers.
+    public var searchSources: [BipResearchSource] = []
 
     public init(
         eventType: String? = nil,
@@ -379,6 +381,7 @@ public struct PlovEvent: Sendable, Equatable, Decodable {
         case cloudProvider = "cloud_provider"
         case handoffStatus = "handoff_status"
         case bytesSentCloud = "bytes_sent_cloud"
+        case searchSources = "search_sources"
         case x
         case y
     }
@@ -488,6 +491,7 @@ public struct PlovEvent: Sendable, Equatable, Decodable {
         self.cloudProvider = try container.decodeIfPresent(String.self, forKey: .cloudProvider)
         self.handoffStatus = try container.decodeIfPresent(String.self, forKey: .handoffStatus)
         self.bytesSentCloud = Self.decodeOptionalRoundedInt(from: container, forKey: .bytesSentCloud)
+        self.searchSources = (try? container.decodeIfPresent([BipResearchSource].self, forKey: .searchSources)) ?? []
 
         self.latencyMs = Self.decodeOptionalRoundedInt(from: container, forKey: .latencyMs)
         self.axMs = Self.decodeOptionalRoundedInt(from: container, forKey: .axMs)
