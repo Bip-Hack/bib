@@ -7,7 +7,12 @@ import os
 import pathlib
 import re
 import shutil
+import signal
+import socket
 import subprocess
+import sys
+import tempfile
+import time
 
 import pytest
 
@@ -93,3 +98,96 @@ def test_default_is_silent_and_stage_is_explicit() -> None:
     assert 'else FLAGS_STR="--no-mic --no-tts"; fi' in body
     assert '--stage) DFLAGS=""; DFLAGS_SET=1' in body
     assert 'for f in --no-mic --no-tts --offline --online; do case " $OLD_CMD "' not in body, "never inherit flags"
+
+
+def test_help_lists_force() -> None:
+    out = _run("--help").stdout
+    assert "--force " in out and "--force-ungated" in out and "Exit codes" in out
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="the lock step runs on macOS (stat -f, ps -o)")
+def test_lock_step_is_a_noop_only_for_the_same_live_deploy() -> None:
+    """801a 08:02: aca5953 and c685196 were each deployed twice, and every extra restart killed a live sweep."""
+    body = re.findall(r"<<'REMOTE'\n(.*?)\nREMOTE\n", SCRIPT.read_text(), re.DOTALL)[0]
+    home = pathlib.Path(tempfile.mkdtemp(dir="/tmp", prefix="a222dep"))  # short: AF_UNIX paths max 104 bytes
+    procs: list[subprocess.Popen[bytes]] = []
+    try:
+        step = home / "lock_step.sh"
+        step.write_text(body)
+        cache = home / "Library/Caches/Bip"
+        cache.mkdir(parents=True)
+        model = home / "Projects/bip/models/m"
+        model.mkdir(parents=True)
+        (model / "config.json").write_text("{}")
+        (home / "Projects/bip/core").mkdir()
+        # a fake Bip.app whose BipNative spawns a fake `python -m core.daemon` child, like app mode does
+        pkg = home / "pkg/core"
+        pkg.mkdir(parents=True)
+        (pkg / "__init__.py").write_text("")
+        (pkg / "daemon.py").write_text("import time\ntime.sleep(120)\n")
+        (home / "bin").mkdir()
+        (home / "bin/python").symlink_to(sys.executable)
+        native = home / "Bip.app/Contents/MacOS/BipNative"
+        native.parent.mkdir(parents=True)
+        native.write_text(f'#!/bin/bash\ncd "{home}/pkg" || exit 1\n"{home}/bin/python" -m core.daemon &\n'
+                          f'echo $! > "{home}/dpid"\nwait\n')  # a plain command, so $! is python itself
+        native.chmod(0o755)
+        procs.append(subprocess.Popen([str(native)]))
+        for _ in range(100):
+            if (home / "dpid").exists() and (home / "dpid").read_text().strip():
+                break
+            time.sleep(0.05)
+        dpid = (home / "dpid").read_text().strip()
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        sock.bind(str(cache / "ui.sock"))
+        sock.close()  # the socket file stays, as a live daemon's would
+        sha = "a" * 40
+        (home / "Projects/bip/DEPLOYED").write_text(
+            f"sha={sha} at=x model={model} bipnative_cdhash=c daemon_pid={dpid} gate=pass launch=app-mode "
+            f"responsible=Bip.app flags=--no-mic,--no-tts ents=none tcc=x subject=Fix sha=bogus model=bogus\n")
+        lock = cache / "deploy.lock"
+
+        def run(force: str = "0", flags: str = "--no-mic --no-tts", ref: str = sha) -> str:
+            res = subprocess.run([BASH, str(step), ref[:7], ref, force, flags, "models/m"], capture_output=True,
+                                 text=True, timeout=20, check=False, env={**os.environ, "HOME": str(home)})
+            assert res.returncode == 0, res.stderr
+            return res.stdout
+
+        out = run()
+        assert out.startswith("NOOP ") and dpid in out, out
+        assert not lock.exists() and not (cache / "deploy_backup").exists()
+        for kwargs in ({"force": "1"}, {"ref": "b" * 40}, {"flags": ""}, {"flags": "--no-mic"}):
+            out = run(**kwargs)
+            assert "LOCKED" in out and "NOOP" not in out, kwargs
+            assert lock.is_dir() and (cache / "deploy_backup/core").is_dir()
+            shutil.rmtree(lock)
+        os.kill(int(dpid), signal.SIGTERM)  # the recorded daemon died: redeploy
+        time.sleep(0.3)
+        assert "LOCKED" in run()
+    finally:
+        for p in procs:
+            p.terminate()
+        shutil.rmtree(home, ignore_errors=True)
+
+
+def test_bip_app_is_signed_with_the_tcc_entitlements() -> None:
+    """17176 08:12 (G53, root cause of G37): hardened runtime without entitlements = mic/Photos/AppleEvents denied."""
+    import plistlib
+
+    ents = plistlib.loads((REPO / "scripts/bip_app.entitlements").read_bytes())
+    for key in ("device.audio-input", "device.camera", "automation.apple-events",
+                "personal-information.photos-library"):
+        assert ents.get(f"com.apple.security.{key}") is True, key
+    installer = (REPO / "scripts/install_bip_app.sh").read_text()
+    assert installer.count('--entitlements "${ENTITLEMENTS}"') == 2, "both the BipDevSign and the ad-hoc path"
+    assert "--options runtime --entitlements" in installer
+    assert "has no com.apple.security.device.audio-input entitlement" in installer
+
+
+def test_mic_on_deploy_checks_entitlement_and_authorization() -> None:
+    body = SCRIPT.read_text()
+    assert 'case " $FLAGS_STR " in *" --no-mic "*) MIC_ON=0;; *) MIC_ON=1;; esac' in body
+    assert "signed WITHOUT com.apple.security.device.audio-input" in body  # stops before any restart
+    assert body.index("signed WITHOUT") < body.index('log "[6/8] restart')
+    assert "MIC NOT AUTHORIZED for Bip.app" in body and '[ "$MIC_STATUS" != "authorized" ]' in body
+    assert "ents=%s" in body and '"mic_status")' in body

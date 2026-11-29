@@ -27,3 +27,17 @@ def test_module_cli_prints_one_line() -> None:
     out = subprocess.run([sys.executable, "-m", "core.tcc_preflight"], capture_output=True, text=True, timeout=20,
                          check=True).stdout.strip().splitlines()
     assert len(out) == 1 and out[0].startswith("[tcc] {")
+
+
+def test_media_status_never_prompts_and_uses_av_names() -> None:
+    res = tcc_preflight.media_status()
+    assert set(res) == {"mic_status", "camera_status"}
+    allowed = {None, "authorized", "not_determined", "denied", "restricted"}
+    assert all(v in allowed or str(v).startswith("unknown_") for v in res.values()), res
+
+
+def test_cli_line_carries_mic_and_camera_status() -> None:
+    out = subprocess.run([sys.executable, "-m", "core.tcc_preflight"], capture_output=True, text=True, timeout=20,
+                         check=True).stdout.strip()
+    data = json.loads(out[len("[tcc] "):])
+    assert {"ax_trusted", "post_event_trusted", "screen_capture_trusted", "mic_status", "camera_status"} <= set(data)

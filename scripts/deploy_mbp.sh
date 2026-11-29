@@ -4,7 +4,10 @@
 # What it does, in order (each step stops the deploy on failure; running processes are touched only in step 6):
 #   1. Resolves <ref> (default HEAD) to a commit and exports exactly that tree with `git archive`
 #      (uncommitted edits in the working tree are never deployed; their count is printed).
-#   2. Takes the deploy lock on mbp (~/Library/Caches/Bip/deploy.lock), backs up the current core/.
+#   2. Takes the deploy lock on mbp (~/Library/Caches/Bip/deploy.lock). If ~/Projects/bip/DEPLOYED already records this
+#      sha with the same daemon flags and model, and that daemon is alive as BipNative's child with ui.sock up, it
+#      is a no-op (exit 0, nothing restarted: a duplicate deploy would kill a live sweep) unless --force.
+#      Otherwise backs up the current core/.
 #   3. Rsyncs the runtime dirs (core swift overlay scripts tests docs assets + top files); --delete only in
 #      core, swift, overlay (stale sources there would be imported or compiled).
 #      Never touched: .venv, models, runs, .build caches, the voice pack, memory, telemetry.
@@ -12,6 +15,8 @@
 #   5. Re-signs /Applications/Bip.app with BipDevSign through scripts/install_bip_app.sh run by a one-shot
 #      LaunchAgent in gui/<uid> (the Aqua session can use the login keychain; plain SSH gets
 #      errSecInternalComponent). Same certificate = same designated requirement, so TCC grants persist.
+#      The signature carries scripts/bip_app.entitlements (hardened-runtime exceptions: mic, camera, Apple Events,
+#      Photos, Calendars); without device.audio-input tccd silently denies the mic, so a mic-on deploy stops here.
 #   0. Refuses a commit without a gate PASS (out/supervisor/gates/<sha7>.PASS from tools/gate.sh at the kit root)
 #      unless --force-ungated, which is logged on both sides and stamped into DEPLOYED.
 #   6. Takes the GUI lock (waits for live sweeps, at most --lock-wait s), stops BipNative (it stops its children)
@@ -22,19 +27,22 @@
 #      daemon switches via BIP_DAEMON_FLAGS: SILENT by default ("--no-mic --no-tts": no audio while Andrii sleeps),
 #      --stage for the live demo (mic + voice on), --daemon-flags for anything else. Logs:
 #      ~/Library/Caches/Bip/daemon.log (qa_daemon.log links to it); its `[tcc] {...}` line (core.tcc_preflight,
-#      run by Bip.app as a sibling of the daemon) is the daemon's real TCC state and goes into the stamp.
+#      run by Bip.app as a sibling of the daemon) is the daemon's real TCC state and goes into the stamp; with the
+#      mic on (--stage) a mic_status other than "authorized" fails the deploy loudly (G37).
 #   7. Verifies: BipNative health (pid, accessibility, screen recording), daemon log shows the model loaded,
 #      a harmless text_command round trip on ui.sock; if the daemon does not come up, core/ is rolled back to
 #      the backup and the previous daemon command is restarted (exit 1).
-#   8. Writes ~/Projects/bip/DEPLOYED (sha, time, model, BipNative cdhash, daemon pid) + DEPLOYED.json and prints the running commit, PIDs, start times and signature.
+#   8. Writes ~/Projects/bip/DEPLOYED (sha, time, model, BipNative cdhash, daemon pid, entitlements, TCC incl. mic) +
+#      DEPLOYED.json and prints the running commit, PIDs, start times and signature.
 #
 # Usage: scripts/deploy_mbp.sh [--ref <git-ref>] [--host mbp] [--model <path>] [--stage | --daemon-flags "<flags>"]
-#                              [--lock-wait <s>] [--force-ungated] [--dry-run]
+#                              [--lock-wait <s>] [--force] [--force-ungated] [--dry-run]
 #   --model      path on mbp, absolute or relative to ~/Projects/bip (default models/distil_iter5_qwen35_2b/mlx/q8-g64;
 #                if missing there, the model of the running daemon is kept)
 #   --lock-wait  seconds to wait for gui.lock held by a live sweep before restarting anyway is refused (default 300)
 #   --stage      live-demo config: mic + voice ON (same as --daemon-flags "")
 #   --daemon-flags  any of --no-mic --no-tts --offline --online (default "--no-mic --no-tts")
+#   --force      redeploy (rebuild, re-sign, restart) even when mbp already runs this sha with the same flags/model
 #   --force-ungated deploy without a gate PASS (logged)
 #   --dry-run    resolve, export and show what would sync; no change on mbp
 # Exit codes: 0 deployed and verified, 1 failed (details printed), 2 bad arguments.
@@ -46,10 +54,11 @@ MODEL_REL="models/distil_iter5_qwen35_2b/mlx/q8-g64"
 LOCK_WAIT=300
 DRY_RUN=0
 FORCE_UNGATED=0
+FORCE=0
 DFLAGS_SET=0
 DFLAGS=""
 
-usage() { sed -n '2,37p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "$0"; }
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -59,6 +68,7 @@ while [[ $# -gt 0 ]]; do
     --lock-wait) LOCK_WAIT="${2:?--lock-wait needs a value}"; shift 2 ;;
     --dry-run) DRY_RUN=1; shift ;;
     --force-ungated) FORCE_UNGATED=1; shift ;;
+    --force) FORCE=1; shift ;;
     --stage) DFLAGS=""; DFLAGS_SET=1; shift ;;
     --daemon-flags) DFLAGS="${2-}"; DFLAGS_SET=1; [[ $# -ge 2 ]] || { echo "deploy: --daemon-flags needs a value" >&2; exit 2; }; shift 2 ;;
     -h|--help) usage; exit 0 ;;
@@ -126,8 +136,11 @@ if [[ "${DRY_RUN}" -eq 1 ]]; then
   exit 0
 fi
 
-# 2. deploy lock + backup of core/ (the part a bad revision most likely breaks at start-up)
-"${SSH[@]}" bash -s -- "${SHORT}" <<'REMOTE'
+# 2. deploy lock, same-sha no-op, backup of core/ (the part a bad revision most likely breaks at start-up)
+if [[ "${DFLAGS_SET}" -eq 1 ]]; then WANT_FLAGS="${DFLAGS}"; else WANT_FLAGS="--no-mic --no-tts"; fi
+# (output goes to a file: bash 3.2 cannot parse a heredoc body with parentheses inside $(...))
+"${SSH[@]}" bash -s -- "${SHORT}" "${SHA}" "${FORCE}" "$(printf '%q' "${WANT_FLAGS}")" \
+  "$(printf '%q' "${MODEL_REL}")" > "${EXPORT}/lock_step.out" <<'REMOTE'
 set -euo pipefail
 C="$HOME/Library/Caches/Bip"; mkdir -p "$C"; chmod 700 "$C"
 L="$C/deploy.lock"
@@ -137,11 +150,35 @@ if ! mkdir "$L" 2>/dev/null; then
   rm -rf "$L"; mkdir "$L"
 fi
 echo "owner=deploy sha=$1 ts=$(date +%s)" > "$L/owner"
+D="$HOME/Projects/bip/DEPLOYED"
+if [ "$3" != "1" ] && [ -f "$D" ]; then
+  field() { tr ' ' '\n' < "$D" | awk -F= -v k="$1" '$1 == k && !f { print substr($0, length(k) + 2); f = 1 }'; }
+  d_sha="$(field sha)"; d_pid="$(field daemon_pid)"; d_model="$(field model)"; d_flags="$(field flags | tr -s ',')"
+  want_flags="$(printf '%s' "${4-}" | tr -s ' ' | sed 's/^ //; s/ $//' | tr ' ' ',')"
+  case "${5-}" in /*) want_model="$5";; "~/"*) want_model="$HOME/${5#\~/}";; *) want_model="$HOME/Projects/bip/${5-}";; esac
+  [ -f "$want_model/config.json" ] || want_model="$d_model"   # a missing model keeps the running one anyway
+  alive=0
+  if [ -n "$d_pid" ] && d_cmd="$(ps -o command= -p "$d_pid" 2>/dev/null)"; then
+    case "$d_cmd" in *python*core/daemon.py*|*python*"-m core.daemon"*)
+      p_cmd="$(ps -o command= -p "$(ps -o ppid= -p "$d_pid" | tr -d ' ')" 2>/dev/null || true)"
+      case "$p_cmd" in *Bip.app/Contents/MacOS/BipNative*) [ -S "$C/ui.sock" ] && alive=1;; esac;;
+    esac
+  fi
+  if [ "$d_sha" = "$2" ] && [ "$d_flags" = "$want_flags" ] && [ "$d_model" = "$want_model" ] && [ "$alive" = 1 ]; then
+    rm -rf "$L"
+    echo "NOOP mbp already runs $1 (daemon $d_pid <- BipNative, flags '${d_flags}', same model): nothing restarted; --force redeploys"
+    exit 0
+  fi
+fi
 rm -rf "$C/deploy_backup"; mkdir -p "$C/deploy_backup"
 [ -d "$HOME/Projects/bip/core" ] && cp -R "$HOME/Projects/bip/core" "$C/deploy_backup/core"
 [ -f "$HOME/Projects/bip/pyproject.toml" ] && shasum "$HOME/Projects/bip/pyproject.toml" | cut -d' ' -f1 > "$C/deploy_backup/pyproject.sha" || true
+echo "LOCKED"
 exit 0
 REMOTE
+PRE="$(cat "${EXPORT}/lock_step.out")"
+if [[ "${PRE}" == NOOP* ]]; then log "${PRE#NOOP }"; exit 0; fi
+[[ "${PRE}" == *LOCKED* ]] || { echo "deploy: lock step on ${HOST} failed" >&2; exit 1; }
 release_lock() { "${SSH[@]}" 'rm -rf "$HOME/Library/Caches/Bip/deploy.lock"' 2>/dev/null || true; }
 trap 'release_lock; rm -rf "${EXPORT}"' EXIT
 
@@ -220,6 +257,23 @@ case "$MODEL_REL" in /*) MODEL="$MODEL_REL";; "~/"*) MODEL="$HOME/${MODEL_REL#\~
 if [ ! -f "$MODEL/config.json" ]; then
   log "WARN model $MODEL missing; keeping ${OLD_MODEL:-auto-discovery}"; MODEL="$OLD_MODEL"
 fi
+case " $FLAGS_STR " in *" --no-mic "*) MIC_ON=0;; *) MIC_ON=1;; esac
+# hardened-runtime entitlements actually in the installed signature (G37: no audio-input = mic silently denied)
+ENTS="$(codesign -d --entitlements - --xml /Applications/Bip.app 2>/dev/null | python3 -c 'import plistlib, sys
+raw = sys.stdin.buffer.read()
+try:
+    d = plistlib.loads(raw) if raw.strip() else {}
+except Exception:
+    d = {}
+print(",".join(sorted(k.replace("com.apple.security.", "") for k, v in d.items() if v is True)))' || true)"
+case ",$ENTS," in
+  *,device.audio-input,*) ;;
+  *) if [ "$MIC_ON" = 1 ]; then
+       echo "deploy: Bip.app is signed WITHOUT com.apple.security.device.audio-input (entitlements: '${ENTS:-none}'):" >&2
+       echo "        the mic would be denied silently, push-to-talk dead. Nothing restarted." >&2; exit 1
+     fi
+     log "WARN Bip.app has no mic entitlement (entitlements: '${ENTS:-none}'); fine only while --no-mic";;
+esac
 
 # 6. GUI lock: never restart under a live sweep
 G="$C/gui.lock"; waited=0
@@ -291,6 +345,11 @@ PARENTAGE="daemon<-BipNative"; [ "$OPPID" = "$NPID" ] && PARENTAGE="$PARENTAGE,o
 TCC_LINE="$(tail -n +"$MARK" "$DLOG" | grep -m1 '^\[tcc\] ' | cut -c7- || true)"; [ -n "$TCC_LINE" ] || TCC_LINE='{}'
 case "$TCC_LINE" in *'"ax_trusted": false'*|*'"post_event_trusted": false'*)
   log "WARN daemon-context TCC is not fully granted: $TCC_LINE";; esac
+MIC_STATUS="$(printf '%s' "$TCC_LINE" | python3 -c 'import json, sys
+try:
+    print(json.load(sys.stdin).get("mic_status") or "unknown")
+except ValueError:
+    print("unknown")')"
 
 log "[7/8] verify"
 VERIFY="$(.venv/bin/python - "$ROOT" "$NATIVE_SOCK" "$UI_SOCK" <<'PY'
@@ -332,9 +391,9 @@ PY
 )" || VERIFY='{"error":"verify script failed"}'
 echo "  $VERIFY"
 
-python3 - "$ROOT/DEPLOYED.json" "$SHA" "$SUBJECT" "$MODEL" "$DPID" "$NPID" "$OPID" "$AUTH" "$VERIFY" "$FLAGS_STR" "$GATED" "$PARENTAGE" "$TCC_LINE" <<'PY'
+python3 - "$ROOT/DEPLOYED.json" "$SHA" "$SUBJECT" "$MODEL" "$DPID" "$NPID" "$OPID" "$AUTH" "$VERIFY" "$FLAGS_STR" "$GATED" "$PARENTAGE" "$TCC_LINE" "$ENTS" <<'PY'
 import json, sys, time
-p, sha, subj, model, d, n, o, auth, verify, flags, gated, parentage, tcc = sys.argv[1:]
+p, sha, subj, model, d, n, o, auth, verify, flags, gated, parentage, tcc, ents = sys.argv[1:]
 try:
     tcc_v = json.loads(tcc)
 except ValueError:
@@ -345,7 +404,7 @@ except ValueError:
     v = {"raw": verify}
 rec = {"sha": sha, "subject": subj, "deployed_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "model": model,
        "daemon_flags": flags.split(), "pids": {"daemon": d, "bipnative": n, "overlay": o},
-       "bip_app_authority": auth, "verify": v, "gate": gated, "parentage": parentage, "daemon_tcc": tcc_v,
+       "bip_app_authority": auth, "entitlements": [e for e in ents.split(",") if e], "verify": v, "gate": gated, "parentage": parentage, "daemon_tcc": tcc_v,
        "responsible_process": "Bip.app (dev.plovhack.bip): daemon is a child of BipNative launched by LaunchServices",
        "launch": "app mode (Bip.app spawns daemon + overlay)", "daemon_log": "~/Library/Caches/Bip/daemon.log"}
 open(p, "w").write(json.dumps(rec, indent=2) + "\n")
@@ -354,13 +413,24 @@ CDHASH="$(codesign -dvvv /Applications/Bip.app 2>&1 | awk -F= '/^CDHash=/{h=$2} 
 TCC_SHORT="$(printf '%s' "$TCC_LINE" | python3 -c 'import json,sys
 try: d=json.load(sys.stdin)
 except ValueError: d={}
-print(",".join(f"{k}={d.get(k)}" for k in ("ax_trusted","post_event_trusted","screen_capture_trusted")))')"
-printf 'sha=%s at=%s model=%s bipnative_cdhash=%s daemon_pid=%s gate=%s launch=app-mode responsible=Bip.app flags=%s tcc=%s subject=%s\n' \
-  "$SHA" "$(date '+%FT%T%z')" "$MODEL" "$CDHASH" "$DPID" "$GATED" "${FLAGS_STR// /,}" "$TCC_SHORT" "$SUBJECT" > "$ROOT/DEPLOYED"
+print(",".join(f"{k}={d.get(k)}" for k in ("ax_trusted","post_event_trusted","screen_capture_trusted","mic_status")))')"
+printf 'sha=%s at=%s model=%s bipnative_cdhash=%s daemon_pid=%s gate=%s launch=app-mode responsible=Bip.app flags=%s ents=%s tcc=%s subject=%s\n' \
+  "$SHA" "$(date '+%FT%T%z')" "$MODEL" "$CDHASH" "$DPID" "$GATED" "${FLAGS_STR// /,}" "${ENTS:-none}" "$TCC_SHORT" "$SUBJECT" > "$ROOT/DEPLOYED"
 echo "$(date '+%F %T') $SHORT gate=$GATED $PARENTAGE model=$MODEL daemon=$DPID native=$NPID overlay=$OPID verify=$VERIFY" >> "$C/deploy.log"
 
 log "[8/8] RUNNING ON MBP: $SHORT \"$SUBJECT\""
 ps -o pid=,lstart=,command= -p "${DPID:-1}","${NPID:-1}","${OPID:-1}" | cut -c1-200 | sed 's/^/  /'
+if [ "$MIC_ON" = 1 ] && [ "$MIC_STATUS" != "authorized" ]; then
+  echo "################################################################################" >&2
+  echo "deploy: MIC NOT AUTHORIZED for Bip.app (mic_status=$MIC_STATUS): push-to-talk will hear silence." >&2
+  case "$MIC_STATUS" in
+    not_determined) echo "        A 'Bip would like to access the microphone' prompt is due on the first listen: click Allow," >&2;;
+    *) echo "        System Settings > Privacy & Security > Microphone: turn Bip ON," >&2;;
+  esac
+  echo "        then run this deploy again with --stage --force." >&2
+  echo "################################################################################" >&2
+  exit 1
+fi
 case "$VERIFY" in *'"accessibility": true'*'"smoke_total_ms": '[0-9]*) exit 0;; esac
 echo "deploy: verify incomplete (see JSON above)" >&2; exit 1
 REMOTE

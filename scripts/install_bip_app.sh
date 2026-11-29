@@ -13,6 +13,9 @@ export PATH="/opt/homebrew/bin:${HOME}/.local/bin:${PATH}"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BIP_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
+# Hardened-runtime resource exceptions (mic, camera, Apple Events, Photos, Calendars); without them tccd denies silently.
+ENTITLEMENTS="${SCRIPT_DIR}/bip_app.entitlements"
+[[ -f "${ENTITLEMENTS}" ]] || { echo "ERROR: ${ENTITLEMENTS} missing" >&2; exit 1; }
 SWIFT_DIR="${BIP_ROOT}/swift"
 OVERLAY_DIR="${BIP_ROOT}/overlay"
 
@@ -147,7 +150,8 @@ PLIST
 echo "[4/5] Code-signing staged bundle with '${CERT_NAME}'..."
 SIGN_OK=0
 if security find-identity -v -p codesigning 2>/dev/null | grep -Fq "\"${CERT_NAME}\""; then
-  if codesign --force --deep --options runtime --timestamp=none --sign "${CERT_NAME}" "${STAGED_APP}" 2>&1 \
+  if codesign --force --deep --options runtime --entitlements "${ENTITLEMENTS}" --timestamp=none \
+      --sign "${CERT_NAME}" "${STAGED_APP}" 2>&1 \
     && codesign --verify --deep --strict --verbose=1 "${STAGED_APP}" 2>&1; then
     SIGN_OK=1
   else
@@ -158,11 +162,18 @@ if security find-identity -v -p codesigning 2>/dev/null | grep -Fq "\"${CERT_NAM
     exit 1
   fi
 elif [[ "${ALLOW_ADHOC}" -eq 1 ]]; then
-  codesign --force --deep --sign - "${STAGED_APP}"
+  codesign --force --deep --entitlements "${ENTITLEMENTS}" --sign - "${STAGED_APP}"
   codesign --verify --deep --strict "${STAGED_APP}"
   SIGN_OK=1
 else
   echo "ERROR: Stable certificate '${CERT_NAME}' not found. Existing ${APP_DEST} was NOT modified." >&2
+  exit 1
+fi
+
+# Never install a bundle whose signature lost the mic entitlement: push-to-talk would hear silence (G37).
+if [[ "${SIGN_OK}" -eq 1 ]] && ! codesign -d --entitlements - --xml "${STAGED_APP}" 2>/dev/null \
+    | grep -q "com.apple.security.device.audio-input"; then
+  echo "ERROR: signed bundle has no com.apple.security.device.audio-input entitlement; ${APP_DEST} NOT modified." >&2
   exit 1
 fi
 
