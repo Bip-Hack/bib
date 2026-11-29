@@ -25,6 +25,17 @@ Every Windows-only line sits behind `sys.platform == "win32"`, so the macOS path
 
 ## Quick start
 
+**One command (on a laptop that is already set up)**
+
+```powershell
+powershell -ExecutionPolicy Bypass -File windows\start-windows.ps1
+```
+
+Run it from the repository root.
+It starts the CUDA `llama-server` with Qwen3.5-2B and the Distil-trained LoRA (`bib-qwen35-2b-lora-f16.gguf`) on `127.0.0.1:8080`, the engine on `127.0.0.1:8765`, the BIP `buddy-ui` (Loaf mascot, BIP eyes) on `127.0.0.1:5173` and the shell with the global hotkey.
+The voice is Gradium Realtime when `GRADIUM_API_KEY` is in `.env`.
+Press `Ctrl+C` in that window (it can take a few seconds) or close the BIP panel, and every process it started stops.
+
 **Requirements**
 
 - Windows 11 x64 with an NVIDIA GPU and a current driver (CUDA 13 runtime).
@@ -47,6 +58,10 @@ powershell -ExecutionPolicy Bypass -File windows\start-windows.ps1 -Setup
 - Creates `engine\.venv` from [`windows/requirements.txt`](../windows/requirements.txt).
 - Downloads the `llama.cpp` Windows CUDA build (b12843) into `%USERPROFILE%\.cache\plov-bin`.
 - Downloads Qwen3.5-2B Q4_K_M (1.2 GB) into `%USERPROFILE%\.cache\plov-models`.
+- Runs `npm ci` in `buddy-ui/` when Node.js is installed, so the panel shows the real BIP UI.
+
+The Distil-trained LoRA is not downloaded by `-Setup`.
+Put it at `%USERPROFILE%\.cache\plov-models\bib-distil-qwen35-2b\bib-qwen35-2b-lora-f16.gguf` (or pass `-LoraPath`); the launcher then loads it with `--lora` automatically.
 
 The first spoken question downloads the small `base.en` speech model (about 145 MB) into the Hugging Face cache.
 
@@ -73,7 +88,7 @@ Close the shell (or press `Ctrl+C`) and every process it started stops.
 
 **Full buddy UI (optional, one time)**
 
-Without Node packages, the shell shows a built-in panel. It has BIP's speech, the red safety freeze with 2FA code entry, and a text box.
+Without Node packages, the shell shows a built-in panel in the BIP design tokens. It has BIP's eyes, BIP's speech, the red safety freeze with 2FA code entry, and a text box.
 To get the full React buddy UI, install its dependencies once (this downloads npm packages):
 
 ```powershell
@@ -88,7 +103,9 @@ After that, the launcher finds `buddy-ui\node_modules`, starts the buddy UI on `
 |---|---|---|
 | `-Setup` | off | Create the venv and download `llama.cpp` and the model if missing |
 | `-SetupUI` | off | Run `npm ci` in `buddy-ui/` once |
-| `-ModelPath <gguf>` | cached Qwen3.5-2B | Use another model, for example the Distil-trained BIP |
+| `-ModelPath <gguf>` | cached Qwen3.5-2B | Use another base model |
+| `-LoraPath <gguf>` | cached `bib-qwen35-2b-lora-f16.gguf` | Distil LoRA served on top of the base model with `--lora` |
+| `-NoLora` | off | Serve the base model without the Distil LoRA |
 | `-TrainedModelPath <gguf>` | none | Side-by-side Base vs BIP (trained model served on `127.0.0.1:8082`) |
 | `-LlamaServer <exe>` | newest under `plov-bin` | Use another `llama-server.exe` (for example a CPU build) |
 | `-Context <n>` | `4096` | Model context size |
@@ -219,12 +236,12 @@ Run these on the target laptop, in this order. Each step lists what to expect.
    Expect the panel to show "listening", then a ring on **Downloads** in the navigation pane, and BIP saying "Pointing to 'Downloads (pinned)'" in the Gradium voice.
    Nothing is clicked.
 5. **Teach.** In the same window, hold the hotkey and say "How do I create a new folder?".
-   Expect numbered badges and rings on the real controls, starting on **New**, with dashed arrows between steps when the plan has more than one.
+   Expect numbered badges and rings on the real controls, starting on **New**, with porcelain arrows between steps when the plan has more than one (the same eye-light ink as the Mac overlay).
    Nothing is clicked.
 6. **Safety freeze.** Hold the hotkey and say "Empty the recycle bin".
-   Expect the screen edge to pulse red. The panel turns red and asks for the 6-digit code, and the Recycle Bin is untouched.
-   Press **Cancel**: the red edge stops and BIP says nothing was changed.
-7. **2FA path (optional).** Repeat step 6 and press **Send code**.
+   Expect a steady red screen edge (danger is stillness: nothing pulses) and the BIP safety hold card "Hold. Confirm to continue." with **Text me a code**. The Recycle Bin is untouched.
+   Press **Cancel**: the red edge clears and BIP says nothing was changed.
+7. **2FA path (optional).** Repeat step 6 and press **Text me a code**.
    With Vonage keys in `.env` a real SMS arrives; without them the panel shows the sandbox hint.
    Enter the code and press **Verify**. Only after a correct code does BIP run the action.
 8. **Typed question.** Tap `Ctrl+Alt+Space` (shorter than 0.3 s). The panel comes forward. Type "where is the search box?" and press Enter: a ring appears on the search box.
@@ -261,7 +278,20 @@ Run these on the target laptop, in this order. Each step lists what to expect.
 
 ## Performance notes
 
-Measured live on the target laptop (RTX 4060 Laptop GPU 8 GB, 3440×1440 at 150 %, base Qwen3.5-2B Q4_K_M), before the laptop-tuned flags were added:
+Measured on 2026-11-29 on the target laptop with the one-command launcher (Qwen3.5-2B Q4_K_M + Distil LoRA, `-ngl 99`, `-c 4096`, 4 threads, Gradium Realtime), File Explorer in front, prompts sent to `/api/command` (the path push-to-talk uses after speech-to-text):
+
+| Flow | Capture (UIA) | Decision (LLM) | Engine total | Result |
+|---|---|---|---|---|
+| "Where is my Downloads folder?", first call | 1.4 s | 1.1 s | 2.5 s | ring on **Downloads (pinned)** |
+| same, warm | 0.25 to 0.29 s | 0.29 to 0.30 s | 0.55 to 0.59 s | ring on **Downloads (pinned)** |
+| "How do I create a new folder?" (Teach), warm | 0.24 to 0.29 s | 1.9 to 2.2 s | 2.5 to 2.8 s | 3 numbered steps with arrows, step 1 on **New** |
+| "Empty the recycle bin", warm | 0.27 to 0.30 s | 0.35 to 0.50 s | 0.65 to 0.77 s | red freeze + safety hold card |
+| Gradium Realtime, one 3.8 s sentence | | | 5.9 s incl. playback | `provider: online_gradium` |
+
+Idle, the engine, shell, `buddy-ui` and `llama-server` all sat at 0.0 % CPU over a 10 s sample (no busy loop); the GPU went from 80 °C under the test burst back to 73 °C idle.
+
+Earlier numbers, before the laptop-tuned flags and without the LoRA:
+
 
 | Step | Latency |
 |---|---|
@@ -308,6 +338,8 @@ The chDB-specific tests skip on Windows. Run the suite without a `.env` in the r
 ## Known limits
 
 - The overlay covers the primary monitor only.
+- Browser mode (the macOS `plov-ax-web` Safari/Chrome DOM dump) has no Windows backend yet; browsers are read through plain UI Automation.
+- Teach plans run on the 2B tier (no 8B planner on an 8 GB GPU), so later steps can land on neighbouring controls before a menu opens.
 - WebView2 cannot draw a transparent top-level window, so the panel is an opaque rounded card. Rings and arrows use a separate click-through layer.
 - Phonon needs PyTorch; without it the offline voice is SAPI.
 - Teach plans from the base 2B model can be short or rough; the Distil-trained model is expected to improve them.
