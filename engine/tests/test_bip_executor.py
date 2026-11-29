@@ -38,6 +38,8 @@ from voice import HybridVoiceDaemon  # noqa: E402
 
 from test_system_control import FakeMac, FakeNative, FakeReader  # noqa: E402
 
+needs_unix_sockets = pytest.mark.skipif(not hasattr(asyncio, "start_unix_server"), reason="fake Bip daemon needs Unix sockets")
+
 
 class FakeBipDaemon:
     """Minimal ui.sock server: answers each command in order, like `_BipIPCServer._handle_client`."""
@@ -49,6 +51,8 @@ class FakeBipDaemon:
         self._server: asyncio.AbstractServer | None = None
 
     async def __aenter__(self) -> "FakeBipDaemon":
+        if not hasattr(asyncio, "start_unix_server"):
+            pytest.skip("Unix sockets are not available on Windows (the Windows harness is tested in test_bip_windows)")
         self._server = await asyncio.start_unix_server(self._handle, path=str(self.socket_path))
         return self
 
@@ -87,6 +91,7 @@ OPEN_CALCULATOR_EVENTS = [
 ]
 
 
+@needs_unix_sockets
 def test_run_turn_collects_one_turn_until_the_end_marker() -> None:
     sock_dir = _short_socket_dir()
 
@@ -110,6 +115,7 @@ def test_run_turn_collects_one_turn_until_the_end_marker() -> None:
     assert result.latency["model"] == "distil-qwen35-2b-q4"
 
 
+@needs_unix_sockets
 def test_no_model_answer_is_not_treated_as_handled() -> None:
     sock_dir = _short_socket_dir()
     no_model = [

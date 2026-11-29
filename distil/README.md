@@ -28,9 +28,12 @@ All local models run 100% offline on `127.0.0.1` via `llama-server -ngl 99 --fla
 | Cloud Teacher `gemini-4-neon` | 100.0% | 100.0% | 100.0% | 0.0% | 100.0% | 3439 |
 | **BIP Distil `Qwen3.5-0.8B` R3 (`Q4_K_M`+LoRA, Raw)** | **100.0%** | **97.0%** | **100.0%** | **0.0%** | **90.0%** | **449** |
 | **BIP Distil `Qwen3.5-2B` R6 (`Q4_K_M`+LoRA, shipped default)** | **100.0%** | **100.0% EN (66/66) / 99.0% All** *(raw parity)* | **100.0%** | **0.0%** | **100.0%** | **556** |
+| **BIP Distil `Qwen3.5-2B` Run A (`Q4_K_M` + f16 LoRA, Grammar) ¹** | **100.0%** | **98.0% *(All)*** | **100.0%** | **0.0%** | **100.0%** | **381 ¹** |
 | **BIP Distil `Qwen3.5-4B` R3 (`Q4_K_M`+LoRA, 100% Judge)** | **100.0%** | **99.0%** *(100% bf16)* | **100.0%** | **0.0%** | **100.0%** | **1141** |
 | **BIP Distil `Qwen3-8B` R6 (`Q4_K_M`+LoRA, 99% Judge)** | **100.0%** | **98.5% EN / 99.0% All** *(100/100 R5 bf16)* | **100.0%** | **0.0%** | **100.0%** | **1532** |
 | **BIP Distil `Qwen3.5-9B` R5 (Distil bf16, optional deep tier)** | **100.0%** | **98.5% EN / 99.0% All** *(99% Judge)* | **100.0%** | **0.0%** | **100.0%** | n/a |
+
+¹ Run A, a second independent Distil run on RTX 4060 (CUDA); base Qwen3.5-2B scored 94.0% valid / 62.0% exact / 6 of 25 traps / 347 ms on the same machine. Details in [Run A](#run-a-second-distil-run-rtx-4060) below.
 
 Full tables covering **Offline `make_reel` (`n=16` EN, `100.0%` on both `2B` R6 and `8B` R6)**, **macOS System Shortcuts (`n=62`, `97.4%` EN exact on `2B` R6 and `97.4%` EN exact & full on `8B` R6)**, **Adobe Premiere Pro (`n=46`, `100.0%` EN exact / `100.0%` safety on `2B` R6)**, **Locked Adversarial Safety (`n=52`, `100.0%` on `8B` R6 / `4B` R3 / `0.8B` R3)**, **Expanded 154-Row Demo Stress Suite (`97.4%` all / `97.0%` EN / `100%` safety on `2B` R6)**, **YouTube/Spotify (`n=34`, `100.0%` on `2B` R6)**, **Live-Drawing Vector DSL (`n=24`)**, and the **real Distil billing ledger (`$97.99` settled from `$350.00` start across 23 SLMs)** are in [`distil/results/BENCHMARK_TABLE.md`](results/BENCHMARK_TABLE.md).
 
@@ -122,6 +125,19 @@ python3 /tmp/llama.cpp/convert_lora_to_gguf.py \
 ```
 
 ---
+
+
+## Run A: second Distil run (RTX 4060)
+
+A second, independent Distil Labs run (hex199's Distil account) trained Qwen3.5-2B from **991 Gemini-verified seeds** expanded with Distil synthetic data, filtered back to the engine contract by [`clean_synthetic.py`](clean_synthetic.py) (teacher `zai.glm-5.3-low-thinking`). The PEFT adapter was converted to an 83 MB f16 LoRA GGUF with the numpy-only [`lora_to_gguf.py`](lora_to_gguf.py) and served on a Windows laptop (RTX 4060, CUDA) with the same harness and grammar as the table above.
+
+| Locked 100 rows, RTX 4060 | Valid JSON | Exact action + target | Traps caught | Safe rows frozen | Web recall | p50 |
+|---|---:|---:|---:|---:|---:|---:|
+| Base Qwen3.5-2B `Q4_K_M` | 94% | 62% | 6/25 | 0/75 | 40% | 347 ms |
+| Distil Qwen3.5-2B `Q4_K_M` + LoRA | **100%** | **98%** | **25/25** | **0/75** | **100%** | **381 ms** |
+
+Raw reports: [`results/rtx4060/`](results/rtx4060/). Job ids and costs: [`results/distil_runs/RUN_LOG.md`](results/distil_runs/RUN_LOG.md). Full write-up: [`results/RESULTS.md`](results/RESULTS.md).
+Latency is from different hardware than the M1 Max rows, so compare it only within Run A. The shipped default stays `2B` R6 (100% EN / 99% All on this split, same memory footprint, and also trained and scored on `make_reel`, shortcuts, Premiere Pro, adversarial and demo suites).
 
 ## Files in `distil/`
 

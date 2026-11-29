@@ -99,6 +99,10 @@ Environment overrides:
   PLOV_VOICE_MODE          offline_phonon (default) | auto | online_gradium
   PLOV_LAUNCH_APP          1 (default) | 0
   PLOV_LAUNCH_UI           1 (default) | 0
+  BIB_COMPARE_MODE         0 (default) | 1, same as --compare (Base vs BIP; toggle live with Option+Cmd+C)
+  BIB_TRAINED_LORA_PATH    Distil-trained Bib LoRA GGUF, served on top of the 2B base for compare mode
+  BIB_TRAINED_MODEL_PATH   Merged trained GGUF instead of a LoRA (wins over BIB_TRAINED_LORA_PATH)
+  BIB_TRAINED_PORT         Trained llama-server port, started lazily when compare turns on (default: 8082)
   PLOV_BIP_HARNESS         1 (default: BipNative + Bip daemon executor from bip/) | 0
   PLOV_EXECUTOR            auto (default: Bip harness when up) | bip | plov
   BIP_MODEL_DIR            Explicit Distil MLX executor dir (default: Iter 5 2B, Q4 on <=16 GB, Q8 above)

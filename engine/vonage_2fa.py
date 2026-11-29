@@ -23,6 +23,8 @@ import httpx
 VONAGE_VERIFY_URL = "https://api.nexmo.com/v2/verify"
 DEFAULT_CHALLENGE_TTL_SEC = 300
 MAX_VERIFY_ATTEMPTS = 5
+# action_id a /api/2fa/start call must use for its code to authorize a guarded settings change.
+SETTINGS_CHANGE_ACTION_ID = "settings_change"
 
 TwoFAChannel = Literal["sms", "silent_demo"]
 
@@ -51,6 +53,7 @@ class Vonage2FAGate:
         self._ttl_sec = ttl_sec
         self._pending: dict[str, PendingVerification] = {}
         self._verified_requests: dict[str, float] = {}
+        self._verified_action_ids: dict[str, str] = {}
         self._runtime_phone: str = ""
 
     def set_target_number(self, phone: str) -> None:
@@ -66,12 +69,13 @@ class Vonage2FAGate:
         return os.environ.get("VONAGE_API_SECRET", "").strip()
 
     @property
+    def env_target_number(self) -> str:
+        """Number from the environment, used whenever Settings has no phone."""
+        return os.environ.get("VONAGE_TEST_NUMBER", "").strip() or os.environ.get("VONAGE_DEMO_PHONE", "").strip()
+
+    @property
     def target_number(self) -> str:
-        return (
-            self._runtime_phone
-            or os.environ.get("VONAGE_TEST_NUMBER", "").strip()
-            or os.environ.get("VONAGE_DEMO_PHONE", "").strip()
-        )
+        return self._runtime_phone or self.env_target_number
 
     @property
     def is_configured(self) -> bool:
@@ -94,6 +98,17 @@ class Vonage2FAGate:
         if time.time() - ts > self._ttl_sec:
             self._verified_requests.pop(request_id, None)
             return False
+        return True
+
+    def consume_verified_request(self, request_id: str | None, *, action_id: str) -> bool:
+        """Use up a fresh request verified for `action_id`, once.
+
+        Binding the purpose matters: request ids of action approvals are broadcast on /ws.
+        """
+        if not self.is_request_verified(request_id) or self._verified_action_ids.get(str(request_id)) != action_id:
+            return False
+        self._verified_requests.pop(str(request_id), None)
+        self._verified_action_ids.pop(str(request_id), None)
         return True
 
     def _prune_expired(self) -> None:
@@ -277,6 +292,7 @@ class Vonage2FAGate:
         if verified:
             pending.verified = True
             self._verified_requests[request_id] = time.time()
+            self._verified_action_ids[request_id] = pending.action_id
             self._pending.pop(request_id, None)
 
         return {

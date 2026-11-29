@@ -202,6 +202,41 @@ struct TeachOverlayTests {
         #expect(fullBounds.contains(cornerArrow.end))
     }
 
+    @Test("Arrow draw-on: partial shaft follows the full curve and the head rides the tip")
+    func curvedArrowDrawOnGeometry() {
+        let arrow = AnnotationGeometry.curvedArrow(
+            fromRect: CGRect(x: 200, y: 220, width: 140, height: 36),
+            to: CGRect(x: 620, y: 460, width: 180, height: 44),
+            screenSize: CGSize(width: 1440, height: 900),
+            topSafeInset: 38
+        )
+        func near(_ a: CGPoint, _ b: CGPoint) -> Bool { hypot(a.x - b.x, a.y - b.y) < 0.01 }
+
+        // Sub-curve control collapses to the start at t = 0 and equals the full control at t = 1.
+        #expect(near(arrow.partialControlPoint(upTo: 0), arrow.start))
+        #expect(near(arrow.partialControlPoint(upTo: 1), arrow.control))
+
+        // The midpoint of the [0, 0.5] sub-curve matches the full curve at t = 0.25.
+        let half = arrow.partialControlPoint(upTo: 0.5)
+        let tip = arrow.samplePoint(at: 0.5)
+        let subMid = CGPoint(
+            x: 0.25 * arrow.start.x + 0.5 * half.x + 0.25 * tip.x,
+            y: 0.25 * arrow.start.y + 0.5 * half.y + 0.25 * tip.y
+        )
+        #expect(near(subMid, arrow.samplePoint(at: 0.25)))
+
+        // At t = 1 the riding head is exactly the final arrowhead.
+        #expect(abs(arrow.tangentAngle(at: 1) - arrow.tipAngleRadians) < 0.0001)
+        let finalWings = arrow.headWings(at: 1)
+        #expect(near(finalWings.left, arrow.leftWing))
+        #expect(near(finalWings.right, arrow.rightWing))
+
+        // Scale 0 collapses the head onto the tip.
+        let hidden = arrow.headWings(at: 0.4, scale: 0)
+        #expect(near(hidden.left, arrow.samplePoint(at: 0.4)))
+        #expect(near(hidden.right, arrow.samplePoint(at: 0.4)))
+    }
+
     @Test("Organic ring geometry encloses target rect with smooth overstroke waypoints")
     func organicRingWrapsTarget() {
         let target = CGRect(x: 400, y: 300, width: 160, height: 38)

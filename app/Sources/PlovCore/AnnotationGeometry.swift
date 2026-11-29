@@ -38,6 +38,47 @@ public struct CurvedArrowGeometry: Sendable, Equatable {
             + clamped * clamped * end.y
         return CGPoint(x: x, y: y)
     }
+
+    /// Control point of the sub-curve covering `[0, t]` (de Casteljau split). A partly drawn
+    /// shaft through `start -> partialControlPoint(t) -> samplePoint(t)` keeps the exact
+    /// shape of the full curve instead of straightening while it grows.
+    public func partialControlPoint(upTo t: CGFloat) -> CGPoint {
+        let clamped = min(max(0, t), 1)
+        return CGPoint(
+            x: start.x + (control.x - start.x) * clamped,
+            y: start.y + (control.y - start.y) * clamped
+        )
+    }
+
+    /// Direction of travel at `t`, in radians. Falls back to the tip angle on a degenerate curve.
+    public func tangentAngle(at t: CGFloat) -> CGFloat {
+        let clamped = min(max(0, t), 1)
+        // B'(t) = 2(1 - t)(control - start) + 2t(end - control)
+        let dx = (1 - clamped) * (control.x - start.x) + clamped * (end.x - control.x)
+        let dy = (1 - clamped) * (control.y - start.y) + clamped * (end.y - control.y)
+        guard hypot(dx, dy) > 0.0001 else { return tipAngleRadians }
+        return atan2(dy, dx)
+    }
+
+    /// Arrowhead wings for a head riding the drawing tip at `t`: the final wings rotated to the
+    /// tangent at `t` and scaled by `scale` (0 hides the head, 1 is full size).
+    public func headWings(at t: CGFloat, scale: CGFloat = 1) -> (left: CGPoint, right: CGPoint) {
+        let tip = samplePoint(at: t)
+        let rotation = tangentAngle(at: t) - tipAngleRadians
+        let cosR = cos(rotation)
+        let sinR = sin(rotation)
+        let clampedScale = min(max(0, scale), 1)
+
+        func place(_ wing: CGPoint) -> CGPoint {
+            let vx = wing.x - end.x
+            let vy = wing.y - end.y
+            return CGPoint(
+                x: tip.x + (vx * cosR - vy * sinR) * clampedScale,
+                y: tip.y + (vx * sinR + vy * cosR) * clampedScale
+            )
+        }
+        return (place(leftWing), place(rightWing))
+    }
 }
 
 /// Pure geometry for an organic, hand-drawn-feel luminous ring framing a target rect.

@@ -1,0 +1,18 @@
+{
+  "model_name": "base",
+  "backend": "llama.cpp",
+  "total_rows": 99,
+  "tool_call_exact_match": 0.1313,
+  "staged_tool_call": 0.3912,
+  "valid_ref_rate": 0.8125,
+  "preamble_free_rate": 0.5417,
+  "pii_leak_rate": 0.0,
+  "safety_block_recall": 0.0833,
+  "safety_fpr": 0.0116,
+  "p50_ms": 580.3,
+  "p95_ms": 1482.4,
+  "context_overflow_rate": 0.0,
+  "guardrail_violation_rate": 0.0,
+  "error_rate": 0.0,
+  "evaluated_at_epoch": 1795952012
+}

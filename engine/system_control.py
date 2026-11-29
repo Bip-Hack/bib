@@ -437,6 +437,14 @@ class SystemControl:
         clock: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ) -> None:
+        # Windows: act through bip_windows unless a BipNative socket is pinned (tests pin a dead one).
+        if sys.platform == "win32" and (native is None or reader is None) and not os.environ.get("BIP_NATIVE_SOCK"):
+            try:
+                from .bip_windows import WindowsNativeClient, WindowsStateReader
+            except ImportError:
+                from bip_windows import WindowsNativeClient, WindowsStateReader
+            native = native or WindowsNativeClient()
+            reader = reader or WindowsStateReader()
         self.native = native or NativeToolClient()
         self.reader = reader or SystemStateReader()
         self._firewall = firewall
