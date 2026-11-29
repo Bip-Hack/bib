@@ -71,6 +71,7 @@ rm -rf "${APP_DEST}"
 mkdir -p "${MACOS_DIR}" "${RESOURCES_DIR}"
 cp "${BIN_PATH}" "${MACOS_DIR}/BipNative"
 chmod 0755 "${MACOS_DIR}/BipNative"
+cp "${BIP_ROOT}/../assets/brand/AppIcon.icns" "${RESOURCES_DIR}/AppIcon.icns"
 
 echo "[3/4] Writing Info.plist (CFBundleIdentifier=dev.plovhack.bip, LSUIElement=true, 6 TCC keys)..."
 cat > "${CONTENTS_DIR}/Info.plist" <<'PLIST'
@@ -84,6 +85,8 @@ cat > "${CONTENTS_DIR}/Info.plist" <<'PLIST'
     <string>Bip</string>
     <key>CFBundleExecutable</key>
     <string>BipNative</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>
     <key>CFBundleIdentifier</key>
     <string>dev.plovhack.bip</string>
     <key>CFBundleInfoDictionaryVersion</key>

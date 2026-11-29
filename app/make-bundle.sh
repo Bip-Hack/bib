@@ -19,6 +19,8 @@ BUNDLE_PATH="${PLOV_APP_BUNDLE_PATH:-$APP_DIR/.build/Bib.app}"
 SIGN_IDENTITY="${PLOV_CODESIGN_IDENTITY:--}"
 BUNDLE_ID="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP_DIR/Info.plist")"
 EXECUTABLE_NAME="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APP_DIR/Info.plist")"
+# Built from one SVG source by assets/brand/build_brand.py.
+APP_ICON="$APP_DIR/../assets/brand/AppIcon.icns"
 
 (cd "$APP_DIR" && swift build -c "$CONFIGURATION" --product PlovApp)
 BIN_DIR="$(cd "$APP_DIR" && swift build -c "$CONFIGURATION" --show-bin-path)"
@@ -31,11 +33,12 @@ mkdir -p "$CONTENTS_DIR/MacOS" "$CONTENTS_DIR/Resources"
 # so keeping the signed bytes stable lets the user's Microphone grant survive restarts.
 # codesign rewrites the copied binary, so compare a stamp of the unsigned inputs instead.
 STAMP_PATH="$BUNDLE_PATH.inputs.sha256"
-INPUTS_SHA="$(cat "$SOURCE_BINARY" "$APP_DIR/Info.plist" | shasum -a 256 | awk '{print $1}') $SIGN_IDENTITY"
+INPUTS_SHA="$(cat "$SOURCE_BINARY" "$APP_DIR/Info.plist" "$APP_ICON" | shasum -a 256 | awk '{print $1}') $SIGN_IDENTITY"
 CHANGED=0
 if [[ ! -f "$STAMP_PATH" || "$(cat "$STAMP_PATH")" != "$INPUTS_SHA" ]]; then
     cp "$SOURCE_BINARY" "$CONTENTS_DIR/MacOS/$EXECUTABLE_NAME"
     cp "$APP_DIR/Info.plist" "$CONTENTS_DIR/Info.plist"
+    cp "$APP_ICON" "$CONTENTS_DIR/Resources/AppIcon.icns"
     CHANGED=1
 fi
 printf 'APPL????' > "$CONTENTS_DIR/PkgInfo"
