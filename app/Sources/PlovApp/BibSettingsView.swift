@@ -710,6 +710,7 @@ struct BibSettingsView: View {
                     .foregroundStyle(.white.opacity(0.62))
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.horizontal, 14)
+                    .padding(.bottom, showsGeminiSetup && !store.settings.offlineOnly ? 4 : 0)
 
                 if store.settings.offlineOnly {
                     HStack(spacing: 8) {
@@ -758,7 +759,7 @@ struct BibSettingsView: View {
 
                 BibSettingsRow(
                     title: "Gemini Model",
-                    subtitle: "Gemini 3.5 Flash for decisions & answers; Gemini 4 Neon for hard cases",
+                    subtitle: "Flash is fast; Neon takes hard cases",
                     symbolName: "sparkles",
                     symbolTint: Color(red: 0.36, green: 0.78, blue: 1.0)
                 ) {
@@ -777,17 +778,23 @@ struct BibSettingsView: View {
                         }
                     }
                     .labelsHidden()
-                    .frame(width: 224)
+                    .frame(width: 196)
                 }
 
                 BibSettingsDivider()
 
                 // Gemini API key stored strictly in macOS Keychain + Test connection button
                 VStack(alignment: .leading, spacing: 8) {
-                    HStack(spacing: 8) {
+                    HStack(spacing: 12) {
+                        // Same tinted tile as every other settings row.
                         Image(systemName: "key.fill")
                             .font(.system(size: 12, weight: .semibold))
                             .foregroundStyle(Color(red: 0.98, green: 0.78, blue: 0.32))
+                            .frame(width: 24, height: 24)
+                            .background(
+                                RoundedRectangle(cornerRadius: 6.5, style: .continuous)
+                                    .fill(Color(red: 0.98, green: 0.78, blue: 0.32).opacity(0.14))
+                            )
                         Text("Gemini API Key")
                             .font(.system(size: 13, weight: .medium))
                             .foregroundStyle(.white.opacity(0.94))
