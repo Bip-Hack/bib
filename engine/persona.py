@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import os
 import re
+import zlib
 from typing import Any
 
 BIB_NAME = "BIP"
@@ -429,12 +430,12 @@ def _tool_done_line(tool: str, args: dict[str, Any], *, spicy_mode: bool) -> str
     """One short line for one executed Bip harness tool call (21-tool schema in `bip/core`)."""
     app = str(args.get("app") or args.get("name") or "").strip()
     if tool == "open_app" and app:
-        return f"{app} is up. Too easy." if spicy_mode else f"{app} is open."
+        return f"{app} is up." if spicy_mode else f"{app} is open."
     if tool == "quit_app" and app:
         return f"Closed {app}."
     if tool == "set_volume":
         if args.get("muted") is True:
-            return "Muted. Sweet silence."
+            return "Muted. Sweet damn silence." if spicy_mode else "Muted."
         if args.get("level") is not None:
             return f"Volume at {args['level']}."
     if tool == "system_toggle":
@@ -473,6 +474,33 @@ def _tool_done_line(tool: str, args: dict[str, Any], *, spicy_mode: bool) -> str
     return ""
 
 
+# Spicy mode keeps every fact exact and adds BIP's attitude around it, curse words included.
+_SPICY_DONE_CLOSERS = (
+    "Too damn easy.",
+    "Done before you even blinked, damn.",
+    "Hell yeah, next.",
+    "Easy as hell, boss.",
+    "Damn, I'm good.",
+)
+_SPICY_FAIL_OPENERS = ("Damn.", "Shit.", "Ugh, hell.")
+
+
+def _pick(options: tuple[str, ...], seed_text: str) -> str:
+    """Deterministic variety: the same line always gets the same flourish, different lines differ."""
+    return options[zlib.crc32(seed_text.encode("utf-8")) % len(options)]
+
+
+def spicy_failure(text: str, *, spicy_mode: bool = True) -> str:
+    """An honest failure line in BIP's voice ("Damn. I couldn't change Wi-Fi...")."""
+    clean = re.sub(r"^\s*(?:hmm+|oops|uh+|um+|sorry)[,.!]*\s*", "", (text or "").strip(), flags=re.IGNORECASE)
+    if not clean:
+        return clean
+    clean = clean[0].upper() + clean[1:]
+    if not spicy_mode:
+        return clean
+    return f"{_pick(_SPICY_FAIL_OPENERS, clean)} {clean}"
+
+
 def render_tool_chain_speech(steps: list[tuple[str, dict[str, Any]]], *, spicy_mode: bool = True) -> str:
     """Spoken confirmation, in BIP's voice, for the tools the Bip harness executed in one turn."""
     lines: list[str] = []
@@ -481,10 +509,11 @@ def render_tool_chain_speech(steps: list[tuple[str, dict[str, Any]]], *, spicy_m
         if line and line not in lines:
             lines.append(line)
     if not lines:
-        return "Done." if not spicy_mode else "Done. Next?"
+        return "Done." if not spicy_mode else "Done. Hell yeah, next."
     if len(lines) > 3:
-        return " ".join(lines[:2]) + f" Plus {len(lines) - 2} more."
-    return " ".join(lines)
+        lines = lines[:2] + [f"Plus {len(lines) - 2} more."]
+    facts = " ".join(lines)
+    return f"{facts} {_pick(_SPICY_DONE_CLOSERS, facts)}" if spicy_mode else facts
 
 
 # The chat model must never claim it changed the Mac: it has no tools. "Wi-Fi's off" while Wi-Fi stayed on
@@ -502,7 +531,7 @@ _ACTION_CLAIM_RE = re.compile(
     rf"|^\s*(?:done|all\s+set)[,.!]\s*{_CLAIM_SUBJECT}",
     re.IGNORECASE,
 )
-HONEST_NO_ACTION_LINE_SPICY = "Real talk, I didn't change anything. Say it as a command and I'll actually do it."
+HONEST_NO_ACTION_LINE_SPICY = "Real talk, I didn't change a damn thing. Say it as a command and I'll actually do it."
 HONEST_NO_ACTION_LINE_CLEAN = "I didn't change anything. Say it as a command and I'll do it."
 
 

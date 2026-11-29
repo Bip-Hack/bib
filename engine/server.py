@@ -62,6 +62,7 @@ try:
         render_mishit_speech,
         render_safety_confirmation_speech,
         render_tool_chain_speech,
+        spicy_failure,
     )
     from .multistep import (
         PLAN_JSON_SCHEMA,
@@ -141,6 +142,7 @@ except ImportError:
         render_mishit_speech,
         render_safety_confirmation_speech,
         render_tool_chain_speech,
+        spicy_failure,
     )
     from multistep import (
         PLAN_JSON_SCHEMA,
@@ -1865,13 +1867,13 @@ async def _run_bip_harness_turn(req: "CommandRequest", *, spicy: bool, started: 
             "created_at": time.time(),
         }
         summary = str(result.confirm.get("summary") or "do that").rstrip(".")
-        speech = f"{summary}? Say yes and I'll do it."
+        speech = f"{summary}? Say yes and I'll do it." if not spicy else f"{summary}? Say yes and I'll do the damn thing."
     elif executed:
         speech = render_tool_chain_speech([(step.tool, step.args) for step in executed], spicy_mode=spicy)
         if failed:
-            speech += " " + (result.spoken[-1] if result.spoken else "One step didn't work.")
+            speech += " " + spicy_failure(result.spoken[-1] if result.spoken else "One step didn't work.", spicy_mode=spicy)
     else:
-        speech = result.spoken[-1] if result.spoken else "I couldn't do that one."
+        speech = spicy_failure(result.spoken[-1] if result.spoken else "I couldn't do that one.", spicy_mode=spicy)
     target_rect = next((step.target_rect for step in reversed(executed) if step.target_rect), None)
     event = _executor_result_event(
         req,
@@ -1898,7 +1900,11 @@ async def _approve_bip_pending(action_id: str, pending: dict[str, Any], *, appro
     speech = (
         render_tool_chain_speech([(step.tool, step.args) for step in executed], spicy_mode=persona_state.spicy_mode)
         if executed
-        else ("Cancelled." if not approved else (result.spoken[-1] if result.spoken else "That didn't go through."))
+        else (
+            "Cancelled."
+            if not approved
+            else spicy_failure(result.spoken[-1] if result.spoken else "That didn't go through.", spicy_mode=persona_state.spicy_mode)
+        )
     )
     event = {
         "type": "result",
@@ -6731,6 +6737,17 @@ async def update_settings(req: SettingsUpdateRequest) -> dict[str, Any]:
         "settings": updated,
         "cloud_brain": cloud_status,
     }
+
+
+class ExecutorModeRequest(BaseModel):
+    mode: Literal["auto", "bip", "plov"]
+
+
+@app.post("/api/executor/mode")
+async def set_executor_mode(req: ExecutorModeRequest) -> dict[str, Any]:
+    """Pick the action model at runtime: Bip's Distil 2B harness (bip), BIP's own trained models (plov), or auto."""
+    bip_executor.set_mode(req.mode)
+    return await executor_status()
 
 
 @app.get("/api/executor/status")

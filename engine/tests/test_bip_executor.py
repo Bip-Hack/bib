@@ -282,3 +282,14 @@ def test_failed_harness_tool_is_reported_not_retried_elsewhere(engine: dict[str,
     assert body["executed"] is False
     assert body["speech"] == "I looked everywhere, no Spotify here."
     assert body["routing_reason"] == "bip_executor"
+
+
+def test_executor_mode_switch_keeps_our_models_selectable(engine: dict[str, Any]) -> None:
+    try:
+        with TestClient(server.app) as client:
+            body = client.post("/api/executor/mode", json={"mode": "plov"}).json()
+            assert body["bip"]["mode"] == "plov" and body["bip"]["enabled"] is False
+            assert server.bip_executor.should_route("open calculator") is False
+            assert client.post("/api/executor/mode", json={"mode": "nope"}).status_code == 422
+    finally:
+        server.bip_executor.set_mode("auto")

@@ -180,6 +180,11 @@ class BipExecutor:
     def enabled(self) -> bool:
         return self.mode != "plov"
 
+    def set_mode(self, mode: str) -> str:
+        """auto: Bip harness when it is up | bip: always | plov: BIP's own trained models only."""
+        self.mode = resolve_executor_mode(mode)
+        return self.mode
+
     def sockets_present(self) -> bool:
         return self.ui_socket.exists() and self.native_socket.exists()
 
