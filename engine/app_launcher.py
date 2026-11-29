@@ -27,8 +27,10 @@ from typing import Any, Callable, Coroutine, Literal
 
 try:
     from .intent import strip_wake_name
+    from .system_control import NativeToolClient
 except ImportError:
     from intent import strip_wake_name  # type: ignore[no-redef]
+    from system_control import NativeToolClient  # type: ignore[no-redef]
 
 ENGINE_DIR = Path(__file__).resolve().parent
 DEFAULT_AX_BIN = ENGINE_DIR / "bin" / "plov-ax"
@@ -1208,6 +1210,20 @@ async def _default_nsworkspace_open(resolution: AppLaunchResolution) -> dict[str
                 proc.kill()
             except ProcessLookupError:
                 pass
+
+    native_client = NativeToolClient()
+    if native_client.available():
+        t_nat = time.perf_counter()
+        nat_res = await native_client.execute("open_app", {"app": resolution.canonical_name})
+        if nat_res.get("ok", True) and not nat_res.get("error"):
+            return {
+                "ok": True,
+                "action": "open_app",
+                "app": {"name": resolution.canonical_name, "bundle_id": resolution.bundle_id or "", "pid": 0},
+                "path": str(resolution.app_path) if resolution.app_path else None,
+                "duration_ms": round((time.perf_counter() - t_nat) * 1000.0, 2),
+                "delivery": "bip_native",
+            }
 
     target_arg = str(resolution.app_path) if resolution.app_path is not None else resolution.canonical_name
     t0 = time.perf_counter()

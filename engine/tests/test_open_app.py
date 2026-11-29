@@ -495,3 +495,39 @@ def test_real_macos_system_apps_resolve_and_nsworkspace_launches() -> None:
             assert proc.returncode == 0, proc.stderr
             payload = json.loads(proc.stdout)
             assert payload["ok"] is True
+
+
+def test_first_hop_runs_before_bip_executor_and_falls_back_cleanly(
+    isolated_app_env: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Deterministic `app_launcher` is Hop 1; Andrii's `bip_executor` is Hop 2 fallback."""
+    from bip_executor import BipToolStep, BipTurnResult
+
+    bip_turns: list[str] = []
+
+    async def _fake_bip_turn(text: str, **_kw: Any) -> BipTurnResult:
+        bip_turns.append(text)
+        return BipTurnResult(
+            ok=True,
+            steps=[
+                BipToolStep(tool="open_app", args={"app": "Spotify"}, status="ok", detail="Opened Spotify", ms=22.0),
+                BipToolStep(tool="media_control", args={"action": "play"}, status="ok", detail="Playing", ms=18.0),
+            ],
+        )
+
+    monkeypatch.setattr(server.bip_executor, "should_route", lambda _p: True)
+    monkeypatch.setattr(server.bip_executor, "run_turn", _fake_bip_turn)
+
+    with TestClient(server.app) as client:
+        # 1. Single-step installed app launch: Hop 1 wins immediately without invoking bip_executor
+        r1 = client.post("/api/command", json={"prompt": "open spotify", "voice_enabled": False}).json()
+        assert r1["action"] == "open_app"
+        assert r1["routing_reason"] == "app_launch_fast_path"
+        assert bip_turns == []
+
+        # 2. Compound command ('open spotify and play music'): Hop 1 defers -> Hop 2 (bip_executor) runs
+        r2 = client.post("/api/command", json={"prompt": "open spotify and play music", "voice_enabled": False}).json()
+        assert r2["routing_reason"] == "bip_executor"
+        assert r2["executed"] is True
+        assert bip_turns == ["open spotify and play music"]
