@@ -342,16 +342,6 @@ struct BibGlassPanelView: View {
 
             Spacer(minLength: 0)
 
-            if !hidesEyes {
-                Button(action: actions.tapMic) {
-                    BibPanelAvatar(mood: eyeMood, size: 36, reduceMotion: reduceMotion)
-                }
-                .buttonStyle(.plain)
-                .help(state.isVoiceListening ? "Stop listening" : "Talk to BIP")
-
-                Spacer(minLength: 0)
-            }
-
             if BibNotchScene.hasClearable(state: state) {
                 // Clear lives inside the panel (never half over its edge).
                 Button(action: actions.clear) {
@@ -388,6 +378,16 @@ struct BibGlassPanelView: View {
             }
             .buttonStyle(BibGlassCircleButtonStyle(diameter: metrics.controlDiameter))
             .help(session.isExpanded ? "Shrink" : "Expand")
+        }
+        .overlay(alignment: .top) {
+            // Keep BIP's eyes dead-center in the panel even when the right-side Clear pill appears.
+            if !hidesEyes {
+                Button(action: actions.tapMic) {
+                    BibPanelAvatar(mood: eyeMood, size: 36, reduceMotion: reduceMotion)
+                }
+                .buttonStyle(.plain)
+                .help(state.isVoiceListening ? "Stop listening" : "Talk to BIP")
+            }
         }
         .padding(.horizontal, metrics.controlInset)
         .padding(.top, metrics.controlInset)

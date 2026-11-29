@@ -698,8 +698,7 @@ struct BibNotchView: View {
                 .accessibilityLabel("Settings")
                 NotchDeckButton(symbol: "gearshape.fill", title: nil, action: actions.onOpenSettings)
                     .accessibilityLabel("BIP Settings")
-                NotchDeckButton(symbol: "chevron.compact.up", title: nil, action: actions.onCollapse)
-                    .rotationEffect(collapseRotation)
+                NotchDeckButton(symbol: collapseSymbol, title: nil, action: actions.onCollapse)
                     .accessibilityLabel("Fold BIP away")
             }
         }
@@ -794,10 +793,17 @@ struct BibNotchView: View {
 
     private var answerSourceChip: some View {
         let raw = state.modelName ?? ""
-        let model = raw.isEmpty ? "Qwen3.5-\(state.activeModelTier)" : String((raw.split(separator: "/").last.map(String.init) ?? raw)
-            .replacingOccurrences(of: ".gguf", with: "")
-            .replacingOccurrences(of: "-Q4_K_M", with: "")
-            .prefix(22))
+        let lower = raw.lowercased()
+        let model: String = {
+            if raw.isEmpty { return "Qwen3.5-\(state.activeModelTier)" }
+            if lower.contains("distil") && lower.contains("2b") { return "Bib 2B · Distil" }
+            if lower.contains("distil") && lower.contains("8b") { return "Bib 8B · Distil" }
+            if lower.contains("distil") && lower.contains("4b") { return "Bib 4B · Distil" }
+            return String((raw.split(separator: "/").last.map(String.init) ?? raw)
+                .replacingOccurrences(of: ".gguf", with: "")
+                .replacingOccurrences(of: "-Q4_K_M", with: "")
+                .prefix(22))
+        }()
         return HStack(spacing: 5) {
             Image(systemName: "lock.fill")
                 .font(.system(size: 8.5, weight: .bold))
@@ -833,12 +839,12 @@ struct BibNotchView: View {
             .lineLimit(1)
     }
 
-    private var collapseRotation: Angle {
+    private var collapseSymbol: String {
         switch model.edge {
-        case .top: .zero
-        case .bottom: .degrees(180)
-        case .left: .degrees(-90)
-        case .right: .degrees(90)
+        case .top: "chevron.compact.up"
+        case .bottom: "chevron.compact.down"
+        case .left: "chevron.compact.left"
+        case .right: "chevron.compact.right"
         }
     }
 
@@ -853,7 +859,7 @@ struct BibNotchView: View {
 
     private var connectionLine: String {
         switch state.connectionState {
-        case .connected: "On this Mac · 0 bytes to the cloud"
+        case .connected: model.edge.isVertical ? "On this Mac · 0 B" : "On this Mac · 0 bytes to the cloud"
         case .connecting: "Waking up the local engine…"
         case .disconnected: "Local engine offline"
         }
@@ -1022,8 +1028,8 @@ private struct NotchDeckButton: View {
                 }
             }
             .foregroundStyle(isProminent ? theme.onAccent : (isActive ? theme.accent : BipInk.bone.opacity(0.85)))
-            .padding(.horizontal, title == nil ? 9 : 11)
-            .frame(height: 28)
+            .padding(.horizontal, title == nil ? 0 : 11)
+            .frame(width: title == nil ? 28 : nil, height: 28)
             .background(
                 Capsule(style: .continuous)
                     .fill(isProminent ? theme.accent : (isActive ? theme.accent.opacity(0.14) : BipInk.ink2))
