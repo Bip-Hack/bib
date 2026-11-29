@@ -16,7 +16,17 @@ MODEL_8B_URL="${PLOV_8B_MODEL_URL:-https://huggingface.co/unsloth/Qwen3-8B-GGUF/
 MODEL_PATH="${PLOV_MODEL_PATH:-}"
 MODEL_8B_PATH="${PLOV_8B_MODEL_PATH:-}"
 MODEL_8B_PORT="${PLOV_8B_PORT:-8081}"
-MODEL_8B_IDLE_UNLOAD_SEC="${PLOV_8B_IDLE_UNLOAD_SEC:-300}"
+# On 16 GB Macs (e.g. M1 Pro), keep 8B strictly lazy and reclaim its ~5 GB sooner after Teach/Plan turns.
+if [[ -z "${PLOV_8B_IDLE_UNLOAD_SEC:-}" ]]; then
+    TOTAL_RAM_GB="$(( $(sysctl -n hw.memsize 2>/dev/null || echo 34359738368) / 1073741824 ))"
+    if [[ "$TOTAL_RAM_GB" -le 18 ]]; then
+        MODEL_8B_IDLE_UNLOAD_SEC="120"
+    else
+        MODEL_8B_IDLE_UNLOAD_SEC="300"
+    fi
+else
+    MODEL_8B_IDLE_UNLOAD_SEC="$PLOV_8B_IDLE_UNLOAD_SEC"
+fi
 TRAINED_MODEL_PATH="${BIB_TRAINED_MODEL_PATH:-${PLOV_TRAINED_MODEL_PATH:-}}"
 TRAINED_LORA_PATH="${BIB_TRAINED_LORA_PATH:-${PLOV_TRAINED_LORA_PATH:-}}"
 DISABLE_DEFAULT_LORA="${BIB_DISABLE_DEFAULT_LORA:-0}"

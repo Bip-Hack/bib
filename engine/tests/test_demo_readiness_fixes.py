@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import sys
 import time
@@ -162,3 +163,49 @@ def test_voice_yes_after_2fa_hold_never_executes_stale_safe_action(monkeypatch: 
     finally:
         server.pending_actions.clear()
         server._last_safety_hold.clear()
+
+
+def test_factual_question_uses_bounded_thinking_on_8b_only() -> None:
+    captured: list[dict[str, Any]] = []
+
+    class _FakeResp:
+        status_code = 200
+
+        def json(self) -> dict[str, Any]:
+            return {
+                "choices": [
+                    {
+                        "message": {
+                            "content": "<think>2014 WM winner was Germany.</think>Deutschland gewann die Weltmeisterschaft 2014."
+                        }
+                    }
+                ]
+            }
+
+    class _FakeClient:
+        async def post(self, url: str, json: dict[str, Any], timeout: float = 30.0) -> _FakeResp:
+            captured.append({"url": url, "json": json})
+            return _FakeResp()
+
+    async def _run() -> None:
+        reply_8b, _ = await server.generate_local_answer(
+            _FakeClient(),  # type: ignore[arg-type]
+            "Wer hat die Weltmeisterschaft 2014 gewonnen?",
+            ax_data=None,
+            base_url="http://127.0.0.1:8081",
+        )
+        assert "Deutschland" in reply_8b
+        assert "<think>" not in reply_8b
+        assert captured[-1]["json"]["chat_template_kwargs"]["enable_thinking"] is True
+
+        # On 2B fast tier (same URL as LLAMA_BASE_URL), keep enable_thinking=False for sub-second speed.
+        await server.generate_local_answer(
+            _FakeClient(),  # type: ignore[arg-type]
+            "Wer hat die Weltmeisterschaft 2014 gewonnen?",
+            ax_data=None,
+            base_url=server.LLAMA_BASE_URL,
+        )
+        assert captured[-1]["json"]["chat_template_kwargs"]["enable_thinking"] is False
+
+    asyncio.run(_run())
+

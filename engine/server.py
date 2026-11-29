@@ -1077,13 +1077,18 @@ async def generate_local_answer(
     effective_spicy = persona_state.spicy_mode if spicy_mode is None else bool(spicy_mode)
     target_url = (base_url or LLAMA_BASE_URL).rstrip("/")
     is_factual = bool(_FACTUAL_QUESTION_RE.match(strip_wake_name(prompt)))
+    use_factual_thinking = (
+        is_factual
+        and not effective_safety
+        and target_url != LLAMA_BASE_URL.rstrip("/")
+    )
     payload: dict[str, Any] = {
         "model": "local",
         "temperature": 0.0 if effective_safety else (0.15 if is_factual else 0.6),
-        "max_tokens": 72,
+        "max_tokens": 220 if use_factual_thinking else 72,
         "stream": False,
         "cache_prompt": True,
-        "chat_template_kwargs": {"enable_thinking": False},
+        "chat_template_kwargs": {"enable_thinking": use_factual_thinking},
         "messages": build_chat_messages(
             prompt,
             ax_data=ax_data,
@@ -1098,7 +1103,10 @@ async def generate_local_answer(
     if resp.status_code != 200:
         return "", elapsed_ms
     body = resp.json()
-    content = clean_spoken_reply(str(body["choices"][0]["message"].get("content") or ""))
+    raw_content = str(body["choices"][0]["message"].get("content") or "")
+    if use_factual_thinking:
+        raw_content = _strip_think_block(raw_content)
+    content = clean_spoken_reply(raw_content)
     return content, elapsed_ms
 
 
