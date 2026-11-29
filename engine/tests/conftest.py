@@ -12,6 +12,11 @@ import pytest
 # test. Tests that need a model response fake it explicitly; the deep tier is pinned off below.
 os.environ["PLOV_LLAMA_URL"] = "http://127.0.0.1:9"
 
+# The Bip harness (bip/) acts through BipNative and the Bip daemon over Unix sockets. Point both at
+# paths that never exist, so a Bib running on this Mac can never execute a test's command for real.
+os.environ["BIP_UI_SOCK"] = "/nonexistent/bip-tests/ui.sock"
+os.environ["BIP_NATIVE_SOCK"] = "/nonexistent/bip-tests/native.sock"
+
 
 @pytest.fixture(autouse=True)
 def _hermetic_chat_tier(monkeypatch: pytest.MonkeyPatch) -> None:
