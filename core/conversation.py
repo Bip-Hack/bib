@@ -27,6 +27,7 @@ import asyncio
 import copy
 import ctypes
 import os
+import json
 import pathlib
 import re
 import subprocess
@@ -177,7 +178,7 @@ _FREE_TEXT_HEADS = frozenset({"type", "write", "search", "say", "send", "text", 
 _NO_SPLIT_BEFORE_PREV = frozenset(
     {"a", "an", "the", "my", "your", "his", "her", "our", "their", "this", "that", "to", "of", "for", "please", "you",
      "i", "we", "and", "or", "it's", "go", "let's", "lets", "can", "could", "would", "will", "just", "dont", "don't",
-     "not", "then"}
+     "not", "then", "last", "latest", "new", "same"}
 )
 _FILLER_TOKENS = frozenset(
     {"please", "ok", "okay", "now", "so", "um", "uh", "uhm", "hmm", "bip", "hey", "and", "then", "also", "right",
@@ -382,6 +383,7 @@ class WorkingMemory:
     frame_prev: dict[str, Any] | None = None
     frame_app: str = ""
     last_reversible: str = ""  # wallpaper | volume | frame | close
+    timer_ask_ts: float = 0.0  # "For how long?" was asked (the next duration starts the timer)
     pair: list[str] = field(default_factory=list)  # apps put side by side, [left, right]
     choice: list[tuple[str, str]] = field(default_factory=list)  # pending clarify: (distinguishing word, path)
     choice_ts: float = 0.0
@@ -480,6 +482,72 @@ _NOT_FILE_WORDS = frozenset(
      "trash", "folder", "finder", "tab", "window", "browser", "inbox", "email", "mail", "messages", "calendar",
      "notes", "last", "camera", "screenshot", "wallpaper", "settings", "deck", "presentation", "it", "that", "this"}
 )
+_PANE_WORDS = (
+    r"bluetooth|wi-?fi|wifi|vpn|network|sound|displays?|battery|general|privacy(?:\s+(?:and|&)\s+security)?|notifications|"
+    r"keyboard|trackpad|mouse|appearance|accessibility|focus|screen\s+time|control\s+cent(?:er|re)|siri|spotlight|"
+    r"lock\s+screen|login\s+items|users(?:\s+(?:and|&)\s+groups)?|passwords|internet\s+accounts|game\s+center|"
+    r"desktop\s+(?:and|&)\s+dock|energy|time\s+machine|software\s+update|storage|sharing|date\s+(?:and|&)\s+time"
+)
+_SOCIAL_TOKENS = frozenset(
+    {"thank", "thanks", "thx", "you", "great", "cool", "ok", "okay", "nice", "um", "uh", "uhm", "hmm", "perfect",
+     "awesome", "good", "alright", "sure", "yeah", "yep", "wow", "lovely", "sweet", "cheers", "got", "it", "very",
+     "much", "so", "bip", "beautiful", "amazing", "brilliant", "excellent", "fine", "right", "oh", "ah", "job", "work",
+     "well", "done", "that's", "thats", "is", "was", "really", "super", "fantastic", "the", "a", "lot", "mate"}
+)
+_DISFLUENCY_TOKENS = _SOCIAL_TOKENS | frozenset({"i", "mean", "actually", "like", "just", "please", "now", "and", "but", "then"})
+
+
+def is_social(utterance: str) -> bool:
+    """'thank you' / 'great. um. thank you' / 'cool' / 'ok': no action, no speech (Andrii 09:31: it pressed Enter)."""
+    toks = re.findall(r"[a-z']+", _normalize(utterance))
+    return bool(toks) and all(t in _SOCIAL_TOKENS for t in toks) and not set(toks) <= {"you", "it", "the", "a", "is", "was"}
+
+
+def is_repetition_hallucination(utterance: str) -> bool:
+    """STT loops ('tuesday tuesday tuesday ...', '1.5% 1.5% ...'): one token or bigram >= 4x in a row, or a unique-token
+    ratio < 0.3 over >= 8 tokens. Real repeats ('one more one more ...', 'scroll down' x4) contain a command word."""
+    toks = re.findall(r"[\w.%'-]+", _normalize(utterance))
+    if len(toks) < 4:
+        return False
+    legit = SPLIT_VERBS | {"more", "again", "another", "louder", "quieter", "next", "back", "up", "down", "left", "right", "tab"}
+
+    def _bad(unit: Sequence[str]) -> bool:
+        return not (set(unit) & legit)
+
+    for n in (1, 2):
+        for i in range(len(toks) - n * 4 + 1):
+            unit = toks[i : i + n]
+            if all(toks[i + k * n : i + (k + 1) * n] == unit for k in range(4)) and _bad(unit):
+                return True
+    return len(toks) >= 8 and len(set(toks)) / len(toks) < 0.3 and _bad(set(toks))
+
+
+def dedupe_repeated_sentence(text: str) -> str:
+    """'Can you please close the window? Can you please close the window' -> once (spans >= 4 words, >= 4 distinct)."""
+    raw = str(text or "").split()
+    norm = [re.sub(r"[^\w']", "", w.lower()) for w in raw]
+    i = 0
+    while i < len(norm):
+        for k in range((len(norm) - i) // 2, 3, -1):
+            span = norm[i : i + k]
+            if len(set(span)) >= 4 and span == norm[i + k : i + 2 * k]:
+                del raw[i + k : i + 2 * k]
+                del norm[i + k : i + 2 * k]
+                break
+        else:
+            i += 1
+    return " ".join(raw)
+
+
+_WINDOW_KIND_PREFIXES = ("window_", "tab_", "close_", "reopen_")
+_PEOPLE_APPS = frozenset({"Slack", "Telegram", "WhatsApp", "Messages", "Discord", "Mail", "Signal", "Microsoft Teams"})
+_SHORT_APPS = {"Google Chrome": "Chrome", "Visual Studio Code": "VS Code", "Microsoft Teams": "Teams", "System Settings": "Settings"}
+
+
+def _short_app(app: str) -> str:
+    return _SHORT_APPS.get(app, app)
+
+
 _FOLDER_WORDS = frozenset(
     {"downloads", "download", "documents", "docs", "desktop", "applications", "apps", "home", "trash", "bin", "recents",
      "recent", "pictures", "music", "movies", "videos", "icloud", "library", "airdrop", "computer", "network"}
@@ -555,6 +623,23 @@ class ParseContext:
     fuzzy_app: Callable[[str], str | None] = lambda _name: None
 
 
+_NUM_WORDS = {"a": 1, "an": 1, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8,
+              "nine": 9, "ten": 10, "fifteen": 15, "twenty": 20, "thirty": 30, "forty": 40, "sixty": 60, "half": 0.5}
+
+
+def _duration_sec(s: str) -> int:
+    """'5 minutes' / 'on 5 minutes maybe' / 'ten seconds' / 'half an hour' / '1.5 hours' -> seconds (0 = none)."""
+    if re.search(r"\bhalf\s+an?\s+hour\b", s):
+        return 1800
+    m = re.search(r"\b(\d+(?:\.\d+)?|a|an|one|two|three|four|five|six|seven|eight|nine|ten|fifteen|twenty|thirty|forty|sixty)"
+                  r"\s*-?\s*(seconds?|secs?|minutes?|mins?|hours?|hrs?)\b", s)
+    if not m:
+        return 0
+    n = float(m.group(1)) if m.group(1)[0].isdigit() else float(_NUM_WORDS[m.group(1)])
+    unit = 1 if m.group(2).startswith("s") else (3600 if m.group(2).startswith("h") else 60)
+    return max(1, min(86400, int(n * unit)))
+
+
 def _resolve_app_name(raw: str, ctx: ParseContext) -> str | None:
     name = re.sub(r"^(?:the|my)\s+", "", raw.strip().lower())
     name = re.sub(r"\s+(?:app|application|again|please|now)$", "", name).strip()
@@ -568,10 +653,26 @@ def _resolve_app_name(raw: str, ctx: ParseContext) -> str | None:
 def parse_segment(segment: str, mem: WorkingMemory, ctx: ParseContext) -> Action | None:
     """Parse one segment into an Action using working memory, or None (hand to the model path)."""
     s = _normalize(segment)
-    s = re.sub(r"^(?:please\s+|can\s+you\s+|could\s+you\s+|would\s+you\s+)+", "", s).strip()
-    s = re.sub(r"\s+please$", "", s).strip()
+    s = re.sub(r"\b([a-z']+)(?:\s+\1\b)+", r"\1", s) if not re.search(r"\b(?:more|again)\b", s) else s  # "can can you"
+    s = re.sub(r"^(?:(?:yeah|yes|yep|ok|okay|so|um|uh|well|hey|bip|actually|i\s+mean|alright|and|now)\s+)+(?=\S+\s+\S)", "", s).strip()
+    s = re.sub(r"^(?:please\s+|can\s+you\s+|could\s+you\s+|would\s+you\s+|will\s+you\s+)+", "", s).strip()
+    s = re.sub(r"\s+(?:please|for\s+me|now)$", "", s).strip()
     if not s:
         return None
+
+    # --- Bip's own HUD timers / alarms (09:44 f): never the model, never a file delete
+    if re.fullmatch(r"(?:delete|cancel|stop|remove|kill|clear|turn\s+off|dismiss|end)\s+(?:the\s+|my\s+|that\s+|this\s+|those\s+)?"
+                    r"(all\s+(?:of\s+)?(?:the\s+|my\s+)?)?(?:alarms?|timers?|countdowns?)(?:\s+.*)?", s):
+        return Action("timer_cancel", {"all": bool(re.search(r"\ball\b|\b(?:alarms|timers|countdowns)\b", s))})
+    sec = _duration_sec(s)
+    if mem.timer_ask_ts and mem.clock() - mem.timer_ask_ts <= 90.0 and sec and len(s.split()) <= 6:
+        mem.timer_ask_ts = 0.0
+        return Action("timer_start", {"sec": sec})
+    if re.search(r"\b(?:alarm|timer|countdown)\b", s) and re.match(r"(?:set|put|start|make|create|add|give\s+me|i\s+need|\d+|a\s|an?\s|one|two|three|five|ten)", s):
+        if sec:
+            return Action("timer_start", {"sec": sec})
+        if re.match(r"(?:set|put|start|make|create|add|give\s+me|i\s+need)\b", s):
+            return Action("timer_ask")
 
     if is_stop_command(s):
         return Action("stop")
@@ -598,7 +699,8 @@ def parse_segment(segment: str, mem: WorkingMemory, ctx: ParseContext) -> Action
         app = _resolve_app_name(rest, ctx)
         if app:
             return Action("open_app", {"app": app, "correction": True})
-        return None
+        rest2 = re.sub(r"^(?:(?:can|could|would)\s+)+(?:you\s+)?(?:please\s+)?", "", m.group(1).strip())
+        return parse_segment(rest2, mem, ctx) if rest2 and rest2 != s else None
 
     # --- repeats: "one more", "another one", "again", "3 more", "twice", "more", "a lot more"
     if re.fullmatch(
@@ -665,15 +767,60 @@ def parse_segment(segment: str, mem: WorkingMemory, ctx: ParseContext) -> Action
         step = 25 if _AMOUNT_RE.search(s) else 10
         return Action("volume_step", {"delta": step if up else -step})
 
-    # --- inverses: wallpaper back, put it back, undo that
+    # --- capabilities and yes/no app questions: answered locally, never the web (v1.0.4 b, c)
+    if re.fullmatch(r"(?:so\s+)?what\s+(?:else\s+)?(?:can|could)\s+you\s+(?:do|help\s+(?:me\s+)?with)(?:\s+for\s+me)?|"
+                    r"what\s+are\s+you\s+able\s+to\s+do|what\s+do\s+you\s+do|what\s+can\s+i\s+(?:ask|say|tell)(?:\s+you)?", s):
+        return Action("answer_capabilities")
+    m = re.fullmatch(r"(?:can\s+you\s+|do\s+you\s+)?see\s+(?:that\s+|if\s+)?(?:the\s+|my\s+)?(.+?)(?:\s+app)?\s+(?:is\s+)?(?:open|opened|running|up)"
+                     r"(?:\s+(?:now|right\s+now|already))?|is\s+(?:the\s+|my\s+)?(.+?)(?:\s+app)?\s+(?:open|opened|running|up)(?:\s+(?:now|already))?|"
+                     r"do\s+i\s+have\s+(?:the\s+|my\s+)?(.+?)(?:\s+app)?\s+(?:open|opened|running)", s)
+    if m:
+        name = next(g for g in m.groups() if g)
+        app = _resolve_app_name(name, ctx)
+        if app:
+            return Action("answer_app_open", {"app": app})
+    m = re.fullmatch(r"(?:(?:can|do)\s+you\s+)?see\s+(?:the\s+|my\s+)?(.+?)(?:\s+app|\s+window)?(?:\s+(?:now|on\s+(?:the|my)\s+screen))?", s)
+    if m and _resolve_app_name(m.group(1), ctx):
+        return Action("answer_app_open", {"app": _resolve_app_name(m.group(1), ctx)})
+
+    # --- send what is in the composer (any app; v1.0.4 a)
     if re.fullmatch(
-        r"(?:put|set|change|bring|switch)\s+(?:the\s+|my\s+)?(?:wallpaper|background|desktop(?:\s+picture)?)\s+back(?:\s+.*)?|"
-        r"(?:restore|reset|undo)\s+(?:the\s+|my\s+)?(?:old\s+|original\s+|previous\s+)?(?:wallpaper|background|desktop\s+picture)|"
-        r"(?:put|set|bring)\s+(?:back\s+)?(?:the\s+|my\s+)?(?:old|original|previous)\s+(?:wallpaper|background)(?:\s+back)?",
-        s,
+        r"(?:(?:you|i)\s+)?(?:can|could|should|need\s+to|have\s+to|must|just|now|go\s+ahead\s+and)?\s*(?:you\s+)?(?:can\s+)?"
+        r"(?:send|press\s+send|hit\s+send|press\s+(?:on\s+)?(?:the\s+)?(?:button\s+)?send(?:\s+button)?|"
+        r"hit\s+(?:enter|return)|press\s+(?:enter|return))"
+        r"(?:\s+(?:it|this|that|the|a|my|this\s+one))?(?:\s+(?:message|text|reply))?(?:\s+(?:now|please|already))*", s,
     ):
+        return Action("send_composer")
+
+    # --- chat channels / DMs through the app's quick switcher (Slack, Discord: cmd+k)
+    m = re.fullmatch(r"(?:open|go\s+to|choose|select|switch\s+to|jump\s+to|show(?:\s+me)?)\s+(?:the\s+|that\s+|this\s+|my\s+|our\s+)?"
+                     r"#?([a-z0-9][a-z0-9 _-]{0,30}?)\s+channel(?:\s+(?:in|on)\s+(slack|discord))?", s) or re.fullmatch(
+        r"(?:open|go\s+to|switch\s+to|jump\s+to)\s+(?:the\s+)?#?([a-z0-9][a-z0-9 _-]{0,30}?)\s+(?:in|on)\s+(slack|discord)", s)
+    if m:
+        return Action("chat_switch", {"name": m.group(1).strip(), "app": (m.group(2) or "").title()})
+    m = re.fullmatch(r"(?:message|dm|text|write\s+to)\s+([a-z0-9][a-z0-9 _-]{0,30}?)\s+(?:in|on)\s+(slack|discord)", s)
+    if m:
+        return Action("chat_switch", {"name": m.group(1).strip(), "app": m.group(2).title()})
+
+    # --- typing: only the words after "type" / "write" (v1.0.4 M5)
+    m = re.fullmatch(r"(?:type|write|enter)\s+(?!in\b|into\b|to\b|it\b|that\b)(.+)", s)
+    if m:
+        return Action("type_text", {"text": m.group(1)})
+
+    # --- the Trash (C2) and recovering from it (M9)
+    if re.fullmatch(r"(?:open|show(?:\s+me)?|go\s+to)\s+(?:the\s+|my\s+)?(?:trash\s+(?:bin|can)|recycle\s+bin|bin|garbage(?:\s+bin)?|rubbish\s+bin)", s):
+        return Action("open_trash")
+    if re.fullmatch(r"(?:recover|restore|put\s+back|bring\s+back|undelete|get\s+back)\s+(?:the\s+)?(?:it|that|this|(?:first|last|latest|deleted)\s+(?:file|one|item)|file)"
+                    r"(?:\s+(?:from|in)\s+the\s+(?:trash|bin))?|put\s+(?:it|that|the\s+(?:first\s+)?file)\s+back\s+from\s+the\s+(?:trash|bin)", s):
+        return Action("trash_restore")
+
+    # --- inverses: wallpaper back (every phrasing), put it back, undo that
+    if re.search(r"\b(?:wall\s*pap+ers?|walpapers?|wallpappers?|background|desktop\s+(?:picture|background))\b", s) and re.search(
+        r"\b(?:back|previous|old|original|before|restore|reset|undo|revert)\b", s
+    ) and not re.search(r"\b(?:screenshot|photo|picture\s+of|image)\b", s):
         return Action("wallpaper_restore")
-    if re.fullmatch(r"(?:put|set|change)\s+(?:it|that|this)\s+back|undo(?:\s+(?:that|it|this))?|revert(?:\s+(?:that|it))?|go\s+back\s+to\s+how\s+it\s+was|restore\s+(?:it|that)", s):
+    if re.fullmatch(r"(?:put|set|change|turn|switch)\s+(?:it|that|this)\s+back(?:\s+(?:please|now))?|undo(?:\s+(?:that|it|this))?|"
+                    r"revert(?:\s+(?:that|it|this))?|go\s+back\s+to\s+how\s+it\s+was|restore\s+(?:it|that)|put\s+back\s+(?:it|that)", s):
         kind = mem.last_reversible
         if kind == "wallpaper":
             return Action("wallpaper_restore")
@@ -683,7 +830,7 @@ def parse_segment(segment: str, mem: WorkingMemory, ctx: ParseContext) -> Action
             return Action("frame_restore")
         if kind == "close":
             return Action("reopen_group" if len(mem.closed_group) > 1 else "reopen_closed", {"count": max(1, len(mem.closed_group))})
-        return None
+        return Action("undo_unknown")  # resolved at run time (a wallpaper backup from before a restart), never the model
 
     # --- wallpaper set: "put it as wallpaper", "set it as my background", "make it the wallpaper"
     m = re.fullmatch(
@@ -692,7 +839,11 @@ def parse_segment(segment: str, mem: WorkingMemory, ctx: ParseContext) -> Action
         s,
     ) or re.fullmatch(r"(?:set|make)\s+(?:the\s+|my\s+)?(?:wallpaper|background)\s+(?:to\s+)?(it|that|this|the\s+screenshot)", s)
     if m:
-        return Action("wallpaper_set")
+        return Action("wallpaper_set", {"source": "screenshot"} if "screenshot" in m.group(1) else {})
+    m = re.fullmatch(r"(?:put|set|make|use)\s+(?:the\s+|my\s+|this\s+|that\s+)?(?:last\s+|latest\s+|new\s+)?screen\s*shot\s+"
+                     r"(?:as\s+|to\s+|for\s+|into\s+)?(?:the\s+|my\s+|a\s+)?(?:wallpaper|background|desktop(?:\s+picture)?)", s)
+    if m:
+        return Action("wallpaper_set", {"source": "screenshot"})
 
     # --- screenshot
     if re.fullmatch(
@@ -725,6 +876,13 @@ def parse_segment(segment: str, mem: WorkingMemory, ctx: ParseContext) -> Action
         return Action("window_close", {"count": 1})
 
     # --- groups: "close all of them", "close both", "close the last two"
+    m = re.fullmatch(r"(?:close|shut)\s+all\s+(?:of\s+)?(?:the\s+|my\s+)?windows(?:\s+(?:in|of|for|from)\s+(?:the\s+)?(.+?))?(?:\s+app)?", s) or \
+        re.fullmatch(r"(?:close|shut)\s+(?:all\s+(?:of\s+)?|every\s+)(?:the\s+|my\s+)?(.+?)\s+windows?", s)
+    if m:
+        app = _resolve_app_name(m.group(1), ctx) if m.group(1) else ""
+        if m.group(1) and not app:
+            return None
+        return Action("close_app_windows", {"app": app or ""})
     m = re.fullmatch(rf"(?:close|shut)\s+({_GROUP})(?:\s+(?:windows|tabs|apps|ones))?", s)
     if m:
         size = _group_size(m.group(1))
@@ -803,6 +961,12 @@ def parse_segment(segment: str, mem: WorkingMemory, ctx: ParseContext) -> Action
         if ent.kind == "tab":
             return Action("tab_close")
         return Action("quit_apps", {"apps": [ent.app]})
+
+    # --- System Settings panes belong to the settings route (Worker B): never claimed here
+    if re.search(r"\b(?:settings|preferences)\b", s) or re.fullmatch(
+        rf"(?:open|go\s+to|show(?:\s+me)?|switch\s+to)\s+(?:the\s+|my\s+)?(?:{_PANE_WORDS})(?:\s+(?:pane|page|section))?", s
+    ):
+        return None
 
     # --- apps: open / switch / go back to / quit
     m = re.fullmatch(
@@ -961,6 +1125,9 @@ class ChainExecutor:
         self.new_ids: list[str] = []
         self.norm_index = 0
         self.seg_ctx: dict[str, Any] = {}  # per-segment ground truth for the trace (front app, window ids, mute)
+        self.segment_text = ""
+        self.typed_in_turn = False  # Bip typed text in this utterance (a people app then confirms before sending)
+        self.pending_send = False
 
     # ---- helpers
     def _check_abort(self) -> None:
@@ -1279,7 +1446,11 @@ class ChainExecutor:
                 raise ActionFailed("Couldn't resize it.")
             return None
         if k == "wallpaper_set":
-            ent = mem.latest(("screenshot", "file"))
+            ent = mem.latest(("screenshot",) if a.get("source") == "screenshot" else ("screenshot", "file"))
+            if (ent is None or not ent.ref) and a.get("source") == "screenshot":
+                latest = getattr(self.fx, "latest_screenshot", None)
+                path = await latest() if latest is not None else ""
+                ent = Entity(kind="screenshot", ref=path) if path else None
             if ent is None or not ent.ref:
                 raise ActionFailed("No picture to use.")
             res = await self.fx.set_wallpaper(ent.ref)
@@ -1294,7 +1465,7 @@ class ChainExecutor:
             res = await self.fx.restore_wallpaper()
             self._tools.append({"tool": "restore_wallpaper", "args": {}, "ok": bool(res.get("ok")), "ms": 0.0})
             if not res.get("ok"):
-                raise ActionFailed("No saved wallpaper to restore.")
+                raise ActionFailed("I don't remember your old wallpaper, sorry!")
             mem.wallpaper_changed = False
             if mem.last_reversible == "wallpaper":
                 mem.last_reversible = ""
@@ -1401,6 +1572,74 @@ class ChainExecutor:
             await self._place(right, "right_half")
             mem.pair = [left, right]
             return True
+        if k == "close_app_windows":
+            return await self._close_app_windows(str(a.get("app", "")))
+        if k == "answer_capabilities":
+            raise ActionFailed("I open apps, click, type, search, juggle windows, screenshots, wallpaper and volume. Try me!",
+                               reason="answer")
+        if k == "answer_app_open":
+            app = str(a.get("app", ""))
+            running = await self.fx.running_apps()
+            front = await self.fx.front_app()
+            short = _short_app(app)
+            if app == front:
+                raise ActionFailed(f"Yep, {short} is right in front.", reason="answer")
+            if any(x.lower() == app.lower() for x in running):
+                raise ActionFailed(f"Yep, {short} is open.", reason="answer")
+            raise ActionFailed(f"Nope, {short} isn't open.", reason="answer")
+        if k == "type_text":
+            text = str(a.get("text", ""))
+            res = await self._tool("type_raw", {"text": text, "submit": False})
+            if not res.get("ok", True):
+                raise ActionFailed("Couldn't type that.")
+            self.typed_in_turn = True
+            mem.push(Entity(kind="text", ref=text))
+            return None
+        if k == "send_composer":
+            return await self._send_composer(confirmed=bool(a.get("confirmed")))
+        if k == "chat_switch":
+            app = str(a.get("app") or "")
+            front = await self.fx.front_app()
+            if not app:
+                app = front if front in {"Slack", "Discord"} else "Slack"
+            if front != app:
+                await self._activate(app)
+            await self._tool("press_keys", {"keys": "cmd+k"})
+            res = await self._tool("type_raw", {"text": str(a.get("name", "")), "submit": False})
+            if not res.get("ok", True):
+                raise ActionFailed(f"Couldn't find {a.get('name', 'that')}.")
+            await self._tool("press_keys", {"keys": "return"})
+            return None
+        if k in {"open_trash", "trash_restore"}:
+            phrase = "open the trash" if k == "open_trash" else (
+                "restore the first file from the trash" if re.search(r"\bfirst\b", self.segment_text) else "recover the file from the trash")
+            res = await self.fx.desktop(phrase)
+            self._tools.append({"tool": "desktop_control", "args": {"phrase": phrase}, "ok": bool(res and res.get("ok")), "ms": 0.0})
+            if not res or not res.get("ok"):
+                raise ActionFailed("Couldn't open the Trash." if k == "open_trash" else "Nothing to put back from the Trash.")
+            return None
+        if k == "undo_unknown":
+            has = getattr(self.fx, "has_wallpaper_backup", None)
+            if has is not None and await has():
+                return await self._run_once_rest(Action("wallpaper_restore"))
+            raise ActionFailed("Nothing to undo yet.")
+        if k == "timer_ask":
+            mem.timer_ask_ts = mem.clock()
+            raise ActionFailed("For how long?", reason="clarify")
+        if k == "timer_start":
+            sec = int(a.get("sec", 60))
+            res = await self._tool("start_timer", {"duration_sec": sec, "label": "Timer"})
+            if not res.get("ok", True):
+                raise ActionFailed("Couldn't start the timer.")
+            mem.timer_ask_ts = 0.0
+            return True
+        if k == "timer_cancel":
+            cancel = getattr(self.fx, "cancel_timers", None)
+            n = await cancel(every=bool(a.get("all"))) if cancel is not None else 0
+            self._tools.append({"tool": "cancel_timer", "args": {"all": bool(a.get("all"))}, "ok": n > 0, "ms": 0.0})
+            if not n:
+                raise ActionFailed("No timer running.")
+            return True
         if k == "app_unknown":
             raise ActionFailed(f"I don't see {str(a.get('name', 'that app')).strip()}.")
         if k == "minimize":
@@ -1458,6 +1697,73 @@ class ChainExecutor:
                 return None
             return (after["w"] > before["w"]) == bool(a.get("grow", True))
         raise ActionFailed("I can't do that yet.")
+
+    async def _close_app_windows(self, app: str) -> bool | None:
+        """M8/h: close EVERY window of one app (the front app when none named) by AX id; chord per window as fallback."""
+        app = app or await self.fx.front_app()
+        if not app or app == "Finder" and not await self.fx.window_count(app):
+            raise ActionFailed("No windows to close.")
+        st = await self.fx.browser_state(app)
+        closer = getattr(self.fx, "close_window", None)
+        if st is not None and st.windows == 0:
+            raise ActionFailed(f"No {_short_app(app)} windows open.")
+        if st is not None and st.ids and closer is not None:
+            for wid in list(st.ids):
+                ok = await closer(app, wid)
+                self._tools.append({"tool": "close_window", "args": {"app": app, "id": wid}, "ok": bool(ok), "ms": 0.0})
+        else:
+            n = (st.windows if st is not None else await self.fx.window_count(app)) or 1
+            if (await self.fx.front_app()) != app:
+                await self._activate(app)
+            for _ in range(min(int(n), 12)):
+                await self._tool("press_keys", {"keys": "cmd+shift+w" if app in _BROWSERS else "cmd+w"})
+
+        async def _none_left() -> bool:
+            if app in _BROWSERS:
+                s2 = await self.fx.browser_state(app)
+                return s2 is not None and s2.windows == 0
+            c = await self.fx.window_count(app)
+            return c == 0
+
+        ok = await wait_for(_none_left, CAP_WINDOW)
+        for ent in self.mem.entities:
+            if ent.kind in {"window", "tab"} and ent.app == app:
+                ent.closed = True
+        self.mem.burst = []
+        self.mem.last_reversible = ""
+        if not ok and st is not None:
+            raise ActionFailed(f"Some {_short_app(app)} windows wouldn't close.")
+        return True if ok else None
+
+    async def _send_composer(self, *, confirmed: bool) -> bool | None:
+        """'send it' in ANY app: Return in the focused text field when it holds text, verified by the field emptying."""
+        read = getattr(self.fx, "focused_field", None)
+        front = await self.fx.front_app()
+        foc = await read(front) if read is not None else None
+        if foc is None:
+            # The field cannot be read (no AX): a plain Return, reported unverified, never a guess either way.
+            res = await self._tool("press_keys", {"keys": "return"})
+            if not res.get("ok", True):
+                raise ActionFailed("Couldn't send it.")
+            return None
+        if not foc.get("editable") or not str(foc.get("value", "")).strip():
+            raise ActionFailed("Couldn't send it.")
+        if front in _PEOPLE_APPS and self.typed_in_turn and not confirmed:
+            self.pending_send = True
+            raise ActionFailed("Send it?", reason="confirm")
+        self.pending_send = False
+        res = await self._tool("press_keys", {"keys": "return"})
+        if not res.get("ok", True):
+            raise ActionFailed("Couldn't send it.")
+        before = str(foc.get("value", ""))
+
+        async def _emptied() -> bool:
+            f2 = await read(front)
+            return f2 is not None and str(f2.get("value", "")).strip() != before.strip() and not str(f2.get("value", "")).strip()
+
+        if not await wait_for(_emptied, CAP_WINDOW):
+            raise ActionFailed("Couldn't send it.")
+        return True
 
     async def _minimize(self) -> bool | None:
         """G62: Window > Minimize through the native AX menu (no Apple Event); cmd+m only if the menu fails.
@@ -1580,7 +1886,8 @@ _PRONOUN_IN_TEXT_RE = re.compile(r"\b(it|that|them|there)\b")
 # routing, G1 snapshot refresh after open_app, quit confirmations, smart scroll, screenshot episodic records). The
 # lane only learns from it (`observe`), so "one more", "do the same there" and "open it" still resolve.
 LEGACY_SINGLE_KINDS = frozenset(
-    {"open_app", "quit_apps", "screenshot", "scroll", "volume_set", "volume_mute", "wallpaper_set", "wallpaper_restore"}
+    {"open_app", "quit_apps", "screenshot", "scroll", "volume_set", "volume_mute", "wallpaper_set", "wallpaper_restore",
+     "type_text"}  # a single "type X" keeps the legacy focused-field safety (G2/G14)
 )
 _OK_TURN_STATUSES = frozenset({"ok", "verified", "unverified"})
 
@@ -1942,6 +2249,9 @@ class ConversationLane:
         self.turn_spoken = []
         self.turn_shaped = {}
         self.turn_seen = set()
+        ex = getattr(self, "executor", None)
+        if ex is not None:
+            ex.typed_in_turn = False
 
     def speech_reason_of(self, line: str) -> str:
         text = _STATUS_TAIL_RE.sub("", " ".join(str(line or "").split()))
@@ -2068,6 +2378,9 @@ class ConversationLane:
         self.mem.expire()
         ctx = ParseContext(resolve_app=self._resolve_app, looks_like_app=self._looks_like_app, fuzzy_app=self._fuzzy_app)
         segments = segment_utterance(utterance)
+        kept = [x for x in segments if not set(re.findall(r"[a-z']+", _normalize(x))) <= _DISFLUENCY_TOKENS]
+        if kept and len(kept) < len(segments):
+            segments = kept  # "i mean, put back the wallpaper" / "I actually ...": the filler is not a command
         planned: list[PlannedSegment] = []
         # Plan against a shadow memory so repeats and pronouns in later segments see the earlier segments'
         # predicted entities ("make a screenshot open it"); execution re-parses against the live memory.
@@ -2114,6 +2427,26 @@ class ConversationLane:
         """Run `utterance` if the lane owns it; None hands the whole utterance to the existing turn path."""
         if self.turn_utterance != utterance:
             self.begin_turn(utterance)
+        t_in = time.perf_counter()
+        waiting = self.confirm_pending() or bool(self.mem.choice) or self.executor.pending_send
+        if is_repetition_hallucination(utterance):
+            self._log(f"[stt] dropped repetition: {utterance[:80]!r}")
+            return self._finish(utterance, [SegmentResult(text=utterance, kind="dropped", args={}, route="control")], t0=t_in, stt_ms=stt_ms)
+        if is_social(utterance) and not waiting:
+            # "thank you" / "great. um. thank you": no action (09:31 it pressed Enter); quiet = silent, talkative = one word
+            talk = self.voice_mode == VOICE_MODE_TALKATIVE
+            res = SegmentResult(text=utterance, kind="social", args={}, route="control",
+                                line="Anytime!" if talk else "", speech_reason="answer" if talk else "none")
+            return self._finish(utterance, [res], t0=t_in, stt_ms=stt_ms)
+        if self.executor.pending_send:
+            self.executor.pending_send = False
+            if re.fullmatch(r"(?:yes|yeah|yep|sure|ok|okay|do it|go ahead|send it|send)(?:\s+(?:please|send it|do it))?", _normalize(utterance)):
+                return await self.run_plan(utterance, [PlannedSegment(text=utterance, action=Action("send_composer", {"confirmed": True}))], stt_ms=stt_ms)
+        deduped = dedupe_repeated_sentence(utterance)
+        if deduped != utterance:
+            self._log(f"[stt] deduped repeated sentence: {utterance[:80]!r}")
+            utterance = deduped
+            self.turn_utterance = utterance
         toggle = parse_voice_mode_toggle(utterance)
         if toggle is not None:
             self.voice_mode = toggle
@@ -2136,6 +2469,11 @@ class ConversationLane:
         if not self.running and all(p.action is not None and p.action.kind == "stop" for p in planned):
             return None  # an idle "stop" keeps its old meaning (media, timers) on the existing path
         n_parsed = sum(1 for p in planned if p.action is not None)
+        if (not force and len(planned) == 1 and planned[0].action is not None and planned[0].action.kind == "send_composer"
+                and re.search(r"\b(?:enter|return)\b", _normalize(planned[0].text))):
+            return None  # "press enter" stays the legacy shortcut (M20): the same Return, its own trace
+        if not force and [p.action.kind if p.action else "" for p in planned] == ["open_app", "type_text"]:
+            return None  # "open slack and type hello": the existing compound waits for the composer
         if not force and len(planned) > 1 and n_parsed == 1:
             return None  # "open spotify and play daft punk", "open slack and type hello": the existing compounds
         live = bool(getattr(self.fx, "live", True))
@@ -2144,9 +2482,16 @@ class ConversationLane:
             and len(planned) == 1
             and self._legacy_owns(planned[0].action, self.mem if live else None)
             and not (planned[0].action is not None and planned[0].action.kind == "open_app"
-                     and not re.match(r"(?:open|launch|start)\b", _normalize(planned[0].text)))
+                     and (not re.match(r"(?:open|launch|start)\b", _normalize(planned[0].text))
+                          or re.match(r"(?:open|launch|start)\s+(?:up\s+)?(?:the|my)\s+", _normalize(planned[0].text))))
         ):
             self.pending_observe = planned[0].action
+            if planned[0].action is not None and planned[0].action.kind == "type_text":
+                self.pending_observe = Action("typed", {"text": str(planned[0].action.args.get("text", ""))})
+            if planned[0].action is not None and planned[0].action.kind == "volume_set":
+                cur = await self.fx.volume()  # "put it back" after a legacy volume change knows where it was
+                if cur is not None:
+                    self.mem.volume_before_set = self.mem.volume_prev = int(cur[0])
             return None
         return await self.run_plan(utterance, planned, stt_ms=stt_ms)
 
@@ -2195,6 +2540,7 @@ class ConversationLane:
                     results.append(await self._run_model_segment(seg.text, st))
                     continue
                 self.executor._tools = []
+                self.executor.segment_text = _normalize(seg.text)
                 self.executor.seg_ctx = {"front_before": await self._front()}
                 res = SegmentResult(text=seg.text, kind=action.kind, args=dict(action.args) | ({"count": action.count} if action.count > 1 else {}), route="grammar")
                 try:
@@ -2241,7 +2587,9 @@ class ConversationLane:
             # (a screenshot or file it recorded) or holds the backup to restore.
             if action.kind == "wallpaper_set" and mem.latest(("screenshot", "file")) is not None:
                 return False
-            if action.kind == "wallpaper_restore" and mem.wallpaper_changed:
+            if action.kind == "wallpaper_restore":
+                return False  # v1.0.4: every restore phrasing stays here (09:31 the model skipped a track instead)
+            if action.kind == "wallpaper_set" and action.args.get("source") == "screenshot":
                 return False
         return not any(action.args.get(k) for k in ("repeat", "correction", "target_app"))
 
@@ -2287,6 +2635,13 @@ class ConversationLane:
         for r in results:
             reason = merge_speech_reason(reason, r.speech_reason)
         grammar = [r for r in results if r.route == "grammar"]
+        for r in grammar:
+            if r.ok and not r.tools and not r.line and r.kind.startswith(_WINDOW_KIND_PREFIXES):
+                # A window intent never ends silent with no tool (09:36 e): say it plainly instead.
+                r.ok, r.line, r.speech_reason = False, "Hmm, nothing happened there. Try again?", "failure"
+                lines = [x.line for x in results if x.line]
+                if len(lines) > 1:
+                    lines = [" ".join(lines)]
         status = "ok" if all(r.ok or (r.kind == "skipped" and reason in {"clarify", "confirm"}) for r in results) else "error"
         if reason == "clarify" and status == "ok":
             status = "clarify"
@@ -2297,6 +2652,7 @@ class ConversationLane:
             "turn_id": turn_id,
             "status": status,
             "tools": [t["tool"] for r in results for t in r.tools],
+            "steps": [{"tool": t["tool"], "ok": t.get("ok", True), "segment": r.kind} for r in results for t in r.tools],
             "segments": [r.to_trace() for r in results],
             "speech_reason": reason,
             "speak": lines[0] if lines else "",
@@ -2348,6 +2704,7 @@ class ConversationLane:
                     "stt_ms": out["stt_ms"],
                     "status": out["status"],
                     "tools": out["tools"],
+                    "steps": out.get("steps", []),
                 },
             )
 
@@ -2540,6 +2897,41 @@ class _ObjC:
 _AX_ERR_NO_VALUE = -25212
 
 
+_WALL_BACKUP_PLIST = "conversation-wallpaper-Index.plist"
+_WALL_BACKUP_JSON = "conversation-wallpaper.json"
+
+
+def save_wallpaper_backup(root: pathlib.Path, plist: bytes | None, paths: Sequence[str]) -> None:
+    """Persist the user's wallpaper before Bip's first change (next to wallpaper_manager's backup); best effort."""
+    try:
+        root.mkdir(parents=True, exist_ok=True)
+        if plist is not None:
+            (root / _WALL_BACKUP_PLIST).write_bytes(plist)
+        (root / _WALL_BACKUP_JSON).write_text(json.dumps({"paths": [str(x) for x in paths], "plist": plist is not None}))
+    except OSError:
+        pass
+
+
+def load_wallpaper_backup(root: pathlib.Path) -> tuple[bytes | None, list[str]]:
+    try:
+        meta = json.loads((root / _WALL_BACKUP_JSON).read_text())
+    except (OSError, ValueError):
+        return None, []
+    plist = None
+    pf = root / _WALL_BACKUP_PLIST
+    if meta.get("plist") and pf.is_file() and not pf.is_symlink():
+        plist = pf.read_bytes()
+    return plist, [str(x) for x in meta.get("paths", []) if x]
+
+
+def clear_wallpaper_backup(root: pathlib.Path) -> None:
+    for name in (_WALL_BACKUP_PLIST, _WALL_BACKUP_JSON):
+        try:
+            (root / name).unlink()
+        except OSError:
+            pass
+
+
 class _AXBridge:
     """Accessibility over ctypes (the daemon has Bip.app's AX grant; no Apple Event, no TCC prompt).
 
@@ -2700,6 +3092,32 @@ class _AXBridge:
 
         return bool(self._on_window(pid, wid, _set))
 
+    def focused_field(self, pid: int) -> dict[str, Any] | None:
+        """{role, editable, value} of the app's focused UI element (the chat composer, a text area); None = unknown."""
+        app = self.ax.AXUIElementCreateApplication(int(pid))
+        if not app:
+            return None
+        try:
+            self.ax.AXUIElementSetMessagingTimeout(app, 0.5)
+            err, el = self._copy(app, "AXFocusedUIElement")
+            if err != 0 or not el:
+                return None
+            try:
+                role = self._string(el, "AXRole")
+                err2, v = self._copy(el, "AXValue")
+                value = ""
+                if err2 == 0 and v:
+                    buf = self.c.create_string_buffer(8192)
+                    if self.cf.CFStringGetCString(v, buf, 8192, 0x08000100):
+                        value = buf.value.decode("utf-8", "ignore")
+                    self.cf.CFRelease(v)
+                editable = role in {"AXTextArea", "AXTextField", "AXComboBox", "AXSearchField"}
+                return {"role": role, "editable": editable, "value": value}
+            finally:
+                self.cf.CFRelease(el)
+        finally:
+            self.cf.CFRelease(app)
+
     def close(self, pid: int, wid: str) -> bool:
         def _press(el: Any) -> bool:
             err, btn = self._copy(el, "AXCloseButton")
@@ -2767,6 +3185,7 @@ class DaemonEffects:
         self._pin_pid = 0
         self._wall_prev: list[str] = []
         self._wall_plist: bytes | None = None
+        self.timers: list[tuple[str, float, float]] = []  # (timer_id, started monotonic, duration s) Bip started
         self._objc: _ObjC | None = None
 
     async def front_app(self) -> str:
@@ -2937,6 +3356,64 @@ class DaemonEffects:
         except Exception:  # noqa: BLE001
             return []
 
+    def note_timer(self, event: Mapping[str, Any]) -> None:
+        """Learn Bip's own HUD timers from the timer_update events the daemon broadcasts."""
+        tid = str(event.get("timer_id", ""))
+        state = str(event.get("state", ""))
+        if not tid:
+            return
+        self.timers = [t for t in self.timers if t[0] != tid]
+        if state == "running":
+            self.timers.append((tid, time.monotonic(), float(event.get("remaining_sec", 0) or 0)))
+
+    async def cancel_timers(self, *, every: bool) -> int:
+        now = time.monotonic()
+        live = [t for t in self.timers if now - t[1] < t[2] + 2.0]
+        targets = live if every else live[-1:]
+        for tid, _t, _dur in targets:
+            await self.d.ipc.broadcast({"type": "timer_update", "timer_id": tid, "label": "Timer", "remaining_sec": 0, "state": "cancelled"})
+        done = {t[0] for t in targets}
+        self.timers = [t for t in live if t[0] not in done]
+        return len(targets)
+
+    async def focused_field(self, app: str) -> dict[str, Any] | None:
+        ax = _ax_bridge() if self.live else None
+        pid = await self._front_pid(app) if ax is not None else 0
+        if ax is None or not pid:
+            return None
+        return await asyncio.to_thread(ax.focused_field, pid)
+
+    async def latest_screenshot(self) -> str:
+        """The newest screenshot file (Desktop, Pictures/Screenshots, Bip's own folder); '' when none."""
+
+        def _scan() -> str:
+            home = pathlib.Path.home()
+            best: tuple[float, str] = (0.0, "")
+            for root in (home / "Desktop", home / "Pictures" / "Screenshots", home / "Pictures" / "Bip"):
+                try:
+                    for f in root.iterdir():
+                        n = f.name.lower()
+                        if n.startswith(("screenshot", "screen shot", "bip-screenshot", "bip_screenshot")) and n.endswith((".png", ".jpg", ".jpeg")):
+                            mt = f.stat().st_mtime
+                            if mt > best[0]:
+                                best = (mt, str(f))
+                except OSError:
+                    continue
+            return best[1]
+
+        return await asyncio.to_thread(_scan)
+
+    def _wall_backup_dir(self) -> pathlib.Path:
+        wm = getattr(self.d, "wallpaper_manager", None)
+        root = getattr(wm, "state_dir", None) if wm is not None else None
+        return pathlib.Path(root) if root else pathlib.Path.home() / "Library" / "Caches" / "Bip"
+
+    async def has_wallpaper_backup(self) -> bool:
+        if self._wall_prev or self._wall_plist is not None:
+            return True
+        plist, prev = load_wallpaper_backup(self._wall_backup_dir())
+        return plist is not None or bool(prev)
+
     async def take_screenshot(self) -> str:
         from core.desktop_control import detect_desktop_intent, execute_desktop_intent
 
@@ -3026,11 +3503,15 @@ class DaemonEffects:
         safe = validate_image_path(path, allowed_roots=self.d.wallpaper_manager.allowed_roots)
         if self._objc is None:
             self._objc = _ObjC()
-        if not self._wall_prev:
+        if not self._wall_prev and self._wall_plist is None:
+            # A backup from before a daemon restart wins: it holds the user's own wallpaper, not Bip's last one.
+            self._wall_plist, self._wall_prev = load_wallpaper_backup(self._wall_backup_dir())
+        if not self._wall_prev and self._wall_plist is None:
             self._wall_prev = self._objc.desktop_paths()
             plist = self._index_plist()
             if plist.is_file() and not plist.is_symlink():
                 self._wall_plist = plist.read_bytes()
+            save_wallpaper_backup(self._wall_backup_dir(), self._wall_plist, self._wall_prev)
         ok = self._objc.set_desktop(str(safe))
         return {"ok": ok, "image_path": str(safe), "previous_wallpapers": list(self._wall_prev)}
 
@@ -3038,7 +3519,13 @@ class DaemonEffects:
         if not self.live or _under_test():
             return {"ok": False, "error": "not a live daemon: the real desktop picture is never touched"}
         if not self._wall_prev and self._wall_plist is None:
+            self._wall_plist, self._wall_prev = load_wallpaper_backup(self._wall_backup_dir())  # survives a restart
+        if not self._wall_prev and self._wall_plist is None:
+            wm = getattr(self.d, "wallpaper_manager", None)
+            if wm is not None:  # the legacy route's own backup (previous_wallpaper.json)
+                return dict(wm.restore_wallpaper())
             return {"ok": False, "error": "No saved wallpaper to restore"}
+        clear_wallpaper_backup(self._wall_backup_dir())
         if self._wall_plist is not None:
             plist = self._index_plist()
             if not plist.is_symlink():
@@ -3183,6 +3670,8 @@ def install(daemon: Any) -> ConversationLane:
     orig_broadcast = daemon.ipc.broadcast
 
     async def _gated_broadcast(event: Mapping[str, Any]) -> Any:
+        if isinstance(event, Mapping) and event.get("type") == "timer_update" and effects is not None:
+            effects.note_timer(event)
         if isinstance(event, Mapping) and event.get("type") == "answer_card" and str(event.get("source", "")) == "local":
             shown = lane.display_text(str(event.get("text", "")))
             if not shown:

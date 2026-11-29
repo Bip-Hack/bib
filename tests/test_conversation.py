@@ -597,10 +597,10 @@ def test_chain_f_windows_side_by_side() -> None:
 def test_mixed_utterance_hands_only_unparsed_segments_to_the_model() -> None:
     mac = FakeMac()
     lane, model, _traces, _spoken = make_lane(mac)
-    out = run(say(lane, "open notes and type buy milk then close it"))
+    out = run(say(lane, "open notes and play some jazz then close it"))
     assert out is not None
     assert [s["route"] for s in out["segments"]] == ["grammar", "model", "grammar"]
-    assert model.texts == ["type buy milk"]
+    assert model.texts == ["play some jazz"]
     assert out["model_calls"] == 1
 
 
