@@ -132,7 +132,7 @@ def generate_clips(dest: Path, *, key_file: str | None = None, force: bool = Fal
             method="POST",
         )
         try:
-            with urllib.request.urlopen(req, timeout=240) as resp:
+            with _urlopen_http(req, timeout=240) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
         except urllib.error.HTTPError as exc:
             if exc.code == 429:
@@ -160,13 +160,21 @@ def generate_clips(dest: Path, *, key_file: str | None = None, force: bool = Fal
             print(f"[warn] {filename}: no video payload returned", file=sys.stderr)
 
 
+
+def _urlopen_http(req: urllib.request.Request, timeout: float):
+    """urlopen restricted to http(s), so a file:// or custom-scheme URL from --download-url is refused."""
+    if not req.full_url.startswith(("http://", "https://")):
+        raise ValueError(f"Unsupported URL scheme: {req.full_url!r}")
+    return urllib.request.urlopen(req, timeout=timeout)  # nosec B310 # nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected
+
+
 def download_music(dest: Path) -> Path:
     music_dir = dest / "music"
     music_dir.mkdir(parents=True, exist_ok=True)
     out = music_dir / "miami_synthwave_bed.mp3"
     if not out.is_file():
         req = urllib.request.Request(ROYALTY_FREE_MUSIC_URL, headers={"User-Agent": "BIP-Reel/1.0"})
-        with urllib.request.urlopen(req, timeout=60) as resp:
+        with _urlopen_http(req, timeout=60) as resp:
             out.write_bytes(resp.read())
     (music_dir / "LICENSE.txt").write_text(
         f"{ROYALTY_FREE_MUSIC_ATTRIBUTION}\nSource: {ROYALTY_FREE_MUSIC_URL}\n",
@@ -180,7 +188,7 @@ def download_archive(url: str, dest: Path) -> None:
     dest.mkdir(parents=True, exist_ok=True)
     zip_path = dest / "miami_footage.zip"
     req = urllib.request.Request(url, headers={"User-Agent": "BIP-Reel/1.0"})
-    with urllib.request.urlopen(req, timeout=180) as resp:
+    with _urlopen_http(req, timeout=180) as resp:
         zip_path.write_bytes(resp.read())
     with zipfile.ZipFile(zip_path) as zf:
         zf.extractall(dest)

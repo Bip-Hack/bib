@@ -45,7 +45,7 @@ def prepare_socket_path(socket_path: pathlib.Path | str) -> pathlib.Path:
     """Ensure parent dir exists with 0o700 and remove stale socket file safely."""
     path = pathlib.Path(socket_path).expanduser()
     path.parent.mkdir(parents=True, exist_ok=True)
-    os.chmod(path.parent, 0o700)
+    os.chmod(path.parent, 0o700)  # nosemgrep: python.lang.security.audit.insecure-file-permissions.insecure-file-permissions - 0o700 owner-only private dir
     if path.exists() or path.is_symlink():
         st = path.lstat()
         if stat.S_ISSOCK(st.st_mode):

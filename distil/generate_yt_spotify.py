@@ -18,6 +18,7 @@ import argparse
 import json
 import random
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -163,7 +164,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Generate YouTube + Spotify Contract v2 train & held-out splits.")
     parser.add_argument("--key-file", default=str(gd.DEFAULT_KEY_FILE))
     parser.add_argument("--captures", default=str(gd.DATA_DIR / "ax_captures_yt_spotify.jsonl"))
-    parser.add_argument("--checkpoint-dir", default="/tmp/bib-yt-sp-checkpoints")
+    parser.add_argument("--checkpoint-dir", default=str(Path(tempfile.gettempdir()) / "bib-yt-sp-checkpoints"))
     parser.add_argument("--seed", type=int, default=20261129)
     args = parser.parse_args()
 

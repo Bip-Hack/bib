@@ -23,6 +23,7 @@ import os
 import re
 import shutil
 import time
+import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Literal
@@ -727,7 +728,7 @@ class ModelRouter:
             return False
 
     async def _default_spawn_8b(self, model_path: Path, port: int) -> asyncio.subprocess.Process:
-        log_path = Path("/tmp/plov-llama-8b.log")
+        log_path = Path(tempfile.gettempdir()) / "plov-llama-8b.log"
         log_file = log_path.open("ab")
         lora = discover_deep_lora(model_path)
         lora_args = ["--lora", str(lora)] if lora is not None else []

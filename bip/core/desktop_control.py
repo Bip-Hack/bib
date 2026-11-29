@@ -1163,7 +1163,7 @@ class EpisodicContext:
             if parent.is_symlink():
                 raise ValueError(f"Refusing symlinked episodic directory: {parent}")
             parent.mkdir(parents=True, exist_ok=True)
-            os.chmod(parent, 0o700)
+            os.chmod(parent, 0o700)  # nosemgrep: python.lang.security.audit.insecure-file-permissions.insecure-file-permissions - 0o700 owner-only private dir
             if self._path.is_symlink():
                 raise ValueError(f"Refusing symlinked episodic ledger: {self._path}")
 

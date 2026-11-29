@@ -9,7 +9,7 @@ MODELS={
  'nemo35':('csukuangfj2/sherpa-onnx-nemotron-3.5-asr-streaming-0.6b-160ms-int8-2026-06-11','b3a4dbde84fba1a13cb4270e6730b525ac6a2db6',['encoder.int8.onnx','decoder.int8.onnx','joiner.int8.onnx','tokens.txt'])}
 def get(k):
  repo,rev,files=MODELS[k]; dst=DATA/'models'/k; dst.mkdir(parents=True,exist_ok=True); start=time.monotonic()
- meta=json.load(urllib.request.urlopen(f'https://huggingface.co/api/models/{repo}/revision/{rev}?blobs=true',timeout=30)); assert meta['sha']==rev
+ meta=json.load(urllib.request.urlopen(f'https://huggingface.co/api/models/{repo}/revision/{rev}?blobs=true',timeout=30)); assert meta['sha']==rev  # nosec B310 nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected - fixed https or loopback URL
  for name in files:
   item=next(x for x in meta['siblings'] if x['rfilename']==name); p=dst/name
   if not p.exists():

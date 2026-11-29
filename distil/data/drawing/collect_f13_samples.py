@@ -13,6 +13,7 @@ import argparse
 import asyncio
 import json
 import sys
+import tempfile
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -65,7 +66,7 @@ async def run_collect(out_dir: Path, prompts: list[str], mode: str) -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--out-dir", type=Path, default=Path("/tmp/bib-f13-collected"))
+    parser.add_argument("--out-dir", type=Path, default=Path(tempfile.gettempdir()) / "bib-f13-collected")
     parser.add_argument("--mode", choices=("auto", "f13", "local"), default="auto")
     args = parser.parse_args()
     asyncio.run(run_collect(args.out_dir, DEFAULT_PROMPTS, args.mode))

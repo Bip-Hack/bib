@@ -6,7 +6,7 @@ DEST = OUT.parents[1] / 'data/speed-models'
 REPOS = {'gg2':('unsloth/Qwen3.5-2B-GGUF','f6d5376be1edb4d416d56da11e5397a961aca8ae'), 'gg4':('unsloth/Qwen3.5-4B-GGUF','e87f176479d0855a907a41277aca2f8ee7a09523'), 'mx2':('bobkitchen/Qwen3.5-2B-Text-4bit','d72a43eff6c8c52e805e7b9a5c84e349baf78a5f'), 'mx4':('bobkitchen/Qwen3.5-4B-Text-4bit','bbad837ea6c860d8258fdee0cf31ed48165d64fd')}
 def get(key):
     repo,rev=REPOS[key]; folder=DEST/key;folder.mkdir(parents=True,exist_ok=True)
-    meta=json.load(urllib.request.urlopen(f'https://huggingface.co/api/models/{repo}/revision/{rev}?blobs=true')); inventory=[]
+    meta=json.load(urllib.request.urlopen(f'https://huggingface.co/api/models/{repo}/revision/{rev}?blobs=true')); inventory=[]  # nosec B310 nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected - fixed https or loopback URL
     for x in meta['siblings']:
         name=x['rfilename']; f=folder/name
         if not (name.endswith('Q4_K_M.gguf') if key.startswith('gg') else name.endswith(('.json','.jinja','.safetensors'))):continue

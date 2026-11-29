@@ -19,6 +19,7 @@ import argparse
 import json
 import random
 import sys
+import tempfile
 from collections import Counter
 from pathlib import Path
 from typing import Any
@@ -258,7 +259,7 @@ def main() -> int:
 
     p_gen = sub.add_parser("generate")
     p_gen.add_argument("--key-file", default=str(gd.DEFAULT_KEY_FILE))
-    p_gen.add_argument("--checkpoint-dir", default="/tmp/bib-demo-checkpoints")
+    p_gen.add_argument("--checkpoint-dir", default=str(Path(tempfile.gettempdir()) / "bib-demo-checkpoints"))
     p_gen.add_argument("--extra-avoid", nargs="*", default=[])
 
     p_eval = sub.add_parser("eval")

@@ -14,6 +14,7 @@ import argparse
 import json
 import random
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -24,7 +25,7 @@ if str(DISTIL_DIR) not in sys.path:
 import generate_dataset as gd  # noqa: E402
 
 DATA_DIR = DISTIL_DIR / "data"
-CHECKPOINT_DIR = Path("/tmp/bip-r6-ckpts")
+CHECKPOINT_DIR = Path(tempfile.gettempdir()) / "bip-r6-ckpts"
 
 R6_BATCH: dict[str, Any] = {
     "id": "r6_english_surgical_polish",

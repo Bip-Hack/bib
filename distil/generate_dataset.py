@@ -132,7 +132,8 @@ def call_gemini_json(
         )
         for attempt in range(2):
             try:
-                with urllib.request.urlopen(req, timeout=timeout) as resp:
+                # url is a literal https:// Gemini endpoint built above.
+                with urllib.request.urlopen(req, timeout=timeout) as resp:  # nosec B310 # nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected
                     data = json.loads(resp.read().decode("utf-8"))
                 candidates = data.get("candidates") or []
                 if not candidates:

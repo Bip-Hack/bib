@@ -251,8 +251,8 @@ export function InteractiveDrawingCanvas({
             ref={svgHostRef}
             key={drawing?.drawing_id}
             className="bib-draw-svg-host"
-            // Safe: sanitized by both engine (`sanitize_and_index_svg`) and client (`sanitizeSvgMarkup`)
-            dangerouslySetInnerHTML={{ __html: safeSvg }}
+            // Safe: sanitized by both engine (`sanitize_and_index_svg`) and client (`sanitizeSvgMarkup`, allow-list after #29)
+            dangerouslySetInnerHTML={{ __html: safeSvg }} // nosemgrep: typescript.react.security.audit.react-dangerouslysetinnerhtml.react-dangerouslysetinnerhtml
           />
         ) : (
           <div className="bib-draw-skeleton">
