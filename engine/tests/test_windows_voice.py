@@ -170,7 +170,7 @@ async def test_stop_playback_barges_in_on_streaming_speech(
 ) -> None:
     daemon = _gradium_daemon(monkeypatch, 3.0)
     task = asyncio.ensure_future(daemon.speak("This is a long answer you will interrupt.", play=True))
-    for _ in range(200):
+    for _ in range(500):  # up to 2.5 s: a cold first run spends over 1 s warming the audio thread
         if fake_stream and fake_stream[0].written:
             break
         await asyncio.sleep(0.005)
