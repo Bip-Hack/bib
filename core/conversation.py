@@ -2645,6 +2645,10 @@ class ConversationLane:
         if (not force and len(planned) == 1 and planned[0].action is not None and planned[0].action.kind == "send_composer"
                 and re.search(r"\b(?:enter|return)\b", _normalize(planned[0].text))):
             return None  # "press enter" stays the legacy shortcut (M20): the same Return, its own trace
+        if not force and len(planned) == 1 and planned[0].action is not None and planned[0].action.kind == "undo_unknown":
+            has = getattr(self.fx, "has_wallpaper_backup", None)
+            if has is None or not await has():
+                return None  # nothing of Bip's to undo: the existing route presses cmd+z in the front app (M18/N10/N18)
         if not force and [p.action.kind if p.action else "" for p in planned] == ["open_app", "type_text"]:
             return None  # "open slack and type hello": the existing compound waits for the composer
         if not force and len(planned) > 1 and n_parsed == 1:
@@ -2825,7 +2829,8 @@ class ConversationLane:
             "turn_id": turn_id,
             "status": status,
             "tools": [t["tool"] for r in results for t in r.tools],
-            "steps": [{"tool": t["tool"], "ok": t.get("ok", True), "segment": r.kind} for r in results for t in r.tools],
+            "steps": [{"tool": t["tool"], "args": dict(t.get("args") or {}), "ok": t.get("ok", True),
+                       "outcome": "ok" if t.get("ok", True) else "error", "segment": r.kind} for r in results for t in r.tools],
             "segments": [r.to_trace() for r in results],
             "speech_reason": reason,
             "speak": lines[0] if lines else "",

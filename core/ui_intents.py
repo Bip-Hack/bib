@@ -556,6 +556,16 @@ def recent_site(now: float) -> str | None:
     return None
 
 
+_OPEN_THEN_RE = re.compile(r"^(?:open|launch|start|switch\s+to|go\s+to)\s+.+?\s+(?:and|then)\s+", re.IGNORECASE)
+_VERBS_FOR_TYPOS = ("open", "launch", "close", "quit", "start", "show", "play", "switch")
+
+
+def _verb_typo(word: str) -> bool:
+    """'opne' / 'oepn' / 'lauch' / 'qiut': a misheard command verb, never a search query (M23)."""
+    w = word.lower()
+    return len(w) >= 4 and any(w != v and sorted(w) == sorted(v) for v in _VERBS_FOR_TYPOS)  # transposed letters only
+
+
 def parse_bare_query(utterance: str) -> str | None:
     """A bare 1-3 word noun phrase ("Music", "lofi beats") is a search query on the front site."""
     text = str(utterance or "").strip().strip(".!")
@@ -563,6 +573,8 @@ def parse_bare_query(utterance: str) -> str | None:
         return None
     words = _WORD_RE.findall(text.lower())
     if not 1 <= len(words) <= 3 or len(words) != len(text.split()):
+        return None
+    if len(words) >= 2 and _verb_typo(words[0]):
         return None
     if words[0] in _BARE_DENY or any(w in {"please", "it", "this", "that", "again", "me", "you"} for w in words):
         return None
@@ -953,7 +965,7 @@ async def plan_turn(
             )
 
     # 2. write / type into the front app's field (supervisor 09:36 cases)
-    if front not in {"notes", ""}:
+    if front not in {"notes", ""} and not _OPEN_THEN_RE.match(text):  # "open notes and write X": the compound route
         body = parse_write(text)
         if body is not None:
             fld = find_composer(elements)

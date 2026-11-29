@@ -366,11 +366,11 @@ def test_put_it_back_undoes_the_last_reversible_action_volume() -> None:
     assert mac.volume_level == 20
 
 
-def test_undo_with_nothing_to_undo_never_goes_to_the_model() -> None:
+def test_undo_with_nothing_of_bips_falls_through_and_a_persisted_backup_restores() -> None:
     mac = Mac104()
     lane, model, _traces, spoken = make_lane(mac)
-    out = run(say(lane, "undo that"))
-    assert out is not None and model.texts == [] and spoken == ["Nothing to undo yet."]
+    lane.begin_turn("undo that")
+    assert run(lane.handle("undo that")) is None  # nothing of Bip's: the existing route presses cmd+z (M18/N10)
     mac.disk_backup = True  # a backup persisted before a daemon restart
 
     async def _restore() -> dict[str, Any]:
@@ -651,3 +651,37 @@ def test_failure_line_of_a_crashed_segment_is_grammatical(monkeypatch: pytest.Mo
     monkeypatch.setattr(lane.executor, "run", _boom)
     run(say(lane, "one more"))
     assert spoken[-1] == "Couldn't open another window."
+
+
+def test_timer_steps_carry_args_for_the_trace() -> None:
+    mac = Mac104()
+    lane, _model, traces, _spoken = make_lane(mac)
+    run(say(lane, "set a timer for 5 minutes"))
+    st = [s for s in traces[-1]["steps"] if s["tool"] == "start_timer"]
+    assert st and st[0]["args"]["duration_sec"] == 300 and st[0]["outcome"] == "ok"
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# 10:08 oracle regressions in ui_intents: M21 (compound write) and M23 (verb typo is not a search)
+# ---------------------------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("utt", ["opne telegram", "oepn slack", "colse it"])
+def test_m23_a_transposed_command_verb_is_never_a_bare_search(utt: str) -> None:
+    from core import ui_intents
+
+    assert ui_intents.parse_bare_query(utt) is None
+
+
+@pytest.mark.parametrize("utt", ["lofi beats", "star wars", "shop shoes", "Music"])
+def test_real_bare_queries_still_search(utt: str) -> None:
+    from core import ui_intents
+
+    assert ui_intents.parse_bare_query(utt) == utt
+
+
+def test_m21_open_app_and_write_is_left_to_the_compound_route() -> None:
+    from core import ui_intents
+
+    assert ui_intents._OPEN_THEN_RE.match("open notes and write buy milk")
+    assert not ui_intents._OPEN_THEN_RE.match("write buy milk")
