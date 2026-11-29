@@ -26,7 +26,8 @@ Bip runs on your Mac with Wi-Fi off and acts in 259 ms.</p>
   <a href="#how-we-trained-it">How we trained it</a> ·
   <a href="#prove-it-is-offline">Prove it is offline</a> ·
   <a href="#how-it-works">How it works</a> ·
-  <a href="#quickstart">Quickstart</a>
+  <a href="#quickstart">Quickstart</a> ·
+  <a href="AGENTS.md"><b>Reviewer guide: every claim → its evidence</b></a>
 </p>
 
 <p align="center">
