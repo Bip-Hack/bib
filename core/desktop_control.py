@@ -4416,6 +4416,11 @@ def detect_desktop_intent(
             max_age_sec=PENDING_TRASH_CHOICES_TTL_SEC
         )
         if pending_choices:
+            # Only consume a stand-alone refusal while this exact question is pending.
+            if normalized in {"no", "nope", "nah", "neither", "cancel", "cancel that", "stop",
+                              "abort", "never mind", "nevermind", "forget it", "nein", "abbrechen"}:
+                return DesktopIntent(action="recover_trash", sub_action="cancel_choice",
+                                     raw_utterance=utterance, normalized_utterance=normalized)
             chosen = _resolve_pending_trash_choice(normalized, pending_choices)
             if chosen is not None:
                 return DesktopIntent(
@@ -5461,6 +5466,11 @@ async def execute_desktop_intent(
 
     # 3. recover_trash
     if action == "recover_trash":
+        if intent.sub_action == "cancel_choice":
+            episodic.clear_pending_trash_choices()
+            return {"ok": True, "verified": not episodic.get_active_pending_trash_choices(),
+                    "action": action, "sub_action": intent.sub_action, "confirm_required": False,
+                    "spoken_ack": "Left them in Trash.", "detail": "Restore choice cancelled", "tools": []}
         exact_tp = str(intent.params.get("exact_trash_path") or "").strip() or None
         expected_orig = str(intent.params.get("expected_original_path") or "").strip() or None
         expected_inode = intent.params.get("expected_inode")
