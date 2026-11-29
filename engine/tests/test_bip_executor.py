@@ -293,3 +293,12 @@ def test_executor_mode_switch_keeps_our_models_selectable(engine: dict[str, Any]
             assert client.post("/api/executor/mode", json={"mode": "nope"}).status_code == 422
     finally:
         server.bip_executor.set_mode("auto")
+
+
+def test_health_and_results_say_which_model_did_what(engine: dict[str, Any]) -> None:
+    with TestClient(server.app) as client:
+        roles = client.get("/api/executor/status").json()["model_roles"]
+        body = client.post("/api/command", json={"prompt": "turn off the wifi", "voice_enabled": False}).json()
+    assert set(roles) >= {"executor", "planner", "persona", "system_control"}
+    assert roles["persona"]["by"] == "BIP (Distil)" and roles["planner"]["by"] == "BIP (Distil)"
+    assert body["model_roles"]["system_control"]["label"].startswith("BipNative")

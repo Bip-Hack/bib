@@ -47,7 +47,7 @@ try:
     )
     from .grounding import browser_search_decision, clarify_options_for_vague, command_shortcut, direct_decision, task_entry_candidates, ground_decision, labels_match, rank_candidates
     from .intent import classify_turn, detect_language, is_conversational_question, is_vague_reference, needs_screen_context, strip_wake_name
-    from .bip_executor import BipExecutor, BipTurnResult
+    from .bip_executor import BIP_EXECUTOR_LABEL, BipExecutor, BipTurnResult
     from .system_control import SystemControl, SystemControlOutcome
     from .persona import (
         BIB_NAME,
@@ -77,6 +77,7 @@ try:
     from .quick_answers import quick_answer
     from .router import (
         DEEP_TIER,
+        discover_deep_lora,
         FAST_TIER,
         ModelRouter,
         TierName,
@@ -127,7 +128,7 @@ except ImportError:
     )
     from grounding import browser_search_decision, clarify_options_for_vague, command_shortcut, direct_decision, task_entry_candidates, ground_decision, labels_match, rank_candidates
     from intent import classify_turn, detect_language, is_conversational_question, is_vague_reference, needs_screen_context, strip_wake_name
-    from bip_executor import BipExecutor, BipTurnResult
+    from bip_executor import BIP_EXECUTOR_LABEL, BipExecutor, BipTurnResult
     from system_control import SystemControl, SystemControlOutcome
     from persona import (
         BIB_NAME,
@@ -157,6 +158,7 @@ except ImportError:
     from quick_answers import quick_answer
     from router import (
         DEEP_TIER,
+        discover_deep_lora,
         FAST_TIER,
         ModelRouter,
         TierName,
@@ -1703,6 +1705,33 @@ system_control = SystemControl()
 bip_executor = BipExecutor()
 
 
+def _model_roles() -> dict[str, dict[str, Any]]:
+    """Which model does what in the fused stack (shown in health, executor status and results)."""
+    deep_model = model_router.resolve_8b_model_path()
+    deep_lora = discover_deep_lora(deep_model)
+    executor_on = bip_executor.enabled and bip_executor.sockets_present()
+    return {
+        "executor": {
+            "label": BIP_EXECUTOR_LABEL if executor_on else f"{DEFAULT_MODEL_NAME} (BIP pipeline)",
+            "by": "Andrii Boiko (bip/)" if executor_on else "BIP",
+            "runtime": "MLX + BipNative" if executor_on else "llama-server + plov-ax",
+            "mode": bip_executor.mode,
+        },
+        "planner": {
+            "label": (deep_lora.stem if deep_lora else (deep_model.stem if deep_model else "not cached")),
+            "base": deep_model.name if deep_model else "",
+            "by": "BIP (Distil)",
+            "runtime": "llama-server (lazy deep tier)",
+        },
+        "persona": {
+            "label": DEFAULT_MODEL_NAME,
+            "by": "BIP (Distil)",
+            "runtime": "llama-server (warm fast tier) + BIP spicy templates",
+        },
+        "system_control": {"label": "BipNative (deterministic, read back)", "by": "Andrii Boiko (bip/) + BIP"},
+    }
+
+
 def _executor_result_event(
     req: "CommandRequest",
     *,
@@ -1731,6 +1760,7 @@ def _executor_result_event(
     )
     event.update(
         {
+            "model_roles": _model_roles(),
             "action": action,
             "action_id": action_id or f"bipx_{uuid.uuid4().hex[:10]}",
             "beam": "done" if ok else "alert",
@@ -1846,7 +1876,7 @@ async def _run_bip_harness_turn(req: "CommandRequest", *, spicy: bool, started: 
         for step in result.steps
     ]
     failed = [step for step in result.steps if step.status in {"error", "denied"}]
-    model_label = str((result.latency or {}).get("model") or "distil-qwen35-2b")
+    model_label = BIP_EXECUTOR_LABEL
     action_id: str | None = None
     if result.confirm is not None:
         bip_action_id = str(result.confirm.get("action_id") or "")
@@ -2431,6 +2461,7 @@ async def get_health() -> dict[str, Any]:
     )
     return {
         "status": "ok",
+        "model_roles": _model_roles(),
         "offline": not cloud_status["effective_enabled"] or not cloud_status["network_online"],
         "llama_ready": llama_ready,
         "llama_url": LLAMA_BASE_URL,
@@ -6755,6 +6786,7 @@ async def executor_status() -> dict[str, Any]:
     """Bip harness health: daemon and BipNative sockets, executor mode, pending confirmation."""
     return {
         "ok": True,
+        "model_roles": _model_roles(),
         "bip": bip_executor.status(),
         "system_control": {
             "native_socket": str(getattr(system_control.native, "socket_path", "")),
