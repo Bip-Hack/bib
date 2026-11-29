@@ -942,7 +942,10 @@ def _run_in_action_thread(args: list[str]) -> "asyncio.Future[tuple[int, dict[st
 
     def _worker() -> None:
         result = run_command_sync(args)
-        loop.call_soon_threadsafe(lambda: future.done() or future.set_result(result))
+        try:
+            loop.call_soon_threadsafe(lambda: future.done() or future.set_result(result))
+        except RuntimeError:
+            pass  # loop already closed (timed out and shut down): nobody is waiting
 
     threading.Thread(target=_worker, name="bib-uia-action", daemon=True).start()
     return future
