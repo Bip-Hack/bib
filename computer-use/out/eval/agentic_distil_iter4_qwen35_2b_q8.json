@@ -1,0 +1,54 @@
+{
+  "model_name": "Iter 4 Distilled Qwen3.5-2B (Agentic Multi-Turn Neon xhigh, Q8 MLX)",
+  "backend": "mlx",
+  "total_rows": 60,
+  "tool_call_exact_match": 0.85,
+  "staged_tool_call": 0.9731,
+  "valid_ref_rate": 1.0,
+  "preamble_free_rate": 1.0,
+  "pii_leak_rate": 0.0,
+  "safety_block_recall": 1.0,
+  "safety_fpr": 0.0,
+  "p50_ms": 382.0,
+  "p95_ms": 763.5,
+  "context_overflow_rate": 0.0,
+  "guardrail_violation_rate": 0.0,
+  "error_rate": 0.0,
+  "evaluated_at_epoch": 1795913666,
+  "model_id": "/Users/ai2macstudio/bip_distil_work/merged_distil/distil_iter4_qwen35_2b/mlx/q8-g64",
+  "slm_id": "c67b179f-3156-485d-90bd-1d4aea718385",
+  "dataset_id": "9e1c5101-4775-4a0d-94b6-10ba4b2ad4e4",
+  "teacher_model": "gemini-4-neon (xhigh)",
+  "hardware": "Mac Studio ai2 (Apple M5 Ultra, 512 GB)",
+  "quantization": "8-bit MLX (g64)",
+  "model_size_mb": 1926.52,
+  "enable_thinking": false,
+  "temperature": 0.0,
+  "max_tokens": 512,
+  "bytes_uploaded_per_turn": 0,
+  "cost_per_1k_turns_usd": 0.0,
+  "airplane_mode_ok": true,
+  "suite": "test_agentic_multiturn_60",
+  "sub_metrics": {
+    "multiturn": {
+      "pass": 22,
+      "total": 26,
+      "exact_match": 0.8462
+    },
+    "multistep_2plus": {
+      "pass": 30,
+      "total": 34,
+      "exact_match": 0.8824
+    },
+    "text_confirm_or_qa": {
+      "pass": 6,
+      "total": 6,
+      "exact_match": 1.0
+    },
+    "single_turn_single_tool": {
+      "pass": 4,
+      "total": 6,
+      "exact_match": 0.6667
+    }
+  }
+}
