@@ -356,6 +356,24 @@ private final class AppStackSupervisor: @unchecked Sendable {
         // Whitelisted pass-through (e.g. --no-mic --no-tts for unattended QA deploys); see DaemonFlags.
         daemonArgs.append(contentsOf: DaemonFlags.parse(env[DaemonFlags.environmentKey]))
 
+        // TCC truth at every launch: a child of Bip.app shares the daemon's responsible process, so this
+        // `[tcc] {...}` line in daemon.log is the daemon's own Accessibility / event-posting / capture state.
+        let preflight = Process()
+        preflight.executableURL = URL(fileURLWithPath: venvPy)
+        preflight.currentDirectoryURL = URL(fileURLWithPath: bipRoot)
+        preflight.arguments = ["-m", "core.tcc_preflight"]
+        preflight.environment = env
+        preflight.standardInput = FileHandle.nullDevice
+        if let pfLog = openLogHandle(path: daemonLogPath) {
+            preflight.standardOutput = pfLog
+            preflight.standardError = pfLog
+        }
+        if (try? preflight.run()) != nil {
+            let pfDeadline = Date().addingTimeInterval(5.0)
+            while preflight.isRunning && Date() < pfDeadline { usleep(20_000) }
+            if preflight.isRunning { preflight.terminate() }
+        }
+
         let daemon = Process()
         daemon.executableURL = URL(fileURLWithPath: venvPy)
         daemon.currentDirectoryURL = URL(fileURLWithPath: bipRoot)

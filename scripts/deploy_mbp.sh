@@ -19,19 +19,22 @@
 #      daemon and the overlay as its own children, so macOS TCC attributes their Accessibility, Automation and
 #      event posting to Bip.app. (A daemon started from SSH is attributed to sshd-keygen-wrapper: every
 #      AppleScript raises a modal, every CGEvent is dropped.) Model via BIP_MODEL_DIR (--model, default iter5 q8),
-#      daemon switches via BIP_DAEMON_FLAGS (--daemon-flags; default: the flags of the daemon it replaces, else
-#      "--no-mic --no-tts" for silent nights). Logs: ~/Library/Caches/Bip/daemon.log (qa_daemon.log links to it).
+#      daemon switches via BIP_DAEMON_FLAGS: SILENT by default ("--no-mic --no-tts": no audio while Andrii sleeps),
+#      --stage for the live demo (mic + voice on), --daemon-flags for anything else. Logs:
+#      ~/Library/Caches/Bip/daemon.log (qa_daemon.log links to it); its `[tcc] {...}` line (core.tcc_preflight,
+#      run by Bip.app as a sibling of the daemon) is the daemon's real TCC state and goes into the stamp.
 #   7. Verifies: BipNative health (pid, accessibility, screen recording), daemon log shows the model loaded,
 #      a harmless text_command round trip on ui.sock; if the daemon does not come up, core/ is rolled back to
 #      the backup and the previous daemon command is restarted (exit 1).
 #   8. Writes ~/Projects/bip/DEPLOYED (sha, time, model, BipNative cdhash, daemon pid) + DEPLOYED.json and prints the running commit, PIDs, start times and signature.
 #
-# Usage: scripts/deploy_mbp.sh [--ref <git-ref>] [--host mbp] [--model <path>] [--daemon-flags "<flags>"]
+# Usage: scripts/deploy_mbp.sh [--ref <git-ref>] [--host mbp] [--model <path>] [--stage | --daemon-flags "<flags>"]
 #                              [--lock-wait <s>] [--force-ungated] [--dry-run]
 #   --model      path on mbp, absolute or relative to ~/Projects/bip (default models/distil_iter5_qwen35_2b/mlx/q8-g64;
 #                if missing there, the model of the running daemon is kept)
 #   --lock-wait  seconds to wait for gui.lock held by a live sweep before restarting anyway is refused (default 300)
-#   --daemon-flags  any of --no-mic --no-tts --offline --online, "" for the full stage config (mic + voice)
+#   --stage      live-demo config: mic + voice ON (same as --daemon-flags "")
+#   --daemon-flags  any of --no-mic --no-tts --offline --online (default "--no-mic --no-tts")
 #   --force-ungated deploy without a gate PASS (logged)
 #   --dry-run    resolve, export and show what would sync; no change on mbp
 # Exit codes: 0 deployed and verified, 1 failed (details printed), 2 bad arguments.
@@ -56,6 +59,7 @@ while [[ $# -gt 0 ]]; do
     --lock-wait) LOCK_WAIT="${2:?--lock-wait needs a value}"; shift 2 ;;
     --dry-run) DRY_RUN=1; shift ;;
     --force-ungated) FORCE_UNGATED=1; shift ;;
+    --stage) DFLAGS=""; DFLAGS_SET=1; shift ;;
     --daemon-flags) DFLAGS="${2-}"; DFLAGS_SET=1; [[ $# -ge 2 ]] || { echo "deploy: --daemon-flags needs a value" >&2; exit 2; }; shift 2 ;;
     -h|--help) usage; exit 0 ;;
     *) echo "deploy: unknown option $1" >&2; usage >&2; exit 2 ;;
@@ -210,15 +214,8 @@ U_BUILD="$(uuid_of "$(cd swift && swift build -c release --show-bin-path)/BipNat
 OLD_PID="$(pgrep -u "$UIDN" -f "$DPAT" | head -1 || true)"
 OLD_CMD=""; [ -n "$OLD_PID" ] && OLD_CMD="$(ps -o command= -p "$OLD_PID" || true)"
 OLD_MODEL="$(printf '%s\n' "$OLD_CMD" | sed -n 's/.*--model \([^ ]*\).*/\1/p')"
-if [ "$DFLAGS_SET" = "1" ]; then
-  FLAGS_STR="$DFLAGS"
-elif [ -n "$OLD_CMD" ]; then
-  FLAGS_STR=""
-  for f in --no-mic --no-tts --offline --online; do case " $OLD_CMD " in *" $f "*) FLAGS_STR="$FLAGS_STR $f";; esac; done
-  FLAGS_STR="${FLAGS_STR# }"
-else
-  FLAGS_STR="--no-mic --no-tts"
-fi
+# Never inherit flags from the running daemon (a stage run would leave the night loud): silent unless asked.
+if [ "$DFLAGS_SET" = "1" ]; then FLAGS_STR="$DFLAGS"; else FLAGS_STR="--no-mic --no-tts"; fi
 case "$MODEL_REL" in /*) MODEL="$MODEL_REL";; "~/"*) MODEL="$HOME/${MODEL_REL#\~/}";; *) MODEL="$ROOT/$MODEL_REL";; esac
 if [ ! -f "$MODEL/config.json" ]; then
   log "WARN model $MODEL missing; keeping ${OLD_MODEL:-auto-discovery}"; MODEL="$OLD_MODEL"
@@ -291,6 +288,9 @@ if [ -z "$NPID" ] || [ "$DPPID" != "$NPID" ]; then
   echo "deploy: daemon $DPID is not a child of BipNative $NPID (ppid $DPPID): TCC would not be Bip.app's" >&2; exit 1
 fi
 PARENTAGE="daemon<-BipNative"; [ "$OPPID" = "$NPID" ] && PARENTAGE="$PARENTAGE,overlay<-BipNative"
+TCC_LINE="$(tail -n +"$MARK" "$DLOG" | grep -m1 '^\[tcc\] ' | cut -c7- || true)"; [ -n "$TCC_LINE" ] || TCC_LINE='{}'
+case "$TCC_LINE" in *'"ax_trusted": false'*|*'"post_event_trusted": false'*)
+  log "WARN daemon-context TCC is not fully granted: $TCC_LINE";; esac
 
 log "[7/8] verify"
 VERIFY="$(.venv/bin/python - "$ROOT" "$NATIVE_SOCK" "$UI_SOCK" <<'PY'
@@ -332,22 +332,31 @@ PY
 )" || VERIFY='{"error":"verify script failed"}'
 echo "  $VERIFY"
 
-python3 - "$ROOT/DEPLOYED.json" "$SHA" "$SUBJECT" "$MODEL" "$DPID" "$NPID" "$OPID" "$AUTH" "$VERIFY" "$FLAGS_STR" "$GATED" "$PARENTAGE" <<'PY'
+python3 - "$ROOT/DEPLOYED.json" "$SHA" "$SUBJECT" "$MODEL" "$DPID" "$NPID" "$OPID" "$AUTH" "$VERIFY" "$FLAGS_STR" "$GATED" "$PARENTAGE" "$TCC_LINE" <<'PY'
 import json, sys, time
-p, sha, subj, model, d, n, o, auth, verify, flags, gated, parentage = sys.argv[1:]
+p, sha, subj, model, d, n, o, auth, verify, flags, gated, parentage, tcc = sys.argv[1:]
+try:
+    tcc_v = json.loads(tcc)
+except ValueError:
+    tcc_v = {"raw": tcc}
 try:
     v = json.loads(verify)
 except ValueError:
     v = {"raw": verify}
 rec = {"sha": sha, "subject": subj, "deployed_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "model": model,
        "daemon_flags": flags.split(), "pids": {"daemon": d, "bipnative": n, "overlay": o},
-       "bip_app_authority": auth, "verify": v, "gate": gated, "parentage": parentage,
+       "bip_app_authority": auth, "verify": v, "gate": gated, "parentage": parentage, "daemon_tcc": tcc_v,
+       "responsible_process": "Bip.app (dev.plovhack.bip): daemon is a child of BipNative launched by LaunchServices",
        "launch": "app mode (Bip.app spawns daemon + overlay)", "daemon_log": "~/Library/Caches/Bip/daemon.log"}
 open(p, "w").write(json.dumps(rec, indent=2) + "\n")
 PY
 CDHASH="$(codesign -dvvv /Applications/Bip.app 2>&1 | awk -F= '/^CDHash=/{h=$2} END{print h}')"
-printf 'sha=%s at=%s model=%s bipnative_cdhash=%s daemon_pid=%s gate=%s launch=app-mode flags=%s subject=%s\n' \
-  "$SHA" "$(date '+%FT%T%z')" "$MODEL" "$CDHASH" "$DPID" "$GATED" "${FLAGS_STR// /,}" "$SUBJECT" > "$ROOT/DEPLOYED"
+TCC_SHORT="$(printf '%s' "$TCC_LINE" | python3 -c 'import json,sys
+try: d=json.load(sys.stdin)
+except ValueError: d={}
+print(",".join(f"{k}={d.get(k)}" for k in ("ax_trusted","post_event_trusted","screen_capture_trusted")))')"
+printf 'sha=%s at=%s model=%s bipnative_cdhash=%s daemon_pid=%s gate=%s launch=app-mode responsible=Bip.app flags=%s tcc=%s subject=%s\n' \
+  "$SHA" "$(date '+%FT%T%z')" "$MODEL" "$CDHASH" "$DPID" "$GATED" "${FLAGS_STR// /,}" "$TCC_SHORT" "$SUBJECT" > "$ROOT/DEPLOYED"
 echo "$(date '+%F %T') $SHORT gate=$GATED $PARENTAGE model=$MODEL daemon=$DPID native=$NPID overlay=$OPID verify=$VERIFY" >> "$C/deploy.log"
 
 log "[8/8] RUNNING ON MBP: $SHORT \"$SUBJECT\""

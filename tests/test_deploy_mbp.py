@@ -86,3 +86,10 @@ def test_restart_launches_app_mode_never_an_ssh_daemon() -> None:
     assert 'open -g -n -a /Applications/Bip.app "${envs[@]}" --args --app' in body
     assert "nohup .venv/bin/python" not in body, "an SSH-launched daemon gets sshd's TCC identity"
     assert "is not a child of BipNative" in body
+
+
+def test_default_is_silent_and_stage_is_explicit() -> None:
+    body = SCRIPT.read_text()
+    assert 'else FLAGS_STR="--no-mic --no-tts"; fi' in body
+    assert '--stage) DFLAGS=""; DFLAGS_SET=1' in body
+    assert 'for f in --no-mic --no-tts --offline --online; do case " $OLD_CMD "' not in body, "never inherit flags"

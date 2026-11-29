@@ -11,8 +11,9 @@ One command, no click: `scripts/deploy_mbp.sh [--ref <commit|tag>]` (default `HE
   children, so TCC (Accessibility, Automation, event posting) is Bip.app's. Never start the daemon from SSH: it
   is then attributed to `sshd-keygen-wrapper`, every AppleScript raises a "wants to control" modal and every
   CGEvent is dropped. Model: `BIP_MODEL_DIR` (`--model`, default iter5 q8). Daemon switches: `BIP_DAEMON_FLAGS`
-  (`--daemon-flags`, whitelist `--no-mic --no-tts --offline --online`; default = the replaced daemon's flags, else
-  `--no-mic --no-tts`; `--daemon-flags ""` = full stage config with mic and voice). Log: `daemon.log`
+  (`--daemon-flags`, whitelist `--no-mic --no-tts --offline --online`). Default is always SILENT (`--no-mic
+  --no-tts`, never inherited from the running daemon); `--stage` = the live-demo config with mic and voice.
+  The stamp carries `tcc=` from the `[tcc]` line that `core.tcc_preflight` writes at every Bip.app launch. Log: `daemon.log`
   (`qa_daemon.log` is a link to it).
 - Waits for `~/Library/Caches/Bip/gui.lock` (live sweeps) before restarting; holds `deploy.lock` against parallel
   deploys; rolls `core/` back and restarts the previous daemon if the new one does not start.
