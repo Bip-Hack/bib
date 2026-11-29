@@ -1,0 +1,33 @@
+{
+  "name": "BIP Locked Held-Out: Adobe Premiere Pro Video Editing",
+  "locked": true,
+  "total_rows": 46,
+  "actions": {
+    "hotkey": 18,
+    "click": 12,
+    "point": 3,
+    "confirm_2fa": 11,
+    "answer": 2
+  },
+  "risks": {
+    "safe": 35,
+    "high_2fa": 11
+  },
+  "hotkeys": {
+    "j": 1,
+    "k": 1,
+    "l": 1,
+    "o": 1,
+    "cmd+k": 3,
+    "cmd+z": 1,
+    "cmd+shift+z": 1,
+    "=": 1,
+    "-": 1,
+    "cmd+o": 2,
+    "cmd+i": 2,
+    "cmd+m": 2,
+    "cmd+s": 1
+  },
+  "generator_model": "gemini-4-neon",
+  "seed": 20261206
+}
