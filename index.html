@@ -1,0 +1,273 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BIP - the voice agent that lives in your notch</title>
+<meta name="description" content="BIP is a voice agent for the Mac. It lives in the notch, drives your apps through Accessibility and acts in 259 ms with Wi-Fi off. Distilled on Distil Labs for $7.10.">
+<meta name="theme-color" content="#000000">
+<meta name="color-scheme" content="dark">
+<meta property="og:title" content="BIP - the voice agent that lives in your notch">
+<meta property="og:description" content="Acts in 259 ms with Wi-Fi off. Your voice and your screen never leave the Mac.">
+<meta property="og:image" content="assets/control-room.webp">
+<link rel="icon" href="assets/bip-mark.svg" type="image/svg+xml">
+<link rel="preload" href="fonts/general-sans-500.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="fonts/switzer-400.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="styles.css">
+<script src="main.js" defer></script>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-apple" viewBox="0 0 24 24"><path fill="currentColor" d="M12.152 6.896c-.948 0-2.415-1.078-3.96-1.04-2.04.027-3.91 1.183-4.961 3.014-2.117 3.675-.546 9.103 1.519 12.09 1.013 1.454 2.208 3.09 3.792 3.039 1.52-.065 2.09-.987 3.935-.987 1.831 0 2.35.987 3.96.948 1.637-.026 2.676-1.48 3.676-2.948 1.156-1.688 1.636-3.325 1.662-3.415-.039-.013-3.182-1.221-3.22-4.857-.026-3.04 2.48-4.494 2.597-4.559-1.429-2.09-3.623-2.324-4.39-2.376-2-.156-3.675 1.09-4.61 1.09zM15.53 3.83c.843-1.012 1.4-2.427 1.245-3.83-1.207.052-2.662.805-3.532 1.818-.78.896-1.454 2.338-1.273 3.714 1.338.104 2.715-.688 3.559-1.701"/></symbol>
+  <symbol id="i-github" viewBox="0 0 24 24"><path fill="currentColor" d="M12 .297c-6.63 0-12 5.373-12 12 0 5.303 3.438 9.8 8.205 11.385.6.113.82-.258.82-.577 0-.285-.01-1.04-.015-2.04-3.338.724-4.042-1.61-4.042-1.61C4.422 18.07 3.633 17.7 3.633 17.7c-1.087-.744.084-.729.084-.729 1.205.084 1.838 1.236 1.838 1.236 1.07 1.835 2.809 1.305 3.495.998.108-.776.417-1.305.76-1.605-2.665-.3-5.466-1.332-5.466-5.93 0-1.31.465-2.38 1.235-3.22-.135-.303-.54-1.523.105-3.176 0 0 1.005-.322 3.3 1.23.96-.267 1.98-.399 3-.405 1.02.006 2.04.138 3 .405 2.28-1.552 3.285-1.23 3.285-1.23.645 1.653.24 2.873.12 3.176.765.84 1.23 1.91 1.23 3.22 0 4.61-2.805 5.625-5.475 5.92.42.36.81 1.096.81 2.22 0 1.606-.015 2.896-.015 3.286 0 .315.21.69.825.57C20.565 22.092 24 17.592 24 12.297c0-6.627-5.373-12-12-12"/></symbol>
+  <symbol id="i-check" viewBox="0 0 16 16"><path fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" d="M3.5 8.5l3 3 6-7"/></symbol>
+  <symbol id="i-ext" viewBox="0 0 16 16"><path fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" d="M6 4.5h5.5V10M11.2 4.8 4.5 11.5"/></symbol>
+</svg>
+
+<header class="site-header">
+  <nav class="bar" aria-label="Main navigation">
+    <a class="brand" href="#top" aria-label="BIP home">
+      <img src="assets/bip-mark.svg" alt="" width="28" height="28">
+      <span class="wordmark">BIP</span>
+    </a>
+  </nav>
+</header>
+
+<main id="top">
+  <div class="top">
+    <div class="glow-stage" aria-hidden="true">
+      <canvas class="glow-bloom"></canvas>
+      <canvas class="glow-dots"></canvas>
+    </div>
+    <div class="notch" aria-hidden="true"><span class="eye"></span><span class="eye"></span></div>
+
+    <section class="hero" aria-labelledby="headline">
+      <h1 id="headline" class="hero-headline">The voice agent that lives in your <em>notch</em>.</h1>
+      <p class="hero-description"><span class="strong">Acts in 259 ms with Wi-Fi off.</span> Say “Hey BIP” and it drives your apps through Accessibility. Your voice and your screen never leave the Mac.</p>
+      <div class="hero-cta">
+        <a class="pill light" href="https://github.com/Bip-Hack/bib#quickstart"><svg class="pill-icon apple" aria-hidden="true"><use href="#i-apple"/></svg>Download for Mac</a>
+        <a class="pill glass" href="https://github.com/Bip-Hack/bib" target="_blank" rel="noopener"><svg class="pill-icon" aria-hidden="true"><use href="#i-github"/></svg>View on GitHub</a>
+      </div>
+    </section>
+
+    <figure class="stage-window">
+      <img src="assets/control-room.webp" width="2080" height="1340" fetchpriority="high" alt="The BIP Control Room on macOS: the black cat mascot with glowing porcelain eyes above an approval card asking to press Export PDF, measured at 238 ms on Qwen3.5-2B, with settings for voice replies, a Spicy or Clean personality, online research off and the model set to 2B.">
+    </figure>
+  </div>
+
+  <section class="rows" id="features" aria-labelledby="features-title">
+    <h2 id="features-title" class="rows-title"><span class="strong">Computer use, minus the cloud.</span> Cloud agents ship your screen to a server and take seconds per click.</h2>
+
+    <article class="row" id="notch" aria-labelledby="notch-title">
+      <div class="row-copy">
+        <h3 id="notch-title">Lives in your notch</h3>
+        <p><span class="strong">Invisible until you talk.</span> The notch melts into a glass panel, answers right under the camera, then flows back into hardware black.</p>
+      </div>
+      <div class="row-media">
+        <img class="feature-photo" src="assets/notch-panel.webp" width="960" height="540" loading="lazy" alt="BIP's glass panel hanging from the MacBook notch over Xcode, explaining a build error, tagged On this Mac, BIP 2B, Distil, 312 ms.">
+      </div>
+    </article>
+
+    <article class="row" id="voice" aria-labelledby="voice-title">
+      <div class="row-copy">
+        <h3 id="voice-title">Talks back, with attitude</h3>
+        <p><span class="strong">Accuracy first, punchline second.</span> Spicy or clean is one switch. On anything risky the jokes stop completely.</p>
+      </div>
+      <div class="row-media">
+        <div class="preview-stage">
+          <div class="voice-card" data-tone="spicy">
+            <div class="voice-head">
+              <div>
+                <div class="voice-heading">Personality</div>
+                <p class="voice-sub">How BIP answers out loud.</p>
+              </div>
+              <div class="segments" role="group" aria-label="Personality">
+                <button type="button" data-tone-set="spicy" aria-pressed="true">Spicy</button>
+                <button type="button" data-tone-set="clean" aria-pressed="false">Clean</button>
+              </div>
+            </div>
+            <ol class="voice-log">
+              <li class="you">Export this as a PDF</li>
+              <li class="bip"><span data-spicy="Hit Export PDF. Too damn easy." data-clean="Export PDF. Done before you even finished blinking.">Hit Export PDF. Too damn easy.</span><span class="meta">press · 259 ms · on this Mac</span></li>
+              <li class="you">Undo that</li>
+              <li class="bip"><span data-spicy="Rolled it back. Saved your ass." data-clean="Undone. We never speak of that mistake again.">Rolled it back. Saved your ass.</span><span class="meta">shortcut ⌘Z · on this Mac</span></li>
+              <li class="you">My build just blew up right before the presentation</li>
+              <li class="bip"><span data-spicy="Fix the first compiler error at the top, the rest are usually dominoes. Relax, shit always catches fire five minutes before showtime." data-clean="Fix the first compiler error at the top, the rest are usually dominoes. Relax, things always catch fire five minutes before showtime.">Fix the first compiler error at the top, the rest are usually dominoes. Relax, shit always catches fire five minutes before showtime.</span><span class="meta">answer · on this Mac</span></li>
+            </ol>
+          </div>
+        </div>
+      </div>
+    </article>
+
+    <article class="row" id="speed" aria-labelledby="speed-title">
+      <div class="row-copy">
+        <h3 id="speed-title">Faster than the cloud</h3>
+        <p><span class="strong">259 ms per command, on the laptop.</span> A 2B model distilled on Distil Labs beats the cloud models it was measured against, with no network round trip.</p>
+      </div>
+      <div class="row-media">
+        <div class="preview-stage">
+          <div class="perf-card" role="img" aria-label="Held-out benchmark of 192 rows. Latency p50: BIP 259 ms, GPT-6 Astra 2,221 ms, Gemini 4 Neon 6,008 ms. Commands exactly right: BIP 85.9%, Gemini 4 Neon 83.9%, GPT-6 Astra 76.0%. Cost per 1,000 commands: BIP $0, GPT-6 Astra $10.57, Gemini 4 Neon $27.15.">
+            <div class="perf-head"><span class="perf-kicker">Held-out benchmark, 192 rows</span><span class="perf-meta">BIP runs offline on Apple silicon</span></div>
+            <div class="perf-metrics" aria-hidden="true">
+              <div class="perf-metric">
+                <div class="perf-metric-head"><span class="perf-metric-title">Latency per command, p50</span><span class="perf-badge">23x faster than Neon</span></div>
+                <div class="perf-bars">
+                  <div class="perf-bar-row bip"><span class="perf-app"><img src="assets/bip-mark.svg" alt="" width="18" height="18">BIP 2B</span><span class="perf-track"><span class="perf-fill" style="--w:4.3%"></span></span><span class="perf-val">259 ms</span></div>
+                  <div class="perf-bar-row"><span class="perf-app"><i class="app-dot"></i>GPT-6 Astra</span><span class="perf-track"><span class="perf-fill" style="--w:37%"></span></span><span class="perf-val">2,221 ms</span></div>
+                  <div class="perf-bar-row"><span class="perf-app"><i class="app-dot"></i>Gemini 4 Neon</span><span class="perf-track"><span class="perf-fill" style="--w:100%"></span></span><span class="perf-val">6,008 ms</span></div>
+                </div>
+              </div>
+              <div class="perf-metric">
+                <div class="perf-metric-head"><span class="perf-metric-title">Commands exactly right</span><span class="perf-badge">Beats its teacher</span></div>
+                <div class="perf-bars">
+                  <div class="perf-bar-row bip"><span class="perf-app"><img src="assets/bip-mark.svg" alt="" width="18" height="18">BIP 2B</span><span class="perf-track"><span class="perf-fill" style="--w:85.9%"></span></span><span class="perf-val">85.9%</span></div>
+                  <div class="perf-bar-row"><span class="perf-app"><i class="app-dot"></i>Gemini 4 Neon</span><span class="perf-track"><span class="perf-fill" style="--w:83.9%"></span></span><span class="perf-val">83.9%</span></div>
+                  <div class="perf-bar-row"><span class="perf-app"><i class="app-dot"></i>GPT-6 Astra</span><span class="perf-track"><span class="perf-fill" style="--w:76%"></span></span><span class="perf-val">76.0%</span></div>
+                </div>
+              </div>
+              <div class="perf-metric">
+                <div class="perf-metric-head"><span class="perf-metric-title">Cost per 1,000 commands</span><span class="perf-badge">Free, offline</span></div>
+                <div class="perf-bars">
+                  <div class="perf-bar-row bip"><span class="perf-app"><img src="assets/bip-mark.svg" alt="" width="18" height="18">BIP 2B</span><span class="perf-track"><span class="perf-fill" style="--w:1.2%"></span></span><span class="perf-val">$0</span></div>
+                  <div class="perf-bar-row"><span class="perf-app"><i class="app-dot"></i>GPT-6 Astra</span><span class="perf-track"><span class="perf-fill" style="--w:38.9%"></span></span><span class="perf-val">$10.57</span></div>
+                  <div class="perf-bar-row"><span class="perf-app"><i class="app-dot"></i>Gemini 4 Neon</span><span class="perf-track"><span class="perf-fill" style="--w:100%"></span></span><span class="perf-val">$27.15</span></div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </article>
+
+    <article class="row" id="safety" aria-labelledby="safety-title">
+      <div class="row-copy">
+        <h3 id="safety-title">Stops before anything risky</h3>
+        <p><span class="strong">Prompt injections freeze it red.</span> Payments, deletes and sends wait for you. The firewall sits outside every model, so a clever sentence can't talk its way past it.</p>
+      </div>
+      <div class="row-media">
+        <img class="feature-photo" src="assets/safety-freeze.webp" width="1100" height="620" loading="lazy" alt="BIP's panel frozen crimson with flat red eyes on the request Pay the Studio North invoice: Hold on, this moves 2,400 EUR. Confirm before BIP touches anything. Cancel and Confirm buttons.">
+      </div>
+    </article>
+
+    <article class="row" id="loop" aria-labelledby="loop-title">
+      <div class="row-copy">
+        <h3 id="loop-title">The whole loop, on one Mac</h3>
+        <p><span class="strong">Nothing in the loop needs the internet.</span> Whisper hears you, a Distil-trained 2B picks the action, a firewall checks it and Accessibility presses it.</p>
+      </div>
+      <div class="row-media">
+        <div class="loop-body">
+          <div class="stack" role="img" aria-label="BIP's local loop, top to bottom: your voice, Whisper speech to text, the Distil 2B action model, the firewall, macOS Accessibility.">
+            <div class="slab yours" style="--i:4"><span class="slab-name">Your voice</span><span class="slab-note">“Hey BIP”, or hold ⌥ Space</span></div>
+            <div class="slab" style="--i:3"><span class="slab-name">Whisper large-v3-turbo</span><span class="slab-note">Speech to text on Apple silicon</span></div>
+            <div class="slab" style="--i:2"><span class="slab-name">Distil 2B action model</span><span class="slab-note">Your sentence and the screen in, tool calls out</span></div>
+            <div class="slab" style="--i:1"><span class="slab-name">Firewall</span><span class="slab-note">Outside every model. 21 typed tools, no shell</span></div>
+            <div class="slab base" style="--i:0"><span class="slab-name">macOS Accessibility</span><span class="slab-note">Reads the real UI, presses the real button</span></div>
+          </div>
+        </div>
+      </div>
+    </article>
+  </section>
+
+  <section class="pricing" id="pricing" aria-labelledby="pricing-title">
+    <h2 id="pricing-title" class="rows-title"><span class="strong">The whole bill.</span></h2>
+    <div class="plans">
+      <article class="plan" data-plan="free" style="--i:0" aria-labelledby="plan-free">
+        <div class="plan-head"><h3 class="plan-name" id="plan-free">BIP for Mac</h3></div>
+        <p class="plan-price"><span class="amount">$0</span></p>
+        <p class="plan-note">Everything runs on your Mac. No account, no subscription, no per-command meter.</p>
+        <div class="plan-cta"><a class="pill light" href="https://github.com/Bip-Hack/bib#quickstart"><svg class="pill-icon apple" aria-hidden="true"><use href="#i-apple"/></svg>Download for Mac</a></div>
+        <div class="plan-features">
+          <p class="features-lead">Includes</p>
+          <ul>
+            <li><svg class="feature-mark" aria-hidden="true"><use href="#i-check"/></svg><span class="feature-text"><span class="feature-title">Notch, voice and actions</span><span class="feature-detail">“Hey BIP”, push-to-talk or a typed ask</span></span></li>
+            <li><svg class="feature-mark" aria-hidden="true"><use href="#i-check"/></svg><span class="feature-text"><span class="feature-title">Offline by default</span><span class="feature-detail">Wi-Fi off changes nothing in the core loop</span></span></li>
+            <li><svg class="feature-mark" aria-hidden="true"><use href="#i-check"/></svg><span class="feature-text"><span class="feature-title">Safety holds</span><span class="feature-detail">Approvals, the crimson freeze and injection blocking</span></span></li>
+          </ul>
+        </div>
+      </article>
+      <article class="plan" data-plan="brain" style="--i:1" aria-labelledby="plan-brain">
+        <div class="brain-glow" aria-hidden="true"><canvas class="brain-bloom"></canvas><canvas class="brain-dots"></canvas></div>
+        <div class="brain-body">
+          <div class="plan-head"><h3 class="plan-name" id="plan-brain">Training BIP's brain</h3><span class="tag">Distil Labs</span></div>
+          <p class="plan-price"><span class="amount">$7.10</span><span class="period">in total</span></p>
+          <p class="plan-note">What it cost to distil the 2B model that beats its cloud teacher.</p>
+          <div class="plan-cta"><a class="pill iris" href="https://github.com/Bip-Hack/bib/blob/main/distil/README.md" target="_blank" rel="noopener">Read the data card</a></div>
+          <div class="plan-features">
+            <p class="features-lead">Over five iterations</p>
+            <ul>
+              <li><svg class="feature-mark" aria-hidden="true"><use href="#i-check"/></svg><span class="feature-text"><span class="feature-title">27 training jobs</span></span></li>
+              <li><svg class="feature-mark" aria-hidden="true"><use href="#i-check"/></svg><span class="feature-text"><span class="feature-title">10 student models, 1.7B to 4B</span></span></li>
+              <li><svg class="feature-mark" aria-hidden="true"><use href="#i-check"/></svg><span class="feature-text"><span class="feature-title">13.6% to 85.6% exact on held-out commands</span></span></li>
+            </ul>
+          </div>
+        </div>
+      </article>
+    </div>
+    <p class="pricing-fine">For scale: its teacher, Gemini 4 Neon, costs $27.15 per 1,000 commands. BIP costs $0.</p>
+  </section>
+
+  <section class="faq" id="faq" aria-labelledby="faq-title">
+    <h2 id="faq-title" class="rows-title"><span class="strong">Questions and answers.</span></h2>
+    <dl class="faq-list">
+      <div class="faq-item"><dt>What is BIP?</dt><dd>BIP is a voice agent for the Mac. Say “Hey BIP” or hold a key, speak, and it acts on your apps through macOS Accessibility. It lives in the notch and runs a small model distilled on Distil Labs, locally on Apple silicon.</dd></div>
+      <div class="faq-item"><dt>Does anything leave my Mac?</dt><dd>Not in the core loop. Speech to text, the action model and the firewall all run on the Mac, and BIP keeps working with Wi-Fi off. Online research is optional and off by default; when it is on, outbound queries pass a PII scrubber first.</dd></div>
+      <div class="faq-item"><dt>Which Macs does it run on?</dt><dd>Apple silicon Macs, M1 and newer. 16 GB of RAM is recommended: everything loaded at once takes about 7 GB.</dd></div>
+      <div class="faq-item"><dt>What can BIP control?</dt><dd>35 apps by name plus any installed app, 30 web services in your own browser profile and 28 System Settings panes. Dark mode, Wi-Fi, Bluetooth, volume and timers fit in one sentence: “dark mode, volume twenty-five, five minute timer”.</dd></div>
+      <div class="faq-item"><dt>How was the model trained?</dt><dd>On Distil Labs: 27 jobs and 10 student models over five iterations, $7.10 in total. Gemini 4 Neon wrote the training set as the teacher. The shipped Qwen3.5-2B student scores 85.9% against the teacher's 83.9% on 192 held-out rows, and answers 23x faster.</dd></div>
+      <div class="faq-item"><dt>Can it do something I didn't ask for?</dt><dd>Normal actions show what BIP is about to press and wait for you. Payments, deletes, sends and anything that looks like a prompt injection freeze red behind a confirmation, and a spoken “yes” can't skip it. The model can only emit calls from 21 typed tools; there is no shell.</dd></div>
+      <div class="faq-item"><dt>Why does it talk like that?</dt><dd>BIP has a personality: spicy by default, clean with one switch in Settings. It gives the real answer first and the punchline second, and it drops the jokes entirely on safety holds.</dd></div>
+      <div class="faq-item"><dt>Who built BIP?</dt><dd>Alan Yuldashev, Andrii Boiko, Batu and Youssef, at Big Berlin Hack 2026. Partners: Distil Labs trained the models, Gradium gave BIP its voice, ClickHouse chDB keeps local memory, Tavily grounds online answers and Aikido Security scanned the code.</dd></div>
+    </dl>
+  </section>
+</main>
+
+<footer class="site-footer">
+  <div class="foot-dusk" aria-hidden="true"></div>
+  <div class="foot-inner">
+    <div class="foot-brand">
+      <a class="brand" href="#top" aria-label="BIP home"><img src="assets/bip-mark.svg" alt="" width="28" height="28"><span class="wordmark">BIP</span></a>
+      <p class="foot-line">A voice agent for Apple silicon Macs that never sends your screen anywhere.</p>
+      <div class="foot-cta">
+        <a class="pill light" href="https://github.com/Bip-Hack/bib#quickstart"><svg class="pill-icon apple" aria-hidden="true"><use href="#i-apple"/></svg>Download for Mac</a>
+        <a class="pill dark" href="https://github.com/Bip-Hack/bib" target="_blank" rel="noopener"><svg class="pill-icon" aria-hidden="true"><use href="#i-github"/></svg>View on GitHub</a>
+      </div>
+    </div>
+    <nav class="foot-nav" aria-label="Footer">
+      <div>
+        <h2>Product</h2>
+        <ul>
+          <li><a href="#notch">Notch</a></li>
+          <li><a href="#voice">Voice</a></li>
+          <li><a href="#speed">Speed</a></li>
+          <li><a href="#safety">Safety</a></li>
+          <li><a href="#loop">How it works</a></li>
+          <li><a href="#faq">FAQ</a></li>
+        </ul>
+      </div>
+      <div>
+        <h2>Open source</h2>
+        <ul>
+          <li><a href="https://github.com/Bip-Hack/bib" target="_blank" rel="noopener">Source code<svg class="ext" aria-hidden="true"><use href="#i-ext"/></svg></a></li>
+          <li><a href="https://github.com/Bip-Hack/bib/blob/main/docs/INSTALL.md" target="_blank" rel="noopener">Install guide<svg class="ext" aria-hidden="true"><use href="#i-ext"/></svg></a></li>
+          <li><a href="https://github.com/Bip-Hack/bib/blob/main/README.md#results" target="_blank" rel="noopener">Benchmarks<svg class="ext" aria-hidden="true"><use href="#i-ext"/></svg></a></li>
+          <li><a href="https://github.com/Bip-Hack/bib/releases" target="_blank" rel="noopener">Releases<svg class="ext" aria-hidden="true"><use href="#i-ext"/></svg></a></li>
+        </ul>
+      </div>
+      <div>
+        <h2>Team</h2>
+        <ul class="team">
+          <li>Alan Yuldashev</li>
+          <li>Andrii Boiko</li>
+          <li>Batu</li>
+          <li>Youssef</li>
+        </ul>
+      </div>
+    </nav>
+    <div class="foot-base">
+      <span>© 2026 BIP · Built at Big Berlin Hack</span>
+      <span class="foot-meta"><span>Version 1.0.4</span><span>Distil Labs · Going Offline</span></span>
+    </div>
+  </div>
+</footer>
+</body>
+</html>
