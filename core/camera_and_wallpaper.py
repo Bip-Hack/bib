@@ -33,6 +33,7 @@ import os
 import pathlib
 import re
 import secrets
+import shutil
 import stat
 import subprocess
 import tempfile
@@ -299,7 +300,7 @@ _SET_WALLPAPER_RE = re.compile(
     r"(?:"
     r"\b(?:use|set|make|put)\s+(?:(?:it|this|that|the\s+photo|this\s+photo|that\s+photo|"
     r"the\s+picture|this\s+picture|that\s+picture|the\s+image|this\s+image|my\s+photo|my\s+picture)\s+)?"
-    r"(?:as\s+)?(?:my\s+|the\s+)?(?:desktop\s+)?(?:wallpaper|background)\b"
+    r"(?:as\s+)?(?:my\s+|the\s+|a\s+|an\s+)?(?:new\s+)?(?:desktop\s+)?(?:wallpaper|background)\b"
     r"|\bput\s+(?:it|this|that|the\s+photo|this\s+photo|that\s+photo|the\s+picture|this\s+picture|that\s+picture|the\s+image)\s+"
     r"(?:on|onto|as)\s+(?:my\s+|the\s+)?desktop(?:\s+(?:wallpaper|background))?\b"
     r"|\bset\s+(?:as\s+)?(?:my\s+|the\s+)?desktop\s+(?:wallpaper|background)\b"
@@ -2561,6 +2562,177 @@ async def _execute_take_photo(
 
 
 # ---------------------------------------------------------------------------
+# The current image: the latest artifact Bip made or opened, or the image in front Preview
+# ---------------------------------------------------------------------------
+
+_PREVIEW_TITLE_SUFFIX_RE = re.compile(
+    r"\s*(?:[\u2014\u2013-]\s*)?(?:edited|locked|\(\d+%\)|\d+\s+of\s+\d+)\s*$", re.IGNORECASE
+)
+
+
+def _preview_title_file_name(title: str) -> str:
+    name = str(title or "").strip()
+    for _ in range(3):
+        stripped = _PREVIEW_TITLE_SUFFIX_RE.sub("", name).strip()
+        if stripped == name:
+            break
+        name = stripped
+    return name if pathlib.Path(name).suffix.lower() in ALLOWED_IMAGE_EXTENSIONS else ""
+
+
+def _current_image_lookup_dirs(photo_search_dirs: Sequence[pathlib.Path] | None) -> tuple[pathlib.Path, ...]:
+    home = pathlib.Path.home()
+    extra = tuple(pathlib.Path(d) for d in photo_search_dirs) if photo_search_dirs else ()
+    return extra + (
+        default_bip_photos_dir(),
+        default_photo_booth_pictures_dir(),
+        home / "Desktop",
+        home / "Pictures",
+        home / "Pictures" / "Screenshots",
+        home / "Downloads",
+    )
+
+
+def resolve_current_image(
+    wm: WallpaperManager,
+    snapshot: Any = None,
+    *,
+    photo_search_dirs: Sequence[pathlib.Path] | None = None,
+) -> pathlib.Path | None:
+    """Return the image "it" means: front Preview's file when Preview is front, else last_photo.
+
+    Preview's file is found by its window title (no Apple Events, so no Automation prompt):
+    the last photo when the names match, else the first known folder holding that name.
+    A Preview image that is found becomes the new current image.
+    """
+    last = wm.load_last_photo()
+    front_app = ""
+    title = ""
+    if isinstance(snapshot, Mapping):
+        front_app = str(snapshot.get("front_app") or "")
+        title = str(snapshot.get("window_title") or "")
+    if _is_preview_front(front_app):
+        name = _preview_title_file_name(title)
+        if name:
+            if last is not None and last.name == name:
+                return last
+            for directory in _current_image_lookup_dirs(photo_search_dirs):
+                cand = pathlib.Path(directory).expanduser() / name
+                try:
+                    safe = validate_image_path(cand, allowed_roots=wm.allowed_roots)
+                except ValueError:
+                    continue
+                return wm.save_last_photo(safe)
+    return last
+
+
+_SAVE_DEST_RE = re.compile(
+    r"\b(?:to|on|onto|in|into)\s+(?:the\s+|my\s+)?(desktop|downloads|documents|pictures)(?:\s+folder)?\b",
+    re.IGNORECASE,
+)
+
+
+async def _execute_save(
+    intent: CameraWallpaperIntent,
+    *,
+    execute_tool_fn: ExecuteToolFn,
+    wm: WallpaperManager,
+    tools: list[dict[str, Any]],
+    refresh_screen_fn: RefreshScreenFn | None,
+    photo_search_dirs: Sequence[pathlib.Path] | None,
+    save_dest_root: pathlib.Path | None = None,
+) -> dict[str, Any]:
+    """Save "it": Bip's copies are already on disk, so confirm (or copy to a named folder).
+
+    Preview's cmd+s is sent only for a document Preview marks as edited. Success needs the
+    current file (or its copy) to exist; the current image stays as it was.
+    """
+    action = "edit_photo"
+    snap = await _call_refresh(refresh_screen_fn) if refresh_screen_fn is not None else None
+    current = resolve_current_image(wm, snap, photo_search_dirs=photo_search_dirs)
+    if current is None:
+        return {
+            "ok": False,
+            "verified": False,
+            "action": action,
+            "sub_action": "save",
+            "spoken_ack": "There's no picture to save yet.",
+            "photo_path": None,
+            "detail": "No current image to save",
+            "tools": tools,
+        }
+
+    front_app = str(snap.get("front_app") or "") if isinstance(snap, Mapping) else ""
+    title = str(snap.get("window_title") or "") if isinstance(snap, Mapping) else ""
+    if _is_preview_front(front_app) and "edited" in title.lower():
+        await _call_tool(execute_tool_fn, "press_keys", {"keys": "cmd+s"}, tools)
+
+    dest = _SAVE_DEST_RE.search(intent.normalized_utterance or "")
+    if dest:
+        root = save_dest_root if save_dest_root is not None else pathlib.Path.home()
+        folder = root / dest.group(1).capitalize()
+        target = folder / current.name
+        n = 2
+        while target.exists() and n < 1000:
+            target = folder / f"{current.stem} {n}{current.suffix}"
+            n += 1
+        try:
+            folder.mkdir(parents=True, exist_ok=True)
+            await asyncio.to_thread(shutil.copy2, current, target)
+            ok = target.is_file() and target.stat().st_size == current.stat().st_size
+        except OSError as exc:
+            ok = False
+            err = str(exc)
+        else:
+            err = "" if ok else "copy is missing or truncated"
+        tools.append({"tool": "copy_file", "args": {"to": str(target)}, "ok": ok, "detail": err})
+        if not ok:
+            return {
+                "ok": False,
+                "verified": False,
+                "action": action,
+                "sub_action": "save",
+                "spoken_ack": f"I couldn't put it in {dest.group(1).lower()}, sorry.",
+                "photo_path": str(current),
+                "detail": f"Copy of {current.name} to {folder} failed: {err}",
+                "tools": tools,
+            }
+        return {
+            "ok": True,
+            "verified": True,
+            "action": action,
+            "sub_action": "save",
+            "spoken_ack": f"Saved to your {dest.group(1).lower()}!",
+            "photo_path": str(current),
+            "saved_copy": str(target),
+            "detail": f"Copied {current.name} to {target}",
+            "tools": tools,
+        }
+
+    if not current.is_file():
+        return {
+            "ok": False,
+            "verified": False,
+            "action": action,
+            "sub_action": "save",
+            "spoken_ack": "That picture seems to be gone.",
+            "photo_path": None,
+            "detail": f"Current image {current} no longer exists",
+            "tools": tools,
+        }
+    return {
+        "ok": True,
+        "verified": True,
+        "action": action,
+        "sub_action": "save",
+        "spoken_ack": "Saved!",
+        "photo_path": str(current),
+        "detail": f"Already saved: {current}",
+        "tools": tools,
+    }
+
+
+# ---------------------------------------------------------------------------
 # edit_photo crop: crop a COPY of the file with sips, verified by its pixel size
 # ---------------------------------------------------------------------------
 
@@ -2739,7 +2911,8 @@ async def _execute_crop(
             "tools": tools,
         }
 
-    src = wm.load_last_photo()
+    pre_snap = await _call_refresh(refresh_screen_fn) if refresh_screen_fn is not None else None
+    src = resolve_current_image(wm, pre_snap, photo_search_dirs=photo_search_dirs)
     if src is None:
         found = wm.find_newest_photo(search_dirs=photo_search_dirs, prefer_non_screenshots=True)
         if found is not None:
@@ -2820,6 +2993,7 @@ async def execute_camera_wallpaper_intent(
     photo_poll_interval_sec: float = 0.25,
     capture_window_fn: CaptureWindowFn | None = None,
     pointer_click_fn: Callable[[float, float], bool] | None = None,
+    save_dest_root: pathlib.Path | None = None,
 ) -> dict[str, Any]:
     """Execute a `CameraWallpaperIntent` end-to-end using Bip tools and `WallpaperManager`."""
     wm = wallpaper_manager if wallpaper_manager is not None else WallpaperManager()
@@ -2981,6 +3155,16 @@ async def execute_camera_wallpaper_intent(
         }
 
     if action == "edit_photo":
+        if intent.sub_action == "save":
+            return await _execute_save(
+                intent,
+                execute_tool_fn=execute_tool_fn,
+                wm=wm,
+                tools=tools,
+                refresh_screen_fn=refresh_screen_fn,
+                photo_search_dirs=photo_search_dirs,
+                save_dest_root=save_dest_root,
+            )
         if intent.sub_action == "crop":
             return await _execute_crop(
                 intent,
@@ -3067,7 +3251,8 @@ async def execute_camera_wallpaper_intent(
         used_system_wallpaper = False
 
         if sub not in {"next_wallpaper", "random_wallpaper"}:
-            photo_path = wm.load_last_photo()
+            wp_snap = await _call_refresh(refresh_screen_fn) if refresh_screen_fn is not None else None
+            photo_path = resolve_current_image(wm, wp_snap, photo_search_dirs=photo_search_dirs)
             if photo_path is None:
                 photo_path = wm.find_newest_photo(search_dirs=photo_search_dirs)
                 if photo_path is not None:

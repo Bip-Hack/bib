@@ -718,3 +718,213 @@ async def test_take_photo_front_poll_exits_immediately_or_after_one_step(
         photo_search_dirs=[pb],
     )
     assert res2["ok"] is True and slept_one == [0.1]
+
+
+# ---------------------------------------------------------------------------
+# CHAIN-P: "make a picture" -> "crop it" -> "save it" -> "put it as a wallpaper" -> back
+# ---------------------------------------------------------------------------
+
+
+def _png_bytes(tmp: pathlib.Path, w: int, h: int) -> bytes:
+    return _png(tmp / f"gen_{w}x{h}.png", w, h).read_bytes()
+
+
+@pytest.mark.parametrize(
+    "utterance",
+    [
+        "Can you put it as a wallpaper please",
+        "put it as a wallpaper",
+        "put this as the wallpaper",
+        "put the picture as wallpaper",
+        "set it as my wallpaper",
+        "make it the wallpaper",
+    ],
+)
+def test_put_it_as_a_wallpaper_routes_to_set_wallpaper_photo(utterance: str) -> None:
+    intent = detect_camera_wallpaper_intent(
+        utterance, front_app="Preview", last_photo_path="/x.png"
+    )
+    assert intent is not None and (intent.action, intent.sub_action) == ("set_wallpaper", "photo")
+
+
+@pytest.mark.skipif(not HAS_SIPS, reason="needs /usr/bin/sips (macOS)")
+@pytest.mark.asyncio
+async def test_chain_p_end_to_end_eperm_library_zero_model_calls(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from core.camera_and_wallpaper import (
+        _GET_WALLPAPERS_AS,
+        _SAVE_CLIPBOARD_PNG_AS,
+        _SET_WALLPAPER_AS,
+    )
+
+    pb_dir = tmp_path / "Photo Booth Library" / "Pictures"
+    pb_dir.mkdir(parents=True)
+    bip_dir = tmp_path / "Pictures" / "Bip"
+    bip_dir.mkdir(parents=True)
+    original_wp = _png(tmp_path / "Original Wallpaper.png", 8, 8)
+    photo_bytes = _png_bytes(tmp_path / "gen", 64, 48)
+    _eperm(monkeypatch, pb_dir)
+
+    desktop = {"wallpaper": str(original_wp.resolve())}
+
+    def runner(argv: tuple[str, ...]) -> tuple[int, str, str]:
+        if argv[0] == "/usr/bin/osascript":
+            if argv[2] == _SAVE_CLIPBOARD_PNG_AS:
+                pathlib.Path(argv[4]).write_bytes(photo_bytes)
+                return (0, "png", "")
+            if argv[2] == _GET_WALLPAPERS_AS:
+                return (0, desktop["wallpaper"], "")
+            if argv[2] == _SET_WALLPAPER_AS:
+                desktop["wallpaper"] = argv[4]
+                return (0, "", "")
+        if argv[0] == "/usr/bin/open":
+            screen["front_app"] = "Preview"
+            screen["window_title"] = pathlib.Path(argv[-1]).name
+            return (0, "", "")
+        raise AssertionError(f"unexpected argv {argv}")
+
+    wm = WallpaperManager(state_dir=tmp_path / "state", runner=runner, allowed_roots=[tmp_path])
+    booth = StripBooth(grows=True)
+    screen: dict[str, Any] = {"front_app": "Finder", "window_title": ""}
+
+    async def exec_(tool: str, args: dict[str, Any]) -> dict[str, Any]:
+        if tool == "open_app" and args.get("app") == "Photo Booth":
+            screen["front_app"], screen["window_title"] = "Photo Booth", "Photo Booth"
+        return await booth.exec(tool, args)
+
+    async def refresh() -> dict[str, Any]:
+        if screen["front_app"] == "Photo Booth":
+            return await booth.refresh()
+        return dict(screen, elements=[])
+
+    model_calls = 0
+
+    async def say(utterance: str) -> dict[str, Any]:
+        nonlocal model_calls
+        last = wm.load_last_photo()
+        intent = detect_camera_wallpaper_intent(
+            utterance,
+            front_app=screen["front_app"],
+            last_photo_path=str(last) if last else "",
+        )
+        if intent is None:  # the daemon would hand this to the model
+            model_calls += 1
+            raise AssertionError(f"{utterance!r} fell through to the model")
+        return await execute_camera_wallpaper_intent(
+            intent,
+            execute_tool_fn=exec_,
+            wallpaper_manager=wm,
+            refresh_screen_fn=refresh,
+            sleep_fn=_noop_sleep,
+            photo_search_dirs=[pb_dir, bip_dir],
+            pointer_click_fn=lambda _x, _y: True,
+            save_dest_root=tmp_path,
+        )
+
+    # 1. make a picture: library is EPERM -> strip grows -> clipboard copy in ~/Pictures/Bip
+    r1 = await say("make a picture")
+    assert r1["ok"] is True and r1["action"] == "take_photo"
+    photo = pathlib.Path(r1["photo_path"])
+    assert photo.parent == bip_dir.resolve() and read_image_size(photo) == (64, 48)
+
+    # 2. crop it: centred square copy, opened in Preview, becomes "it"
+    r2 = await say("crop it")
+    assert r2["ok"] is True and r2["verified"] is True
+    cropped = pathlib.Path(r2["photo_path"])
+    assert cropped.name == f"{photo.stem} cropped.png" and read_image_size(cropped) == (48, 48)
+    assert read_image_size(photo) == (64, 48)
+    assert screen == {"front_app": "Preview", "window_title": cropped.name}
+
+    # 3. save it: already on disk -> confirmed, still current, no blind cmd+s
+    r3 = await say("save it")
+    assert r3["ok"] is True and r3["photo_path"] == str(cropped)
+    assert wm.load_last_photo() == cropped
+
+    # 3b. save it to the desktop: a copy lands there, "it" stays the cropped copy
+    r3b = await say("save it to the desktop")
+    assert r3b["ok"] is True
+    assert (tmp_path / "Desktop" / cropped.name).read_bytes() == cropped.read_bytes()
+    assert wm.load_last_photo() == cropped
+
+    # 4. put it as a wallpaper: the cropped copy, previous wallpaper backed up
+    r4 = await say("Can you put it as a wallpaper please")
+    assert r4["ok"] is True and r4["action"] == "set_wallpaper"
+    assert desktop["wallpaper"] == str(cropped)
+    assert wm.backup_path.exists()
+
+    # 5. put the wallpaper back
+    r5 = await say("put the wallpaper back")
+    assert r5["ok"] is True and r5["action"] == "restore_wallpaper"
+    assert desktop["wallpaper"] == str(original_wp.resolve())
+
+    assert model_calls == 0
+    sent_keys = [a.get("keys") for t, a in booth.calls if t == "press_keys"]
+    assert sent_keys == ["cmd+t", "cmd+c"]  # cmd+c once, only for the extraction
+
+
+@pytest.mark.asyncio
+async def test_current_image_follows_front_preview_window(tmp_path: pathlib.Path) -> None:
+    from core.camera_and_wallpaper import resolve_current_image
+
+    bip = tmp_path / "Bip"
+    shot = bip / "Screenshot 2026-11-29 at 09.50.00.png"
+    other = bip / "older.png"
+    for p in (shot, other):
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(b"\x89PNG")
+    wm = _wm(tmp_path)
+    wm.save_last_photo(other)
+    snap = {"front_app": "Preview", "window_title": f"{shot.name} \u2014 Edited"}
+    assert resolve_current_image(wm, snap, photo_search_dirs=[bip]) == shot.resolve()
+    assert wm.load_last_photo() == shot.resolve()
+    # not Preview -> the remembered image
+    wm.save_last_photo(other)
+    assert (
+        resolve_current_image(wm, {"front_app": "Finder"}, photo_search_dirs=[bip])
+        == other.resolve()
+    )
+
+
+@pytest.mark.asyncio
+async def test_save_without_current_image_fails_honestly(tmp_path: pathlib.Path) -> None:
+    intent = detect_camera_wallpaper_intent("save the picture", front_app="Preview")
+    assert intent is not None and intent.sub_action == "save"
+
+    async def exec_(_t: str, _a: dict[str, Any]) -> dict[str, Any]:
+        return {"ok": True}
+
+    res = await execute_camera_wallpaper_intent(
+        intent, execute_tool_fn=exec_, wallpaper_manager=_wm(tmp_path), sleep_fn=_noop_sleep
+    )
+    assert res["ok"] is False
+
+
+@pytest.mark.asyncio
+async def test_save_sends_cmd_s_only_for_an_edited_preview_document(tmp_path: pathlib.Path) -> None:
+    img = tmp_path / "Bip" / "pic.png"
+    img.parent.mkdir(parents=True)
+    img.write_bytes(b"\x89PNG")
+    wm = _wm(tmp_path)
+    wm.save_last_photo(img)
+    calls: list[tuple[str, dict[str, Any]]] = []
+
+    async def exec_(tool: str, args: dict[str, Any]) -> dict[str, Any]:
+        calls.append((tool, args))
+        return {"ok": True}
+
+    async def edited() -> dict[str, Any]:
+        return {"front_app": "Preview", "window_title": "pic.png \u2014 Edited", "elements": []}
+
+    intent = detect_camera_wallpaper_intent(
+        "save it", front_app="Preview", last_photo_path=str(img)
+    )
+    assert intent is not None
+    res = await execute_camera_wallpaper_intent(
+        intent,
+        execute_tool_fn=exec_,
+        wallpaper_manager=wm,
+        refresh_screen_fn=edited,
+        sleep_fn=_noop_sleep,
+    )
+    assert res["ok"] is True and calls == [("press_keys", {"keys": "cmd+s"})]

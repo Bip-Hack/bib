@@ -706,7 +706,7 @@ async def test_full_camera_to_preview_to_wallpaper_and_restore_journey(
     edit_utterances = [
         ("make it bigger", ["cmd+=", "cmd+="], "Zooming right in!"),
         ("rotate it", ["cmd+r"], "Rotated it for you!"),
-        ("save it", ["cmd+s"], "Saved!"),
+        ("save it", [], "Saved!"),  # the photo is already a file: confirm, no blind cmd+s
     ]
     for utt, expected_keys, expected_ack in edit_utterances:
         recorded_tools.clear()
