@@ -153,6 +153,13 @@
     }, { passive: true });
   }
 
+  // The demo video autoplays muted; under reduced motion it waits for the viewer to press play.
+  const demo = document.querySelector(".stage-video");
+  if (demo && reducedMotion) {
+    demo.removeAttribute("autoplay");
+    demo.pause();
+  }
+
   // Spicy / Clean switch swaps BIP's replies in place.
   const voiceCard = document.querySelector(".voice-card");
   if (voiceCard) {

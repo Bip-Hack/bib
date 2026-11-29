@@ -9,10 +9,11 @@
 <meta name="color-scheme" content="dark">
 <meta property="og:title" content="BIP - the voice agent that lives in your notch">
 <meta property="og:description" content="Acts in 259 ms with Wi-Fi off. Your voice and your screen never leave the Mac.">
-<meta property="og:image" content="assets/control-room.webp">
+<meta property="og:image" content="assets/bip-demo-poster.webp">
 <link rel="icon" href="assets/bip-mark.svg" type="image/svg+xml">
 <link rel="preload" href="fonts/general-sans-500.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="fonts/switzer-400.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="assets/bip-demo-poster.webp" as="image" fetchpriority="high">
 <link rel="stylesheet" href="styles.css">
 <script src="main.js" defer></script>
 </head>
@@ -45,13 +46,15 @@
       <h1 id="headline" class="hero-headline">The voice agent that lives in your <em>notch</em>.</h1>
       <p class="hero-description"><span class="strong">Acts in 259 ms with Wi-Fi off.</span> Say “Hey BIP” and it drives your apps through Accessibility. Your voice and your screen never leave the Mac.</p>
       <div class="hero-cta">
-        <a class="pill light" href="https://github.com/Bip-Hack/bib#quickstart"><svg class="pill-icon apple" aria-hidden="true"><use href="#i-apple"/></svg>Download for Mac</a>
-        <a class="pill glass" href="https://github.com/Bip-Hack/bib" target="_blank" rel="noopener"><svg class="pill-icon" aria-hidden="true"><use href="#i-github"/></svg>View on GitHub</a>
+        <a class="pill light" href="https://github.com/Bip-Hack/bip#quickstart"><svg class="pill-icon apple" aria-hidden="true"><use href="#i-apple"/></svg>Download for Mac</a>
+        <a class="pill glass" href="https://github.com/Bip-Hack/bip" target="_blank" rel="noopener"><svg class="pill-icon" aria-hidden="true"><use href="#i-github"/></svg>View on GitHub</a>
       </div>
     </section>
 
     <figure class="stage-window">
-      <img src="assets/control-room.webp" width="2080" height="1340" fetchpriority="high" alt="The BIP Control Room on macOS: the black cat mascot with glowing porcelain eyes above an approval card asking to press Export PDF, measured at 238 ms on Qwen3.5-2B, with settings for voice replies, a Spicy or Clean personality, online research off and the model set to 2B.">
+      <video class="stage-video" src="assets/bip-demo.mp4" poster="assets/bip-demo-poster.webp" width="1920" height="1080" autoplay muted playsinline controls preload="metadata" aria-label="Two-minute BIP demo: Bip plays a song on Spotify, lives in the MacBook notch, opens apps and settings by voice, blocks a prompt injection hidden in an email, then beats GPT-6 Astra, Claude Opus 5.5 and its teacher Gemini 4 Neon on held-out tests at 0.26 s per command, offline.">
+        <a href="assets/bip-demo.mp4">Watch the BIP demo (MP4, 2 minutes)</a>
+      </video>
     </figure>
   </div>
 
@@ -175,7 +178,7 @@
         <div class="plan-head"><h3 class="plan-name" id="plan-free">BIP for Mac</h3></div>
         <p class="plan-price"><span class="amount">$0</span></p>
         <p class="plan-note">Everything runs on your Mac. No account, no subscription, no per-command meter.</p>
-        <div class="plan-cta"><a class="pill light" href="https://github.com/Bip-Hack/bib#quickstart"><svg class="pill-icon apple" aria-hidden="true"><use href="#i-apple"/></svg>Download for Mac</a></div>
+        <div class="plan-cta"><a class="pill light" href="https://github.com/Bip-Hack/bip#quickstart"><svg class="pill-icon apple" aria-hidden="true"><use href="#i-apple"/></svg>Download for Mac</a></div>
         <div class="plan-features">
           <p class="features-lead">Includes</p>
           <ul>
@@ -191,7 +194,7 @@
           <div class="plan-head"><h3 class="plan-name" id="plan-brain">Training BIP's brain</h3><span class="tag">Distil Labs</span></div>
           <p class="plan-price"><span class="amount">$7.10</span><span class="period">in total</span></p>
           <p class="plan-note">What it cost to distil the 2B model that beats its cloud teacher.</p>
-          <div class="plan-cta"><a class="pill iris" href="https://github.com/Bip-Hack/bib/tree/main/distil" target="_blank" rel="noopener">Read the data card</a></div>
+          <div class="plan-cta"><a class="pill iris" href="https://github.com/Bip-Hack/bip/tree/main/distil" target="_blank" rel="noopener">Read the data card</a></div>
           <div class="plan-features">
             <p class="features-lead">Over five iterations</p>
             <ul>
@@ -228,8 +231,8 @@
       <a class="brand" href="#top" aria-label="BIP home"><img src="assets/bip-mark.svg" alt="" width="28" height="28"><span class="wordmark">BIP</span></a>
       <p class="foot-line">A voice agent for Apple silicon Macs that never sends your screen anywhere.</p>
       <div class="foot-cta">
-        <a class="pill light" href="https://github.com/Bip-Hack/bib#quickstart"><svg class="pill-icon apple" aria-hidden="true"><use href="#i-apple"/></svg>Download for Mac</a>
-        <a class="pill dark" href="https://github.com/Bip-Hack/bib" target="_blank" rel="noopener"><svg class="pill-icon" aria-hidden="true"><use href="#i-github"/></svg>View on GitHub</a>
+        <a class="pill light" href="https://github.com/Bip-Hack/bip#quickstart"><svg class="pill-icon apple" aria-hidden="true"><use href="#i-apple"/></svg>Download for Mac</a>
+        <a class="pill dark" href="https://github.com/Bip-Hack/bip" target="_blank" rel="noopener"><svg class="pill-icon" aria-hidden="true"><use href="#i-github"/></svg>View on GitHub</a>
       </div>
     </div>
     <nav class="foot-nav" aria-label="Footer">
@@ -247,10 +250,10 @@
       <div>
         <h2>Open source</h2>
         <ul>
-          <li><a href="https://github.com/Bip-Hack/bib" target="_blank" rel="noopener">Source code<svg class="ext" aria-hidden="true"><use href="#i-ext"/></svg></a></li>
-          <li><a href="https://github.com/Bip-Hack/bib#quickstart" target="_blank" rel="noopener">Install guide<svg class="ext" aria-hidden="true"><use href="#i-ext"/></svg></a></li>
-          <li><a href="https://github.com/Bip-Hack/bib#results" target="_blank" rel="noopener">Benchmarks<svg class="ext" aria-hidden="true"><use href="#i-ext"/></svg></a></li>
-          <li><a href="https://github.com/Bip-Hack/bib/releases" target="_blank" rel="noopener">Releases<svg class="ext" aria-hidden="true"><use href="#i-ext"/></svg></a></li>
+          <li><a href="https://github.com/Bip-Hack/bip" target="_blank" rel="noopener">Source code<svg class="ext" aria-hidden="true"><use href="#i-ext"/></svg></a></li>
+          <li><a href="https://github.com/Bip-Hack/bip#quickstart" target="_blank" rel="noopener">Install guide<svg class="ext" aria-hidden="true"><use href="#i-ext"/></svg></a></li>
+          <li><a href="https://github.com/Bip-Hack/bip#results" target="_blank" rel="noopener">Benchmarks<svg class="ext" aria-hidden="true"><use href="#i-ext"/></svg></a></li>
+          <li><a href="https://github.com/Bip-Hack/bip/releases" target="_blank" rel="noopener">Releases<svg class="ext" aria-hidden="true"><use href="#i-ext"/></svg></a></li>
         </ul>
       </div>
       <div>
