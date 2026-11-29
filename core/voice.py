@@ -1525,6 +1525,19 @@ def _is_vocab_echo(text: str) -> bool:
     return len(words) >= 3 and all(w in _VOCAB_WORDS for w in words)
 
 
+def _is_prompt_loop(text: str, prompt: str) -> bool:
+    """29.11 live: on near-silence Whisper looped a screen label from the prompt ("Tino Pi More options for Tino Pi
+    More options for ..."). Drop a transcript whose words all come from the prompt and that repeats itself."""
+    words = re.findall(r"[a-z0-9]+", text.lower())
+    if len(words) < 6:
+        return False
+    prompt_words = set(re.findall(r"[a-z0-9]+", prompt.lower()))
+    if not all(w in prompt_words for w in words):
+        return False
+    trigrams = [tuple(words[i:i + 3]) for i in range(len(words) - 2)]
+    return len(set(trigrams)) < len(trigrams)
+
+
 @dataclass(slots=True)
 class STTResult:
     text: str
@@ -1699,7 +1712,7 @@ class OfflineSTT:
         else:
             text = str(getattr(raw, "text", "")).strip()
 
-        if text and (_PROMPT_ECHO_RE.match(text) or _is_vocab_echo(text)):
+        if text and (_PROMPT_ECHO_RE.match(text) or _is_vocab_echo(text) or _is_prompt_loop(text, prompt)):
             text = ""
 
         return STTResult(

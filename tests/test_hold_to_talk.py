@@ -108,3 +108,14 @@ def test_process_frame_keeps_a_held_capture_open_through_silence():
     assert ctl.release_ptt()
     asyncio.run(run(20))
     assert ctl.finished == 1
+
+
+def test_whisper_loop_of_a_screen_label_is_dropped_but_real_commands_stay():
+    from core.voice import _is_prompt_loop, build_initial_prompt
+
+    prompt = build_initial_prompt(apps=["Google Chrome"], screen_labels=["More options for Tino Pi", "Directions"])
+    loop = "Tino Pi More options for Tino Pi More options for Tino Pi More options for Tino Pi"
+    assert _is_prompt_loop(loop, prompt)
+    assert not _is_prompt_loop("click more options for Tino Pi", prompt)  # 'click' is not from the prompt
+    assert not _is_prompt_loop("Directions", prompt)
+    assert not _is_prompt_loop("open Slack, open Notes, open Slack again please", prompt)
