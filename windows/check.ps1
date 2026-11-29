@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-  Bib on Windows self-check: verifies the setup, then runs a 60-second smoke test.
+  BIP on Windows self-check: verifies the setup, then runs a 60-second smoke test.
 
 .DESCRIPTION
   Setup checks never load a model. The smoke test starts llama-server and the engine
@@ -44,7 +44,7 @@ function Invoke-Engine([string]$Path, $Body = $null, [string]$ContentType = "app
 }
 
 Write-Host ""
-Write-Host "Bib on Windows - self-check" -ForegroundColor Cyan
+Write-Host "BIP on Windows - self-check" -ForegroundColor Cyan
 Write-Host ""
 
 # --- Setup (no model is loaded) ------------------------------------------------------
@@ -70,6 +70,9 @@ if ($llama) { Report PASS "llama-server (CUDA build)" $llama.FullName } else { R
 
 if (Test-Path $Model) { Report PASS "Model" ("{0} ({1:N2} GB)" -f (Split-Path -Leaf $Model), ((Get-Item $Model).Length / 1GB)) }
 else { Report FAIL "Model" "$Model not found" }
+$lora = if ($env:BIB_TRAINED_LORA_PATH) { $env:BIB_TRAINED_LORA_PATH } else { Join-Path $env:USERPROFILE ".cache\plov-models\bib-distil-qwen35-2b\bib-qwen35-2b-lora-f16.gguf" }
+if (Test-Path $lora) { Report PASS "Distil LoRA" (Split-Path -Leaf $lora) }
+else { Report WARN "Distil LoRA" "$lora not found; the base model runs without the trained adapter" }
 
 $smi = Get-Command nvidia-smi -ErrorAction SilentlyContinue
 if ($smi) {
@@ -88,7 +91,7 @@ if ($hasKey -or $env:GRADIUM_API_KEY) { Report PASS "Gradium Realtime voice" "GR
 else { Report WARN "Gradium Realtime voice" "no GRADIUM_API_KEY in .env; voice falls back to Phonon or SAPI" }
 
 $ram = [math]::Round($os.FreePhysicalMemory / 1MB, 1)
-if ($ram -ge 2) { Report PASS "Free RAM" "$ram GB" } else { Report WARN "Free RAM" "$ram GB free; close apps if Bib feels slow" }
+if ($ram -ge 2) { Report PASS "Free RAM" "$ram GB" } else { Report WARN "Free RAM" "$ram GB free; close apps if BIP feels slow" }
 
 foreach ($port in 8080, 8765) {
     $owner = Get-NetTCPConnection -State Listen -LocalPort $port -ErrorAction SilentlyContinue | Select-Object -First 1
@@ -143,7 +146,7 @@ v.Speak('Where is my Downloads folder?'); s.Close()
         if ($stt.ok -and $stt.text -match "download") { Report PASS "Speech-to-text" ("'{0}' in {1} ms ({2})" -f $stt.text, $sw.ElapsedMilliseconds, $stt.device) }
         else { Report FAIL "Speech-to-text" "heard '$($stt.text)' $($stt.error)" }
 
-        $speak = Invoke-Engine "/api/voice/speak" @{ text = "Bib self check complete."; play = $false } -Timeout 30
+        $speak = Invoke-Engine "/api/voice/speak" @{ text = "BIP self check complete."; play = $false } -Timeout 30
         $label = switch ($speak.provider) { "online_gradium" { "Gradium Realtime" } "offline_phonon" { "Gradium Phonon" } default { "SAPI last-resort fallback" } }
         if ($speak.provider -in "online_gradium", "offline_phonon") { Report PASS "Voice route" "$label ($($speak.latency_ms) ms)" }
         else { Report WARN "Voice route" "${label}: add GRADIUM_API_KEY to .env or install Phonon" }

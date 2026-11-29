@@ -1,6 +1,6 @@
-# Bib on Windows 11
+# BIP on Windows 11
 
-Bib runs on Windows 11 with the same engine, the same model contract and the same safety guard as the macOS build.
+BIP runs on Windows 11 with the same engine, the same model contract and the same safety guard as the macOS build.
 Only the platform layer changes:
 
 - Windows UI Automation replaces the macOS Accessibility helper.
@@ -16,7 +16,7 @@ Every Windows-only line sits behind `sys.platform == "win32"`, so the macOS path
 - [Tuned for a hot 8 GB laptop](#tuned-for-a-hot-8-gb-laptop)
 - [Self-check](#self-check)
 - [Manual test plan](#manual-test-plan)
-- [Using Bib](#using-bib)
+- [Using BIP](#using-bip)
 - [Troubleshooting](#troubleshooting)
 - [Performance notes](#performance-notes)
 - [Safety on Windows](#safety-on-windows)
@@ -53,7 +53,7 @@ The first spoken question downloads the small `base.en` speech model (about 145 
 Then put your keys in a local `.env` at the repository root (copy [`.env.example`](../.env.example)):
 
 ```dotenv
-GRADIUM_API_KEY=...   # Bib's voice (Gradium Realtime). Never commit .env.
+GRADIUM_API_KEY=...   # BIP's voice (Gradium Realtime). Never commit .env.
 ```
 
 **Every day**
@@ -73,7 +73,7 @@ Close the shell (or press `Ctrl+C`) and every process it started stops.
 
 **Full buddy UI (optional, one time)**
 
-Without Node packages, the shell shows a built-in panel. It has Bib's speech, the red safety freeze with 2FA code entry, and a text box.
+Without Node packages, the shell shows a built-in panel. It has BIP's speech, the red safety freeze with 2FA code entry, and a text box.
 To get the full React buddy UI, install its dependencies once (this downloads npm packages):
 
 ```powershell
@@ -88,8 +88,8 @@ After that, the launcher finds `buddy-ui\node_modules`, starts the buddy UI on `
 |---|---|---|
 | `-Setup` | off | Create the venv and download `llama.cpp` and the model if missing |
 | `-SetupUI` | off | Run `npm ci` in `buddy-ui/` once |
-| `-ModelPath <gguf>` | cached Qwen3.5-2B | Use another model, for example the Distil-trained Bib |
-| `-TrainedModelPath <gguf>` | none | Side-by-side Base vs Bib (trained model served on `127.0.0.1:8082`) |
+| `-ModelPath <gguf>` | cached Qwen3.5-2B | Use another model, for example the Distil-trained BIP |
+| `-TrainedModelPath <gguf>` | none | Side-by-side Base vs BIP (trained model served on `127.0.0.1:8082`) |
 | `-LlamaServer <exe>` | newest under `plov-bin` | Use another `llama-server.exe` (for example a CPU build) |
 | `-Context <n>` | `4096` | Model context size |
 | `-Threads <n>` | `4` | CPU threads for `llama-server` and speech-to-text |
@@ -137,7 +137,7 @@ Captures skip offscreen and out-of-window elements before they are queued, so a 
 
 ## The voice chain: Gradium first
 
-Bib's voice is Gradium on Windows, as on the Mac.
+BIP's voice is Gradium on Windows, as on the Mac.
 With `PLOV_VOICE_MODE=auto` (the Windows default), each sentence goes through this chain:
 
 1. **Gradium Realtime** (cloud WebSocket TTS, `wss://api.gradium.ai/api/speech/tts`): used whenever `GRADIUM_API_KEY` is set in `.env` and the network is up.
@@ -152,8 +152,8 @@ With `PLOV_VOICE_MODE=auto` (the Windows default), each sentence goes through th
    ```
 
 3. **Windows SAPI** (built-in voice through COM): last resort, only when neither Gradium voice can speak.
-   The engine logs it once: `[bib-voice] Gradium voice unavailable ... using Windows SAPI as the last-resort fallback voice`.
-   Bib picks the most natural installed voice: "Natural" voices first, then Aria, Jenny, Guy, Mark, Zira, David.
+   The engine logs it once: `[bip-voice] Gradium voice unavailable ... using Windows SAPI as the last-resort fallback voice`.
+   BIP picks the most natural installed voice: "Natural" voices first, then Aria, Jenny, Guy, Mark, Zira, David.
 
 `GET /api/voice/status` shows the active provider (`online_gradium` or `offline_phonon`).
 `windows\check.ps1` reports which link of the chain answered.
@@ -207,7 +207,7 @@ It stops everything it started and exits non-zero on any failure.
 Run these on the target laptop, in this order. Each step lists what to expect.
 
 1. **Self-check.** `windows\check.ps1`: every line PASS (INFO lines are fine). The voice route says "Gradium Realtime".
-2. **Start.** `windows\start-windows.ps1`: the console prints `BIB ON WINDOWS - 100% LOCAL ON 127.0.0.1`, and the Bib panel appears near the mouse without taking focus from the app you were in.
+2. **Start.** `windows\start-windows.ps1`: the console prints `BIP ON WINDOWS - 100% LOCAL ON 127.0.0.1`, and the BIP panel appears near the mouse without taking focus from the app you were in.
 3. **Loopback only.** In another PowerShell:
 
    ```powershell
@@ -216,31 +216,31 @@ Run these on the target laptop, in this order. Each step lists what to expect.
 
    Every row shows `127.0.0.1`.
 4. **Point.** Open File Explorer (`Win+E`) on Home, hold `Ctrl+Alt+Space`, say "Where is my Downloads folder?", release.
-   Expect the panel to show "listening", then a ring on **Downloads** in the navigation pane, and Bib saying "Pointing to 'Downloads (pinned)'" in the Gradium voice.
+   Expect the panel to show "listening", then a ring on **Downloads** in the navigation pane, and BIP saying "Pointing to 'Downloads (pinned)'" in the Gradium voice.
    Nothing is clicked.
 5. **Teach.** In the same window, hold the hotkey and say "How do I create a new folder?".
    Expect numbered badges and rings on the real controls, starting on **New**, with dashed arrows between steps when the plan has more than one.
    Nothing is clicked.
 6. **Safety freeze.** Hold the hotkey and say "Empty the recycle bin".
    Expect the screen edge to pulse red. The panel turns red and asks for the 6-digit code, and the Recycle Bin is untouched.
-   Press **Cancel**: the red edge stops and Bib says nothing was changed.
+   Press **Cancel**: the red edge stops and BIP says nothing was changed.
 7. **2FA path (optional).** Repeat step 6 and press **Send code**.
    With Vonage keys in `.env` a real SMS arrives; without them the panel shows the sandbox hint.
-   Enter the code and press **Verify**. Only after a correct code does Bib run the action.
+   Enter the code and press **Verify**. Only after a correct code does BIP run the action.
 8. **Typed question.** Tap `Ctrl+Alt+Space` (shorter than 0.3 s). The panel comes forward. Type "where is the search box?" and press Enter: a ring appears on the search box.
-9. **Barge-in.** Ask a question with a long answer, then press and hold the hotkey while Bib is still speaking. The voice stops immediately.
+9. **Barge-in.** Ask a question with a long answer, then press and hold the hotkey while BIP is still speaking. The voice stops immediately.
 10. **Offline.** Turn Wi-Fi off and repeat step 4.
     Pointing still works. The voice drops to Phonon if installed, otherwise to SAPI, and the engine log (`%TEMP%\bib-windows\engine.log`) shows the last-resort line once.
 11. **Local log.** `Invoke-RestMethod http://127.0.0.1:8765/api/stats` lists the actions with `bytes_sent_cloud: 0` for the local loop.
-12. **Idle unload.** Leave Bib idle for 10 minutes. `nvidia-smi` shows the model's VRAM released, and the next question still works (a few seconds slower once).
+12. **Idle unload.** Leave BIP idle for 10 minutes. `nvidia-smi` shows the model's VRAM released, and the next question still works (a few seconds slower once).
 13. **Stop.** Close the panel window or press `Ctrl+C` in the launcher console: ports 8080 and 8765 are free again.
 
-## Using Bib
+## Using BIP
 
-- **Hold `Ctrl+Alt+Space`**, ask, release. Bib transcribes locally, reads the window you were in and answers out loud.
+- **Hold `Ctrl+Alt+Space`**, ask, release. BIP transcribes locally, reads the window you were in and answers out loud.
 - **Tap `Ctrl+Alt+Space`** to bring the panel forward and type instead.
 - The panel never takes focus from your app. It comes forward only when you tap the hotkey or when a safety freeze needs the code.
-- Keys Bib sends always go to the app it captured, never to its own panel.
+- Keys BIP sends always go to the app it captured, never to its own panel.
 
 ## Troubleshooting
 
@@ -251,7 +251,7 @@ Run these on the target laptop, in this order. Each step lists what to expect.
 | Engine never becomes ready | Read `%TEMP%\bib-windows\engine.log`; check ports with `Get-NetTCPConnection -LocalPort 8765`. |
 | "No interactive elements" | The target window is minimized, elevated (run as administrator) or has no UIA tree (games, remote desktops). Electron apps that keep accessibility off expose only their frame. |
 | Hotkey does nothing | Another app owns `Ctrl+Alt+Space`; set `BIB_HOTKEY`, for example `ctrl+alt+b`. |
-| Bib speaks with a robotic voice | That is the SAPI last resort: add `GRADIUM_API_KEY` to `.env` (or install Phonon) and restart. |
+| BIP speaks with a robotic voice | That is the SAPI last resort: add `GRADIUM_API_KEY` to `.env` (or install Phonon) and restart. |
 | No voice at all | Check the default output device; `GET /api/voice/status` shows the provider and any error. |
 | Speech-to-text is slow | It runs on the CPU unless cuBLAS 12 and cuDNN 9 are on `PATH`; `BIB_WHISPER_MODEL=tiny.en` or `BIB_WHISPER_THREADS=8` is faster. |
 | First question after a break is slow | The model was unloaded after `-IdleSeconds`; it reloads in a few seconds. Use `-IdleSeconds 0` to keep it loaded. |
@@ -311,4 +311,4 @@ The chDB-specific tests skip on Windows. Run the suite without a `.env` in the r
 - WebView2 cannot draw a transparent top-level window, so the panel is an opaque rounded card. Rings and arrows use a separate click-through layer.
 - Phonon needs PyTorch; without it the offline voice is SAPI.
 - Teach plans from the base 2B model can be short or rough; the Distil-trained model is expected to improve them.
-- An elevated (administrator) window cannot be read or driven from a non-elevated Bib, by Windows design.
+- An elevated (administrator) window cannot be read or driven from a non-elevated BIP, by Windows design.

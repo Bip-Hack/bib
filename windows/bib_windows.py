@@ -1,6 +1,6 @@
-"""Bib Windows shell: buddy panel, click-through overlay and push-to-talk hotkey.
+"""BIP Windows shell: buddy panel, click-through overlay and push-to-talk hotkey.
 
-- Panel: borderless, always-on-top pywebview window titled "Bib" showing buddy-ui
+- Panel: borderless, always-on-top pywebview window titled "BIP" showing buddy-ui
   `?mode=overlay` when its dev server is up (else the built-in panel.html). It never
   steals focus; it is activated only when you tap the hotkey or a safety freeze needs
   the 2FA code typed.
@@ -50,7 +50,7 @@ ENGINE_URL = os.environ.get("BIB_ENGINE_URL", "http://127.0.0.1:8765").rstrip("/
 WS_URL = ENGINE_URL.replace("http", "ws", 1) + "/ws"
 UI_URL = os.environ.get("BIB_UI_URL", "http://127.0.0.1:5173/?mode=overlay")
 HOTKEY = os.environ.get("BIB_HOTKEY", "ctrl+alt+space")
-PANEL_TITLE = "Bib"
+PANEL_TITLE = "BIP"
 PANEL_W, PANEL_H = 400, 440
 SAMPLE_RATE = 16000
 TAP_SEC = 0.3
@@ -88,13 +88,13 @@ def page_html(name: str, config: dict) -> str:
 
 
 def foreground_pid() -> int | None:
-    """PID of the app the user is looking at, or None if it is one of Bib's windows."""
+    """PID of the app the user is looking at, or None if it is one of BIP's windows."""
     hwnd = user32.GetForegroundWindow()
     if not hwnd:
         return None
     title = ctypes.create_unicode_buffer(256)
     user32.GetWindowTextW(hwnd, title, 256)
-    if title.value in (PANEL_TITLE, "Bib Overlay"):
+    if title.value in (PANEL_TITLE, "BIP Overlay"):
         return None
     pid = wintypes.DWORD(0)
     user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
@@ -157,7 +157,7 @@ def send_ws(message: dict) -> None:
             ws.recv(timeout=2)  # hello event
             ws.send(json.dumps(message))
     except Exception as exc:
-        print(f"[bib-windows] ws send failed: {exc}")
+        print(f"[bip-windows] ws send failed: {exc}")
 
 
 def pcm_to_wav(pcm: np.ndarray) -> bytes:
@@ -223,7 +223,7 @@ class PushToTalk:
         except Exception as exc:
             stt = {"ok": False, "error": str(exc)}
         text = str(stt.get("text") or "").strip()
-        print(f"[bib-windows] stt {round((time.perf_counter() - t0) * 1000)} ms: {text!r} "
+        print(f"[bip-windows] stt {round((time.perf_counter() - t0) * 1000)} ms: {text!r} "
               f"({stt.get('error', 'ok')})")
         send_ws({"type": "voice_listening", "listening": False,
                  "transcript": text or "Sorry, I did not catch that."})
@@ -237,12 +237,12 @@ class PushToTalk:
         t0 = time.perf_counter()
         try:
             result = http_json("/api/command", payload, timeout=120)
-            print(f"[bib-windows] command {round((time.perf_counter() - t0) * 1000)} ms: "
+            print(f"[bip-windows] command {round((time.perf_counter() - t0) * 1000)} ms: "
                   f"{result.get('action')} -> {result.get('target_label')!r} "
                   f"(ax {result.get('ax_ms')} ms, llm {result.get('llm_ms')} ms, "
                   f"freeze={result.get('requires_confirmation')})")
         except Exception as exc:
-            print(f"[bib-windows] command failed: {exc}")
+            print(f"[bip-windows] command failed: {exc}")
 
 
 def main() -> None:
@@ -252,7 +252,7 @@ def main() -> None:
     x, y = panel_origin_near_cursor()
     panel = webview.create_window(
         PANEL_TITLE, **page, width=PANEL_W, height=PANEL_H, x=x, y=y, frameless=True, on_top=True, focus=False, easy_drag=True,
-        resizable=False, background_color="#111827",
+        resizable=False, background_color="#050506",
     )
     ptt = PushToTalk(panel)
     Overlay(WS_URL, on_alert=lambda alert: alert and activate_panel()).start()
@@ -260,7 +260,7 @@ def main() -> None:
     def _after_start() -> None:
         settle_panel(previous_foreground)
         keyboard.add_hotkey(HOTKEY, ptt.on_hotkey, suppress=True, trigger_on_release=False)
-        print(f"[bib-windows] ready: hold {HOTKEY} to talk, panel={'buddy-ui' if use_buddy_ui else 'built-in'}")
+        print(f"[bip-windows] ready: hold {HOTKEY} to talk, panel={'buddy-ui' if use_buddy_ui else 'built-in'}")
 
     webview.start(_after_start)
     keyboard.unhook_all()

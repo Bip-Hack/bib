@@ -134,7 +134,7 @@ DANGEROUS_TYPED = ("rm -rf", "sudo ", "mkfs", "dd if=", "shutdown", "drop table"
                    "format c:", "rd /s", "rmdir /s", "del /f", "remove-item")
 
 # Our own shell windows must never be captured as "the user's app".
-SHELL_WINDOW_TITLES = {"Bib", "Bib Overlay"}
+SHELL_WINDOW_TITLES = {"BIP", "BIP Overlay"}
 _SKIP_WINDOW_CLASSES = {"Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd"}
 
 _FRIENDLY_APP_NAMES = {
@@ -409,7 +409,7 @@ def _is_capturable_window(hwnd: int, pid_filter: int | None = None) -> bool:
 
 
 def resolve_target_window(pid: int | None = None) -> int | None:
-    """Foreground window (skipping Bib's own windows), or the top window of `pid`."""
+    """Foreground window (skipping BIP's own windows), or the top window of `pid`."""
     fg = _user32.GetForegroundWindow()
     if fg:
         fg = _user32.GetAncestor(fg, GA_ROOT) or fg
@@ -770,7 +770,7 @@ def _click(args: list[str]) -> dict[str, Any]:
 
 
 def _ensure_target_foreground() -> None:
-    """Keys must reach the captured app, not Bib's panel (e.g. after typing a 2FA code)."""
+    """Keys must reach the captured app, not BIP's panel (e.g. after typing a 2FA code)."""
     fg = _user32.GetForegroundWindow()
     root = _user32.GetAncestor(fg, GA_ROOT) if fg else None
     if _last_target_hwnd and (not root or _window_text(root) in SHELL_WINDOW_TITLES):

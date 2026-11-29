@@ -1,4 +1,4 @@
-"""Click-through screen overlay for Bib on Windows (Tk, runs on its own thread).
+"""Click-through screen overlay for BIP on Windows (Tk, runs on its own thread).
 
 WebView2 cannot render a transparent top-level window, so the pointer ring, Teach Mode
 arrows and the red safety freeze are drawn on a Tk canvas whose background colour is
@@ -19,7 +19,10 @@ import tkinter as tk
 from typing import Any, Callable
 
 KEY_COLOR = "#010203"
-COLORS = {"ocean": "#38bdf8", "amber": "#fbbf24", "crimson": "#f43f5e", "emerald": "#34d399"}
+# BIP ink (design/BIP_DESIGN.md, app BeamPalette): one light, the porcelain eye color; crimson only for danger.
+COLORS = {"ocean": "#FFC98F", "amber": "#FFB547", "crimson": "#FF3B4A", "emerald": "#5BF2A6"}
+GLOW = "#FFE7C8"
+INK0 = "#050506"
 POINT_ACTIONS = {"point", "highlight", "click", "double_click", "scroll", "teach", "teach_beat"}
 IGNORED_EVENTS = {"voice_listening", "voice", "persona", "research", "compare_mode", "pong"}
 HOLD_SEC = 7.0
@@ -101,7 +104,7 @@ class Overlay:
         # pythonnet/WinForms can leave new threads DPI-unaware; Tk must see physical pixels.
         ctypes.windll.user32.SetThreadDpiAwarenessContext(ctypes.c_void_p(-4))
         root = tk.Tk()
-        root.title("Bib Overlay")
+        root.title("BIP Overlay")
         root.overrideredirect(True)
         width, height = root.winfo_screenwidth(), root.winfo_screenheight()
         root.geometry(f"{width}x{height}+0+0")  # shortcut: primary monitor only
@@ -149,32 +152,33 @@ class Overlay:
     def _ring(self, rect: tuple[float, float, float, float], color: str, pulse: float) -> None:
         x, y, w, h = rect
         grow = 8 + 4 * pulse
-        for extra, width in ((6, 2), (3, 2), (0, 4)):  # cheap glow without alpha
+        for extra, width, tint in ((6, 1, GLOW), (3, 1, GLOW), (0, 3, color)):  # cheap glow without alpha
             g = grow + extra
-            self._round_rect(x - g, y - g, w + 2 * g, h + 2 * g, 14, outline=color, width=width)
+            self._round_rect(x - g, y - g, w + 2 * g, h + 2 * g, 14, outline=tint, width=width)
 
     def _arrow(self, src: tuple[float, ...], dst: tuple[float, ...], color: str) -> None:
         fx, fy = src[0] + src[2] / 2, src[1] + src[3] / 2
         tx, ty = dst[0] + dst[2] / 2, dst[1] + dst[3] / 2
         mx, my = (fx + tx) / 2 - (ty - fy) * 0.25, (fy + ty) / 2 + (tx - fx) * 0.25
-        self.canvas.create_line(fx, fy, mx, my, tx, ty, smooth=True, fill=color, width=4,
-                                dash=(12, 8), arrow="last", arrowshape=(18, 22, 8))
+        self.canvas.create_line(fx, fy, mx, my, tx, ty, smooth=True, fill=color, width=3,
+                                capstyle="round", arrow="last", arrowshape=(16, 19, 7))
 
     def _badge(self, rect: tuple[float, ...], step: int, color: str) -> None:
         cx, cy = rect[0] - 6, rect[1] - 6
         self.canvas.create_oval(cx - 15, cy - 15, cx + 15, cy + 15, fill=color, outline="")
-        self.canvas.create_text(cx, cy, text=str(step), fill="#0b1220", font=("Segoe UI Semibold", 13))
+        self.canvas.create_text(cx, cy, text=str(step), fill=INK0, font=("Segoe UI Semibold", 13))
 
     def _freeze(self, pulse: float) -> None:
         width, height = self.root.winfo_width(), self.root.winfo_height()
         thickness = int(10 + 8 * pulse)
-        for color, inset in (("#f43f5e", 0), ("#9f1239", thickness)):
+        for color, inset in ((COLORS["crimson"], 0), ("#7A0F18", thickness)):
             t = thickness if inset == 0 else 3
             self.canvas.create_rectangle(inset, inset, width - inset, height - inset,
                                          outline=color, width=t)
 
     def _draw(self, now: float) -> None:
-        pulse = 0.5 + 0.5 * math.sin(now * 4.0)
+        # Danger is stillness: no pulse while the safety freeze is up.
+        pulse = 1.0 if self.scene["alert"] else 0.5 + 0.5 * math.sin(now * 4.0)
         self.canvas.delete("all")
         self._drawn_key = True
         scene = self.scene

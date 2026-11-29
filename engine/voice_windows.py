@@ -1,6 +1,6 @@
 """Windows voice backends for the engine: WAV playback, SAPI last resort, local STT.
 
-Bib's voice on Windows is Gradium, as on the Mac: Gradium Realtime (cloud, the default
+BIP's voice on Windows is Gradium, as on the Mac: Gradium Realtime (cloud, the default
 when GRADIUM_API_KEY is set) and Gradium Phonon (`ptts`, offline, when installed).
 `voice.py` routes between them; this module only plays their WAV through winsound.
 The built-in SAPI voice is a last-resort fallback, used and logged only when neither
@@ -93,7 +93,7 @@ def speak_blocking(text: str, is_cancelled: Callable[[], bool]) -> bool:
     global _sapi_fallback_logged
     if not _sapi_fallback_logged:
         _sapi_fallback_logged = True
-        print("[bib-voice] Gradium voice unavailable (no GRADIUM_API_KEY / offline, Phonon not installed): "
+        print("[bip-voice] Gradium voice unavailable (no GRADIUM_API_KEY / offline, Phonon not installed): "
               "using Windows SAPI as the last-resort fallback voice")
     voice = _thread_voice()
     voice.Speak(text, SVSF_ASYNC | SVSF_PURGE_BEFORE_SPEAK)
@@ -186,7 +186,7 @@ def preload_whisper_in_background() -> None:
         try:
             _load_whisper()
         except Exception as exc:
-            print(f"[bib-voice] faster-whisper preload failed: {exc}")
+            print(f"[bip-voice] faster-whisper preload failed: {exc}")
 
     threading.Thread(target=_worker, name="bib-whisper-preload", daemon=True).start()
 
