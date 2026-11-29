@@ -231,6 +231,8 @@ def test_voice_uses_sapi_when_phonon_is_unavailable(monkeypatch: pytest.MonkeyPa
         return True
 
     monkeypatch.setattr(voice, "ptts", None)
+    # The SAPI layer is faked below, so the real comtypes package is not needed.
+    monkeypatch.setattr(voice_windows, "sapi_available", lambda: True)
     monkeypatch.setattr(voice.HybridVoiceDaemon, "online_configured", property(lambda _self: False))
     monkeypatch.setattr(voice_windows, "speak_blocking", fake_speak)
     daemon = voice.HybridVoiceDaemon(enabled=True)
@@ -252,6 +254,8 @@ def test_sapi_playback_honours_barge_in(monkeypatch: pytest.MonkeyPatch) -> None
         return False
 
     monkeypatch.setattr(voice, "ptts", None)
+    # The SAPI layer is faked below, so the real comtypes package is not needed.
+    monkeypatch.setattr(voice_windows, "sapi_available", lambda: True)
     monkeypatch.setattr(voice.HybridVoiceDaemon, "online_configured", property(lambda _self: False))
     monkeypatch.setattr(voice_windows, "speak_blocking", slow_speak)
     daemon = voice.HybridVoiceDaemon(enabled=True)
@@ -369,6 +373,8 @@ def test_sapi_is_last_resort_and_logged(monkeypatch: pytest.MonkeyPatch, capsys:
 
     spoken: list[str] = []
     monkeypatch.setattr(voice, "ptts", None)
+    # The SAPI layer is faked below, so the real comtypes package is not needed.
+    monkeypatch.setattr(voice_windows, "sapi_available", lambda: True)
     monkeypatch.setattr(voice.HybridVoiceDaemon, "online_configured", property(lambda _self: True))
     monkeypatch.setattr(voice_windows, "_sapi_fallback_logged", False)
     monkeypatch.setattr(voice_windows, "_thread_voice", lambda: _FakeSapi(spoken))

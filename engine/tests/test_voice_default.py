@@ -87,6 +87,7 @@ def test_default_voice_enabled_on_in_health_and_disabled_by_env(
     # (a) Unset PLOV_VOICE_ENABLED defaults to ON (True)
     monkeypatch.delenv("PLOV_VOICE_ENABLED", raising=False)
     monkeypatch.delenv("GRADIUM_API_KEY", raising=False)
+    monkeypatch.delenv("PLOV_VOICE_MODE", raising=False)  # a local .env may set it
 
     default_daemon = HybridVoiceDaemon(phonon_factory=lambda: _FakePhonon())
     assert default_daemon.enabled is True
