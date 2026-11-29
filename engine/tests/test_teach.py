@@ -90,6 +90,14 @@ def test_resolve_teach_steps_and_build_annotations_anchors_strictly_to_real_ax_r
         "3. Click Save",
     ]
 
+    # Each beat draws in a fixed order: arrow, spotlight, ring, then the badge.
+    order = ["arrow", "spotlight", "ring", "step_badge"]
+    step1 = {a.type: a for a in annotations if a.step == 1}
+    delays = [step1[kind].reveal_delay_ms for kind in order]
+    assert delays == [teach.REVEAL_DELAY_MS[kind] for kind in order]
+    assert delays == sorted(delays) and delays[0] == 0
+    assert all(a.beat_index == (a.step or 1) - 1 for a in annotations)
+
 
 def test_teach_endpoints_multi_step_progression_ws_broadcast_and_contract_v2_compat(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch

@@ -72,6 +72,14 @@ Install via Xcode SPM: `.package(url: "https://github.com/Jakubantalik/Libraries
 - **Geometry:** `32x32 pt` refractive glass orb floating at cursor `(+28, +22)` via critically damped spring (`response: 0.22, dampingFraction: 0.78`), tinted to match active beam state.
 - **5 Compact States:** **Idle** (subtle breathing core) -> **Listening** (`60x26 pt` frosted pill w/ 5 audio-reactive bars) -> **Thinking** (orbiting specular ring + live mono ms ticker) -> **Pointing** (0.36s Bezier swoop to target `AXFrame` + optional quadratic Bezier vector arrow w/ luminous dash flow for drags/chess moves) -> **Speaking** (edge-clamped frosted caption pill, `maxWidth: 280 pt`, auto-fades 3.5s post-Gradium TTS).
 
+#### Teach Mode drawing (`TeachOverlayViews.swift`)
+- **Beat choreography:** each spoken beat draws in a fixed order, set once in `REVEAL_DELAY_MS` (`engine/teach.py`) and mirrored by `OverlayAnnotation.defaultRevealDelayMs(for:)`. Order: arrow `0 ms` (0.46s strong ease-out draw-on, the head rides the drawing tip along the curve), spotlight `140 ms`, ring `220 ms` (drawn once the arrow lands), step badge `320 ms`.
+- **Focus:** a soft `18%` black dim with a rounded cut-out frames the active step. The cut-out glides between steps and the dim fades out when the guide completes.
+- **Light and dark screens:** every coloured stroke sits on a thin dark casing (`black 32%`, +2.2 pt wide). The casing is invisible on dark apps and gives a crisp edge on white documents. State colours are unchanged (BIP's warm light for the active step, emerald when done, amber, crimson).
+- **GPU:** glows are filter-free stacked strokes. Only opacity breathes, through SwiftUI animation, not a per-frame body. The one `TimelineView` left is the small comet on the active arrow, with no blur or shadow. The single-target focus ripple runs at 30 fps without blur. Teach drawing adds no `BorderBeamView`, so the 2-beam cap holds.
+- **Reduce Motion:** no draw-on, breathing, comet or gliding. Drawings appear in place, and the dim only fades.
+- **Badges:** they rest at scale `1.0` so the text stays pixel-crisp. Status changes cross-fade, and the number turns into a checkmark.
+
 ### Surface C: Floating Stage HUD Pill (`StageHUDPanel`, interactive `.floating`, toggle `⌥⌘H`)
 Minimal draggable non-activating `~390x38 pt` translucent capsule (`ignoresMouseEvents = false`) built for **back-row stage legibility**:
 ```text

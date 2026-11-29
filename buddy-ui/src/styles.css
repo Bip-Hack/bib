@@ -918,6 +918,11 @@ ul {
   box-shadow: inset 0 0 0 1px var(--line-strong);
   color: var(--mute);
   font-size: 12px;
+  /* status changes follow the on-screen drawing: a quick colour fade, no movement */
+  transition:
+    background-color 200ms ease,
+    color 200ms ease,
+    box-shadow 200ms ease;
 }
 .steps__item[data-status='active'] .steps__num {
   background: var(--eye);
@@ -936,6 +941,7 @@ ul {
 }
 .steps__title {
   font-weight: 500;
+  transition: color 200ms ease;
 }
 .steps__item[data-status='upcoming'] .steps__title,
 .steps__item[data-status='completed'] .steps__title {
