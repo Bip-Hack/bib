@@ -685,3 +685,10 @@ def test_m21_open_app_and_write_is_left_to_the_compound_route() -> None:
 
     assert ui_intents._OPEN_THEN_RE.match("open notes and write buy milk")
     assert not ui_intents._OPEN_THEN_RE.match("write buy milk")
+
+
+@pytest.mark.parametrize("raw", ["I don't see a text field.", "Couldn't find the AXTextArea.", "I don't see an element called e12."])
+def test_ax_roles_are_never_spoken_as_names(raw: str) -> None:
+    line = conv.SpeechShaper().failure(raw)
+    assert "Text Field" not in line and "AX" not in line and "e12" not in line and "A " not in line[1:], line
+    assert "VPN" in conv.SpeechShaper().failure("I don't see VPN.")

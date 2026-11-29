@@ -2150,13 +2150,21 @@ _TARGET_PATTERNS = (
 )
 
 
+_ROLE_NAME_RE = re.compile(
+    r"(?i)^(?:a|an|the|any|some)\s|\bax[a-z]+\b|^ax|\b(?:text\s*field|text\s*area|button|checkbox|combo\s*box|"
+    r"search\s*field|element|static\s*text|row|cell|ref|e\d+)\b"
+)
+
+
 def _target_from(raw: str, utterance: str) -> str:
     for pat in _TARGET_PATTERNS:
         m = pat.search(raw)
         if m:
             name = _plain_name(m.group(1))
-            if name and name.lower() not in {"it", "that", "this", "the app", "app"}:
+            if name and name.lower() not in {"it", "that", "this", "the app", "app"} and not _ROLE_NAME_RE.search(name):
                 return name
+            if name:
+                return ""  # "a text field", "AXButton", "the window": a role, never spoken as if it were a name
     u = _normalize(utterance)
     u = re.sub(r"^(?:(?:hey|ok(?:ay)?|bip|yeah|please|so|now)\s+)*(?:can|could|would)\s+you\s+(?:please\s+)?", "", u)
     m = re.match(r"(?:open|launch|start|quit|close|go\s+to|switch\s+to|show\s+me|show|find)\s+(?:the\s+|my\s+)?"
