@@ -60,12 +60,13 @@ struct BeamPalette: Sendable {
                 isPulsing: false
             )
         case .active:
-            // Plov Boreal Aurora (Cobalt -> Glacier Cyan -> Boreal Teal -> Ice Specular)
+            // BIP's one light (Porcelain eye colour): warm glow -> warm white -> soft amber -> near white.
+            // Used by Teach rings/arrows/badges and the flying cursor trail.
             BeamPalette(
-                primary: Color(red: 0.23, green: 0.42, blue: 1.0),
-                secondary: Color(red: 0.22, green: 0.85, blue: 0.96),
-                tertiary: Color(red: 0.18, green: 0.90, blue: 0.72),
-                highlight: Color(red: 0.77, green: 0.96, blue: 1.0),
+                primary: Color(bipHex: 0xFFC98F),
+                secondary: Color(bipHex: 0xFFE7C8),
+                tertiary: Color(bipHex: 0xF5B47A),
+                highlight: Color(bipHex: 0xFFF6EC),
                 cycleSeconds: 3.2,
                 harmonicSeconds: 5.1,
                 isPulsing: false
