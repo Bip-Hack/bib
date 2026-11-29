@@ -30,40 +30,40 @@ CANVAS_DEFAULT_H = 380
 
 PALETTE: dict[str, dict[str, str]] = {
     "ocean": {
-        "stroke": "#4FD1FF",
-        "fill": "rgba(79, 209, 255, 0.14)",
-        "glow": "rgba(79, 209, 255, 0.42)",
-        "text": "#E8F9FF",
+        "stroke": "#FFC98F",
+        "fill": "rgba(255, 201, 143, 0.14)",
+        "glow": "rgba(255, 201, 143, 0.42)",
+        "text": "#FFF4E6",
     },
     "amber": {
-        "stroke": "#F5C443",
-        "fill": "rgba(245, 196, 67, 0.15)",
-        "glow": "rgba(245, 196, 67, 0.42)",
+        "stroke": "#FFB547",
+        "fill": "rgba(255, 181, 71, 0.15)",
+        "glow": "rgba(255, 181, 71, 0.42)",
         "text": "#FFF8E1",
     },
     "emerald": {
-        "stroke": "#34D399",
-        "fill": "rgba(52, 211, 153, 0.15)",
-        "glow": "rgba(52, 211, 153, 0.42)",
+        "stroke": "#5BF2A6",
+        "fill": "rgba(91, 242, 166, 0.15)",
+        "glow": "rgba(91, 242, 166, 0.42)",
         "text": "#E6FFF6",
     },
     "crimson": {
-        "stroke": "#FB7185",
-        "fill": "rgba(251, 113, 133, 0.16)",
-        "glow": "rgba(251, 113, 133, 0.42)",
+        "stroke": "#FF3B4A",
+        "fill": "rgba(255, 59, 74, 0.16)",
+        "glow": "rgba(255, 59, 74, 0.42)",
         "text": "#FFEAF0",
     },
     "violet": {
-        "stroke": "#A78BFA",
-        "fill": "rgba(167, 139, 250, 0.16)",
-        "glow": "rgba(167, 139, 250, 0.42)",
-        "text": "#F3EEFF",
+        "stroke": "#F2EFE8",
+        "fill": "rgba(242, 239, 232, 0.16)",
+        "glow": "rgba(242, 239, 232, 0.42)",
+        "text": "#F2EFE8",
     },
     "slate": {
-        "stroke": "#94A3B8",
-        "fill": "rgba(148, 163, 184, 0.12)",
-        "glow": "rgba(148, 163, 184, 0.30)",
-        "text": "#E2E8F0",
+        "stroke": "#8E8B85",
+        "fill": "rgba(142, 139, 133, 0.12)",
+        "glow": "rgba(142, 139, 133, 0.30)",
+        "text": "#CFCAC1",
     },
 }
 
@@ -349,7 +349,7 @@ def compile_shape_svg(
             ly = _clamp(cpy - 12.0, 8.0, ch - 26.0)
             parts_svg.append(
                 f'<rect class="bib-draw-label" x="{lx:.1f}" y="{ly:.1f}" width="{pill_w:.1f}" height="20" rx="10" '
-                f'fill="rgba(12, 16, 26, 0.88)" stroke="{stroke}" stroke-opacity="0.55" stroke-width="1" '
+                f'fill="rgba(12, 12, 15, 0.88)" stroke="{stroke}" stroke-opacity="0.55" stroke-width="1" '
                 f'style="--draw-delay:{delay_ms + 85}ms"/>'
             )
             parts_svg.append(
@@ -416,7 +416,7 @@ def compile_shape_svg(
                 f'<circle class="bib-draw-label" cx="{x + 16:.1f}" cy="{y + 16:.1f}" r="11" fill="{stroke}" '
                 f'style="--draw-delay:{delay_ms + 40}ms"/>',
                 f'<text class="bib-draw-label" x="{x + 16:.1f}" y="{y + 20:.1f}" text-anchor="middle" '
-                f'fill="#090D16" font-size="11" font-weight="700" style="--draw-delay:{delay_ms + 50}ms">{num}</text>',
+                f'fill="#050506" font-size="11" font-weight="700" style="--draw-delay:{delay_ms + 50}ms">{num}</text>',
                 f'<text class="bib-draw-label" x="{x + 34:.1f}" y="{y + 20:.1f}" '
                 f'fill="{text_col}" font-size="11.5" font-weight="600" style="--draw-delay:{delay_ms + 65}ms">{lbl}</text>',
             ]
@@ -567,7 +567,7 @@ def compile_dsl_to_svg(
         f'      <circle cx="1" cy="1" r="0.8" fill="rgba(255,255,255,0.08)"/>\n'
         f"    </pattern>\n"
         f"  </defs>\n"
-        f'  <rect x="0" y="0" width="{int(cw)}" height="{int(ch)}" rx="14" fill="rgba(10, 14, 24, 0.72)"/>\n'
+        f'  <rect x="0" y="0" width="{int(cw)}" height="{int(ch)}" rx="14" fill="rgba(12, 12, 15, 0.72)"/>\n'
         f'  <rect x="0" y="0" width="{int(cw)}" height="{int(ch)}" rx="14" fill="url(#bib-grid)"/>\n'
         + "\n".join(group_svgs)
         + "\n</svg>"

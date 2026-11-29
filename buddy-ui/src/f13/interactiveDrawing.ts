@@ -220,32 +220,32 @@ export const OFFLINE_SAMPLE_DRAWINGS: InteractiveDrawing[] = [
     bytes_sent_cloud: 0,
     editable_svg: true,
     svg: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 380" width="640" height="380" class="bib-interactive-svg">
-  <rect x="0" y="0" width="640" height="380" rx="14" fill="rgba(10, 14, 24, 0.78)"/>
+  <rect x="0" y="0" width="640" height="380" rx="14" fill="rgba(12, 12, 15, 0.78)"/>
   <g id="p1" class="bib-draw-part" data-part-id="p1" data-part-name="users" data-part-narration="users holds each account primary key id and email." data-cx="116" data-cy="176">
-    <rect class="bib-draw-stroke" x="36" y="118" width="160" height="116" rx="12" fill="rgba(79,209,255,0.14)" stroke="#4FD1FF" stroke-width="2" style="--draw-delay:0ms;--path-len:552"/>
-    <line class="bib-draw-stroke" x1="46" y1="150" x2="186" y2="150" stroke="#4FD1FF" stroke-opacity="0.4" style="--draw-delay:40ms;--path-len:140"/>
-    <text class="bib-draw-label" x="52" y="140" fill="#E8F9FF" font-size="13" font-weight="700" style="--draw-delay:60ms">users</text>
-    <text class="bib-draw-sublabel" x="52" y="174" fill="#BAE6FD" font-size="11" style="--draw-delay:80ms">PK id · email · plan</text>
+    <rect class="bib-draw-stroke" x="36" y="118" width="160" height="116" rx="12" fill="rgba(255,201,143,0.14)" stroke="#FFC98F" stroke-width="2" style="--draw-delay:0ms;--path-len:552"/>
+    <line class="bib-draw-stroke" x1="46" y1="150" x2="186" y2="150" stroke="#FFC98F" stroke-opacity="0.4" style="--draw-delay:40ms;--path-len:140"/>
+    <text class="bib-draw-label" x="52" y="140" fill="#FFF4E6" font-size="13" font-weight="700" style="--draw-delay:60ms">users</text>
+    <text class="bib-draw-sublabel" x="52" y="174" fill="#FFE7C8" font-size="11" style="--draw-delay:80ms">PK id · email · plan</text>
   </g>
   <g id="p2" class="bib-draw-part" data-part-id="p2" data-part-name="1:N relation" data-part-narration="Each user can place many orders through orders.user_id." data-cx="224" data-cy="168">
-    <path class="bib-draw-stroke" d="M 196 176 Q 224 152 252 176" fill="none" stroke="#F5C443" stroke-width="2.4" stroke-linecap="round" style="--draw-delay:110ms;--path-len:80"/>
-    <path class="bib-draw-stroke" d="M 242 170 L 252 176 L 242 182" fill="none" stroke="#F5C443" stroke-width="2.4" stroke-linecap="round" style="--draw-delay:160ms;--path-len:24"/>
-    <rect class="bib-draw-label" x="204" y="138" width="40" height="20" rx="10" fill="#101829" stroke="#F5C443" stroke-width="1" style="--draw-delay:180ms"/>
+    <path class="bib-draw-stroke" d="M 196 176 Q 224 152 252 176" fill="none" stroke="#FFB547" stroke-width="2.4" stroke-linecap="round" style="--draw-delay:110ms;--path-len:80"/>
+    <path class="bib-draw-stroke" d="M 242 170 L 252 176 L 242 182" fill="none" stroke="#FFB547" stroke-width="2.4" stroke-linecap="round" style="--draw-delay:160ms;--path-len:24"/>
+    <rect class="bib-draw-label" x="204" y="138" width="40" height="20" rx="10" fill="#141418" stroke="#FFB547" stroke-width="1" style="--draw-delay:180ms"/>
     <text class="bib-draw-label" x="224" y="152" text-anchor="middle" fill="#FFF8E1" font-size="10.5" font-weight="600" style="--draw-delay:190ms">1 : N</text>
   </g>
   <g id="p3" class="bib-draw-part" data-part-id="p3" data-part-name="orders" data-part-narration="orders links back to users via user_id FK and tracks total cents." data-cx="334" data-cy="176">
-    <rect class="bib-draw-stroke" x="254" y="118" width="160" height="116" rx="12" fill="rgba(52,211,153,0.14)" stroke="#34D399" stroke-width="2" style="--draw-delay:220ms;--path-len:552"/>
-    <line class="bib-draw-stroke" x1="264" y1="150" x2="404" y2="150" stroke="#34D399" stroke-opacity="0.4" style="--draw-delay:260ms;--path-len:140"/>
+    <rect class="bib-draw-stroke" x="254" y="118" width="160" height="116" rx="12" fill="rgba(91,242,166,0.14)" stroke="#5BF2A6" stroke-width="2" style="--draw-delay:220ms;--path-len:552"/>
+    <line class="bib-draw-stroke" x1="264" y1="150" x2="404" y2="150" stroke="#5BF2A6" stroke-opacity="0.4" style="--draw-delay:260ms;--path-len:140"/>
     <text class="bib-draw-label" x="270" y="140" fill="#E6FFF6" font-size="13" font-weight="700" style="--draw-delay:280ms">orders</text>
     <text class="bib-draw-sublabel" x="270" y="174" fill="#A7F3D0" font-size="11" style="--draw-delay:300ms">PK id · FK user_id</text>
-    <text class="bib-draw-sublabel" x="270" y="196" fill="#CBD5E1" font-size="11" style="--draw-delay:310ms">total_cents · status</text>
+    <text class="bib-draw-sublabel" x="270" y="196" fill="#CFCAC1" font-size="11" style="--draw-delay:310ms">total_cents · status</text>
   </g>
   <g id="p4" class="bib-draw-part" data-part-id="p4" data-part-name="line_items" data-part-narration="line_items bridges orders and products with quantity and unit price." data-cx="536" data-cy="176">
-    <path class="bib-draw-stroke" d="M 414 176 Q 440 152 466 176" fill="none" stroke="#A78BFA" stroke-width="2.4" stroke-linecap="round" style="--draw-delay:330ms;--path-len:80"/>
-    <rect class="bib-draw-stroke" x="468" y="118" width="140" height="116" rx="12" fill="rgba(167,139,250,0.15)" stroke="#A78BFA" stroke-width="2" style="--draw-delay:360ms;--path-len:512"/>
-    <text class="bib-draw-label" x="484" y="140" fill="#F3EEFF" font-size="13" font-weight="700" style="--draw-delay:410ms">line_items</text>
-    <text class="bib-draw-sublabel" x="484" y="174" fill="#DDD6FE" font-size="11" style="--draw-delay:430ms">FK order_id · sku_id</text>
-    <text class="bib-draw-sublabel" x="484" y="196" fill="#CBD5E1" font-size="11" style="--draw-delay:440ms">qty · unit_price</text>
+    <path class="bib-draw-stroke" d="M 414 176 Q 440 152 466 176" fill="none" stroke="#F2EFE8" stroke-width="2.4" stroke-linecap="round" style="--draw-delay:330ms;--path-len:80"/>
+    <rect class="bib-draw-stroke" x="468" y="118" width="140" height="116" rx="12" fill="rgba(242,239,232,0.15)" stroke="#F2EFE8" stroke-width="2" style="--draw-delay:360ms;--path-len:512"/>
+    <text class="bib-draw-label" x="484" y="140" fill="#F2EFE8" font-size="13" font-weight="700" style="--draw-delay:410ms">line_items</text>
+    <text class="bib-draw-sublabel" x="484" y="174" fill="#CFCAC1" font-size="11" style="--draw-delay:430ms">FK order_id · sku_id</text>
+    <text class="bib-draw-sublabel" x="484" y="196" fill="#CFCAC1" font-size="11" style="--draw-delay:440ms">qty · unit_price</text>
   </g>
 </svg>`,
     parts: [
@@ -272,27 +272,27 @@ export const OFFLINE_SAMPLE_DRAWINGS: InteractiveDrawing[] = [
     bytes_sent_cloud: 0,
     editable_svg: true,
     svg: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 380" width="640" height="380" class="bib-interactive-svg">
-  <rect x="0" y="0" width="640" height="380" rx="14" fill="rgba(10, 14, 24, 0.78)"/>
-  <line class="bib-draw-stroke" x1="48" y1="316" x2="592" y2="316" stroke="#94A3B8" stroke-opacity="0.55" stroke-width="1.5" style="--draw-delay:0ms;--path-len:544"/>
+  <rect x="0" y="0" width="640" height="380" rx="14" fill="rgba(12, 12, 15, 0.78)"/>
+  <line class="bib-draw-stroke" x1="48" y1="316" x2="592" y2="316" stroke="#8E8B85" stroke-opacity="0.55" stroke-width="1.5" style="--draw-delay:0ms;--path-len:544"/>
   <g id="p1" class="bib-draw-part" data-part-id="p1" data-part-name="Housing (€1,250)" data-part-narration="Housing takes the largest share at €1,250 (58% of monthly spend)." data-cx="128" data-cy="204">
-    <rect class="bib-draw-stroke" x="84" y="92" width="88" height="224" rx="8" fill="rgba(79,209,255,0.16)" stroke="#4FD1FF" stroke-width="2" style="--draw-delay:60ms;--path-len:624"/>
-    <text class="bib-draw-label" x="128" y="82" text-anchor="middle" fill="#4FD1FF" font-size="12" font-weight="700" style="--draw-delay:120ms">€1,250</text>
-    <text class="bib-draw-sublabel" x="128" y="338" text-anchor="middle" fill="#E8F9FF" font-size="11.5" style="--draw-delay:130ms">Housing</text>
+    <rect class="bib-draw-stroke" x="84" y="92" width="88" height="224" rx="8" fill="rgba(255,201,143,0.16)" stroke="#FFC98F" stroke-width="2" style="--draw-delay:60ms;--path-len:624"/>
+    <text class="bib-draw-label" x="128" y="82" text-anchor="middle" fill="#FFC98F" font-size="12" font-weight="700" style="--draw-delay:120ms">€1,250</text>
+    <text class="bib-draw-sublabel" x="128" y="338" text-anchor="middle" fill="#FFF4E6" font-size="11.5" style="--draw-delay:130ms">Housing</text>
   </g>
   <g id="p2" class="bib-draw-part" data-part-id="p2" data-part-name="Food (€460)" data-part-narration="Groceries and dining come to €460 this month." data-cx="256" data-cy="265">
-    <rect class="bib-draw-stroke" x="212" y="214" width="88" height="102" rx="8" fill="rgba(52,211,153,0.16)" stroke="#34D399" stroke-width="2" style="--draw-delay:150ms;--path-len:380"/>
-    <text class="bib-draw-label" x="256" y="204" text-anchor="middle" fill="#34D399" font-size="12" font-weight="700" style="--draw-delay:210ms">€460</text>
+    <rect class="bib-draw-stroke" x="212" y="214" width="88" height="102" rx="8" fill="rgba(91,242,166,0.16)" stroke="#5BF2A6" stroke-width="2" style="--draw-delay:150ms;--path-len:380"/>
+    <text class="bib-draw-label" x="256" y="204" text-anchor="middle" fill="#5BF2A6" font-size="12" font-weight="700" style="--draw-delay:210ms">€460</text>
     <text class="bib-draw-sublabel" x="256" y="338" text-anchor="middle" fill="#E6FFF6" font-size="11.5" style="--draw-delay:220ms">Food</text>
   </g>
   <g id="p3" class="bib-draw-part" data-part-id="p3" data-part-name="Travel (€290)" data-part-narration="Transit and train tickets total €290." data-cx="384" data-cy="281">
-    <rect class="bib-draw-stroke" x="340" y="246" width="88" height="70" rx="8" fill="rgba(245,196,67,0.16)" stroke="#F5C443" stroke-width="2" style="--draw-delay:240ms;--path-len:316"/>
-    <text class="bib-draw-label" x="384" y="236" text-anchor="middle" fill="#F5C443" font-size="12" font-weight="700" style="--draw-delay:290ms">€290</text>
+    <rect class="bib-draw-stroke" x="340" y="246" width="88" height="70" rx="8" fill="rgba(255,181,71,0.16)" stroke="#FFB547" stroke-width="2" style="--draw-delay:240ms;--path-len:316"/>
+    <text class="bib-draw-label" x="384" y="236" text-anchor="middle" fill="#FFB547" font-size="12" font-weight="700" style="--draw-delay:290ms">€290</text>
     <text class="bib-draw-sublabel" x="384" y="338" text-anchor="middle" fill="#FFF8E1" font-size="11.5" style="--draw-delay:300ms">Travel</text>
   </g>
   <g id="p4" class="bib-draw-part" data-part-id="p4" data-part-name="Tools (€140)" data-part-narration="Software tools total €140—local AI with BIP costs €0." data-cx="512" data-cy="297">
-    <rect class="bib-draw-stroke" x="468" y="278" width="88" height="38" rx="8" fill="rgba(167,139,250,0.18)" stroke="#A78BFA" stroke-width="2" style="--draw-delay:330ms;--path-len:252"/>
-    <text class="bib-draw-label" x="512" y="268" text-anchor="middle" fill="#A78BFA" font-size="12" font-weight="700" style="--draw-delay:380ms">€140</text>
-    <text class="bib-draw-sublabel" x="512" y="338" text-anchor="middle" fill="#F3EEFF" font-size="11.5" style="--draw-delay:390ms">Tools</text>
+    <rect class="bib-draw-stroke" x="468" y="278" width="88" height="38" rx="8" fill="rgba(242,239,232,0.18)" stroke="#F2EFE8" stroke-width="2" style="--draw-delay:330ms;--path-len:252"/>
+    <text class="bib-draw-label" x="512" y="268" text-anchor="middle" fill="#F2EFE8" font-size="12" font-weight="700" style="--draw-delay:380ms">€140</text>
+    <text class="bib-draw-sublabel" x="512" y="338" text-anchor="middle" fill="#F2EFE8" font-size="11.5" style="--draw-delay:390ms">Tools</text>
   </g>
 </svg>`,
     parts: [
@@ -319,21 +319,21 @@ export const OFFLINE_SAMPLE_DRAWINGS: InteractiveDrawing[] = [
     bytes_sent_cloud: 0,
     editable_svg: true,
     svg: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 380" width="640" height="380" class="bib-interactive-svg">
-  <rect x="0" y="0" width="640" height="380" rx="14" fill="rgba(10, 14, 24, 0.78)"/>
+  <rect x="0" y="0" width="640" height="380" rx="14" fill="rgba(12, 12, 15, 0.78)"/>
   <g id="p1" class="bib-draw-part" data-part-id="p1" data-part-name="1. Capture" data-part-narration="Captures your prompt, lasso rect, and live AX tree." data-cx="102" data-cy="180">
-    <rect class="bib-draw-stroke" x="34" y="136" width="136" height="88" rx="12" fill="rgba(79,209,255,0.14)" stroke="#4FD1FF" stroke-width="2" style="--draw-delay:0ms;--path-len:448"/>
-    <text class="bib-draw-label" x="102" y="174" text-anchor="middle" fill="#E8F9FF" font-size="13" font-weight="700" style="--draw-delay:60ms">1. Capture</text>
-    <text class="bib-draw-sublabel" x="102" y="196" text-anchor="middle" fill="#BAE6FD" font-size="11" style="--draw-delay:80ms">Prompt + AX</text>
+    <rect class="bib-draw-stroke" x="34" y="136" width="136" height="88" rx="12" fill="rgba(255,201,143,0.14)" stroke="#FFC98F" stroke-width="2" style="--draw-delay:0ms;--path-len:448"/>
+    <text class="bib-draw-label" x="102" y="174" text-anchor="middle" fill="#FFF4E6" font-size="13" font-weight="700" style="--draw-delay:60ms">1. Capture</text>
+    <text class="bib-draw-sublabel" x="102" y="196" text-anchor="middle" fill="#FFE7C8" font-size="11" style="--draw-delay:80ms">Prompt + AX</text>
   </g>
   <g id="p2" class="bib-draw-part" data-part-id="p2" data-part-name="2. Model Router" data-part-narration="Routes to F13 SSE when online or local Qwen 4B/2B DSL offline." data-cx="290" data-cy="180">
-    <path class="bib-draw-stroke" d="M 170 180 Q 194 162 218 180" fill="none" stroke="#4FD1FF" stroke-width="2.2" style="--draw-delay:100ms;--path-len:64"/>
-    <rect class="bib-draw-stroke" x="220" y="136" width="144" height="88" rx="12" fill="rgba(245,196,67,0.15)" stroke="#F5C443" stroke-width="2" style="--draw-delay:140ms;--path-len:464"/>
+    <path class="bib-draw-stroke" d="M 170 180 Q 194 162 218 180" fill="none" stroke="#FFC98F" stroke-width="2.2" style="--draw-delay:100ms;--path-len:64"/>
+    <rect class="bib-draw-stroke" x="220" y="136" width="144" height="88" rx="12" fill="rgba(255,181,71,0.15)" stroke="#FFB547" stroke-width="2" style="--draw-delay:140ms;--path-len:464"/>
     <text class="bib-draw-label" x="292" y="174" text-anchor="middle" fill="#FFF8E1" font-size="13" font-weight="700" style="--draw-delay:190ms">2. Router</text>
     <text class="bib-draw-sublabel" x="292" y="196" text-anchor="middle" fill="#FDE68A" font-size="11" style="--draw-delay:210ms">F13 or Local DSL</text>
   </g>
   <g id="p3" class="bib-draw-part" data-part-id="p3" data-part-name="3. Live Overlay" data-part-narration="Sanitizes SVG, animates strokes, and points BIP at each part." data-cx="504" data-cy="180">
-    <path class="bib-draw-stroke" d="M 364 180 Q 392 162 420 180" fill="none" stroke="#34D399" stroke-width="2.2" style="--draw-delay:240ms;--path-len:72"/>
-    <rect class="bib-draw-stroke" x="422" y="136" width="176" height="88" rx="12" fill="rgba(52,211,153,0.15)" stroke="#34D399" stroke-width="2" style="--draw-delay:280ms;--path-len:528"/>
+    <path class="bib-draw-stroke" d="M 364 180 Q 392 162 420 180" fill="none" stroke="#5BF2A6" stroke-width="2.2" style="--draw-delay:240ms;--path-len:72"/>
+    <rect class="bib-draw-stroke" x="422" y="136" width="176" height="88" rx="12" fill="rgba(91,242,166,0.15)" stroke="#5BF2A6" stroke-width="2" style="--draw-delay:280ms;--path-len:528"/>
     <text class="bib-draw-label" x="510" y="174" text-anchor="middle" fill="#E6FFF6" font-size="13" font-weight="700" style="--draw-delay:330ms">3. Live Overlay</text>
     <text class="bib-draw-sublabel" x="510" y="196" text-anchor="middle" fill="#A7F3D0" font-size="11" style="--draw-delay:350ms">Draw-on + Point</text>
   </g>

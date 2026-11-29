@@ -1,28 +1,33 @@
 import PlovCore
 import SwiftUI
 
-/// Native macOS glass interactive diagram card rendered on Bib's click-through overlay
+/// Native macOS glass interactive diagram card rendered on BIP's click-through overlay
 /// whenever `draw_start` / `draw_stroke` / `draw_complete` / `draw_highlight` arrives.
-/// Draws Bib's vector DSL primitives with animated stroke draw-on reveal and a live
-/// glowing pointer beacon tracking whichever part Bib is currently explaining.
+/// Draws BIP's vector DSL primitives with animated stroke draw-on reveal and a live
+/// glowing pointer beacon tracking whichever part BIP is currently explaining.
 struct DrawingOverlayCardView: View {
     let drawingState: DrawingOverlayState
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var revealProgress: CGFloat = 0
 
+    /// Same warm light as the Teach rings and arrows (`BeamPalette.forMode(.active)`).
+    private static let light = BeamPalette.forMode(.active).primary
+    private static let lightSoft = BeamPalette.forMode(.active).secondary
+
     private var drawing: InteractiveDrawingPayload? {
         drawingState.activeDrawing
     }
 
     private func paletteColor(_ token: String?) -> Color {
+        // BIP_DESIGN: one light (the porcelain eye glow); crimson stays reserved for danger.
         switch (token ?? "ocean").lowercased() {
-        case "amber": Color(red: 0.96, green: 0.77, blue: 0.26)
-        case "emerald": Color(red: 0.20, green: 0.83, blue: 0.60)
-        case "crimson": Color(red: 0.98, green: 0.44, blue: 0.52)
-        case "violet": Color(red: 0.65, green: 0.55, blue: 0.98)
-        case "slate": Color(red: 0.58, green: 0.64, blue: 0.72)
-        default: Color(red: 0.31, green: 0.82, blue: 1.0)
+        case "amber": BipInk.think
+        case "emerald": BipInk.ok
+        case "crimson": BipInk.danger
+        case "violet": Self.lightSoft
+        case "slate": BipInk.mute
+        default: Self.light
         }
     }
 
@@ -35,7 +40,7 @@ struct DrawingOverlayCardView: View {
                     .frame(width: 480, height: 285)
                     .background(
                         RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            .fill(Color(red: 0.04, green: 0.06, blue: 0.11).opacity(0.92))
+                            .fill(BipInk.ink1.opacity(0.92))
                     )
                     .overlay(
                         RoundedRectangle(cornerRadius: 14, style: .continuous)
@@ -47,7 +52,7 @@ struct DrawingOverlayCardView: View {
                     HStack(spacing: 8) {
                         Text(active.name)
                             .font(.system(size: 11.5, weight: .bold))
-                            .foregroundStyle(Color(red: 0.49, green: 0.83, blue: 0.99))
+                            .foregroundStyle(Self.light)
                         Text(active.narration ?? drawing.summary ?? "")
                             .font(.system(size: 11.5, weight: .medium))
                             .foregroundStyle(.white.opacity(0.88))
@@ -57,7 +62,7 @@ struct DrawingOverlayCardView: View {
                     .padding(.vertical, 6)
                     .background(
                         RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .fill(Color(red: 0.31, green: 0.82, blue: 1.0).opacity(0.10))
+                            .fill(Self.light.opacity(0.10))
                     )
                 }
             } else {
@@ -78,12 +83,12 @@ struct DrawingOverlayCardView: View {
                 .fill(.ultraThinMaterial)
                 .overlay(
                     RoundedRectangle(cornerRadius: 20, style: .continuous)
-                        .fill(Color(red: 0.05, green: 0.07, blue: 0.13).opacity(0.76))
+                        .fill(BipInk.ink0.opacity(0.76))
                 )
         )
         .overlay(
             RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .strokeBorder(Color(red: 0.31, green: 0.82, blue: 1.0).opacity(0.32), lineWidth: 1)
+                .strokeBorder(Self.light.opacity(0.32), lineWidth: 1)
         )
         .shadow(color: .black.opacity(0.45), radius: 24, y: 12)
         .onAppear {
@@ -120,8 +125,8 @@ struct DrawingOverlayCardView: View {
                 Capsule()
                     .fill(
                         drawing?.isF13Live == true
-                            ? Color.purple.opacity(0.28)
-                            : Color(red: 0.31, green: 0.82, blue: 1.0).opacity(0.22)
+                            ? BipInk.think.opacity(0.22)
+                            : Self.light.opacity(0.22)
                     )
             )
             .foregroundStyle(.white)
@@ -186,16 +191,16 @@ struct DrawingOverlayCardView: View {
                     }
                 }
 
-                // Glowing Bib pointer beacon over the active part
+                // Glowing BIP pointer beacon over the active part
                 if let active = drawingState.activePart {
                     Circle()
-                        .stroke(Color(red: 0.31, green: 0.82, blue: 1.0).opacity(0.85), lineWidth: 2)
+                        .stroke(Self.light.opacity(0.85), lineWidth: 2)
                         .frame(width: 22, height: 22)
                         .overlay(
                             Circle()
                                 .fill(.white)
                                 .frame(width: 7, height: 7)
-                                .shadow(color: Color(red: 0.31, green: 0.82, blue: 1.0), radius: 6)
+                                .shadow(color: Self.light, radius: 6)
                         )
                         .position(
                             x: CGFloat(active.cxNorm) * geo.size.width,

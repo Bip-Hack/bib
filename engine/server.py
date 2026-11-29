@@ -540,7 +540,7 @@ class ResearchSearchRequest(BaseModel):
 class DrawRequest(BaseModel):
     prompt: str = Field(..., min_length=1, max_length=1500)
     mode: Literal["auto", "f13", "local"] | None = None
-    accent: str | None = "#4FD1FF"
+    accent: str | None = "#FFC98F"
     include_screen: bool = False
     use_llm: bool = True
     pid: int | None = None
