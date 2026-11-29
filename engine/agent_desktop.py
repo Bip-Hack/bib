@@ -456,12 +456,14 @@ class AgentDesktopAdapter:
         binary: str | None = None,
         plov_ax_bin: Path | None = None,
         fallback_runner: FallbackRunner | None = None,
+        app_ax_proxy: Callable[[str, dict[str, Any]], Awaitable[dict[str, Any] | None]] | None = None,
     ) -> None:
         self._explicit_binary = binary
         self._plov_ax_bin = plov_ax_bin or Path(
             os.environ.get("PLOV_AX_BIN", str(DEFAULT_PLOV_AX_BIN))
         )
         self._fallback_runner = fallback_runner
+        self.app_ax_proxy = app_ax_proxy
 
     def binary_path(self) -> str | None:
         return resolve_binary(self._explicit_binary)
@@ -796,6 +798,28 @@ class AgentDesktopAdapter:
         else:
             fallback_reason = "agent-desktop_unavailable"
 
+        # Prefer signed Bib.app in-process AX proxy when connected & trusted (survives SSH/terminal engine launch)
+        if (
+            self.app_ax_proxy is not None
+            and not os.environ.get("PLOV_AX_BIN")
+        ):
+            t0_proxy = time.perf_counter()
+            proxy_data = await self.app_ax_proxy(
+                "dump",
+                {
+                    "max_nodes": max(20, min(int(max_nodes), 300)),
+                    "max_elements": 60,
+                    "pid": pid,
+                },
+            )
+            if isinstance(proxy_data, dict):
+                proxy_ms = round((time.perf_counter() - t0_proxy) * 1000.0, 2)
+                normalized = _normalize_plov_ax_snapshot(
+                    proxy_data, latency_ms=proxy_ms, fallback_reason="bib_app_ax_proxy"
+                )
+                normalized["backend"] = "bib-app"
+                return normalized
+
         # Graceful fallback to plov-ax
         dump_args = ["dump", "--max-nodes", str(max(20, min(int(max_nodes), 300)))]
         if pid is not None:
@@ -885,6 +909,26 @@ class AgentDesktopAdapter:
             fallback_reason = "configured_plov_ax"
         else:
             fallback_reason = "agent-desktop_unavailable"
+
+        # Prefer signed Bib.app in-process AX proxy when connected & trusted
+        if (
+            self.app_ax_proxy is not None
+            and not os.environ.get("PLOV_AX_BIN")
+            and kind in {"click", "double_click", "right_click", "type", "hotkey", "scroll"}
+        ):
+            t0_proxy = time.perf_counter()
+            proxy_params = {**action, "action": kind, "confirmed": confirmed}
+            proxy_res = await self.app_ax_proxy(kind, proxy_params)
+            if isinstance(proxy_res, dict):
+                proxy_ms = round((time.perf_counter() - t0_proxy) * 1000.0, 2)
+                return {
+                    **proxy_res,
+                    "ok": bool(proxy_res.get("ok", False)),
+                    "blocked": bool(proxy_res.get("blocked", False)),
+                    "action": kind,
+                    "backend": "bib-app",
+                    "duration_ms": float(proxy_res.get("duration_ms", proxy_ms)),
+                }
 
         # Graceful fallback to plov-ax
         plov_args = self._build_plov_ax_args(action, confirmed=confirmed)

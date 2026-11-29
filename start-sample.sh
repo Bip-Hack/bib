@@ -245,11 +245,32 @@ if [[ ! -x "$LLAMA_BIN" ]]; then
     exit 1
 fi
 
-# 2. Ensure plov-ax Swift binary is compiled
+# 2. Ensure plov-ax and plov-caption Swift binaries are compiled
 mkdir -p "$ENGINE_DIR/bin"
 if [[ ! -x "$ENGINE_DIR/bin/plov-ax" || "$ENGINE_DIR/ax_helper.swift" -nt "$ENGINE_DIR/bin/plov-ax" ]]; then
     echo "[plov] Compiling engine/bin/plov-ax..."
     swiftc -O "$ENGINE_DIR/ax_helper.swift" -o "$ENGINE_DIR/bin/plov-ax"
+fi
+if [[ -f "$ENGINE_DIR/caption_renderer.swift" ]] && [[ ! -x "$ENGINE_DIR/bin/plov-caption" || "$ENGINE_DIR/caption_renderer.swift" -nt "$ENGINE_DIR/bin/plov-caption" ]]; then
+    echo "[plov] Compiling engine/bin/plov-caption..."
+    swiftc -O "$ENGINE_DIR/caption_renderer.swift" -o "$ENGINE_DIR/bin/plov-caption"
+fi
+
+# 2b. Fail fast with a clear message if required loopback ports are already occupied
+check_port_free() {
+    local port="$1"
+    local label="$2"
+    local env_var="$3"
+    if lsof -nP -iTCP:"$port" -sTCP:LISTEN >/dev/null 2>&1; then
+        echo "[plov] ERROR: Port $port ($label) is already in use."
+        echo "[plov] Stop the existing process or override via: $env_var=<free_port> ./start-sample.sh"
+        exit 1
+    fi
+}
+check_port_free "$LLAMA_PORT" "llama-server" "PLOV_LLAMA_PORT"
+check_port_free "$ENGINE_PORT" "bip-engine" "PLOV_ENGINE_PORT"
+if [[ "$LAUNCH_UI" == "1" && -f "$BUDDY_UI_DIR/package.json" ]]; then
+    check_port_free "$UI_PORT" "buddy-ui" "PLOV_UI_PORT"
 fi
 
 # 3. Ensure Python 3.12 venv exists

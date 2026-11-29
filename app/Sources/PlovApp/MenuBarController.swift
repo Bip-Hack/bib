@@ -163,7 +163,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         let settings = settingsProvider()
         let center = CarbonHotKeyCenter.shared
         center.unregisterAll()
-        center.register(
+        let pttRegistered = center.register(
             keyCode: settings.pushToTalkHotkey.keyCode,
             modifiers: settings.pushToTalkHotkey.modifiers,
             onDown: { [weak self] in
@@ -177,6 +177,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
                 self.onOptionSpaceUp()
             }
         )
+        state.optionSpaceHotkeyConflicted = !pttRegistered
         center.register(
             keyCode: settings.commandHUDHotkey.keyCode,
             modifiers: settings.commandHUDHotkey.modifiers,
@@ -680,13 +681,17 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         localKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             let chars = event.charactersIgnoringModifiers?.lowercased() ?? ""
             let keyCode = event.keyCode
-            let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask).rawValue
+            let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
             let isRepeat = event.isARepeat
             let handled = MainActor.assumeIsolated {
-                self?.dispatchShortcut(
+                if flags == .command && chars == "," {
+                    self?.onOpenSettings()
+                    return true
+                }
+                return self?.dispatchShortcut(
                     characters: chars,
                     keyCode: keyCode,
-                    modifierRawValue: flags,
+                    modifierRawValue: flags.rawValue,
                     isRepeat: isRepeat
                 ) ?? false
             }

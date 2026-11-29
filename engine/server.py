@@ -107,6 +107,13 @@ try:
         parse_reel_prompt,
         run_make_reel,
     )
+    from .system_actions import (
+        SystemActionSpec,
+        execute_system_action,
+        guard_chat_action_honesty,
+        is_action_still_failed_followup,
+        parse_system_action,
+    )
     from .telemetry import TelemetryStore
     from .voice import HybridVoiceDaemon, SentenceChunker, VoiceMode
     from .vonage_2fa import TwoFAChannel, Vonage2FAGate
@@ -189,6 +196,13 @@ except ImportError:
         is_reel_prompt,
         parse_reel_prompt,
         run_make_reel,
+    )
+    from system_actions import (
+        SystemActionSpec,
+        execute_system_action,
+        guard_chat_action_honesty,
+        is_action_still_failed_followup,
+        parse_system_action,
     )
     from telemetry import TelemetryStore
     from voice import HybridVoiceDaemon, SentenceChunker, VoiceMode
@@ -781,6 +795,8 @@ class SkillRegistry:
 class EventHub:
     def __init__(self) -> None:
         self._clients: set[WebSocket] = set()
+        self._app_ax_clients: dict[WebSocket, bool] = {}
+        self._ax_pending: dict[str, asyncio.Future[dict[str, Any]]] = {}
         model_info = _resolve_default_model_info()
         self.last_event: dict[str, Any] = {
             "type": "status",
@@ -802,6 +818,48 @@ class EventHub:
     def client_count(self) -> int:
         return len(self._clients)
 
+    @property
+    def app_ax_trusted(self) -> bool:
+        return any(self._app_ax_clients.values())
+
+    def register_app_client(self, ws: WebSocket, *, ax_trusted: bool) -> None:
+        self._app_ax_clients[ws] = bool(ax_trusted)
+
+    def resolve_ax_proxy(self, request_id: str, result: dict[str, Any]) -> None:
+        fut = self._ax_pending.pop(request_id, None)
+        if fut is not None and not fut.done():
+            fut.set_result(result)
+
+    async def call_app_ax(
+        self,
+        command: str,
+        params: dict[str, Any],
+        *,
+        timeout_sec: float = 5.0,
+    ) -> dict[str, Any] | None:
+        """Delegate AX read/execution to the signed Bib.app GUI process over /ws when trusted."""
+        target_ws = next((w for w, trusted in self._app_ax_clients.items() if trusted), None)
+        if target_ws is None:
+            return None
+        req_id = f"ax_{uuid.uuid4().hex[:12]}"
+        loop = asyncio.get_running_loop()
+        fut: asyncio.Future[dict[str, Any]] = loop.create_future()
+        self._ax_pending[req_id] = fut
+        try:
+            await target_ws.send_json(
+                {
+                    "type": "ax_proxy_request",
+                    "request_id": req_id,
+                    "command": command,
+                    "params": params,
+                    "timestamp": _utc_now(),
+                }
+            )
+            return await asyncio.wait_for(fut, timeout=timeout_sec)
+        except Exception:
+            self._ax_pending.pop(req_id, None)
+            return None
+
     async def connect(self, ws: WebSocket, hello_extra: dict[str, Any] | None = None) -> None:
         await ws.accept()
         self._clients.add(ws)
@@ -810,6 +868,7 @@ class EventHub:
 
     def disconnect(self, ws: WebSocket) -> None:
         self._clients.discard(ws)
+        self._app_ax_clients.pop(ws, None)
 
     async def broadcast(self, payload: dict[str, Any], *, update_last_event: bool = True) -> None:
         if update_last_event:
@@ -1141,7 +1200,9 @@ async def generate_local_answer(
     raw_content = str(body["choices"][0]["message"].get("content") or "")
     if use_factual_thinking:
         raw_content = _strip_think_block(raw_content)
-    content = ChatHonestyGuard(spicy_mode=persona_state.spicy_mode).filter_text(clean_spoken_reply(raw_content))
+    content = ChatHonestyGuard(spicy_mode=persona_state.spicy_mode).filter_text(
+        guard_chat_action_honesty(clean_spoken_reply(raw_content), prompt)
+    )
     return content, elapsed_ms
 
 
@@ -1671,7 +1732,11 @@ gemini_client = GeminiAnswerClient(
     api_key_provider=lambda: cloud_brain._resolve_api_key("gemini")
 )
 f13_draw_manager = F13DrawManager()
-ax_adapter = AgentDesktopAdapter(plov_ax_bin=AX_BIN_PATH, fallback_runner=_plov_ax_fallback_runner)
+ax_adapter = AgentDesktopAdapter(
+    plov_ax_bin=AX_BIN_PATH,
+    fallback_runner=_plov_ax_fallback_runner,
+    app_ax_proxy=hub.call_app_ax,
+)
 persona_state = PersonaState()
 model_router = ModelRouter(fast_url=LLAMA_BASE_URL)
 settings_store = EngineSettingsStore()
@@ -1683,6 +1748,7 @@ compare_manager = CompareManager(
 )
 http_client: httpx.AsyncClient | None = None
 pending_actions: dict[str, dict[str, Any]] = {}
+_last_system_action: dict[str, Any] = {}
 teach_sessions = TeachSessionManager()
 
 
@@ -2508,21 +2574,60 @@ def _schedule_deep_prewarm() -> None:
     _deep_prewarm_task = asyncio.get_running_loop().create_task(_prewarm_deep_tier())
 
 
-async def resolve_chat_endpoint() -> tuple[str, TierName]:
-    """Conversation goes to the warm 8B (charisma, facts) and falls back to the 2B instantly.
+_EXPLICIT_DEEP_CHAT_RE = re.compile(
+    r"\b(?:explain\s+in\s+detail|in\s+detail|in[\s-]?depth|deep\s+dive|step[\s-]?by[\s-]?step|"
+    r"compare\s+and\s+contrast|comprehensive|analyze|analyse|critique|debug|diagnose|refactor|"
+    r"architect(?:ure)?|system\s+design|trade[\s-]?offs?|derive|proof|theorem|write\s+a\s+detailed|"
+    r"walk\s+me\s+through|ausführlich|tiefgehend|schritt\s+für\s+schritt)\b",
+    re.IGNORECASE,
+)
 
-    `PLOV_CHAT_TIER=auto` (default): use the 8B only when it is already up, otherwise answer on
-    the 2B and warm the 8B in the background so the next turn gets it. `2b` pins chat to the
-    fast tier; `8b` waits for a cold start.
+
+def is_explicit_deep_chat(prompt: str) -> bool:
+    """Return True only when the user explicitly asks for deep/long reasoning (8B tier)."""
+    cleaned = (prompt or "").strip()
+    if not cleaned:
+        return False
+    if _EXPLICIT_DEEP_CHAT_RE.search(cleaned):
+        return True
+    words = cleaned.split()
+    clause_breaks = cleaned.count(",") + cleaned.count(";") + cleaned.count(":") + cleaned.count("?")
+    return len(words) >= 18 and clause_breaks >= 2
+
+
+async def resolve_chat_endpoint(prompt: str = "") -> tuple[str, TierName]:
+    """Route short conversation/small talk to always-warm 2B (~0.5-1.5s) and reserve 8B for
+    explicit deep reasoning requests (or when `PLOV_CHAT_TIER=8b`).
+
+    `PLOV_CHAT_TIER=auto` (default):
+    - Short questions & small talk (e.g. "what is a black hole?", "Hey BIP"): always-warm 2B.
+    - Explicit deep requests ("explain in detail", "deep dive", long multi-clause prompts): 8B
+      (uses warm 8B immediately, or lazily starts 8B with an instant thinking status).
     """
     assert http_client is not None
     mode = _chat_tier_mode()
     if mode == "2b":
         return model_router.fast_url, FAST_TIER
-    if await model_router._is_url_healthy(http_client, model_router.deep_url):
-        model_router.touch_deep_tier()
-        return model_router.deep_url, DEEP_TIER
     if mode == "8b":
+        url, tier, _fallback, _reason = await model_router.resolve_endpoint(http_client, DEEP_TIER)
+        return url, tier
+    if is_explicit_deep_chat(prompt):
+        if await model_router._is_url_healthy(http_client, model_router.deep_url):
+            model_router.touch_deep_tier()
+            return model_router.deep_url, DEEP_TIER
+        await hub.broadcast(
+            {
+                "type": "status",
+                "state": "working",
+                "beam": "active",
+                "action": "thinking",
+                "routed_tier": DEEP_TIER,
+                "active_tier": DEEP_TIER,
+                "speech": "Thinking deeply on that...",
+                "timestamp": _utc_now(),
+            },
+            update_last_event=False,
+        )
         url, tier, _fallback, _reason = await model_router.resolve_endpoint(http_client, DEEP_TIER)
         return url, tier
     _schedule_deep_prewarm()
@@ -3299,6 +3404,115 @@ async def run_command_endpoint(req: CommandRequest) -> Any:
             dry_run=bool(req.dry_run or settings_store.dry_run),
             voice_enabled=req.voice_enabled,
         )
+
+    # Verified macOS system control actions (Wi-Fi, Dark Mode, Volume, Bluetooth, Brightness)
+    # and follow-ups like "it's still on" — always route to executor + state verification, never chat.
+    sys_spec = parse_system_action(req.prompt)
+    is_retry_followup = sys_spec is None and is_action_still_failed_followup(req.prompt)
+    if is_retry_followup:
+        prev_spec = _last_system_action.get("spec")
+        prev_at = float(_last_system_action.get("at") or 0.0)
+        if isinstance(prev_spec, SystemActionSpec) and (time.time() - prev_at) <= 180.0:
+            sys_spec = prev_spec
+        else:
+            honest_msg = (
+                "Nothing ran yet — tell me directly what you want me to toggle or change "
+                "and I'll execute it and verify the result."
+            )
+            honest_event = {
+                "type": "result",
+                "state": "default",
+                "beam": "idle",
+                "action": "answer",
+                "action_id": f"sys_{uuid.uuid4().hex[:8]}",
+                "target_id": None,
+                "target_label": "",
+                "target_rect": None,
+                "window_rect": None,
+                "text": honest_msg,
+                "speech": honest_msg,
+                "mood": "focused",
+                "risk": "safe",
+                "risk_level": "safe",
+                "executed": False,
+                "verified": False,
+                "dry_run": bool(req.dry_run or settings_store.dry_run),
+                "latency_ms": 1.0,
+                "app": "macOS System",
+                "model": "bib-system",
+                "active_tier": FAST_TIER,
+                "routed_tier": FAST_TIER,
+                "routing_reason": "retry_followup_no_prior_action",
+                "bytes_sent_cloud": 0,
+                "prompt": req.prompt,
+                "timestamp": _utc_now(),
+            }
+            await hub.broadcast(honest_event)
+            return {"ok": True, **honest_event, "exec_result": None}
+
+    if sys_spec is not None and not is_safety_context(req.prompt) and req.lasso_rect is None:
+        _last_system_action.update({"spec": sys_spec, "at": time.time(), "prompt": req.prompt})
+        effective_dry_run_sys = bool(req.dry_run or settings_store.dry_run)
+        sys_res = await execute_system_action(sys_spec, dry_run=effective_dry_run_sys)
+        sys_ok = bool(sys_res.get("ok"))
+        sys_executed = bool(sys_res.get("executed"))
+        sys_verified = bool(sys_res.get("verified"))
+        sys_speech = str(sys_res.get("speech") or "")
+        sys_event: dict[str, Any] = {
+            "type": "result",
+            "state": "default",
+            "beam": "done" if sys_ok else "alert",
+            "action": f"system_{sys_spec.kind}",
+            "action_id": f"sys_{uuid.uuid4().hex[:8]}",
+            "target_id": None,
+            "target_label": sys_spec.label,
+            "target_rect": None,
+            "window_rect": None,
+            "text": sys_speech,
+            "speech": sys_speech,
+            "mood": "happy" if sys_ok else "alert",
+            "risk": "safe",
+            "risk_level": "safe",
+            "executed": sys_executed,
+            "verified": sys_verified,
+            "actual_state": sys_res.get("actual_state"),
+            "dry_run": effective_dry_run_sys,
+            "requires_approval": False,
+            "requires_confirmation": False,
+            "delivery": sys_res.get("delivery"),
+            "latency_ms": float(sys_res.get("duration_ms") or 0.0),
+            "exec_ms": float(sys_res.get("duration_ms") or 0.0),
+            "ax_backend": "system_actions",
+            "app": "macOS System",
+            "model": "bib-system",
+            "active_tier": FAST_TIER,
+            "routed_tier": FAST_TIER,
+            "routing_reason": "system_retry_verified" if is_retry_followup else "system_control_verified",
+            "bytes_sent_cloud": 0,
+            "prompt": req.prompt,
+            "timestamp": _utc_now(),
+        }
+        try:
+            telemetry_store.log_action(
+                app_name="macOS System",
+                prompt=req.prompt,
+                action=f"system_{sys_spec.kind}",
+                target_id=None,
+                ax_ms=0.0,
+                llm_ms=0.0,
+                total_ms=float(sys_res.get("duration_ms") or 0.0),
+                model_mode="local",
+                ax_backend="system_actions",
+                success=sys_ok,
+                bytes_sent_cloud=0,
+            )
+        except Exception:
+            pass
+        await hub.broadcast(sys_event)
+        should_speak_sys = voice_daemon.enabled if req.voice_enabled is None else bool(req.voice_enabled)
+        if should_speak_sys and sys_speech:
+            voice_daemon.speak_nonblocking(sys_speech, play=True)
+        return {"ok": sys_ok, **sys_event, "exec_result": sys_res}
 
     total_start = time.perf_counter()
     effective_spicy = persona_state.spicy_mode if req.spicy_mode is None else bool(req.spicy_mode)
@@ -4403,7 +4617,8 @@ async def run_command_endpoint(req: CommandRequest) -> Any:
         try:
             answer_url = active_url
             if turn_intent.kind == "chat" and not answer_safety_override:
-                answer_url, _answer_tier = await resolve_chat_endpoint()
+                chat_kwargs = _filter_supported_kwargs(resolve_chat_endpoint, {"prompt": effective_prompt})
+                answer_url, _answer_tier = await resolve_chat_endpoint(**chat_kwargs)
             ans_kwargs = _filter_supported_kwargs(
                 generate_local_answer,
                 {
@@ -4490,6 +4705,7 @@ async def run_command_endpoint(req: CommandRequest) -> Any:
     exec_backend = ax_backend
     delivery: str | None = None
     requires_approval = False
+    permission_required: str | None = None
 
     def _build_action_spec(dispatch_action: str) -> dict[str, Any]:
         # A well-known command button (Safari "Neuer Tab", Notes "Neue Notiz") is sent as its
@@ -4620,6 +4836,11 @@ async def run_command_endpoint(req: CommandRequest) -> Any:
             exec_ms = float(exec_result.get("duration_ms", 0.0))
             exec_backend = str(exec_result.get("backend") or ax_backend)
             delivery = exec_result.get("delivery")
+            is_ax_denied = (
+                exec_result.get("permission_required") == "accessibility"
+                or exec_result.get("reason") == "accessibility_permission_required"
+                or exec_result.get("trusted") is False
+            )
             if exec_result.get("blocked"):
                 requires_confirmation = True
                 destructive_reason = str(exec_result.get("reason") or "ax_backend_blocked")
@@ -4627,6 +4848,12 @@ async def run_command_endpoint(req: CommandRequest) -> Any:
                 mood = "alert"
                 beam = "alert"
                 speech = "Safety guard blocked destructive action — confirm to proceed."
+            elif is_ax_denied:
+                executed = False
+                permission_required = "accessibility"
+                mood = "alert"
+                beam = "alert"
+                speech = "BIP needs Accessibility permission in System Settings to control your Mac."
             else:
                 executed = bool(exec_result.get("ok", False))
                 beam = "done" if executed else "alert"
@@ -4736,6 +4963,7 @@ async def run_command_endpoint(req: CommandRequest) -> Any:
         "twofa_required": requires_confirmation,
         "dry_run": effective_dry_run,
         "executed": executed,
+        "permission_required": permission_required,
         "requires_approval": requires_approval,
         "requires_confirmation": requires_confirmation,
         "safety_reason": destructive_reason,
@@ -4862,14 +5090,22 @@ async def approve_pending_action(
         exec_result = await ax_adapter.execute_async(action_spec, confirmed=is_confirmed)
     exec_ms = float(exec_result.get("duration_ms", 0.0))
     exec_backend = str(exec_result.get("backend") or pending.get("ax_backend") or "plov-ax")
-    executed = bool(exec_result.get("ok", False))
+    is_ax_denied = (
+        exec_result.get("permission_required") == "accessibility"
+        or exec_result.get("reason") == "accessibility_permission_required"
+        or exec_result.get("trusted") is False
+    )
+    executed = (not is_ax_denied) and bool(exec_result.get("ok", False))
+    permission_required = "accessibility" if is_ax_denied else None
     delivery = exec_result.get("delivery") or (
         "semantic" if exec_backend == "agent-desktop" else "ax_press"
     )
     target_label = str(pending.get("target_label") or "")
     pressed_label = exec_result.get("pressed_label")
     approved_action = str(pending.get("action") or "click")
-    if isinstance(pending.get("plan"), Plan):
+    if is_ax_denied:
+        speech = "BIP needs Accessibility permission in System Settings to control your Mac."
+    elif isinstance(pending.get("plan"), Plan):
         speech = render_plan_speech(pending["plan"], exec_result)
     elif not executed:
         speech = f"That didn't work: {exec_result.get('error') or exec_result.get('reason') or 'the app ignored it'}."
@@ -4919,6 +5155,7 @@ async def approve_pending_action(
         "risk": "safe" if executed else "high",
         "risk_level": "safe" if executed else "high_2fa",
         "executed": executed,
+        "permission_required": permission_required,
         "requires_approval": False,
         "requires_confirmation": False,
         "app": pending.get("app"),
@@ -6443,7 +6680,8 @@ async def _iter_voice_chat_turn(req: VoiceStreamTurnRequest):
         "voice_enabled": should_speak,
     }
 
-    chat_url, chat_tier = await resolve_chat_endpoint()
+    chat_kwargs = _filter_supported_kwargs(resolve_chat_endpoint, {"prompt": req.prompt})
+    chat_url, chat_tier = await resolve_chat_endpoint(**chat_kwargs)
     if chat_tier == DEEP_TIER:
         model_used = Path(str(model_router.resolve_8b_model_path() or "Qwen3-8B")).stem
 
@@ -7325,6 +7563,14 @@ async def websocket_endpoint(ws: WebSocket) -> None:
             msg_type = msg.get("type")
             if msg_type == "ping":
                 await ws.send_json({"type": "pong", "timestamp": _utc_now()})
+            elif msg_type == "client_hello":
+                if str(msg.get("client") or "").lower() in {"bib.app", "plovapp", "bip.app"}:
+                    hub.register_app_client(ws, ax_trusted=bool(msg.get("ax_trusted", False)))
+            elif msg_type == "ax_proxy_response":
+                req_id = str(msg.get("request_id") or "")
+                res_obj = msg.get("result")
+                if req_id and isinstance(res_obj, dict):
+                    hub.resolve_ax_proxy(req_id, res_obj)
             elif msg_type == "voice_toggle":
                 explicit: bool | None = None
                 if isinstance(msg.get("enabled"), bool):

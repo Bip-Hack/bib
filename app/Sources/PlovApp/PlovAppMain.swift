@@ -46,6 +46,7 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
     private var notchProofRunner: NotchProofRunner?
     private var liveVerifyRunner: BipLiveVerifyRunner?
     private var openSettingsObserver: NSObjectProtocol?
+    private var permissionPollTask: Task<Void, Never>?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let settingsStore = BibSettingsStore(engineBaseURL: state.engineBaseURL)
@@ -548,12 +549,24 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
         self.engineClient = engineClient
         refreshVoiceStateFromEngine()
 
+        installAppMainMenu()
+        let env = ProcessInfo.processInfo.environment
+        let isAutomatedCapture = env["BIP_LIVE_VERIFY_DIR"] != nil || env["PLOV_NOTCH_PROOF_DIR"] != nil
+        state.refreshPermissionSnapshot()
+        if !isAutomatedCapture && !state.accessibilityPermissionGranted {
+            // Prompt macOS once on launch so TCC adds Bib.app to Privacy & Security > Accessibility.
+            _ = BibAppAXExecutor.promptAccessibilityIfNeeded()
+            startPermissionPolling()
+        }
+
         logger.info(
             "PlovApp launched (mode=\(self.state.dockMode.rawValue, privacy: .public), notch=\(self.notchController?.edge.rawValue ?? "none", privacy: .public), overlay=\(self.state.buddyOverlayURL.absoluteString, privacy: .public), ws=\(self.state.engineWebSocketURL.absoluteString, privacy: .public))"
         )
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        permissionPollTask?.cancel()
+        permissionPollTask = nil
         if let globalClickThroughMonitor {
             NSEvent.removeMonitor(globalClickThroughMonitor)
             self.globalClickThroughMonitor = nil
@@ -643,6 +656,58 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
 
     private func openSettings(tab: BibSettingsTab? = nil) {
         settingsWindowController?.show(tab: tab)
+    }
+
+    @objc private func openSettingsFromMainMenu(_ sender: Any?) {
+        openSettings(tab: nil)
+    }
+
+    /// Minimal application menu so `⌘,` (Settings), `⌘Q` (Quit), and standard Edit shortcuts
+    /// (`⌘C`/`⌘V`/`⌘A`/`⌘X`/`⌘Z`) always work in BIP windows even when the menu bar extra is
+    /// hidden behind a MacBook notch.
+    private func installAppMainMenu() {
+        let mainMenu = NSMenu()
+
+        let appMenuItem = NSMenuItem()
+        let appMenu = NSMenu(title: "BIP")
+        let settingsItem = NSMenuItem(title: "Settings…", action: #selector(openSettingsFromMainMenu(_:)), keyEquivalent: ",")
+        settingsItem.target = self
+        appMenu.addItem(settingsItem)
+        appMenu.addItem(.separator())
+        appMenu.addItem(NSMenuItem(title: "Quit BIP", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
+        appMenuItem.submenu = appMenu
+        mainMenu.addItem(appMenuItem)
+
+        let editMenuItem = NSMenuItem()
+        let editMenu = NSMenu(title: "Edit")
+        editMenu.addItem(NSMenuItem(title: "Undo", action: Selector(("undo:")), keyEquivalent: "z"))
+        editMenu.addItem(NSMenuItem(title: "Redo", action: Selector(("redo:")), keyEquivalent: "Z"))
+        editMenu.addItem(.separator())
+        editMenu.addItem(NSMenuItem(title: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x"))
+        editMenu.addItem(NSMenuItem(title: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c"))
+        editMenu.addItem(NSMenuItem(title: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v"))
+        editMenu.addItem(NSMenuItem(title: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a"))
+        editMenuItem.submenu = editMenu
+        mainMenu.addItem(editMenuItem)
+
+        NSApplication.shared.mainMenu = mainMenu
+    }
+
+    private func startPermissionPolling() {
+        permissionPollTask?.cancel()
+        permissionPollTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(2))
+                guard let self, !Task.isCancelled else { break }
+                let wasTrusted = self.state.accessibilityPermissionGranted
+                self.state.refreshPermissionSnapshot()
+                if !wasTrusted && self.state.accessibilityPermissionGranted {
+                    self.engineClient?.announceClientHello(axTrusted: true)
+                    self.state.syncNotchActivity()
+                    break
+                }
+            }
+        }
     }
 
     private func applyPlacementSetting(_ placement: BibPlacement) {

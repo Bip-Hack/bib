@@ -1,4 +1,5 @@
 import AppKit
+import AVFoundation
 import Foundation
 import Observation
 import PlovCore
@@ -126,8 +127,40 @@ final class PlovAppState {
     var isVoiceListening: Bool = false
     var liveTranscript: String = ""
     var voiceErrorMessage: String?
-    /// Privacy permission currently blocking voice capture; drives the in-UI Settings banner.
+    /// Privacy permission currently blocking voice capture or AX control; drives the in-UI banner.
     var voicePermissionIssue: VoicePermissionIssue?
+    /// Structured macOS TCC permission snapshot (read by notch / onboarding UI without polling).
+    var accessibilityPermissionGranted: Bool = true
+    var microphonePermissionStatus: SpeechPermissionStatus = .notDetermined
+    var missingPermissions: [VoicePermissionIssue] = []
+    /// True when Carbon `RegisterEventHotKey` could not claim the push-to-talk shortcut (another app owns it).
+    var optionSpaceHotkeyConflicted: Bool = false
+
+    func refreshPermissionSnapshot() {
+        let axTrusted = BibAppAXExecutor.isAccessibilityTrusted()
+        let micStatus: SpeechPermissionStatus = switch AVCaptureDevice.authorizationStatus(for: .audio) {
+        case .authorized: .authorized
+        case .denied: .denied
+        case .restricted: .restricted
+        case .notDetermined: .notDetermined
+        @unknown default: .notDetermined
+        }
+        accessibilityPermissionGranted = axTrusted
+        microphonePermissionStatus = micStatus
+        var missing: [VoicePermissionIssue] = []
+        if !axTrusted {
+            missing.append(.accessibility)
+        }
+        if micStatus == .denied || micStatus == .restricted {
+            missing.append(.microphone)
+        }
+        missingPermissions = missing
+        if voicePermissionIssue == .accessibility && axTrusted {
+            voicePermissionIssue = missing.first
+        } else if voicePermissionIssue == nil, let firstMissing = missing.first {
+            voicePermissionIssue = firstMissing
+        }
+    }
     /// Lock-backed live mic level written by the audio tap; read by the listening meter.
     let voiceInputLevel = VoiceInputLevel()
     /// Lock-backed live mic level for offline Whisper dictation.
@@ -518,6 +551,18 @@ final class PlovAppState {
             cleared: event.cleared ?? false
         )
         if event.eventType == "voice" || event.eventType == "persona" || event.eventType == "compare_mode" || event.eventType == "draw_mode" {
+            syncNotchActivity()
+            return
+        }
+
+        if event.permissionRequired == "accessibility" {
+            accessibilityPermissionGranted = false
+            voicePermissionIssue = .accessibility
+            if !missingPermissions.contains(.accessibility) {
+                missingPermissions.insert(.accessibility, at: 0)
+            }
+            beamMode = .alert
+            speech = event.speech ?? "BIP needs Accessibility permission in System Settings to control your Mac."
             syncNotchActivity()
             return
         }

@@ -16,7 +16,14 @@ set -euo pipefail
 APP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CONFIGURATION="${PLOV_APP_CONFIGURATION:-debug}"
 BUNDLE_PATH="${PLOV_APP_BUNDLE_PATH:-$APP_DIR/.build/Bib.app}"
-SIGN_IDENTITY="${PLOV_CODESIGN_IDENTITY:--}"
+if [[ -z "${PLOV_CODESIGN_IDENTITY:-}" ]]; then
+    # Prefer a persistent local signing identity so macOS Accessibility & Microphone TCC
+    # grants survive rebuilds instead of resetting when ad-hoc code hashes change.
+    DETECTED_ID="$(security find-identity -v -p codesigning 2>/dev/null | awk -F'"' '/BIP Local Dev|Apple Development/ {print $2; exit}' || true)"
+    SIGN_IDENTITY="${DETECTED_ID:--}"
+else
+    SIGN_IDENTITY="$PLOV_CODESIGN_IDENTITY"
+fi
 BUNDLE_ID="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP_DIR/Info.plist")"
 EXECUTABLE_NAME="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APP_DIR/Info.plist")"
 

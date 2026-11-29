@@ -173,8 +173,8 @@ class SentenceChunker:
     def __init__(
         self,
         *,
-        first_clause_min_chars: int = 48,
-        first_clause_min_words: int = 6,
+        first_clause_min_chars: int = 24,
+        first_clause_min_words: int = 4,
     ) -> None:
         self._buf: str = ""
         self._emitted_count: int = 0
@@ -305,6 +305,8 @@ def discover_whisper_cli() -> tuple[str | None, Path | None]:
         Path.home() / ".cache" / "whisper.cpp",
         Path.home() / ".cache" / "whisper",
         Path.home() / ".cache" / "plov-models",
+        Path.home() / "Library" / "Application Support" / "BIP" / "whisper",
+        Path.home() / "Library" / "Application Support" / "Bib" / "whisper",
     ]
     found_models: list[Path] = []
     for directory in search_dirs:
@@ -687,6 +689,13 @@ class HybridVoiceDaemon:
                 else:
                     assert ptts is not None
                     self._phonon_model = ptts.TTS(lang="en")
+                    # Run a 1-word warmup so ONNX/Metal JIT compiles during startup,
+                    # keeping the very first real spoken reply well under 1 second.
+                    try:
+                        with self._synth_lock:
+                            self._phonon_model.synth("hi.")
+                    except Exception:
+                        pass
                 self._phonon_error = None
                 return True
             except Exception as exc:
@@ -843,6 +852,7 @@ class HybridVoiceDaemon:
             except Exception:
                 pass
 
+            whisper_lang = os.environ.get("PLOV_WHISPER_LANG", "en").strip() or "en"
             log_path = Path("/tmp/plov-whisper-server.log")
             log_file = log_path.open("ab")
             try:
@@ -855,7 +865,7 @@ class HybridVoiceDaemon:
                     "--port",
                     str(self._whisper_port),
                     "-l",
-                    "auto",
+                    whisper_lang,
                     "-nt",
                     "-sns",
                     stdout=log_file,
@@ -1374,7 +1384,16 @@ class HybridVoiceDaemon:
 
         async def _run() -> None:
             try:
-                await self.speak(cleaned, play=play)
+                chunker = SentenceChunker()
+                chunks = chunker.feed(cleaned) + chunker.flush()
+                if len(chunks) > 1 and self.enabled:
+                    session = self.begin_streaming_session(play=play)
+                    for chunk in chunks:
+                        session.enqueue(chunk)
+                    session.finish()
+                    await session.wait_done()
+                else:
+                    await self.speak(cleaned, play=play)
             except Exception as exc:
                 print(f"[plov-voice] background speak failed: {exc}")
 

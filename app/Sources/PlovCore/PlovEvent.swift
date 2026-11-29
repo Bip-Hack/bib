@@ -196,6 +196,8 @@ public struct PlovEvent: Sendable, Equatable, Decodable {
     public var progress: Double?
     /// Short stage label paired with `progress` (e.g. `"Whisper captions"`, `"Exporting 9:16"`).
     public var progressStage: String?
+    /// Non-nil when an action could not run because a macOS TCC permission (e.g. `"accessibility"`) is missing.
+    public var permissionRequired: String?
     /// Web sources behind an Online Research answer (Tavily), empty for local answers.
     public var searchSources: [BipResearchSource] = []
 
@@ -420,6 +422,7 @@ public struct PlovEvent: Sendable, Equatable, Decodable {
         case progress
         case progressStage = "progress_stage"
         case stage
+        case permissionRequired = "permission_required"
         case searchSources = "search_sources"
         case x
         case y
@@ -545,6 +548,7 @@ public struct PlovEvent: Sendable, Equatable, Decodable {
         let decodedProgressStage = try container.decodeIfPresent(String.self, forKey: .progressStage)
         let decodedStage = try container.decodeIfPresent(String.self, forKey: .stage)
         self.progressStage = decodedProgressStage ?? decodedStage
+        self.permissionRequired = try container.decodeIfPresent(String.self, forKey: .permissionRequired)
         self.searchSources = (try? container.decodeIfPresent([BipResearchSource].self, forKey: .searchSources)) ?? []
 
         self.latencyMs = Self.decodeOptionalRoundedInt(from: container, forKey: .latencyMs)

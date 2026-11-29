@@ -54,6 +54,8 @@ struct ActionOutput: Codable {
     let delivery: String?
     /// Label read back from the element that actually received the press/focus (for mis-hit checks).
     let pressed_label: String?
+    let trusted: Bool?
+    let permission_required: String?
 
     init(
         ok: Bool,
@@ -66,7 +68,9 @@ struct ActionOutput: Codable {
         detail: String?,
         duration_ms: Double,
         delivery: String? = nil,
-        pressed_label: String? = nil
+        pressed_label: String? = nil,
+        trusted: Bool? = nil,
+        permission_required: String? = nil
     ) {
         self.ok = ok
         self.action = action
@@ -79,7 +83,28 @@ struct ActionOutput: Codable {
         self.duration_ms = duration_ms
         self.delivery = delivery
         self.pressed_label = pressed_label
+        self.trusted = trusted
+        self.permission_required = permission_required
     }
+}
+
+private func accessibilityDeniedAction(_ action: String, startTime: CFAbsoluteTime, x: Double? = nil, y: Double? = nil) -> ActionOutput {
+    let ms = ((CFAbsoluteTimeGetCurrent() - startTime) * 1000.0 * 100).rounded() / 100
+    return ActionOutput(
+        ok: false,
+        action: action,
+        blocked: false,
+        reason: "accessibility_permission_required",
+        matched_label: nil,
+        x: x,
+        y: y,
+        detail: "BIP needs Accessibility permission in System Settings (AXIsProcessTrusted() == false).",
+        duration_ms: ms,
+        delivery: nil,
+        pressed_label: nil,
+        trusted: false,
+        permission_required: "accessibility"
+    )
 }
 
 struct StatusOutput: Codable {
@@ -737,6 +762,15 @@ private func performClick(
         }
     }
 
+    guard AXIsProcessTrusted() else {
+        return accessibilityDeniedAction(
+            rightClick ? "right_click" : (doubleClick ? "double_click" : "click"),
+            startTime: startTime,
+            x: x,
+            y: y
+        )
+    }
+
     // Try native AXPress first for single left clicks (checks AXActionNames before performing).
     if !doubleClick && !rightClick && preferAXPress {
         let (pressed, pressedLabel) = tryAXPress(at: point, explicitPID: explicitPID)
@@ -824,6 +858,15 @@ private func performType(text: String, confirmed: Bool, focusPoint: CGPoint? = n
                 duration_ms: ms
             )
         }
+    }
+
+    guard AXIsProcessTrusted() else {
+        return accessibilityDeniedAction(
+            "type",
+            startTime: startTime,
+            x: focusPoint.map { Double($0.x) },
+            y: focusPoint.map { Double($0.y) }
+        )
     }
 
     guard let source = CGEventSource(stateID: .hidSystemState) else {
@@ -929,6 +972,10 @@ private func performHotkey(combo: String, confirmed: Bool) -> ActionOutput {
         )
     }
 
+    guard AXIsProcessTrusted() else {
+        return accessibilityDeniedAction("hotkey", startTime: startTime)
+    }
+
     let parts = normalized.split(separator: "+").map(String.init)
     var flags: CGEventFlags = []
     var keyName: String? = nil
@@ -975,6 +1022,9 @@ private func performHotkey(combo: String, confirmed: Bool) -> ActionOutput {
 
 private func performScroll(x: Double, y: Double, dy: Int32, dx: Int32) -> ActionOutput {
     let startTime = CFAbsoluteTimeGetCurrent()
+    guard AXIsProcessTrusted() else {
+        return accessibilityDeniedAction("scroll", startTime: startTime, x: x, y: y)
+    }
     guard let source = CGEventSource(stateID: .hidSystemState) else {
         let ms = ((CFAbsoluteTimeGetCurrent() - startTime) * 1000.0 * 100).rounded() / 100
         return ActionOutput(

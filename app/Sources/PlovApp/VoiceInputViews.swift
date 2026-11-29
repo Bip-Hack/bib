@@ -180,6 +180,8 @@ struct VoicePermissionBanner: View {
             AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
         case .speechRecognition:
             SFSpeechRecognizer.authorizationStatus() == .authorized
+        case .accessibility:
+            BibAppAXExecutor.isAccessibilityTrusted()
         }
     }
 }

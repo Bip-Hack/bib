@@ -19,21 +19,23 @@ from typing import Literal
 try:
     from .drawing_dsl import is_draw_prompt
     from .make_reel import is_reel_prompt
+    from .system_actions import is_action_still_failed_followup, parse_system_action
     from .system_control import is_system_control_request
 except ImportError:
     from drawing_dsl import is_draw_prompt
     from make_reel import is_reel_prompt
+    from system_actions import is_action_still_failed_followup, parse_system_action
     from system_control import is_system_control_request
 
 TurnKind = Literal["chat", "action", "teach", "draw", "approve", "reject", "undo", "clarify"]
 
 # Whisper and Apple STT regularly hear the wake name "Bib" as one of these.
 _WAKE_NAME_RE = re.compile(
-    r"^\s*(?:(?:hey|hi|hallo|ok|okay|yo)[\s,]+)?(?:bib|big|bip|bibb|bibi|bob|pip|beep|bieb)\b[\s,.!?:]*",
+    r"^\s*(?:(?:hey|hi|hallo|ok|okay|yo)[\s,]+)?(?:bib|big|bip|bibb|bibi|bob|pip|beep|bieb|viv)\b[\s,.!?:]*",
     re.IGNORECASE,
 )
 _GREETING_ONLY_RE = re.compile(
-    r"^\s*(?:hey|hi|hello|hallo|servus|moin|yo|sup|heya)[\s,.!?]*(?:bib|big|bip|bob|pip|beep|there|buddy)?[\s,.!?]*$",
+    r"^\s*(?:hey|hi|hello|hallo|servus|moin|yo|sup|heya)[\s,.!?]*(?:bib|big|bip|bob|pip|beep|viv|there|buddy)?[\s,.!?]*$",
     re.IGNORECASE,
 )
 
@@ -69,6 +71,7 @@ _TEACH_RE = re.compile(
 # Imperative UI verbs at the start of the (wake-name stripped) transcript.
 _ACTION_START_RE = re.compile(
     r"^\s*(?:(?:please|pls|can you|could you|would you|will you|kannst du(?:\s+bitte)?|bitte)\s+)?"
+    r"(?:(?:just|now|actually|simply|quickly|go ahead and|try to)\s+)*"
     r"(?:click|double[\s-]?click|press|tap|hit|"
     r"open(?:\s+up)?|opne|oepn|opeen|opn|openup|"
     r"launch|lauch|luanch|lanuch|lunch|launc|lanch|"
@@ -98,8 +101,10 @@ _VAGUE_OBJECT_RE = re.compile(
     r"klick(?:e)?|öffne|oeffne|drück(?:e)?|drueck(?:e)?|mach(?:e)?)\s+"
     r"(?:(?:mal|auf|on)\s+)*"
     r"(?:it|this|that|this one|that one|that thing|this thing|the thing|there|here|"
-    r"the button|a button|something|das|dies|den da|das da|hier|da|"
-    r"das ding|den knopf|den button|das teil|drauf|da drauf)(?:\s+auf)?)\s*[.!?]*$",
+    r"(?:the|a|this|that)\s+(?:button|icon|link|item|tab|option)|"
+    r"something|das|dies|den da|das da|hier|da|"
+    r"das ding|den knopf|den button|das teil|drauf|da drauf)"
+    r"(?:\s+(?:over|right)\s+(?:there|here))?(?:\s+auf)?)\s*[.!?]*$",
     re.IGNORECASE,
 )
 
@@ -128,10 +133,10 @@ def strip_wake_name(transcript: str) -> str:
 
 
 def normalize_greeting(transcript: str) -> str:
-    """Map a misheard greeting ("Hey big.") back to "Hey BIP" so persona replies stay on-name."""
+    """Map a misheard greeting ("Hey big." / "Hey Viv.") back to "Hey BIP" so persona replies stay on-name."""
     text = (transcript or "").strip()
     if _GREETING_ONLY_RE.match(text):
-        return re.sub(r"\b(?:bib|big|bip|bob|pip|beep)\b", "BIP", text, flags=re.IGNORECASE)
+        return re.sub(r"\b(?:bib|big|bip|bob|pip|beep|viv)\b", "BIP", text, flags=re.IGNORECASE)
     return text
 
 
@@ -169,6 +174,12 @@ def classify_turn(transcript: str, *, has_pending_action: bool = False) -> TurnI
 
     if is_reel_prompt(prompt):
         return TurnIntent("action", prompt, "make_reel_skill")
+
+    if parse_system_action(prompt) is not None:
+        return TurnIntent("action", prompt, "system_control")
+
+    if is_action_still_failed_followup(prompt):
+        return TurnIntent("action", prompt, "retry_followup")
 
     if _SCREEN_QUESTION_RE.search(prompt):
         return TurnIntent("chat", prompt, "screen_question")
@@ -225,6 +236,8 @@ _QUESTION_START_RE = re.compile(
 def is_conversational_question(prompt: str) -> bool:
     """A chat turn phrased as a question ("are you smarter than siri") needs no UI decision call."""
     text = strip_wake_name(prompt)
+    if parse_system_action(text) is not None or is_action_still_failed_followup(text):
+        return False
     return (
         bool(_QUESTION_START_RE.match(text))
         and not _ACTION_START_RE.match(text)

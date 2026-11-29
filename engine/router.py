@@ -1217,9 +1217,9 @@ class ModelRouter:
         draw_4b_model = self.resolve_draw_4b_model_path()
         draw_4b_lora = self.resolve_draw_4b_lora_path()
         disk = self.check_disk_guard()
-        effective_active_tier: TierName = (
-            DEEP_TIER if (is_deep_ready and self._last_active_tier == DEEP_TIER) else FAST_TIER
-        )
+        # Fast 2B is always the default active tier; 8B is deep-on-demand only
+        # (reported via deep_tier.ready / deep_tier.loaded).
+        effective_active_tier: TierName = FAST_TIER
 
         return {
             "active_tier": effective_active_tier,

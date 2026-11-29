@@ -39,6 +39,57 @@ final class PlovEngineClient {
         onConnectionChange(.disconnected)
     }
 
+    /// Announces `Bib.app`'s current Accessibility trust to the local engine so the engine can
+    /// route AX reads/actions directly through this signed GUI process even when started from SSH.
+    func announceClientHello(axTrusted: Bool? = nil) {
+        guard let socket = activeSocket else { return }
+        let trusted = axTrusted ?? BibAppAXExecutor.isAccessibilityTrusted()
+        let payload: [String: Any] = [
+            "type": "client_hello",
+            "client": "Bib.app",
+            "ax_trusted": trusted
+        ]
+        sendJSONDictionary(payload, on: socket)
+    }
+
+    private func sendJSONDictionary(_ dict: [String: Any], on socket: URLSessionWebSocketTask) {
+        guard let data = try? JSONSerialization.data(withJSONObject: dict),
+              let text = String(data: data, encoding: .utf8) else { return }
+        socket.send(.string(text)) { _ in }
+    }
+
+    private func handleAXProxyIfNeeded(_ data: Data, on socket: URLSessionWebSocketTask) -> Bool {
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              (json["type"] as? String) == "ax_proxy_request",
+              let requestID = json["request_id"] as? String,
+              let command = json["command"] as? String else {
+            return false
+        }
+        let paramsData: Data
+        if let paramsObj = json["params"],
+           JSONSerialization.isValidJSONObject(paramsObj),
+           let encoded = try? JSONSerialization.data(withJSONObject: paramsObj) {
+            paramsData = encoded
+        } else {
+            paramsData = Data("{}".utf8)
+        }
+        Task.detached(priority: .userInitiated) {
+            let params = (try? JSONSerialization.jsonObject(with: paramsData) as? [String: Any]) ?? [:]
+            let result = BibAppAXExecutor.handleProxyRequest(command: command, params: params)
+            let response: [String: Any] = [
+                "type": "ax_proxy_response",
+                "request_id": requestID,
+                "result": result
+            ]
+            guard let outData = try? JSONSerialization.data(withJSONObject: response),
+                  let outText = String(data: outData, encoding: .utf8) else { return }
+            await MainActor.run {
+                socket.send(.string(outText)) { _ in }
+            }
+        }
+        return true
+    }
+
     private func runReconnectLoop() async {
         var backoffSeconds: Double = 1.0
         let decoder = JSONDecoder()
@@ -61,6 +112,7 @@ final class PlovEngineClient {
                     if !receivedAtLeastOneFrame {
                         onConnectionChange(.connected)
                         backoffSeconds = 1.0
+                        announceClientHello()
                         logger.info("Connected to Plov engine WebSocket at \(self.url.absoluteString, privacy: .public)")
                     }
                     receivedAtLeastOneFrame = true
@@ -71,6 +123,10 @@ final class PlovEngineClient {
                     case .data(let data):
                         payloadData = data
                     @unknown default:
+                        continue
+                    }
+
+                    if handleAXProxyIfNeeded(payloadData, on: socket) {
                         continue
                     }
 
