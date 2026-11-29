@@ -2662,7 +2662,13 @@ class ConversationLane:
         if self.turn_utterance != utterance:
             self.begin_turn(utterance)
         t_in = time.perf_counter()
-        if not force and __import__("core.email_showcase").email_showcase.match_email_showcase(utterance): return None  # v1.0.4 pitch: core/email_showcase.py owns these
+        if not force:
+            try:
+                from core import email_showcase as _email_showcase
+            except ImportError:
+                _email_showcase = None  # type: ignore[assignment]
+            if _email_showcase is not None and _email_showcase.match_email_showcase(utterance):
+                return None  # v1.0.4 pitch: core/email_showcase.py owns these
         waiting = self.confirm_pending() or bool(self.mem.choice) or self.executor.pending_send
         if is_repetition_hallucination(utterance):
             self._log(f"[stt] dropped repetition: {utterance[:80]!r}")
@@ -3176,13 +3182,26 @@ _WALL_BACKUP_PLIST = "conversation-wallpaper-Index.plist"
 _WALL_BACKUP_JSON = "conversation-wallpaper.json"
 
 
+def _write_private_file(path: pathlib.Path, data: bytes) -> None:
+    if path.is_symlink():
+        raise OSError(f"Refusing symlink backup target: {path}")
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        os.write(fd, data)
+    finally:
+        os.close(fd)
+    os.chmod(path, 0o600)
+
+
 def save_wallpaper_backup(root: pathlib.Path, plist: bytes | None, paths: Sequence[str]) -> None:
     """Persist the user's wallpaper before Bip's first change (next to wallpaper_manager's backup); best effort."""
     try:
-        root.mkdir(parents=True, exist_ok=True)
+        root.mkdir(mode=0o700, parents=True, exist_ok=True)
+        os.chmod(root, 0o700)
         if plist is not None:
-            (root / _WALL_BACKUP_PLIST).write_bytes(plist)
-        (root / _WALL_BACKUP_JSON).write_text(json.dumps({"paths": [str(x) for x in paths], "plist": plist is not None}))
+            _write_private_file(root / _WALL_BACKUP_PLIST, plist)
+        payload = json.dumps({"paths": [str(x) for x in paths], "plist": plist is not None}).encode("utf-8")
+        _write_private_file(root / _WALL_BACKUP_JSON, payload)
     except OSError:
         pass
 

@@ -978,7 +978,7 @@ async def _run_all(model_specs: list[tuple[str, pathlib.Path]], output_path: pat
     if output_path is not None:
         safe_out = _resolve_contained_path(output_path)
         safe_out.parent.mkdir(parents=True, exist_ok=True)
-        safe_out.write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
+        safe_out.write_bytes((json.dumps(receipt, indent=2) + "\n").encode("utf-8"))
         print(f"\nSaved receipt to {safe_out}", flush=True)
 
     return 0 if receipt["all_models_passed"] else 1

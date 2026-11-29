@@ -8,7 +8,7 @@ B=Path(__file__).resolve().parent; clock=time.perf_counter
 def memory():
  # Darwin sys/resource.h rusage_info_v4: 16-byte uuid then uint64 fields 0..34.
  info=(C.c_uint64*37)(); f=C.CDLL('/usr/lib/libproc.dylib').proc_pid_rusage
- assert f(os.getpid(),4,C.byref(info))==0
+ if f(os.getpid(),4,C.byref(info))!=0:raise RuntimeError('proc_pid_rusage failed')
  return dict(peak_rss_bytes=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,peak_footprint_bytes=info[2+28])
 
 def runner(k):
@@ -43,7 +43,9 @@ def runner(k):
    s=m.create_stream(); s.start(); return s
   def feed(s,chunk):s.add_audio(chunk.tolist(),H); return None
   def finish(s):
-   r=s.stop(); assert r is not None; return ' '.join(line.text for line in r.lines)
+   r=s.stop()
+   if r is None:raise RuntimeError('Moonshine stream stop returned None')
+   return ' '.join(line.text for line in r.lines)
  else:raise ValueError(k)
  def run(x,paced):
   duration=len(x)/H; endpoint=False if k in ('nemotron','nemo35') else None
@@ -62,12 +64,16 @@ def runner(k):
  return run
 
 def main():
- assert os.environ['HF_HUB_OFFLINE']=='1'; k,condition=sys.argv[1:3]; smoke='--smoke' in sys.argv; m=runner(k); manifest=json.loads((D/'manifest.json').read_text()); print('warmup',k,m(read(D/'01-clean.wav'),False),flush=True)
+ if os.environ.get('HF_HUB_OFFLINE')!='1':raise RuntimeError('HF_HUB_OFFLINE must be 1')
+ k,condition=sys.argv[1:3]; smoke='--smoke' in sys.argv; m=runner(k); manifest=json.loads((D/'manifest.json').read_text()); print('warmup',k,m(read(D/'01-clean.wav'),False),flush=True)
  if smoke:return
  order=manifest.copy(); random.Random(781).shuffle(order); p=B/f'{k}-{condition}.jsonl'; tmp=p.with_suffix('.tmp'); size=sum(f.stat().st_size for f in (DATA/'models'/k).rglob('*') if f.is_file());
  with tmp.open('w') as out:
   for j,r in enumerate(order):
-   path=D/f'{r["id"]}-{condition}.wav'; sha=digest(path); assert sha==r['sha256'][condition]; x=read(path); z=m(x,True); z.update(memory()); assert z['peak_footprint_bytes']>0
+   path=D/f'{r["id"]}-{condition}.wav'; sha=digest(path)
+   if sha!=str(r['sha256'][condition]).removeprefix('sha256:'):raise RuntimeError(f'Audio SHA mismatch for {path}')
+   x=read(path); z=m(x,True); z.update(memory())
+   if z['peak_footprint_bytes']<=0:raise RuntimeError('Invalid peak_footprint_bytes')
    z.update(engine=k,condition=condition,id=r['id'],voice=r['voice'],reference=r['reference'],entities=r['entities'],duration_s=len(x)/H,sha256=sha,model_bytes=size,offline=True); print(json.dumps(z,ensure_ascii=False),file=out,flush=True)
  tmp.replace(p); print('finished',k,condition,len(order),flush=True)
 if __name__=='__main__':main()

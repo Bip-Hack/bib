@@ -44,6 +44,8 @@ private final class ClientConnection: @unchecked Sendable {
 
 /// NDJSON Unix Domain Socket RPC server (`~/Library/Caches/Bip/native.sock`, dir `0o700`, sock `0o600`).
 public final class UDSServer: @unchecked Sendable {
+    public static let maxClientBufferBytes = 4 * 1024 * 1024
+
     public static var defaultSocketPath: String {
         let home = NSHomeDirectory()
         return (home as NSString).appendingPathComponent("Library/Caches/Bip/native.sock")
@@ -92,9 +94,21 @@ public final class UDSServer: @unchecked Sendable {
         )
         _ = chmod(dirURL.path, 0o700)
 
-        // Remove stale socket file if present
-        if FileManager.default.fileExists(atPath: socketPath) {
-            try FileManager.default.removeItem(atPath: socketPath)
+        // Remove stale socket file if present (CWE-73: verify S_IFSOCK via lstat before unlink)
+        var st = Darwin.stat()
+        if Darwin.lstat(socketPath, &st) == 0 {
+            guard (st.st_mode & S_IFMT) == S_IFSOCK else {
+                throw NSError(
+                    domain: "BipNative.UDSServer",
+                    code: Int(EEXIST),
+                    userInfo: [NSLocalizedDescriptionKey: "Refusing to unlink non-socket path: \(socketPath)"]
+                )
+            }
+            guard Darwin.unlink(socketPath) == 0 else {
+                throw posixError("unlink(\(socketPath)) failed")
+            }
+        } else if errno != ENOENT {
+            throw posixError("lstat(\(socketPath)) failed")
         }
 
         let fd = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
@@ -190,7 +204,10 @@ public final class UDSServer: @unchecked Sendable {
         for conn in activeClients {
             conn.close()
         }
-        unlink(socketPath)
+        var st = Darwin.stat()
+        if Darwin.lstat(socketPath, &st) == 0, (st.st_mode & S_IFMT) == S_IFSOCK {
+            _ = Darwin.unlink(socketPath)
+        }
     }
 
     /// Broadcasts an asynchronous event (`timer_update`, `network_state`) to subscribed clients.
@@ -317,6 +334,17 @@ public final class UDSServer: @unchecked Sendable {
         while true {
             let bytesRead = Darwin.read(conn.fd, &chunk, chunk.count)
             if bytesRead <= 0 {
+                break
+            }
+            if buffer.count + bytesRead > Self.maxClientBufferBytes {
+                let errResp = RPCResponse(
+                    id: nil,
+                    ok: false,
+                    error: "Client frame exceeded maximum buffer size (\(Self.maxClientBufferBytes) bytes)"
+                )
+                if let data = try? JSONEncoder().encode(errResp) {
+                    conn.sendLine(data)
+                }
                 break
             }
             buffer.append(chunk, count: bytesRead)

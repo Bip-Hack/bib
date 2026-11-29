@@ -961,7 +961,7 @@ def _atomic_write(path: pathlib.Path, content: str) -> None:
     safe_path = _resolve_safe_read_path(path, (ROOT,))
     safe_path.parent.mkdir(parents=True, exist_ok=True)
     tmp = _resolve_safe_read_path(safe_path.with_suffix(safe_path.suffix + ".tmp"), (ROOT,))
-    tmp.write_text(content, encoding="utf-8")
+    tmp.write_bytes(content.encode("utf-8"))
     os.replace(tmp, safe_path)
 
 

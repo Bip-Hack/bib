@@ -8,7 +8,8 @@ def ram(pid):
     # Darwin rusage_info_v4: 16-byte UUID, then uint64 fields; max footprint is field 28 (zero based).
     buf=(ctypes.c_uint64*60)(); ret=ctypes.CDLL('/usr/lib/libproc.dylib',use_errno=True).proc_pid_rusage(pid,4,ctypes.byref(buf))
     if ret:raise OSError(ctypes.get_errno(),'proc_pid_rusage')
-    assert buf[30]>=buf[9]>0,(buf[30],buf[9]); return buf[30]
+    if not (buf[30]>=buf[9]>0):raise RuntimeError(f'Invalid rusage footprint: {(buf[30],buf[9])}')
+    return buf[30]
 
 def validate(text):
     # Strict whole-response native Qwen tool syntax; the benchmark never executes calls.

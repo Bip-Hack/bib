@@ -426,7 +426,7 @@ def verify_sherpa_kws(tts: Any, kws_dir: pathlib.Path) -> dict[str, Any]:
     safe_kw = pathlib.Path(os.path.realpath(str(kw_path)))
     if not safe_kw.is_relative_to(safe_kws_dir) or os.path.commonpath([kws_dir_str, str(safe_kw)]) != kws_dir_str:
         raise ValueError(f"Keywords path escapes KWS directory: {safe_kw}")
-    safe_kw.write_text("\n".join(KWS_KEYWORDS_LINES) + "\n", encoding="utf-8")
+    safe_kw.write_bytes(("\n".join(KWS_KEYWORDS_LINES) + "\n").encode("utf-8"))
 
     encoder_path = _resolve_contained_path(safe_kws_dir / "encoder-epoch-13-avg-2-chunk-8-left-64.onnx", (safe_kws_dir,))
     decoder_path = _resolve_contained_path(safe_kws_dir / "decoder-epoch-13-avg-2-chunk-8-left-64.onnx", (safe_kws_dir,))
@@ -884,7 +884,7 @@ def main(argv: list[str] | None = None) -> int:
         ):
             raise ValueError(f"Output path outside allowed roots: {safe_out}")
         safe_out.parent.mkdir(parents=True, exist_ok=True)
-        safe_out.write_text(payload, encoding="utf-8")
+        safe_out.write_bytes(payload.encode("utf-8"))
 
     print(payload, end="")
     return 0 if report["overall_pass"] else 1

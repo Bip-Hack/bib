@@ -546,7 +546,7 @@ def run_apple_fm_cli(
     ]
     proc = subprocess.run(cmd, shell=False, check=True, capture_output=True, text=True)
     safe_out.parent.mkdir(parents=True, exist_ok=True)
-    safe_out.write_text(proc.stdout, encoding="utf-8")
+    safe_out.write_bytes(proc.stdout.encode("utf-8"))
     return load_apple_fm_predictions_jsonl(safe_out)
 
 
@@ -684,13 +684,13 @@ def write_outputs(
     if out_md is not None:
         safe_md = _resolve_safe_read_path(out_md)
         safe_md.parent.mkdir(parents=True, exist_ok=True)
-        safe_md.write_text(md_text, encoding="utf-8")
+        safe_md.write_bytes(md_text.encode("utf-8"))
     if out_json is not None:
         safe_json = _resolve_safe_read_path(out_json)
         safe_json.parent.mkdir(parents=True, exist_ok=True)
         # Flat JSON list directly ingestible by chDB JSONEachRow / pyarrow.Table.from_pylist
         payload = [asdict(sc) for sc in scorecards]
-        safe_json.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        safe_json.write_bytes((json.dumps(payload, indent=2, ensure_ascii=False) + "\n").encode("utf-8"))
     print(md_text)
 
 

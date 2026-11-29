@@ -22,15 +22,16 @@ import argparse
 import asyncio
 import datetime as dt
 import json
+import http.client
 import math
 import os
 import pathlib
+import ssl
 import struct
 import sys
 import tempfile
 import time
 import urllib.parse
-import urllib.request
 import wave
 from collections.abc import Sequence
 from typing import Any
@@ -227,12 +228,19 @@ def download_ptts_voice_embedding(
     url = GRADIUM_VOICE_EMBEDDING_URL_TEMPLATE.format(voice_id=urllib.parse.quote(safe_voice_id, safe=""))
     full_url = f"{url}?as_safetensors=1"
     parsed = urllib.parse.urlparse(full_url)
-    if parsed.scheme != "https" or parsed.netloc != "api.gradium.ai":
+    if parsed.scheme != "https" or parsed.netloc != "api.gradium.ai" or not parsed.path.startswith("/"):
         raise ValueError(f"Refusing non-Gradium HTTPS URL: {full_url}")
 
-    req = urllib.request.Request(full_url, headers={"x-api-key": api_key}, method="GET")
-    with urllib.request.urlopen(req, timeout=60) as resp:  # noqa: S310
+    req_path = parsed.path + (f"?{parsed.query}" if parsed.query else "")
+    conn = http.client.HTTPSConnection("api.gradium.ai", 443, timeout=60, context=ssl.create_default_context())
+    try:
+        conn.request("GET", req_path, headers={"x-api-key": api_key})
+        resp = conn.getresponse()
         data = resp.read()
+        if resp.status < 200 or resp.status >= 300:
+            raise RuntimeError(f"Gradium voice download failed with HTTP {resp.status}")
+    finally:
+        conn.close()
 
     if len(data) < 64:
         raise RuntimeError(f"Downloaded safetensors payload unexpectedly small ({len(data)} B)")
@@ -492,7 +500,7 @@ async def run_prerecord(args: argparse.Namespace) -> dict[str, Any]:
     safe_manifest = pathlib.Path(os.path.realpath(str(manifest_path)))
     if not safe_manifest.is_relative_to(voice_dir) or os.path.commonpath([voice_dir_str, str(safe_manifest)]) != voice_dir_str:
         raise ValueError(f"Manifest path escapes voice dir: {safe_manifest}")
-    safe_manifest.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    safe_manifest.write_bytes((json.dumps(manifest, indent=2) + "\n").encode("utf-8"))
 
     summary: dict[str, Any] = {
         "ok": True,

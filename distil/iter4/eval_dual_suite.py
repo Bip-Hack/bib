@@ -139,16 +139,22 @@ def main(argv: list[str] | None = None) -> int:
         "airplane_mode_ok": True,
     }
 
+    import re as _re
+    if not _re.fullmatch(r"[A-Za-z0-9._-]+", args.model_key):
+        raise ValueError(f"Unsafe model_key: {args.model_key!r}")
+    safe_out_dir = args.out_dir.expanduser().resolve()
+    safe_out_dir.mkdir(parents=True, exist_ok=True)
+
     if not args.skip_132:
         rows_132 = load_jsonl(args.test_132)
         print(f"[eval-132] {args.model_key} ({len(rows_132)} rows) from {model_dir}", flush=True)
         preds_132 = run_mlx_backend(str(model_dir), rows_132, max_tokens=args.max_tokens)
         sc_132 = score_predictions(rows_132, preds_132, model_name=args.model_name, backend="mlx")
-        _save_preds(args.out_dir / f"preds_{args.model_key}.jsonl", preds_132)
+        _save_preds(safe_out_dir / f"preds_{args.model_key}.jsonl", preds_132)
         doc_132 = dataclasses.asdict(sc_132)
         doc_132.update(common_meta)
-        (args.out_dir / f"score_{args.model_key}.json").write_text(
-            json.dumps(doc_132, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+        (safe_out_dir / f"score_{args.model_key}.json").write_bytes(
+            (json.dumps(doc_132, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
         )
         print(
             f"[done-132] {args.model_key}: exact={sc_132.tool_call_exact_match*100:.2f}% "
@@ -164,13 +170,13 @@ def main(argv: list[str] | None = None) -> int:
         preds_60 = run_mlx_backend(str(model_dir), rows_60, max_tokens=args.max_tokens)
         sc_60 = score_predictions(rows_60, preds_60, model_name=args.model_name, backend="mlx")
         sub_60 = _compute_agentic_sub_metrics(rows_60, preds_60)
-        _save_preds(args.out_dir / f"preds_agentic60_{args.model_key}.jsonl", preds_60)
+        _save_preds(safe_out_dir / f"preds_agentic60_{args.model_key}.jsonl", preds_60)
         doc_60 = dataclasses.asdict(sc_60)
         doc_60.update(common_meta)
         doc_60["suite"] = "test_agentic_multiturn_60"
         doc_60["sub_metrics"] = sub_60
-        (args.out_dir / f"score_agentic60_{args.model_key}.json").write_text(
-            json.dumps(doc_60, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+        (safe_out_dir / f"score_agentic60_{args.model_key}.json").write_bytes(
+            (json.dumps(doc_60, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
         )
         print(
             f"[done-60] {args.model_key}: exact={sc_60.tool_call_exact_match*100:.2f}% "

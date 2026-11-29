@@ -1750,7 +1750,7 @@ def main(argv: list[str] | None = None) -> int:
     safe_out_md = _resolve_safe_read_path(args.out_md)
 
     safe_out_json.parent.mkdir(parents=True, exist_ok=True)
-    safe_out_json.write_text(json.dumps(doc, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    safe_out_json.write_bytes((json.dumps(doc, indent=2, ensure_ascii=False) + "\n").encode("utf-8"))
 
     # Also write chDB-ingestible flat JSONEachRow NDJSON (evaluated + pending typed rows)
     safe_out_chdb.parent.mkdir(parents=True, exist_ok=True)
@@ -1759,7 +1759,7 @@ def main(argv: list[str] | None = None) -> int:
             f.write(json.dumps(row, ensure_ascii=False) + "\n")
 
     safe_out_md.parent.mkdir(parents=True, exist_ok=True)
-    safe_out_md.write_text(md_text, encoding="utf-8")
+    safe_out_md.write_bytes(md_text.encode("utf-8"))
 
     print(f"Wrote {safe_out_json} ({len(doc['rows'])} model slots)")
     print(f"Wrote {safe_out_chdb}")

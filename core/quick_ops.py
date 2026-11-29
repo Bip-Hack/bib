@@ -34,9 +34,18 @@ import subprocess
 import sys
 import time
 import uuid
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
+
+from core.security import (
+    DEFAULT_ALLOWED_FILE_ROOTS,
+    PERMISSION_DIALOG_ACK,
+    SafetyTier,
+    ScreenElement,
+    SecurityFirewall,
+    is_permission_dialog,
+)
 
 # ---------------------------------------------------------------- tunables (tests patch these)
 
@@ -485,6 +494,32 @@ def text_in_elements(text: str, elements: Sequence[Any], body: Any | None = None
 # ---------------------------------------------------------------- the turn runner
 
 
+def _to_screen_elements(raw_elements: Iterable[Any] | None) -> list[ScreenElement]:
+    if not raw_elements:
+        return []
+    out: list[ScreenElement] = []
+    for item in raw_elements:
+        if isinstance(item, ScreenElement):
+            out.append(item)
+        else:
+            rect = _el(item, "target_rect")
+            out.append(
+                ScreenElement(
+                    ref=str(_el(item, "ref", "") or ""),
+                    role=str(_el(item, "role", "element") or "element"),
+                    title=str(_el(item, "label", "") or ""),
+                    focused=bool(_el(item, "focused", False)),
+                    enabled=bool(_el(item, "enabled", True)),
+                    secure=bool(_el(item, "is_secure", False)),
+                    rect=dict(rect) if isinstance(rect, Mapping) else None,
+                )
+            )
+    return out
+
+
+_SAFE_TIERS = (SafetyTier.READ_ONLY, SafetyTier.REVERSIBLE)
+
+
 class _Turn:
     def __init__(self, daemon: Any, utterance: str, context: Mapping[str, Any] | None, kind: str) -> None:
         self.daemon = daemon
@@ -496,16 +531,88 @@ class _Turn:
         self.steps: list[dict[str, Any]] = []
         self.tools: list[str] = []
         self.snapshot_id: str | None = None
+        self.last_snapshot: dict[str, Any] | None = None
+
+    def _firewall_deny(self, tool: str, call_args: dict[str, Any], status_str: str, reason: str, st: float) -> dict[str, Any]:
+        ms = round((time.perf_counter() - st) * 1000.0, 2)
+        self.tools.append(tool)
+        self.steps.append({
+            "step": len(self.steps) + 1,
+            "tool": tool,
+            "args": _trace_args(call_args),
+            "outcome": status_str,
+            "exec_ms": ms,
+            "detail": reason[:200],
+        })
+        return {"ok": False, "status": status_str, "detail": reason, "error": reason, "_ms": ms}
 
     async def tool(self, tool: str, args: dict[str, Any]) -> dict[str, Any]:
         st = time.perf_counter()
+        call_args = dict(args)
+        snap = self.last_snapshot or {}
+        dctx = getattr(self.daemon, "_context", None)
+        active_app = str(snap.get("front_app") or _ctx(self.context, self.daemon, "front_app") or "")
+        window_title = str(snap.get("window_title") or _ctx(self.context, self.daemon, "window_title") or "")
+        raw_elems = snap.get("elements") if "elements" in snap else getattr(dctx, "screen_elements", None)
+        screen_elements = _to_screen_elements(raw_elems)
+        firewall = getattr(self.daemon, "firewall", None) or SecurityFirewall()
+
+        try:
+            if tool == "type_raw" and isinstance(firewall, SecurityFirewall):
+                raw_text = call_args.get("text")
+                raw_submit = call_args.get("submit", False)
+                if (
+                    not isinstance(raw_text, str)
+                    or not raw_text
+                    or len(raw_text) > 2000
+                    or not isinstance(raw_submit, bool)
+                ):
+                    denied = self._firewall_deny(tool, call_args, "denied", "Invalid type_raw arguments", st)
+                    await self._tool_event(tool, call_args, "denied", denied.pop("_ms"), denied["detail"])
+                    return denied
+                if is_permission_dialog(active_app, window_title, screen_elements):
+                    denied = self._firewall_deny(tool, call_args, "denied", PERMISSION_DIALOG_ACK, st)
+                    await self._tool_event(tool, call_args, "denied", denied.pop("_ms"), denied["detail"])
+                    return denied
+                if any(el.focused and el.is_secure_field for el in screen_elements):
+                    denied = self._firewall_deny(
+                        tool, call_args, "needs_confirm", "type_raw targeting secure field blocked", st
+                    )
+                    await self._tool_event(tool, call_args, "needs_confirm", denied.pop("_ms"), denied["detail"])
+                    return denied
+            else:
+                validation, decision = firewall.check_tool_call(
+                    tool,
+                    call_args,
+                    active_app=active_app,
+                    window_title=window_title,
+                    screen_elements=screen_elements,
+                    turn_id=self.turn_id,
+                    enforce_snapshot_refs=bool(screen_elements and tool in {"click", "type_text"}),
+                    utterance=self.utterance,
+                )
+                if not validation.ok or decision.tier not in _SAFE_TIERS:
+                    status_str = (
+                        "denied"
+                        if (not validation.ok or decision.tier == SafetyTier.BLOCKED)
+                        else "needs_confirm"
+                    )
+                    reason = str(decision.reason or validation.reason or "Blocked by security firewall")
+                    denied = self._firewall_deny(tool, call_args, status_str, reason, st)
+                    await self._tool_event(tool, call_args, status_str, denied.pop("_ms"), denied["detail"])
+                    return denied
+        except Exception as exc:  # noqa: BLE001 - fail closed if firewall raises
+            denied = self._firewall_deny(tool, call_args, "denied", f"firewall: {exc}", st)
+            await self._tool_event(tool, call_args, "denied", denied.pop("_ms"), denied["detail"])
+            return denied
+
         native = getattr(self.daemon, "native_client", None)
         executor = getattr(self.daemon, "_tool_executor", None)
         try:
             if native is not None:
-                res = await native.execute_tool(tool, dict(args), snapshot_id=self.snapshot_id)
+                res = await native.execute_tool(tool, call_args, snapshot_id=self.snapshot_id)
             elif callable(executor):
-                res = await executor(tool, dict(args))
+                res = await executor(tool, call_args)
             else:
                 res = {"ok": False, "error": "no native client"}
         except Exception as exc:  # noqa: BLE001
@@ -517,9 +624,9 @@ class _Turn:
         ms = round((time.perf_counter() - st) * 1000.0, 2)
         detail = str(res.get("detail") or res.get("error") or "")
         self.tools.append(tool)
-        self.steps.append({"step": len(self.steps) + 1, "tool": tool, "args": _trace_args(args), "outcome": "ok" if ok else "error",
+        self.steps.append({"step": len(self.steps) + 1, "tool": tool, "args": _trace_args(call_args), "outcome": "ok" if ok else "error",
                            "exec_ms": ms, "detail": detail[:200]})
-        await self._tool_event(tool, args, "ok" if ok else "error", ms, detail)
+        await self._tool_event(tool, call_args, "ok" if ok else "error", ms, detail)
         return res
 
     def local_step(self, tool: str, args: dict[str, Any], ok: bool, detail: str) -> None:
@@ -628,7 +735,9 @@ async def _ensure_notes_front(turn: _Turn, front: str) -> bool:
 async def _notes_snapshot(turn: _Turn) -> tuple[list[Any], Any | None]:
     snap = await _snapshot(turn.daemon, "Notes", "note body text")
     if snap is None:
+        turn.last_snapshot = None
         return [], None
+    turn.last_snapshot = snap
     sid = snap.get("snapshot_id")
     turn.snapshot_id = str(sid) if isinstance(sid, str) else None
     elements = list(snap.get("elements") or [])
@@ -770,6 +879,85 @@ def _record_folder(daemon: Any, path: pathlib.Path, summary: str) -> None:
         episodic.record_action("create_folder", summary, {"path": str(path)})
 
 
+def _allowed_folder_roots(daemon: Any) -> tuple[pathlib.Path, ...]:
+    fw = getattr(daemon, "firewall", None)
+    raw_roots = getattr(fw, "allowed_roots", None) or DEFAULT_ALLOWED_FILE_ROOTS
+    out: list[pathlib.Path] = []
+    for root in raw_roots:
+        r_str = str(root)
+        if HOME is not None and (r_str == "~" or r_str.startswith("~/")):
+            mapped = (_home() / r_str[2:]) if r_str.startswith("~/") else _home()
+        else:
+            mapped = pathlib.Path(root).expanduser()
+        try:
+            out.append(mapped.resolve())
+        except (OSError, RuntimeError, ValueError):
+            continue
+    return tuple(out)
+
+
+def _is_allowed_folder_path(raw_path: pathlib.Path, daemon: Any) -> bool:
+    """True when `raw_path` resolves inside `firewall.allowed_roots` and outside dot-dirs / `~/Library`."""
+    try:
+        raw_str = os.fspath(raw_path)
+    except TypeError:
+        return False
+    if not raw_str or "\x00" in raw_str:
+        return False
+    candidate = pathlib.Path(raw_str)
+    if ".." in candidate.parts or candidate.is_symlink():
+        return False
+    try:
+        resolved = candidate.expanduser().resolve()
+        home_res = _home().expanduser().resolve()
+    except (OSError, RuntimeError, ValueError):
+        return False
+    lib_res = (home_res / "Library").resolve()
+    if resolved == lib_res or resolved.is_relative_to(lib_res):
+        return False
+    if resolved.is_relative_to(home_res):
+        rel_home = resolved.relative_to(home_res).parts
+        if any(part.startswith(".") for part in rel_home):
+            return False
+    for root_res in _allowed_folder_roots(daemon):
+        try:
+            if (resolved == root_res or resolved.is_relative_to(root_res)) and (
+                os.path.commonpath([str(root_res), str(resolved)]) == str(root_res)
+            ):
+                rel_parts = resolved.relative_to(root_res).parts
+                if any(part.startswith(".") for part in rel_parts):
+                    return False
+                return True
+        except ValueError:
+            continue
+    return False
+
+
+def _run_finder_folder_create(parent: pathlib.Path, name: str, daemon: Any) -> pathlib.Path:
+    if not _is_allowed_folder_path(parent, daemon):
+        raise PermissionError(f"Folder target outside allowed roots: {parent}")
+    if not parent.is_dir():
+        raise FileNotFoundError(str(parent))
+    path = make_unique_dir(parent, name)
+    if not _is_allowed_folder_path(path, daemon):
+        raise PermissionError(f"Created path outside allowed roots: {path}")
+    return path
+
+
+def _run_finder_rename(src: pathlib.Path, dest: pathlib.Path, daemon: Any) -> None:
+    if not _is_allowed_folder_path(src, daemon) or not _is_allowed_folder_path(dest, daemon):
+        raise PermissionError(f"Rename path outside allowed roots: {src} -> {dest}")
+    parent_real = os.path.realpath(src.parent)
+    src_real = os.path.realpath(src)
+    dest_real = os.path.join(parent_real, dest.name)
+    if (
+        os.path.commonpath([parent_real, src_real]) != parent_real
+        or os.path.commonpath([parent_real, dest_real]) != parent_real
+    ):
+        raise PermissionError("Rename escaped parent directory")
+    os.rename(src_real, dest_real)
+
+
 async def op_create_folder(turn: _Turn, intent: FolderIntent, front: str, window_title: str,
                            state: QuickOpsState) -> dict[str, Any]:
     home = _home()
@@ -791,10 +979,11 @@ async def op_create_folder(turn: _Turn, intent: FolderIntent, front: str, window
         parent = home / loc if loc else home
     where = parent.name or str(parent)
     name = sanitize_name(intent.name)
+    if not _is_allowed_folder_path(parent, turn.daemon):
+        turn.local_step("create_folder", {"parent": str(parent), "name": name}, False, "path outside allowed roots")
+        return await turn.finish(status="error", line="I couldn't make that folder, sorry.")
     try:
-        if not parent.is_dir():
-            raise FileNotFoundError(str(parent))
-        path = await asyncio.to_thread(make_unique_dir, parent, name)
+        path = await asyncio.to_thread(_run_finder_folder_create, parent, name, turn.daemon)
     except OSError as exc:
         turn.local_step("create_folder", {"parent": str(parent), "name": name}, False, str(exc))
         return await turn.finish(status="error", line="I couldn't make that folder, sorry.")
@@ -820,11 +1009,14 @@ async def op_rename_it(turn: _Turn, new_raw: str, state: QuickOpsState) -> dict[
     if not name:
         return await turn.finish(status="error", line="What should I call it?")
     dest = src.parent / name
+    if not _is_allowed_folder_path(src, turn.daemon) or not _is_allowed_folder_path(dest, turn.daemon):
+        turn.local_step("rename_folder", {"from": src.name, "to": name}, False, "path outside allowed roots")
+        return await turn.finish(status="error", line="I couldn't rename it, sorry.")
     if dest.exists() and not _same_file(src, dest):
         turn.local_step("rename_folder", {"from": src.name, "to": name}, False, "exists")
         return await turn.finish(status="error", line=f"There's already a {name[:40]} there.")
     try:
-        os.rename(src, dest)
+        await asyncio.to_thread(_run_finder_rename, src, dest, turn.daemon)
     except OSError as exc:
         turn.local_step("rename_folder", {"from": src.name, "to": name}, False, str(exc))
         return await turn.finish(status="error", line="I couldn't rename it, sorry.")
@@ -847,7 +1039,7 @@ def _same_file(a: pathlib.Path, b: pathlib.Path) -> bool:
 
 async def op_open_it(turn: _Turn, state: QuickOpsState) -> dict[str, Any]:
     path = state.last_folder
-    if path is None or not path.is_dir():
+    if path is None or not path.is_dir() or not _is_allowed_folder_path(path, turn.daemon):
         turn.local_step("open_folder", {}, False, "missing")
         return await turn.finish(status="error", line="Hmm, I can't find that folder anymore.")
     ok = await asyncio.to_thread(OPENER, path)

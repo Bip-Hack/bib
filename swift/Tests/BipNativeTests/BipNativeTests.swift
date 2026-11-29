@@ -2605,6 +2605,19 @@ final class BipNativeTests: XCTestCase {
         XCTAssertTrue(capResp.ok)
         XCTAssertEqual(capResp.result?.objectValue?["ok"]?.boolValue, false)
         XCTAssertEqual(capResp.result?.objectValue?["error"]?.stringValue, "window_id_required_never_full_desktop")
+
+        // 6) start() must refuse to unlink a regular file or directory at socketPath (CWE-73)
+        let regularFile = tmpDir.appendingPathComponent("not_a_socket.txt")
+        try Data("keep".utf8).write(to: regularFile)
+        let badServer = UDSServer(
+            socketPath: regularFile.path,
+            axReader: axReader,
+            macActions: actions,
+            powerGuard: powerGuard,
+            networkMonitor: netMonitor
+        )
+        XCTAssertThrowsError(try badServer.start())
+        XCTAssertTrue(FileManager.default.fileExists(atPath: regularFile.path))
     }
 
     // MARK: - POSIX UDS Test Helpers

@@ -125,20 +125,29 @@ WARMUP_MARKER = "~/Library/Caches/Bip/tcc_warmup.spawned"
 
 def spawn_warmup(popen: Callable[..., object] = subprocess.Popen, marker: str = WARMUP_MARKER) -> str:
     """Start core.tcc_warmup detached unless it already ran for this BipNative (our parent)."""
-    path = os.path.expanduser(marker)
+    from pathlib import Path
+    raw_marker = os.path.expanduser(marker)
+    if "\x00" in raw_marker or ".." in Path(raw_marker).parts:
+        raise ValueError(f"Invalid warmup marker path: {marker}")
+    marker_path = Path(raw_marker).resolve()
+    allowed_roots = (
+        (Path.home() / "Library" / "Caches" / "Bip").resolve(),
+        Path(tempfile.gettempdir()).resolve(),
+        Path(os.path.realpath(tempfile.gettempdir())),
+    )
+    if not any(marker_path == r or marker_path.is_relative_to(r) for r in allowed_roots):
+        raise ValueError(f"Warmup marker outside allowed cache/temp roots: {marker_path}")
     parent = str(os.getppid())
     try:
-        with open(path, encoding="utf-8") as fh:
-            if fh.read().strip() == parent:
-                return "already_ran"
+        if marker_path.read_bytes().decode("utf-8").strip() == parent:
+            return "already_ran"
     except OSError:
         pass
     env = {k: v for k, v in os.environ.items() if k != "BIP_TCC_WARMUP"}
     popen([sys.executable, "-m", "core.tcc_warmup"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
           stderr=subprocess.DEVNULL, start_new_session=True, cwd=os.getcwd(), env=env)
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, "w", encoding="utf-8") as fh:
-        fh.write(parent)
+    marker_path.parent.mkdir(parents=True, exist_ok=True)
+    marker_path.write_bytes(parent.encode("utf-8"))
     return "spawned"
 
 

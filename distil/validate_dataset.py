@@ -597,7 +597,7 @@ def to_traces_jsonl(input_path: pathlib.Path, output_path: pathlib.Path) -> int:
         out_lines.append(line)
 
     safe_output.parent.mkdir(parents=True, exist_ok=True)
-    safe_output.write_text("\n".join(out_lines) + "\n", encoding="utf-8")
+    safe_output.write_bytes(("\n".join(out_lines) + "\n").encode("utf-8"))
     return len(out_lines)
 
 

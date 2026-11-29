@@ -2288,7 +2288,7 @@ def write_job_description(out_path: pathlib.Path) -> None:
         "llm_as_a_judge_instructions": LLM_AS_A_JUDGE_INSTRUCTIONS,
         "synthetic_data_generation_instructions": SYNTHETIC_DATA_GENERATION_INSTRUCTIONS,
     }
-    safe_path.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    safe_path.write_bytes((json.dumps(payload, indent=2, ensure_ascii=False) + "\n").encode("utf-8"))
 
 
 def write_jsonl(path: pathlib.Path, rows: list[dict[str, Any]]) -> None:
