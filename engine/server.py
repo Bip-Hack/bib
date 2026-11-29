@@ -13,6 +13,7 @@ import inspect
 import json
 import os
 import re
+import sys
 import time
 import uuid
 from contextlib import asynccontextmanager
@@ -356,6 +357,11 @@ DESTRUCTIVE_HOTKEYS = {
     "cmd+option+esc",
     "command+option+esc",
 }
+
+if sys.platform == "win32":
+    # Windows: "recycle bin" is the Trash; Alt+F4 quits; Del / Shift+Del / Ctrl+D delete in File Explorer.
+    DESTRUCTIVE_KEYWORDS = (*DESTRUCTIVE_KEYWORDS, "recycle bin")
+    DESTRUCTIVE_HOTKEYS |= {"alt+f4", "delete", "del", "shift+delete", "shift+del", "ctrl+d", "ctrl+shift+delete"}
 
 # Strict Contract v2 JSON Schema sent to local llama-server (enable_thinking=false, ~16 tokens)
 DECISION_JSON_SCHEMA: dict[str, Any] = {
@@ -792,6 +798,13 @@ def _find_destructive_keyword(text: str | None) -> str | None:
 
 
 async def run_ax_command(args: list[str], timeout_sec: float = 5.0) -> tuple[int, dict[str, Any]]:
+    if sys.platform == "win32":
+        # Windows UI Automation serves the same plov-ax CLI contract in-process.
+        try:
+            from . import ax_windows
+        except ImportError:
+            import ax_windows
+        return await ax_windows.run_command(args, timeout_sec=timeout_sec)
     if not AX_BIN_PATH.exists():
         return 1, {"ok": False, "error": f"plov-ax binary missing at {AX_BIN_PATH}"}
 
@@ -1309,7 +1322,9 @@ async def query_local_llm_teach(
     payload: dict[str, Any] = {
         "model": "local",
         "temperature": 0.0 if not use_thinking else 0.6,
-        "max_tokens": 1200 if use_thinking else 240,
+        # Windows runs teach plans on the 2B tier (no 8B cache), which pretty-prints and
+        # overruns 240 tokens; a truncated plan would drop to the offline fallback.
+        "max_tokens": 1200 if use_thinking else (450 if sys.platform == "win32" else 240),
         "stream": False,
         "cache_prompt": True,
         "chat_template_kwargs": {"enable_thinking": use_thinking},
@@ -2148,7 +2163,7 @@ async def get_health() -> dict[str, Any]:
         "ax_backend_configured": ax_backend_status["configured_backend"],
         "agent_desktop_available": ax_backend_status["agent_desktop_available"],
         "agent_desktop_version": ax_backend_status["agent_desktop_version"],
-        "ax_bin_ready": AX_BIN_PATH.exists(),
+        "ax_bin_ready": sys.platform == "win32" or AX_BIN_PATH.exists(),
         "ax_trusted": bool(ax_status.get("trusted", False)),
         "frontmost_app": ax_status.get("app"),
         "skills_count": len(skills),

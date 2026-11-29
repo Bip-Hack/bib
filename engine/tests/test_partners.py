@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import atexit
 import base64
+import importlib.util
 import json
 import os
 import shutil
@@ -47,6 +48,12 @@ from telemetry import TelemetryStore  # noqa: E402
 from voice import HybridVoiceDaemon  # noqa: E402
 from vonage_2fa import Vonage2FAGate  # noqa: E402
 
+# chDB has no Windows wheels; these tests assert chDB-specific labels and SQL.
+requires_chdb = pytest.mark.skipif(
+    sys.platform == "win32" and importlib.util.find_spec("chdb") is None,
+    reason="chdb is not installable on Windows (SQLite fallback is used instead)",
+)
+
 
 class _FakePhononModel:
     """Fast deterministic in-memory stand-in for ptts.TTS in unit tests."""
@@ -67,6 +74,7 @@ class _FakePhononModel:
 # ---------------------------------------------------------------------------
 
 
+@requires_chdb
 def test_chdb_telemetry_tables_stats_and_jsonl_export(tmp_path: Path) -> None:
     store = TelemetryStore(db_dir=tmp_path / "chdb_test", database="plov_test_metrics")
     try:
@@ -364,6 +372,7 @@ async def test_gradium_voice_offline_and_online_fallback_routing(
 # ---------------------------------------------------------------------------
 
 
+@requires_chdb
 def test_server_partner_endpoints_and_ws_smoke(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -525,6 +534,7 @@ def test_server_partner_endpoints_and_ws_smoke(
 # ---------------------------------------------------------------------------
 
 
+@requires_chdb
 def test_chdb_action_memory_minutes_saved_and_top_apps(tmp_path: Path) -> None:
     store = TelemetryStore(db_dir=tmp_path / "chdb_memory", database="plov_test_memory")
     try:
@@ -718,6 +728,7 @@ async def test_tavily_client_offline_default_and_mocked_online(
         assert res["sources"][0]["domain"] == "berlin.de"
 
 
+@requires_chdb
 def test_server_tavily_opt_in_and_chdb_memory_command(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

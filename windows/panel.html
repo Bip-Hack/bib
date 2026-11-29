@@ -1,0 +1,185 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Bib</title>
+<style>
+  :root {
+    --glass: rgba(17, 24, 39, 0.82);
+    --line: rgba(148, 163, 184, 0.28);
+    --text: #e5e7eb;
+    --muted: #cbd5e1;
+    --ocean: #38bdf8;
+    --emerald: #34d399;
+    --amber: #fbbf24;
+    --crimson: #f43f5e;
+  }
+  html, body { margin: 0; height: 100%; background: #111827; overflow: hidden;
+    font: 14px/1.4 "Segoe UI Variable Text", "Segoe UI", sans-serif; color: var(--text); }
+  .card { position: absolute; inset: 0; border-radius: 8px; background: var(--glass);
+    border: 1px solid var(--line); box-shadow: 0 12px 40px rgba(0, 0, 0, 0.45);
+    display: flex; flex-direction: column; padding: 14px 16px; gap: 10px;
+    -webkit-app-region: drag; transition: border-color 200ms, box-shadow 200ms; }
+  .card.alert { border-color: var(--crimson); box-shadow: inset 0 0 0 2px var(--crimson), 0 12px 40px rgba(0, 0, 0, 0.45); }
+  .card.busy { border-color: var(--amber); }
+  .card.done { border-color: var(--emerald); }
+  header { display: flex; align-items: center; gap: 10px; }
+  .orb { width: 34px; height: 34px; border-radius: 50%; flex: none;
+    background: radial-gradient(circle at 35% 30%, #e0f2fe, var(--ocean) 55%, #0c4a6e); }
+  .card.alert .orb { background: radial-gradient(circle at 35% 30%, #ffe4e6, var(--crimson) 55%, #4c0519); }
+  .card.listening .orb { animation: breathe 900ms ease-in-out infinite; }
+  @keyframes breathe { 50% { transform: scale(1.12); } }
+  @media (prefers-reduced-motion: reduce) { .card.listening .orb { animation: none; } }
+  .name { font-weight: 600; }
+  .meta { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+  #speech { flex: 1; overflow: auto; font-size: 15px; -webkit-app-region: no-drag; }
+  form, .freeze { -webkit-app-region: no-drag; }
+  input { width: 100%; box-sizing: border-box; border-radius: 12px; border: 1px solid var(--line);
+    background: rgba(15, 23, 42, 0.7); color: var(--text); padding: 9px 12px; font: inherit; outline: none; }
+  input:focus { border-color: var(--ocean); }
+  .freeze { display: none; flex-direction: column; gap: 8px; }
+  .card.alert .freeze { display: flex; }
+  .freeze strong { color: #fda4af; }
+  .row { display: flex; gap: 8px; }
+  button { border: 0; border-radius: 10px; padding: 8px 12px; font: inherit; cursor: pointer;
+    background: rgba(148, 163, 184, 0.18); color: var(--text); }
+  button.primary { background: #be123c; color: white; }
+  .hint { color: var(--muted); font-size: 12px; }
+</style>
+</head>
+<body>
+<div class="card" id="card">
+  <header>
+    <div class="orb" aria-hidden="true"></div>
+    <div>
+      <div class="name">Bib</div>
+      <div class="meta" id="meta">connecting to engine…</div>
+    </div>
+  </header>
+  <div id="speech" aria-live="polite">Hold Ctrl+Alt+Space and ask about anything on screen.</div>
+  <div class="freeze" role="alertdialog" aria-label="Safety freeze">
+    <div><strong>Safety freeze.</strong> This action is destructive. Enter the verification code to continue.</div>
+    <div class="row">
+      <input id="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="6-digit code" aria-label="Verification code">
+      <button type="button" id="verify" class="primary">Verify</button>
+    </div>
+    <div class="row">
+      <button type="button" id="send">Send code</button>
+      <button type="button" id="cancel">Cancel</button>
+    </div>
+    <div class="hint" id="twofa-hint"></div>
+  </div>
+  <form id="ask">
+    <input id="prompt" placeholder="Or type a question…" aria-label="Ask Bib">
+  </form>
+</div>
+<script>
+// Fallback panel for machines without the buddy-ui dev server: shows Bib's speech,
+// the red safety freeze with Vonage 2FA code entry, and a typed prompt box.
+const ENGINE = (window.BIB_CONFIG || {}).engine || 'http://127.0.0.1:8765';
+const card = document.getElementById('card');
+const speechEl = document.getElementById('speech');
+const metaEl = document.getElementById('meta');
+const hintEl = document.getElementById('twofa-hint');
+let pending = null;      // { action_id, prompt, reason }
+let requestId = null;
+let ws = null;
+
+function setState(cls) {
+  card.classList.remove('alert', 'busy', 'done', 'listening');
+  if (cls) card.classList.add(cls);
+}
+
+async function post(path, body) {
+  const res = await fetch(ENGINE + path, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.detail || res.statusText);
+  return data;
+}
+
+function onEvent(evt) {
+  if (evt.type === 'voice_listening') {
+    setState(evt.listening ? 'listening' : null);
+    if (evt.speech) speechEl.textContent = evt.speech;
+    return;
+  }
+  if (['voice', 'persona', 'research', 'compare_mode', 'pong'].includes(evt.type)) return;
+  if (evt.speech) speechEl.textContent = evt.speech;
+  const ms = evt.latency_ms ?? evt.total_ms;
+  const bits = [evt.model, evt.app, ms ? `${Math.round(ms)} ms` : null].filter(Boolean);
+  if (bits.length) metaEl.textContent = bits.join(' · ');
+  if (evt.type === 'twofa') {
+    if (evt.verified) { setState('done'); pending = null; }
+    return;
+  }
+  if (evt.requires_confirmation) {
+    pending = { action_id: evt.action_id || 'pending', prompt: evt.prompt || evt.last_prompt || '',
+                reason: evt.safety_reason || 'destructive action' };
+    requestId = null;
+    hintEl.textContent = '';
+    setState('alert');
+  } else if (evt.beam === 'active' || evt.state === 'working') {
+    setState('busy');
+  } else if (evt.beam === 'done') {
+    setState('done');
+  } else if (evt.beam === 'idle') {
+    setState(null);
+  }
+}
+
+function connect() {
+  ws = new WebSocket(ENGINE.replace(/^http/, 'ws') + '/ws');
+  ws.onopen = () => { metaEl.textContent = 'offline · 127.0.0.1'; };
+  ws.onmessage = (m) => { try { onEvent(JSON.parse(m.data)); } catch (_) {} };
+  ws.onclose = () => { metaEl.textContent = 'engine offline, retrying…'; setTimeout(connect, 1500); };
+  ws.onerror = () => ws.close();
+}
+connect();
+
+document.getElementById('ask').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const input = document.getElementById('prompt');
+  const prompt = input.value.trim();
+  if (!prompt) return;
+  input.value = '';
+  setState('busy');
+  speechEl.textContent = 'Looking at your screen…';
+  try {
+    const res = await post('/api/command', { prompt });
+    if (res.requires_confirmation) pending = { action_id: res.action_id, prompt, reason: res.safety_reason || 'destructive action' };
+  } catch (err) { speechEl.textContent = `Engine error: ${err.message}`; setState(null); }
+});
+
+document.getElementById('send').addEventListener('click', async () => {
+  if (!pending) return;
+  try {
+    const res = await post('/api/2fa/start', { action_id: pending.action_id, reason: pending.reason, prompt: pending.prompt });
+    requestId = res.request_id;
+    hintEl.textContent = res.sandbox_hint || `Code sent via ${res.channel || 'SMS'}.`;
+  } catch (err) { hintEl.textContent = `Could not start 2FA: ${err.message}`; }
+});
+
+document.getElementById('verify').addEventListener('click', async () => {
+  const code = document.getElementById('code').value.replace(/\s+/g, '');
+  if (!pending || !requestId) { hintEl.textContent = 'Send the code first.'; return; }
+  try {
+    const res = await post('/api/2fa/verify', { request_id: requestId, code });
+    if (res.verified === false || res.ok === false) { hintEl.textContent = res.error || 'Invalid code.'; return; }
+    const prompt = pending.prompt;
+    pending = null;
+    if (prompt) await post('/api/command', { prompt, twofa_request_id: requestId });
+  } catch (err) { hintEl.textContent = `Verification failed: ${err.message}`; }
+});
+
+document.getElementById('cancel').addEventListener('click', () => {
+  pending = null; requestId = null;
+  speechEl.textContent = 'Safety freeze respected. Nothing was changed.';
+  setState(null);
+  if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: 'state', state: 'default', beam: 'idle',
+    speech: 'Safety freeze respected. Nothing was changed.' }));
+});
+</script>
+</body>
+</html>
