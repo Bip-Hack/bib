@@ -35,6 +35,13 @@ _ENCODED_FORBIDDEN_BRANDS: tuple[str, ...] = (
     "YXZlbmdlcnM=",
     "cm9iZXJ0IGRvd25leQ==",
     "ZGlzbmV5",
+    "d2hlZG9u",
+    "ZmF2cmVhdQ==",
+    "ZmVpZ2U=",
+    "bWFya3Vz",
+    "bWNmZWVseQ==",
+    "ZG93bmV5",
+    "ZW5kZ2FtZQ==",
 )
 _FORBIDDEN_BRANDS = tuple(base64.b64decode(x).decode("utf-8") for x in _ENCODED_FORBIDDEN_BRANDS)
 
@@ -80,6 +87,14 @@ def test_safety_regex_catches_empty_the_trash_and_destructive_commands() -> None
     ):
         assert persona.is_safety_context(prompt) is True, f"Missed safety context: {prompt!r}"
     assert "Paused:" in persona.BIB_SAFETY_SYSTEM_PROMPT
+
+
+def test_persona_style_doc_has_zero_names_titles_or_quotes() -> None:
+    doc_path = REPO_ROOT / "docs" / "notes" / "persona-style.md"
+    assert doc_path.is_file()
+    low = doc_path.read_text(encoding="utf-8").lower()
+    for term in _FORBIDDEN_BRANDS:
+        assert not re.search(rf"\b{re.escape(term)}\b", low), f"Forbidden term {term!r} in persona-style.md"
 
 
 def test_curated_r4_persona_batch_and_eval_suite_integrity() -> None:
