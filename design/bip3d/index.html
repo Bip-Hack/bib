@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#050506">
+<title>Bip · Companion studio</title>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.187.0/examples/jsm/"}}</script>
+<style>
+:root{color-scheme:dark;font:14px "Helvetica Neue",Arial,sans-serif;color:#eee8e1;background:#050506}
+*{box-sizing:border-box}
+body{margin:0;min-height:100svh;display:grid;grid-template-rows:auto 1fr auto;background:radial-gradient(ellipse 43% 54% at 50% 48%,#302924 0%,#1a1716 52%,#050506 100%)}
+header,footer{width:min(calc(100% - 76px),1500px);margin:auto}
+header{height:84px;display:flex;align-items:center;gap:18px;border-bottom:1px solid #ffffff16}
+h1{font-size:34px;line-height:1;letter-spacing:-2.6px;margin:0;font-weight:680}
+.wordmark{display:flex;gap:7px;align-items:baseline}.mark{display:inline-flex;gap:2px;align-self:center;transform:rotate(4deg)}.mark i{width:9px;height:4px;border-radius:0 0 7px 7px;background:#ffe7c8}
+.subtitle{border-left:1px solid #5c5551;padding-left:18px;color:#b6afa7;font-size:13px}
+button{font:inherit;color:inherit;cursor:pointer}
+.hide{margin-left:auto;border:none;background:none;color:#b6afa7;font-size:12px;padding:10px 0 10px 12px}
+kbd{font:10px ui-monospace,monospace;border:1px solid #443e3b;padding:2px 5px;border-radius:4px;margin-left:5px}
+main{overflow:clip;display:grid;place-items:center;min-height:0;position:relative}
+#stage{width:min(85vw,calc(100svh - 238px),820px);aspect-ratio:992/944;position:relative}
+#stage::before{content:"";position:absolute;inset:76% -6% -3%;background:radial-gradient(ellipse 50% 42% at 50% 51%,#6a594945,transparent);pointer-events:none}
+#stage canvas{position:relative}
+footer{border-top:1px solid #ffffff24;display:flex;justify-content:space-between;gap:28px;padding:22px 0 32px;align-items:flex-start}
+fieldset{min-width:0;border:0;padding:0;margin:0}
+legend{font:10px ui-monospace,"SFMono-Regular",monospace;letter-spacing:.14em;text-transform:uppercase;color:#a69b90;padding:0;margin-bottom:13px}
+.row{display:flex;align-items:center;flex-wrap:wrap;gap:4px}
+.state{border:1px solid transparent;border-radius:6px;background:transparent;color:#bcb4ac;font-size:13px;padding:8px 10px}
+.state[aria-pressed=true]{background:#ede2d4;color:#211d19;border-color:#fff0df}
+.state:hover:not([aria-pressed=true]),.hide:hover{color:white;background:#ffffff0c}
+.swatch{width:30px;height:30px;background:transparent;border:1px solid transparent;border-radius:100%;display:grid;place-items:center;padding:4px}
+.swatch::after{content:'';width:17px;height:17px;border-radius:100%;background:var(--c)}
+.swatch[aria-pressed=true]{border-color:var(--c)}
+button:focus-visible{outline:2px solid #eed7b9;outline-offset:3px}
+.clean header,.clean footer{display:none}.clean body{grid-template-rows:1fr}.clean #stage{width:min(95vw,96svh,940px)}
+#restore{display:none;position:fixed;right:24px;top:20px}.manual #restore{display:block}
+@media(max-width:1020px){footer{gap:14px}.state{padding:7px 8px}.swatch{width:24px;height:24px}.swatch::after{width:14px;height:14px}}
+@media(max-width:780px){header,footer{width:calc(100% - 36px)}header{height:65px}footer{flex-direction:column;gap:16px;padding:14px 0 20px}legend{margin-bottom:7px}#stage{width:min(94vw,calc(100svh - 265px))}}
+@media(max-height:500px){#stage{width:min(82vw,50svh)}header{height:48px}footer{padding:7px 0}.subtitle{font-size:12px}}
+</style>
+</head>
+<body>
+<header><h1 class="wordmark">bip<span class="mark" aria-hidden="true"><i></i><i></i></span></h1><span class="subtitle">Companion studio</span><button class="hide" id="hide">Hide controls <kbd>H</kbd></button></header>
+<main><div id="stage" role="img" aria-label="Bip, a black cat with glowing half-lidded eyes"></div></main>
+<footer>
+<fieldset><legend>Expression</legend><div class="row" id="expressions"></div></fieldset>
+<fieldset><legend>Eye colour</legend><div class="row" id="colours"></div></fieldset>
+</footer>
+<button class="hide" id="restore">Show controls <kbd>H</kbd></button>
+<script type="module">
+import {createBip} from './bip.js';
+const states=['deadpan','smug','listening','thinking','speaking','happy','approval','alarm','sleep'];
+const args=new URLSearchParams(location.search);
+const state=states.includes(args.get('state'))?args.get('state'):'deadpan';
+const root=document.documentElement,stage=document.querySelector('#stage');
+root.classList.toggle('clean',args.get('demo')==='0');
+const bip=createBip(stage,{state});
+window.bip=bip;
+function select(group,button){for(const child of group.children)child.setAttribute('aria-pressed',String(child===button));}
+function button(group,className,label,active,click){
+  const el=document.createElement('button');el.className=className;el.title=label;el.setAttribute('aria-label',label);
+  el.setAttribute('aria-pressed',String(active));group.append(el);
+  el.onclick=()=>{select(group,el);click();};return el;
+}
+function describe(name){stage.setAttribute('aria-label','Bip, a fluffy black cat with a '+name+' expression');}
+describe(state);
+for(const name of states){
+  const label=name[0].toUpperCase()+name.slice(1);
+  button(document.querySelector('#expressions'),'state',label,state===name,()=>{bip.setState(name);describe(name);}).textContent=label;
+}
+for(const [name,hex] of [['Candlelight','#FFE7C8'],['Mint','#ACF0D6'],['Glacier','#A7D8FF'],['Orchid','#D1B5FF']]){
+  button(document.querySelector('#colours'),'swatch',name,name==='Candlelight',()=>bip.setEyeColor(hex)).style.setProperty('--c',hex);
+}
+function toggle(){const clean=root.classList.toggle('clean');root.classList.toggle('manual',clean);document.querySelector(clean?'#restore':'#hide').focus();}
+document.querySelector('#hide').onclick=toggle;document.querySelector('#restore').onclick=toggle;
+window.addEventListener('keydown',e=>{if(e.key.toLowerCase()==='h'&&!e.repeat&&!e.metaKey&&!e.ctrlKey&&!e.altKey)toggle();});
+</script>
+</body>
+</html>

@@ -1,42 +1,86 @@
-# Environments & secrets (NEVER commit)
+# Secrets & credentials (NEVER commit keys or tokens)
 .env
 .env.*
+!.env.example
 *.key
 *.pem
 *.p12
-*.cert
+*.p8
+*.secret
+*.credentials
+hackathon.key
+secrets/
+
+# Model weights, LoRA artifacts & large archives
+*.gguf
+*.ggml
+*.bin
+*.safetensors
+*.pt
+*.pth
+*.onnx
+*.mlmodelc/
+*.tar
+*.tar.gz
+*.zip
+slm-out/
+models/
+checkpoints/
+
+# Local databases & runtime data
+chdb_data/
+*.chdb
+*.sqlite
+*.sqlite3
+*.db
 
 # Python
 .venv/
+venv/
 __pycache__/
 *.py[cod]
+*.egg-info/
 .pytest_cache/
-.mypy_cache/
 .ruff_cache/
+.mypy_cache/
 
-# Swift / macOS
+# Swift / Xcode / macOS
 .build/
 .swiftpm/
-*.xcodeproj/
-*.xcworkspace/
 DerivedData/
-.DS_Store
+build/
+releases/
+engine/bin/
+*.xcuserstate
+*.xcuserdatad/
+*.xcscmblueprint
+*.xccheckout
+*.moved-aside
+*.hmap
+*.ipa
+*.dSYM.zip
+*.dSYM
 
-# Models, datasets, telemetry & runtime state
-models/
-slm-out/
-runs/
-data/
-*.gguf
-*.safetensors
-*.bin
-*.mlpackage
-*.chdb
-*.chdb-*
-*.db
-*.wav
-*.pcm
-
-# Build and install outputs (scripts/fetch_release_assets.sh --app, editable install)
+# Web / Node
+node_modules/
 dist/
-*.egg-info/
+.next/
+.turbo/
+.cache/
+*.tsbuildinfo
+
+# Media / Video scratch exports
+video/raw/
+video/exports/
+*.mov
+*.mp4
+*.mkv
+
+# OS & editor clutter
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+.claude/
+.agy/
+*.log
