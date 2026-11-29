@@ -353,6 +353,8 @@ private final class AppStackSupervisor: @unchecked Sendable {
             env["BIP_MODEL_PATH"] = modelPath
             daemonArgs.append(contentsOf: ["--model", modelPath])
         }
+        // Whitelisted pass-through (e.g. --no-mic --no-tts for unattended QA deploys); see DaemonFlags.
+        daemonArgs.append(contentsOf: DaemonFlags.parse(env[DaemonFlags.environmentKey]))
 
         let daemon = Process()
         daemon.executableURL = URL(fileURLWithPath: venvPy)

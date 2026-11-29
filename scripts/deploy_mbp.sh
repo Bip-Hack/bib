@@ -12,18 +12,27 @@
 #   5. Re-signs /Applications/Bip.app with BipDevSign through scripts/install_bip_app.sh run by a one-shot
 #      LaunchAgent in gui/<uid> (the Aqua session can use the login keychain; plain SSH gets
 #      errSecInternalComponent). Same certificate = same designated requirement, so TCC grants persist.
-#   6. Takes the GUI lock (waits for live sweeps, at most --lock-wait s), stops daemon, overlay and BipNative,
-#      starts BipNative via LaunchServices, the daemon (model --model, default iter5 q8; mic/tts/offline flags
-#      kept from the daemon it replaces) and the overlay; logs go to the usual qa_daemon.log / qa_overlay.log.
+#   0. Refuses a commit without a gate PASS (out/supervisor/gates/<sha7>.PASS from tools/gate.sh at the kit root)
+#      unless --force-ungated, which is logged on both sides and stamped into DEPLOYED.
+#   6. Takes the GUI lock (waits for live sweeps, at most --lock-wait s), stops BipNative (it stops its children)
+#      and any stray daemon/overlay, then starts Bip.app in APP MODE via LaunchServices. BipNative then spawns the
+#      daemon and the overlay as its own children, so macOS TCC attributes their Accessibility, Automation and
+#      event posting to Bip.app. (A daemon started from SSH is attributed to sshd-keygen-wrapper: every
+#      AppleScript raises a modal, every CGEvent is dropped.) Model via BIP_MODEL_DIR (--model, default iter5 q8),
+#      daemon switches via BIP_DAEMON_FLAGS (--daemon-flags; default: the flags of the daemon it replaces, else
+#      "--no-mic --no-tts" for silent nights). Logs: ~/Library/Caches/Bip/daemon.log (qa_daemon.log links to it).
 #   7. Verifies: BipNative health (pid, accessibility, screen recording), daemon log shows the model loaded,
 #      a harmless text_command round trip on ui.sock; if the daemon does not come up, core/ is rolled back to
 #      the backup and the previous daemon command is restarted (exit 1).
 #   8. Writes ~/Projects/bip/DEPLOYED (sha, time, model, BipNative cdhash, daemon pid) + DEPLOYED.json and prints the running commit, PIDs, start times and signature.
 #
-# Usage: scripts/deploy_mbp.sh [--ref <git-ref>] [--host mbp] [--model <path>] [--lock-wait <s>] [--dry-run]
+# Usage: scripts/deploy_mbp.sh [--ref <git-ref>] [--host mbp] [--model <path>] [--daemon-flags "<flags>"]
+#                              [--lock-wait <s>] [--force-ungated] [--dry-run]
 #   --model      path on mbp, absolute or relative to ~/Projects/bip (default models/distil_iter5_qwen35_2b/mlx/q8-g64;
 #                if missing there, the model of the running daemon is kept)
 #   --lock-wait  seconds to wait for gui.lock held by a live sweep before restarting anyway is refused (default 300)
+#   --daemon-flags  any of --no-mic --no-tts --offline --online, "" for the full stage config (mic + voice)
+#   --force-ungated deploy without a gate PASS (logged)
 #   --dry-run    resolve, export and show what would sync; no change on mbp
 # Exit codes: 0 deployed and verified, 1 failed (details printed), 2 bad arguments.
 set -euo pipefail
@@ -33,8 +42,11 @@ REF="HEAD"
 MODEL_REL="models/distil_iter5_qwen35_2b/mlx/q8-g64"
 LOCK_WAIT=300
 DRY_RUN=0
+FORCE_UNGATED=0
+DFLAGS_SET=0
+DFLAGS=""
 
-usage() { sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,37p' "$0" | sed 's/^# \{0,1\}//'; }
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -43,6 +55,8 @@ while [[ $# -gt 0 ]]; do
     --model) MODEL_REL="${2:?--model needs a value}"; shift 2 ;;
     --lock-wait) LOCK_WAIT="${2:?--lock-wait needs a value}"; shift 2 ;;
     --dry-run) DRY_RUN=1; shift ;;
+    --force-ungated) FORCE_UNGATED=1; shift ;;
+    --daemon-flags) DFLAGS="${2-}"; DFLAGS_SET=1; [[ $# -ge 2 ]] || { echo "deploy: --daemon-flags needs a value" >&2; exit 2; }; shift 2 ;;
     -h|--help) usage; exit 0 ;;
     *) echo "deploy: unknown option $1" >&2; usage >&2; exit 2 ;;
   esac
@@ -51,6 +65,9 @@ done
 [[ "${HOST}" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$ ]] || { echo "deploy: bad --host" >&2; exit 2; }
 [[ "${LOCK_WAIT}" =~ ^[0-9]{1,4}$ ]] || { echo "deploy: --lock-wait must be seconds" >&2; exit 2; }
 [[ "${MODEL_REL}" =~ ^[A-Za-z0-9._/~-]+$ && "${MODEL_REL}" != *..* ]] || { echo "deploy: bad --model" >&2; exit 2; }
+for f in ${DFLAGS}; do
+  case "$f" in --no-mic|--no-tts|--offline|--online) ;; *) echo "deploy: bad --daemon-flags token $f" >&2; exit 2;; esac
+done
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SHA="$(git -C "${REPO}" rev-parse --verify --quiet "${REF}^{commit}")" || { echo "deploy: unknown ref ${REF}" >&2; exit 2; }
@@ -60,6 +77,18 @@ DIRTY="$(git -C "${REPO}" status --porcelain | wc -l | tr -d ' ')"
 log() { printf '[deploy %s] %s\n' "$(date +%H:%M:%S)" "$*"; }
 
 log "ref ${REF} -> ${SHORT} \"${SUBJECT}\" (working tree: ${DIRTY} uncommitted paths, NOT deployed)"
+
+GATES_DIR="${BIP_GATES_DIR:-$(cd "${REPO}/../.." && pwd)/out/supervisor/gates}"
+if [[ -e "${GATES_DIR}/${SHORT}.PASS" ]]; then
+  GATED="pass"
+elif [[ "${FORCE_UNGATED}" -eq 1 ]]; then
+  GATED="forced"; log "WARNING --force-ungated: ${SHORT} has no gate PASS in ${GATES_DIR}"
+elif [[ "${DRY_RUN}" -eq 1 ]]; then
+  GATED="none"; log "note: ${SHORT} has no gate PASS yet (a real deploy would refuse)"
+else
+  echo "deploy: ${SHORT} has no gate PASS (${GATES_DIR}/${SHORT}.PASS). Run tools/gate.sh ${SHORT} from the kit root, or pass --force-ungated" >&2
+  exit 1
+fi
 
 EXPORT="$(mktemp -d "${TMPDIR:-/tmp}/bip_deploy.XXXXXX")"
 trap 'rm -rf "${EXPORT}"' EXIT
@@ -126,9 +155,10 @@ done
 # 4-8 on mbp
 SAFE_SUBJECT="${SUBJECT//[^A-Za-z0-9 _:+-]/}"
 # ssh joins argv into one remote command line: quote each argument for the remote shell
-"${SSH[@]}" bash -s -- "${SHA}" "$(printf '%q' "${MODEL_REL}")" "${LOCK_WAIT}" "$(printf '%q' "${SAFE_SUBJECT}")" <<'REMOTE'
+"${SSH[@]}" bash -s -- "${SHA}" "$(printf '%q' "${MODEL_REL}")" "${LOCK_WAIT}" "$(printf '%q' "${SAFE_SUBJECT}")" \
+  "${GATED}" "${DFLAGS_SET}" "$(printf '%q' "${DFLAGS}")" <<'REMOTE'
 set -euo pipefail
-SHA="$1"; MODEL_REL="$2"; LOCK_WAIT="$3"; SUBJECT="$4"; SHORT="${SHA:0:7}"
+SHA="$1"; MODEL_REL="$2"; LOCK_WAIT="$3"; SUBJECT="$4"; GATED="$5"; DFLAGS_SET="$6"; DFLAGS="${7-}"; SHORT="${SHA:0:7}"
 export PATH="/opt/homebrew/bin:$HOME/.local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 ROOT="$HOME/Projects/bip"; C="$HOME/Library/Caches/Bip"; UIDN="$(id -u)"
 NATIVE_SOCK="$C/native.sock"; UI_SOCK="$C/ui.sock"
@@ -180,11 +210,14 @@ U_BUILD="$(uuid_of "$(cd swift && swift build -c release --show-bin-path)/BipNat
 OLD_PID="$(pgrep -u "$UIDN" -f "$DPAT" | head -1 || true)"
 OLD_CMD=""; [ -n "$OLD_PID" ] && OLD_CMD="$(ps -o command= -p "$OLD_PID" || true)"
 OLD_MODEL="$(printf '%s\n' "$OLD_CMD" | sed -n 's/.*--model \([^ ]*\).*/\1/p')"
-FLAGS=()
-if [ -n "$OLD_CMD" ]; then
-  for f in --no-mic --no-tts --offline --online; do case " $OLD_CMD " in *" $f "*) FLAGS+=("$f");; esac; done
+if [ "$DFLAGS_SET" = "1" ]; then
+  FLAGS_STR="$DFLAGS"
+elif [ -n "$OLD_CMD" ]; then
+  FLAGS_STR=""
+  for f in --no-mic --no-tts --offline --online; do case " $OLD_CMD " in *" $f "*) FLAGS_STR="$FLAGS_STR $f";; esac; done
+  FLAGS_STR="${FLAGS_STR# }"
 else
-  FLAGS=(--no-mic --no-tts)
+  FLAGS_STR="--no-mic --no-tts"
 fi
 case "$MODEL_REL" in /*) MODEL="$MODEL_REL";; "~/"*) MODEL="$HOME/${MODEL_REL#\~/}";; *) MODEL="$ROOT/$MODEL_REL";; esac
 if [ ! -f "$MODEL/config.json" ]; then
@@ -202,60 +235,62 @@ done
 echo "owner=deploy ts=$(date +%s)" > "$G/owner"
 trap 'rm -rf "$G"' EXIT
 
+DLOG="$C/daemon.log"; OLOG="$C/overlay.log"
+NPAT='Bip.app/Contents/MacOS/BipNative'; OPAT='overlay/.build/[a-z]*/BipOverlay'
 stop() { # pattern
   local pids; pids="$(pgrep -u "$UIDN" -f "$1" || true)"; [ -z "$pids" ] && return 0
   kill -TERM $pids 2>/dev/null || true
   for _ in $(seq 1 50); do pgrep -u "$UIDN" -f "$1" >/dev/null || return 0; sleep 0.1; done
   kill -KILL $(pgrep -u "$UIDN" -f "$1") 2>/dev/null || true
 }
-start_daemon() { # model flags...
-  local m="$1"; shift
-  local margs=(); [ -n "$m" ] && margs=(--model "$m")
-  # exec + subshell-level redirects: no bash stays behind holding the ssh channel open
-  ( cd "$ROOT" || exit 1
-    HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 PYTHONUNBUFFERED=1 \
-      exec nohup .venv/bin/python -u core/daemon.py ${margs[@]+"${margs[@]}"} --socket "$UI_SOCK" --native-socket "$NATIVE_SOCK" "$@"
-  ) </dev/null >>"$C/qa_daemon.log" 2>&1 &
+launch_app() { # model flags-string: Bip.app in app mode spawns daemon + overlay as ITS children (TCC = Bip.app)
+  local envs=(--env "BIP_DAEMON_FLAGS=$2"); [ -n "$1" ] && envs+=(--env "BIP_MODEL_DIR=$1")
+  echo "=== deploy $SHORT $(date '+%F %T') app-mode flags='$2' ===" >> "$DLOG"
+  open -g -n -a /Applications/Bip.app "${envs[@]}" --args --app </dev/null
 }
-wait_daemon() { # marker-line
+wait_stack() { # daemon.log marker line -> 0 when native.sock + ui.sock + model loaded
   for _ in $(seq 1 240); do
-    if [ -S "$UI_SOCK" ] && tail -n +"$1" "$C/qa_daemon.log" | grep -q '^\[ipc\] Bip core daemon listening'; then
-      tail -n +"$1" "$C/qa_daemon.log" | grep -q '^\[brain\] Loaded' && return 0
-    fi
-    pgrep -u "$UIDN" -f "$DPAT" >/dev/null || return 1
+    if [ -S "$NATIVE_SOCK" ] && [ -S "$UI_SOCK" ] && tail -n +"$1" "$DLOG" | grep -q '^\[brain\] Loaded'; then return 0; fi
+    if (( _ > 20 )) && ! pgrep -u "$UIDN" -f "$NPAT" >/dev/null; then return 1; fi
     sleep 0.25
   done
   return 1
 }
+link_log() { # old qa_*.log readers keep working
+  if [ -f "$C/$1" ] && [ ! -L "$C/$1" ]; then mv "$C/$1" "$C/$1.pre-app-mode"; fi
+  ln -sfn "$2" "$C/$1"
+}
 
-log "[6/8] restart (old daemon pid ${OLD_PID:-none}, flags ${FLAGS[*]:-none}, model $(basename "$(dirname "$(dirname "$MODEL")")")/$(basename "$MODEL"))"
+log "[6/8] restart in app mode (old daemon pid ${OLD_PID:-none}, flags '${FLAGS_STR}', model $(basename "$(dirname "$(dirname "$MODEL")")")/$(basename "$MODEL"))"
 pkill -u "$UIDN" -f 'run_bip_stage.sh' 2>/dev/null && sleep 1 || true
-stop "$DPAT"
-stop 'overlay/.build/[a-z]*/BipOverlay'
-stop 'Bip.app/Contents/MacOS/BipNative'
+stop "$NPAT"          # BipNative's SIGTERM handler also stops the daemon + overlay it spawned
+stop "$DPAT"          # strays started outside Bip.app (SSH nohup, Terminal)
+stop "$OPAT"
 rm -f "$NATIVE_SOCK" "$UI_SOCK"
+touch "$DLOG"; link_log qa_daemon.log daemon.log; link_log qa_overlay.log overlay.log
 
-open -g -n -a /Applications/Bip.app --args --socket "$NATIVE_SOCK" </dev/null
-for _ in $(seq 1 200); do [ -S "$NATIVE_SOCK" ] && break; sleep 0.05; done
-[ -S "$NATIVE_SOCK" ] || { echo "deploy: native.sock did not appear" >&2; exit 1; }
-
-MARK=$(( $(wc -l < "$C/qa_daemon.log" 2>/dev/null || echo 0) + 1 ))
-echo "=== deploy $SHORT $(date '+%F %T') ===" >> "$C/qa_daemon.log"
-start_daemon "$MODEL" ${FLAGS[@]+"${FLAGS[@]}"}
-if ! wait_daemon "$MARK"; then
-  tail -n +"$MARK" "$C/qa_daemon.log" | tail -20 >&2
-  log "ROLLBACK: daemon of $SHORT did not come up; restoring previous core/ and command"
-  stop "$DPAT"
+MARK=$(( $(wc -l < "$DLOG") + 1 ))
+launch_app "$MODEL" "$FLAGS_STR"
+if ! wait_stack "$MARK"; then
+  tail -n +"$MARK" "$DLOG" | tail -20 >&2
+  log "ROLLBACK: stack of $SHORT did not come up; restoring previous core/ and model"
+  stop "$NPAT"; stop "$DPAT"; stop "$OPAT"; rm -f "$NATIVE_SOCK" "$UI_SOCK"
   rm -rf "$ROOT/core" && cp -R "$C/deploy_backup/core" "$ROOT/core"
-  MARK=$(( $(wc -l < "$C/qa_daemon.log") + 1 ))
-  echo "=== rollback after failed $SHORT ===" >> "$C/qa_daemon.log"
-  start_daemon "$OLD_MODEL" ${FLAGS[@]+"${FLAGS[@]}"}
-  wait_daemon "$MARK" || true
-  nohup "$ROOT/overlay/.build/release/BipOverlay" --socket "$UI_SOCK" --no-launch-core </dev/null >>"$C/qa_overlay.log" 2>&1 &
+  MARK=$(( $(wc -l < "$DLOG") + 1 ))
+  launch_app "$OLD_MODEL" "$FLAGS_STR"
+  wait_stack "$MARK" || true
   exit 1
 fi
-nohup "$ROOT/overlay/.build/release/BipOverlay" --socket "$UI_SOCK" --no-launch-core </dev/null >>"$C/qa_overlay.log" 2>&1 &
 sleep 1.5
+
+NPID="$(pgrep -u "$UIDN" -f "$NPAT" | head -1 || true)"
+DPID="$(pgrep -u "$UIDN" -f "$DPAT" | head -1 || true)"
+OPID="$(pgrep -u "$UIDN" -f "$OPAT" | head -1 || true)"
+DPPID="$(ps -o ppid= -p "${DPID:-1}" | tr -d ' ')"; OPPID="$(ps -o ppid= -p "${OPID:-1}" | tr -d ' ')"
+if [ -z "$NPID" ] || [ "$DPPID" != "$NPID" ]; then
+  echo "deploy: daemon $DPID is not a child of BipNative $NPID (ppid $DPPID): TCC would not be Bip.app's" >&2; exit 1
+fi
+PARENTAGE="daemon<-BipNative"; [ "$OPPID" = "$NPID" ] && PARENTAGE="$PARENTAGE,overlay<-BipNative"
 
 log "[7/8] verify"
 VERIFY="$(.venv/bin/python - "$ROOT" "$NATIVE_SOCK" "$UI_SOCK" <<'PY'
@@ -297,25 +332,23 @@ PY
 )" || VERIFY='{"error":"verify script failed"}'
 echo "  $VERIFY"
 
-DPID="$(pgrep -u "$UIDN" -f "$DPAT" | head -1 || true)"
-NPID="$(pgrep -u "$UIDN" -f 'Bip.app/Contents/MacOS/BipNative' | head -1 || true)"
-OPID="$(pgrep -u "$UIDN" -f 'overlay/.build/release/BipOverlay' | head -1 || true)"
-python3 - "$ROOT/DEPLOYED.json" "$SHA" "$SUBJECT" "$MODEL" "$DPID" "$NPID" "$OPID" "$AUTH" "$VERIFY" "${FLAGS[*]:-}" <<'PY'
+python3 - "$ROOT/DEPLOYED.json" "$SHA" "$SUBJECT" "$MODEL" "$DPID" "$NPID" "$OPID" "$AUTH" "$VERIFY" "$FLAGS_STR" "$GATED" "$PARENTAGE" <<'PY'
 import json, sys, time
-p, sha, subj, model, d, n, o, auth, verify, flags = sys.argv[1:]
+p, sha, subj, model, d, n, o, auth, verify, flags, gated, parentage = sys.argv[1:]
 try:
     v = json.loads(verify)
 except ValueError:
     v = {"raw": verify}
 rec = {"sha": sha, "subject": subj, "deployed_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "model": model,
        "daemon_flags": flags.split(), "pids": {"daemon": d, "bipnative": n, "overlay": o},
-       "bip_app_authority": auth, "verify": v}
+       "bip_app_authority": auth, "verify": v, "gate": gated, "parentage": parentage,
+       "launch": "app mode (Bip.app spawns daemon + overlay)", "daemon_log": "~/Library/Caches/Bip/daemon.log"}
 open(p, "w").write(json.dumps(rec, indent=2) + "\n")
 PY
 CDHASH="$(codesign -dvvv /Applications/Bip.app 2>&1 | awk -F= '/^CDHash=/{h=$2} END{print h}')"
-printf 'sha=%s at=%s model=%s bipnative_cdhash=%s daemon_pid=%s subject=%s\n' \
-  "$SHA" "$(date '+%FT%T%z')" "$MODEL" "$CDHASH" "$DPID" "$SUBJECT" > "$ROOT/DEPLOYED"
-echo "$(date '+%F %T') $SHORT model=$MODEL daemon=$DPID native=$NPID overlay=$OPID verify=$VERIFY" >> "$C/deploy.log"
+printf 'sha=%s at=%s model=%s bipnative_cdhash=%s daemon_pid=%s gate=%s launch=app-mode flags=%s subject=%s\n' \
+  "$SHA" "$(date '+%FT%T%z')" "$MODEL" "$CDHASH" "$DPID" "$GATED" "${FLAGS_STR// /,}" "$SUBJECT" > "$ROOT/DEPLOYED"
+echo "$(date '+%F %T') $SHORT gate=$GATED $PARENTAGE model=$MODEL daemon=$DPID native=$NPID overlay=$OPID verify=$VERIFY" >> "$C/deploy.log"
 
 log "[8/8] RUNNING ON MBP: $SHORT \"$SUBJECT\""
 ps -o pid=,lstart=,command= -p "${DPID:-1}","${NPID:-1}","${OPID:-1}" | cut -c1-200 | sed 's/^/  /'
