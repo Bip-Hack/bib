@@ -259,3 +259,26 @@ def test_bip_harness_without_model_falls_back_to_engine_pipeline(engine: dict[st
         body = client.post("/api/command", json={"prompt": "open calculator", "voice_enabled": False}).json()
     assert body.get("ax_backend") != "bip-native"
     assert body.get("routing_reason") != "bip_executor"
+
+
+def test_failed_harness_tool_is_reported_not_retried_elsewhere(engine: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    from bip_executor import BipToolStep, BipTurnResult
+
+    async def _missing_app(_text: str, **_kw: Any) -> Any:
+        return BipTurnResult(
+            ok=True,
+            steps=[BipToolStep(tool="open_app", args={"app": "Spotify"}, status="error", detail="not found", ms=37.0)],
+            spoken=["I looked everywhere, no Spotify here."],
+        )
+
+    async def _must_not_run(*_a: Any, **_kw: Any):
+        raise AssertionError("engine pipeline must not take over a failed harness tool")
+
+    monkeypatch.setattr(server.bip_executor, "should_route", lambda _p: True)
+    monkeypatch.setattr(server.bip_executor, "run_turn", _missing_app)
+    monkeypatch.setattr(server, "query_local_llm", _must_not_run)
+    with TestClient(server.app) as client:
+        body = client.post("/api/command", json={"prompt": "open spotify", "voice_enabled": False}).json()
+    assert body["executed"] is False
+    assert body["speech"] == "I looked everywhere, no Spotify here."
+    assert body["routing_reason"] == "bip_executor"

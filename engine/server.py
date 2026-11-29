@@ -1811,8 +1811,9 @@ async def _run_system_control_turn(
 async def _run_bip_harness_turn(req: "CommandRequest", *, spicy: bool, started: float) -> dict[str, Any] | None:
     """Run one command through the Bip daemon (Distil Iter 5 2B executor + firewall + BipNative).
 
-    Returns None, so the engine's own pipeline answers, when the harness did nothing visible
-    (no model loaded, no tool ran, or every tool failed).
+    Returns None, so the engine's own pipeline answers, only when the harness ran no tool at all
+    (for example with no model loaded). A tool that ran and failed ("no Spotify here") is reported
+    as it is: a second executor must not turn an honest failure into a guess.
     """
     await hub.broadcast(
         {
@@ -1834,8 +1835,8 @@ async def _run_bip_harness_turn(req: "CommandRequest", *, spicy: bool, started: 
         print(f"[bip-executor] falling back to engine pipeline: {result.error}")
         return None
     executed = result.executed_steps
-    if result.confirm is None and not executed and not any(step.status == "denied" for step in result.steps):
-        print(f"[bip-executor] nothing executed for {req.prompt!r}; engine pipeline takes over")
+    if result.confirm is None and not result.steps:
+        print(f"[bip-executor] no tool ran for {req.prompt!r}; engine pipeline takes over")
         return None
 
     tools = [
