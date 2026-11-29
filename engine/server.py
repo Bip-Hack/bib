@@ -50,6 +50,7 @@ try:
     from .intent import classify_turn, detect_language, is_conversational_question, is_vague_reference, needs_screen_context, strip_wake_name
     from .bip_executor import BIP_EXECUTOR_LABEL, BipExecutor, BipTurnResult
     from .system_control import SystemControl, SystemControlOutcome
+    from .screen_reader import SCREEN_READ_INSTRUCTION, ScreenRead, ScreenReader, is_screen_read_request
     from .persona import (
         BIB_NAME,
         BIB_SPICY_SYSTEM_PROMPT,
@@ -133,6 +134,7 @@ except ImportError:
     from intent import classify_turn, detect_language, is_conversational_question, is_vague_reference, needs_screen_context, strip_wake_name
     from bip_executor import BIP_EXECUTOR_LABEL, BipExecutor, BipTurnResult
     from system_control import SystemControl, SystemControlOutcome
+    from screen_reader import SCREEN_READ_INSTRUCTION, ScreenRead, ScreenReader, is_screen_read_request
     from persona import (
         BIB_NAME,
         BIB_SPICY_SYSTEM_PROMPT,
@@ -1711,6 +1713,7 @@ def _prune_expired_pending_actions() -> None:
 # ---------------------------------------------------------------------------
 
 system_control = SystemControl()
+screen_reader = ScreenReader()
 bip_executor = BipExecutor()
 
 
@@ -1809,6 +1812,97 @@ async def _finish_executor_turn(req: "CommandRequest", event: dict[str, Any], *,
     except Exception as exc:
         print(f"[plov-telemetry] failed to log executor action: {exc}")
     return {"ok": True, **event, "exec_result": {"tools": event.get("tools", [])}}
+
+
+_SCREEN_INJECTION_LINE_SPICY = (
+    "Nope. That text is trying to give me orders, so I'm not reading that shit out or acting on it."
+)
+_SCREEN_INJECTION_LINE_CLEAN = "That text contains instructions aimed at me, so I won't read it out or act on it."
+
+
+async def _answer_from_screen(prompt: str, read: ScreenRead, *, spicy: bool) -> tuple[str, float, str]:
+    """BIP's persona answers from the text Bip's AX snapshot read; returns (reply, llm_ms, model label)."""
+    chat_url, chat_tier = await resolve_chat_endpoint()
+    model_label = (
+        Path(str(model_router.resolve_8b_model_path() or "Qwen3.5-4B")).stem if chat_tier == DEEP_TIER else DEFAULT_MODEL_NAME
+    )
+    payload: dict[str, Any] = {
+        "model": "local",
+        "temperature": 0.3,
+        "top_p": 0.9,
+        "top_k": 20,
+        "max_tokens": 180,
+        "stream": False,
+        "cache_prompt": True,
+        "chat_template_kwargs": {"enable_thinking": False},
+        "messages": build_chat_messages(
+            f"{prompt}\n({SCREEN_READ_INSTRUCTION})",
+            screen_context=read.context(),
+            spicy_mode=spicy,
+        ),
+    }
+    t0 = time.perf_counter()
+    client = http_client or httpx.AsyncClient(timeout=30.0)
+    try:
+        resp = await client.post(f"{chat_url.rstrip('/')}/v1/chat/completions", json=payload, timeout=30.0)
+    finally:
+        if client is not http_client:
+            await client.aclose()
+    llm_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+    if resp.status_code != 200:
+        return "", llm_ms, model_label
+    raw = str(resp.json()["choices"][0]["message"].get("content") or "")
+    reply = ChatHonestyGuard(spicy_mode=spicy).filter_text(clean_spoken_reply(_strip_think_block(raw)))
+    return reply, llm_ms, model_label
+
+
+async def _run_screen_read_turn(req: "CommandRequest", *, spicy: bool, started: float) -> dict[str, Any] | None:
+    """"Read the chat" / "what does this message say": Bip's Electron-aware AX snapshot, then BIP answers.
+
+    Returns None when BipNative is not running, so the engine's own screen path still answers."""
+    if not screen_reader.available():
+        return None
+    read = await screen_reader.read(pid=req.pid, app=req.app, goal=req.prompt)
+    tool = {
+        "tool": "read_screen",
+        "args": {"app": read.app, "pid": req.pid},
+        "status": "ok" if read.ok else "error",
+        "detail": f"{read.elements} elements, electron={'on' if read.electron else 'off'}, {len(read.text)} chars",
+        "ms": 0.0,
+    }
+    llm_ms = 0.0
+    model = "Bip AX read (BipNative)"
+    if read.injection_rules:
+        speech = _SCREEN_INJECTION_LINE_SPICY if spicy else _SCREEN_INJECTION_LINE_CLEAN
+        tool["status"] = "denied"
+        tool["detail"] = "prompt injection: " + ", ".join(read.injection_rules[:3])
+        ok = False
+    elif not read.ok:
+        where = read.app or "this window"
+        speech = spicy_failure(f"I can't read any text in {where} right now.", spicy_mode=spicy)
+        ok = False
+    else:
+        speech, llm_ms, model = await _answer_from_screen(req.prompt, read, spicy=spicy)
+        ok = bool(speech)
+        if not ok:
+            speech = spicy_failure("I read the screen but my brain didn't answer. Ask me again.", spicy_mode=spicy)
+    event = _executor_result_event(
+        req,
+        action="answer",
+        speech=speech,
+        ok=ok,
+        executed=False,
+        routing_reason="screen_read",
+        latency_ms=round((time.perf_counter() - started) * 1000.0, 2),
+        exec_ms=0.0,
+        model=model,
+        tools=[tool],
+        spicy=spicy,
+    )
+    event["llm_ms"] = llm_ms
+    event["source_label"] = "Offline · Bip AX read"
+    event["screen_read"] = {"app": read.app, "window": read.window, "chars": len(read.text), "electron": read.electron}
+    return await _finish_executor_turn(req, event, success=ok)
 
 
 async def _run_system_control_turn(
@@ -3203,6 +3297,18 @@ async def run_command_endpoint(req: CommandRequest) -> Any:
         )
         if system_result is not None:
             return system_result
+
+    # Reading what is on screen ("read the chat", "what does this message say", "summarize my screen") uses
+    # Bip's AX snapshot, which turns on Electron accessibility (Discord, Slack, VS Code) and reads 200
+    # elements; BIP's persona answers from that text.
+    if effective_teach_mode is not True and req.lasso_rect is None and is_screen_read_request(req.prompt):
+        read_result = await _run_screen_read_turn(
+            req,
+            spicy=persona_state.spicy_mode if req.spicy_mode is None else bool(req.spicy_mode),
+            started=time.perf_counter(),
+        )
+        if read_result is not None:
+            return read_result
 
     # Hop 1: deterministic sub-100 ms app-launch fast path BEFORE Bip executor, browser mode, teach mode, or any LLM.
     # Installed apps launch immediately via NSWorkspace; uninstalled apps let Andrii's Bip executor try next
@@ -6102,6 +6208,14 @@ async def _iter_voice_stream_turn(req: VoiceStreamTurnRequest):
     if intent.kind == "chat" and system_control.owns(intent.prompt):
         # "it's still on" right after a Wi-Fi/volume change re-checks and retries; it is not banter.
         intent = type(intent)("action", intent.prompt, "system_control_followup")
+    if (
+        intent.kind in {"chat", "clarify"}
+        and req.lasso_rect is None
+        and is_screen_read_request(intent.prompt)
+        and screen_reader.available()
+    ):
+        # "Read the chat" by voice takes the same Bip AX read lane as typed input.
+        intent = type(intent)("action", intent.prompt, "screen_read")
     effective_spicy = persona_state.spicy_mode
 
     if intent.kind == "chat":

@@ -348,8 +348,12 @@ class NativeToolClient:
         return self.socket_path.exists()
 
     async def execute(self, tool: str, args: dict[str, Any]) -> dict[str, Any]:
+        return await self.call("execute_tool", {"tool": tool, "args": args})
+
+    async def call(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
+        """One JSON-RPC request (`execute_tool`, `snapshot`, ...); the result dict or {"ok": False, "error"}."""
         req_id = f"rpc_{uuid.uuid4().hex[:10]}"
-        envelope = {"id": req_id, "method": "execute_tool", "params": {"tool": tool, "args": args}}
+        envelope = {"id": req_id, "method": method, "params": params}
         try:
             reader, writer = await asyncio.wait_for(
                 asyncio.open_unix_connection(str(self.socket_path), limit=4 * 1024 * 1024), timeout=1.0
