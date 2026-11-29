@@ -135,6 +135,7 @@ struct OverlayCanvasView: View {
                     hasAnswerOrPanel: hasAnswerOrPanelForEdgeGlow,
                     isSafetyFreeze: isSafetyFreeze,
                     notchLocalRect: localNotchRect,
+                    notchSilhouette: state.notchSilhouette,
                     panelLocalRect: localPanelRect,
                     edge: state.dockMode == .notch ? state.notchEdge : .top,
                     isFloatingFreely: state.dockMode == .notch && state.isNotchFloating,
@@ -148,6 +149,7 @@ struct OverlayCanvasView: View {
                 // or Base-vs-BIP beams render on their window/screen frame.
                 if isSafetyFreeze || (!panelOwnsGlow && (mappedWindowRect != nil || state.beamMode == .base)) {
                     perimeterOrWindowBeam
+                        .mask { notchCutoutMask }
                         .transition(.opacity)
                 }
 
@@ -295,6 +297,25 @@ struct OverlayCanvasView: View {
             screenFrame: screenFrame,
             primaryScreenHeight: primaryScreenHeight
         )
+    }
+
+    /// The whole screen except BIP's docked body. This window sits above the notch, so
+    /// perimeter light would otherwise paint a line across the black band that the
+    /// camera housing next to it can never show.
+    @ViewBuilder
+    private var notchCutoutMask: some View {
+        if let rect = localNotchRect, let silhouette = state.notchSilhouette, !state.isNotchFloating {
+            ZStack(alignment: .topLeading) {
+                Rectangle()
+                silhouette.shape
+                    .frame(width: rect.width, height: rect.height)
+                    .offset(x: rect.minX, y: rect.minY)
+                    .blendMode(.destinationOut)
+            }
+            .compositingGroup()
+        } else {
+            Rectangle()
+        }
     }
 
     @ViewBuilder

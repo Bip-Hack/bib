@@ -280,6 +280,42 @@ public enum NotchLayout {
         )
     }
 
+    /// Below this much glass under the black band, the body is drawn solid black: a few
+    /// points of frosted lip under the menu bar read as a grey smear, not as glass.
+    public static let minimumGlassDepth: CGFloat = 16
+    /// Menu bar height assumed when the menu bar is auto-hidden and the screen reports none.
+    public static let fallbackMenuBarHeight: CGFloat = 24
+
+    /// Depth, in points from the bezel, that a body welded to the top edge keeps pure `#000`.
+    ///
+    /// The band is the hardware notch's height when the body is joined to one (on notch Macs
+    /// that is the menu bar's height), otherwise the menu bar's height, so the body reads as
+    /// one piece of black with the camera housing and the menu bar line. The black-to-glass
+    /// melt starts only below it. Returns `nil` for side and bottom edges, which have no menu
+    /// bar to match and keep their own proportional melt.
+    public static func solidBandDepth(
+        edge: NotchEdge,
+        cutout: HardwareCutout?,
+        menuBarHeight: CGFloat,
+        bodyDepth: CGFloat
+    ) -> CGFloat? {
+        guard edge == .top, bodyDepth > 0 else { return nil }
+        let menuBar = menuBarHeight > 0 ? menuBarHeight : fallbackMenuBarHeight
+        let band = cutout?.height ?? menuBar
+        guard bodyDepth - band >= minimumGlassDepth else { return bodyDepth }
+        return band
+    }
+
+    /// Where, as fractions of the body's depth from the bezel, a welded body's iridescent rim
+    /// fades in. The rim stays out of the black band so the band never glows next to the
+    /// camera housing; a body that is all band keeps only a short glow along its lower edge.
+    public static func rimFadeRange(bandDepth: CGFloat, bodyDepth: CGFloat) -> ClosedRange<CGFloat> {
+        let depth = max(1, bodyDepth)
+        let end = min(depth, bandDepth + 10)
+        let start = max(0, min(bandDepth, end - 5))
+        return (start / depth)...(end / depth)
+    }
+
     /// The hover region around the folded tab is larger than the tab itself.
     public static let foldedHotZone: CGFloat = 12
 

@@ -11,6 +11,8 @@ import SwiftUI
 /// (`OverlayWindow` Metal SDF glow, `BibNotchPanel`, `KeyableCommandPanel` `NSVisualEffectView`)
 /// composited by macOS WindowServer over Light and Dark desktop scenes, capturing both
 /// PNG stills and H.264 MP4 recordings without requiring Screen Recording TCC permission.
+/// `BIP_LIVE_VERIFY_MODE` picks `stills`, `videos`, `notch-drag`, `all` (those three), or
+/// `notch-band` (the top band at hardware-notch height in every presentation).
 @MainActor
 final class BipLiveVerifyRunner {
     enum WallpaperTheme: String, CaseIterable {
@@ -65,6 +67,9 @@ final class BipLiveVerifyRunner {
             }
             if mode == "notch-drag" || mode == "all" {
                 await runNotchDragSuite()
+            }
+            if mode == "notch-band" {
+                await runNotchBandSuite()
             }
             pointerWindow?.orderOut(nil)
             backdropWindow?.orderOut(nil)
@@ -274,6 +279,99 @@ final class BipLiveVerifyRunner {
         state.syncNotchActivity()
         try? await Task.sleep(for: .milliseconds(620))
         captureStills(prefix: "side-dock-07-left-edge")
+    }
+
+    // MARK: - Notch Top Band Suite (solid black at hardware-notch height, glass only below)
+
+    /// Every presentation that touches the top bezel, over light and dark desktops with a
+    /// physical camera housing drawn behind the panel, so a still proves the band at
+    /// menu-bar height reads as one piece of black with the hardware notch.
+    private func runNotchBandSuite() async {
+        notchController.suspendsPointerTracking = true
+        defer { notchController.suspendsPointerTracking = false }
+
+        for theme in WallpaperTheme.allCases {
+            for simulateNotch in [true, false] {
+                installBackdrop(theme: theme, showsHardwareCutout: simulateNotch)
+                let placement = simulateNotch ? "notch" : "top"
+                let prefix = "band-\(theme.rawValue)-\(placement)"
+
+                resetScene(simulateNotch: simulateNotch, edge: .top)
+                notchController.collapse()
+                state.syncNotchActivity()
+                try? await Task.sleep(for: .milliseconds(700))
+                captureNotchCrop(name: "\(prefix)-1-folded")
+
+                state.handleNotchEvent(.hoverEntered)
+                state.syncNotchActivity()
+                try? await Task.sleep(for: .milliseconds(700))
+                captureNotchCrop(name: "\(prefix)-2-peek")
+                state.handleNotchEvent(.hoverExited)
+
+                state.isVoiceListening = true
+                state.voiceInputLevel.update(rms: 0.06)
+                BibAudioLevelMeter.shared.push(rms: 0.06)
+                state.syncNotchActivity()
+                try? await Task.sleep(for: .milliseconds(700))
+                captureNotchCrop(name: "\(prefix)-3-listening")
+
+                resetScene(simulateNotch: simulateNotch, edge: .top)
+                state.handleNotchEvent(.expand)
+                state.syncNotchActivity()
+                try? await Task.sleep(for: .milliseconds(800))
+                captureNotchCrop(name: "\(prefix)-4-open")
+
+                resetScene(simulateNotch: simulateNotch, edge: .top)
+                notchController.refreshBackdropSample()
+                state.panelSession.setUserText("What's on my calendar?", live: false)
+                state.panelSession.setBibText("Two meetings after lunch, then you're free.", revealInstantly: true)
+                state.panelSession.finishBibTurn()
+                state.isNotchAnswerVisible = true
+                state.syncNotchActivity()
+                try? await Task.sleep(for: .milliseconds(800))
+                captureNotchCrop(name: "\(prefix)-5-answer")
+            }
+        }
+        resetScene(simulateNotch: false, edge: .top)
+    }
+
+    /// The top-centre of the screen around the notch, plus a 4x nearest-neighbour zoom of the
+    /// band itself so a one-point seam at menu-bar height is visible in review.
+    private func captureNotchCrop(name: String) {
+        guard let screen = NSScreen.main ?? NSScreen.screens.first else { return }
+        let fullBounds = CGRect(x: 0, y: 0, width: screen.frame.width, height: screen.frame.height)
+        guard let fullImage = Self.captureScreenCGImage(bounds: fullBounds) else { return }
+        let scale = CGFloat(fullImage.width) / max(1, screen.frame.width)
+        let cropW = min(CGFloat(fullImage.width), 720 * scale)
+        let cropH = min(CGFloat(fullImage.height), 240 * scale)
+        let cropRect = CGRect(
+            x: ((CGFloat(fullImage.width) - cropW) / 2).rounded(),
+            y: 0,
+            width: cropW.rounded(),
+            height: cropH.rounded()
+        )
+        if let cropped = fullImage.cropping(to: cropRect) {
+            savePNG(cropped, to: outputDirectory.appendingPathComponent("\(name).png"))
+        }
+        let zoomW = (300 * scale).rounded()
+        let zoomH = (56 * scale).rounded()
+        let zoomRect = CGRect(x: ((CGFloat(fullImage.width) - zoomW) / 2).rounded(), y: 0, width: zoomW, height: zoomH)
+        if let band = fullImage.cropping(to: zoomRect),
+           let context = CGContext(
+               data: nil,
+               width: band.width * 4,
+               height: band.height * 4,
+               bitsPerComponent: 8,
+               bytesPerRow: 0,
+               space: CGColorSpace(name: CGColorSpace.sRGB)!,
+               bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+           ) {
+            context.interpolationQuality = .none
+            context.draw(band, in: CGRect(x: 0, y: 0, width: band.width * 4, height: band.height * 4))
+            if let zoomed = context.makeImage() {
+                savePNG(zoomed, to: outputDirectory.appendingPathComponent("\(name)-zoom.png"))
+            }
+        }
     }
 
     // MARK: - 60 fps Live Video Recordings (Listening -> Thinking -> Answer Collapse + Freeze)

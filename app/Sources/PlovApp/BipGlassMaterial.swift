@@ -154,7 +154,7 @@ struct BipNotchToGlassBackground: View {
     var isWeldedToBezel: Bool = true
     /// Optional continuous bezel-weld factor (`0` = floating glass pebble, `1` = pure `#000000` notch weld).
     var weldAmount: Double? = nil
-    /// Fraction (`0...0.6`) of the surface along `edge` kept solid black (e.g. the camera cutout band).
+    /// Fraction (`0...1`) of the surface along `edge` kept solid black (e.g. the camera cutout band).
     var solidNotchFraction: CGFloat = 0.0
     var backdropLuminance: Double = 0.24
     var backdropTint: BipRGB = BipRGB(red: 0.18, green: 0.22, blue: 0.30)
@@ -186,9 +186,12 @@ struct BipNotchToGlassBackground: View {
             reduceTransparency: reduceTransparency
         )
         let pts = gradientPoints
-        let hold = min(max(0, Double(solidNotchFraction) * weld), 0.55)
-        let shoulderLoc = min(0.84, hold + 0.12 + 0.04 * weld)
-        let midLoc = min(0.93, shoulderLoc + 0.30)
+        // The melt starts exactly at the band's lower edge. When the band fills most of the
+        // surface, the shoulder and mid stops share what is left below it instead of piling up
+        // at fixed caps, so a body pulled out of the notch eases from solid black into glass.
+        let hold = min(max(0, Double(solidNotchFraction) * weld), 1)
+        let shoulderLoc = hold <= 0.68 ? hold + 0.12 + 0.04 * weld : hold + (1 - hold) * 0.5
+        let midLoc = shoulderLoc <= 0.63 ? shoulderLoc + 0.30 : shoulderLoc + (1 - shoulderLoc) * 0.81
 
         ZStack {
             if !reduceTransparency {
@@ -259,6 +262,9 @@ struct BipIridescentRim<S: Shape>: View {
     var isDanger: Bool = false
     var lineWidth: CGFloat = 1.25
     var innerGlowWidth: CGFloat = 6.5
+    /// Fractions from the welded edge over which the rim fades in, keeping it out of a solid
+    /// black band (`NotchLayout.rimFadeRange`). `nil` keeps the short bezel-seam fade.
+    var bandFade: ClosedRange<CGFloat>? = nil
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.bipSnapshotTime) private var snapshotTime
@@ -354,17 +360,30 @@ struct BipIridescentRim<S: Shape>: View {
             }
             let topOpacity = 1.0 - strength
             let shoulderOpacity = 1.0 - 0.35 * strength
-            LinearGradient(
-                stops: [
-                    .init(color: .black.opacity(topOpacity), location: 0.00),
-                    .init(color: .black.opacity(topOpacity), location: 0.05),
-                    .init(color: .black.opacity(shoulderOpacity), location: 0.16),
-                    .init(color: .black, location: 0.30),
-                    .init(color: .black, location: 1.00)
-                ],
-                startPoint: start,
-                endPoint: end
-            )
+            if let bandFade {
+                LinearGradient(
+                    stops: [
+                        .init(color: .black.opacity(topOpacity), location: 0.00),
+                        .init(color: .black.opacity(topOpacity), location: bandFade.lowerBound),
+                        .init(color: .black, location: bandFade.upperBound),
+                        .init(color: .black, location: 1.00)
+                    ],
+                    startPoint: start,
+                    endPoint: end
+                )
+            } else {
+                LinearGradient(
+                    stops: [
+                        .init(color: .black.opacity(topOpacity), location: 0.00),
+                        .init(color: .black.opacity(topOpacity), location: 0.05),
+                        .init(color: .black.opacity(shoulderOpacity), location: 0.16),
+                        .init(color: .black, location: 0.30),
+                        .init(color: .black, location: 1.00)
+                    ],
+                    startPoint: start,
+                    endPoint: end
+                )
+            }
         } else {
             Color.black
         }

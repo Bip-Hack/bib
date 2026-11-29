@@ -441,6 +441,10 @@ final class BibNotchController {
         guard let panel, let screen = activeMotion ? (dragScreen ?? currentScreen()) : currentScreen() else { return }
         let screenCutout = cutout(for: screen)
         model.targetCutout = screenCutout
+        let menuBar = screen.bibMenuBarHeight
+        if model.menuBarDepth != menuBar {
+            model.menuBarDepth = menuBar
+        }
 
         if activeMotion || model.isFloating {
             let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
@@ -535,10 +539,13 @@ final class BibNotchController {
         if state.isNotchFloating != floatingNow {
             state.isNotchFloating = floatingNow
         }
-        guard isStarted, let appKitBody = bodyFrame, let primaryHeight = NSScreen.screens.first?.frame.height else {
+        guard isStarted, let panel, let primaryHeight = NSScreen.screens.first?.frame.height else {
             state.notchScreenRect = nil
+            state.notchSilhouette = nil
             return
         }
+        let regions = BibNotchScene.regions(state: state, model: model)
+        let appKitBody = NotchLayout.globalRect(regions.body, panelFrame: panel.frame)
         let cgRect = CGRect(
             x: appKitBody.minX,
             y: primaryHeight - appKitBody.maxY,
@@ -547,6 +554,16 @@ final class BibNotchController {
         )
         if state.notchScreenRect != cgRect {
             state.notchScreenRect = cgRect
+        }
+        let silhouette = NotchSilhouette(
+            edge: model.usesFloatingCanvas ? .top : model.edge,
+            flareRadius: regions.morph.flareRadius,
+            cornerRadius: regions.morph.farCornerRadius,
+            bezelHidden: regions.morph.bezelHidden,
+            bezelCornerRadius: regions.morph.bezelCornerRadius
+        )
+        if state.notchSilhouette != silhouette {
+            state.notchSilhouette = silhouette
         }
     }
 
@@ -1447,6 +1464,12 @@ extension NSScreen {
         else { return nil }
         let uuid = unmanaged.takeRetainedValue()
         return CFUUIDCreateString(nil, uuid) as String
+    }
+
+    /// The menu bar's height on this display, or `0` while it is auto-hidden. On notch Macs
+    /// this equals the camera housing's height.
+    var bibMenuBarHeight: CGFloat {
+        max(0, frame.maxY - visibleFrame.maxY)
     }
 
     var bibHardwareCutout: HardwareCutout? {
