@@ -168,6 +168,11 @@ def test_env_fallback_number_counts_as_already_set() -> None:
     assert store.changes_needing_2fa({"vonage_phone": ""}, env_phone=env_phone, now=later) == []
     assert store.changes_needing_2fa({"vonage_phone": env_phone}, env_phone=env_phone, now=later) == []
 
+    # Writing the env number itself keeps the target, so it must not reopen the edit window.
+    store.update({"vonage_phone": env_phone}, env_phone=env_phone)
+    assert store._phone_changed_at + settings_module.PHONE_EDIT_GRACE_SEC + 1 == later
+    assert store.changes_needing_2fa({"vonage_phone": "+12025550199"}, env_phone=env_phone, now=later) == ["vonage_phone"]
+
 
 def test_first_sync_is_trusted_and_strengthening_never_needs_2fa() -> None:
     store = server.EngineSettingsStore()

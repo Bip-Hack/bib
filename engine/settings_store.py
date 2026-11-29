@@ -244,7 +244,7 @@ class EngineSettingsStore:
             guarded.append("approval_policy")
         return guarded
 
-    def update(self, patch: dict[str, Any]) -> dict[str, Any]:
+    def update(self, patch: dict[str, Any], *, env_phone: str = "") -> dict[str, Any]:
         """Apply a partial settings dictionary with safe validation and clamping."""
         if patch.get("hotkey_behavior") in ("auto", "hold", "toggle"):
             self.hotkey_behavior = patch["hotkey_behavior"]
@@ -293,8 +293,12 @@ class EngineSettingsStore:
         if patch.get("approval_policy") in ("always", "risky_only"):
             self.approval_policy = patch["approval_policy"]
         if isinstance(patch.get("vonage_phone"), str) and patch["vonage_phone"].strip() != self.vonage_phone:
-            self.vonage_phone = patch["vonage_phone"].strip()
-            self._phone_changed_at = time.monotonic()
+            new_phone = patch["vonage_phone"].strip()
+            # Only a real change of the effective 2FA number opens the edit window; writing the
+            # env fallback number itself must not, or it would unlock re-pointing for free.
+            if (new_phone or env_phone) != (self.vonage_phone or env_phone):
+                self._phone_changed_at = time.monotonic()
+            self.vonage_phone = new_phone
         if "dry_run" in patch and patch["dry_run"] is not None:
             self.dry_run = bool(patch["dry_run"])
 

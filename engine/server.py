@@ -5992,7 +5992,7 @@ async def update_settings(req: SettingsUpdateRequest) -> dict[str, Any]:
         patch.pop(field_name, None)
     if requires_2fa:
         print(f"[plov-guard] settings change to {requires_2fa} ignored: needs a verified 2FA request")
-    updated = settings_store.update(patch)
+    updated = settings_store.update(patch, env_phone=twofa_gate.env_target_number)
 
     # Apply live changes across engine subsystems.
     voice_daemon.offline_only = settings_store.offline_only
