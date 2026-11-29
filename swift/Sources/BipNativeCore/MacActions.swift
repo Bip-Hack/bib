@@ -1898,6 +1898,7 @@ public final class MacActions: @unchecked Sendable {
             return click(ref: ref, snapshotId: snapshotId, start: start)
 
         case "type_text":
+            activateUserAppIfRemoteChromeFront()
             guard let ref = args["ref"]?.stringValue,
                   let text = args["text"]?.stringValue else {
                 return fail(tool, start, "Missing required arguments: ref, text")
@@ -1907,6 +1908,7 @@ public final class MacActions: @unchecked Sendable {
             return typeText(ref: ref, text: text, submit: submit, snapshotId: snapshotId, allowSecure: allowSecure, start: start)
 
         case "press_keys":
+            activateUserAppIfRemoteChromeFront()
             guard let keys = args["keys"]?.stringValue, !keys.isEmpty else {
                 return fail(tool, start, "Missing required argument: keys")
             }
@@ -1973,6 +1975,7 @@ public final class MacActions: @unchecked Sendable {
             return clickPoint(x: x, y: y, button: button, start: start)
 
         case "type_raw":
+            activateUserAppIfRemoteChromeFront()
             guard let text = args["text"]?.stringValue else {
                 return fail(tool, start, "Missing required argument: text")
             }
@@ -2034,6 +2037,22 @@ public final class MacActions: @unchecked Sendable {
     }
 
     // MARK: - The user's Chrome (personal profile, main process; never Default, never a --user-data-dir Chrome)
+
+    /// 29.11 live: the T3 remote window (a --user-data-dir Chrome) can hold keyboard focus while the user's real
+    /// app is right behind it; keys and text then landed in T3. Before any keyboard tool, bring the user's app
+    /// (the same one the snapshot reports) to the front. No-op in every other case.
+    private func activateUserAppIfRemoteChromeFront() {
+        let focusedPid = AXReader.systemWideFocusedAppPid() ?? NSWorkspace.shared.frontmostApplication?.processIdentifier
+        guard let focusedPid, let focused = NSRunningApplication(processIdentifier: focusedPid),
+              focused.bundleIdentifier == ChromeProfile.bundleId else { return }
+        let ps = chromePsOutput()
+        guard ChromeProfile.mainPid(psOutput: ps) != nil,
+              !ChromeProfile.isMainChrome(pid: focusedPid, psOutput: ps),
+              let target = axReader.resolveFrontmostUserApp()?.app,
+              target.processIdentifier != focusedPid else { return }
+        target.activate(options: [.activateAllWindows])
+        for _ in 0..<25 where AXReader.systemWideFocusedAppPid() != target.processIdentifier { usleep(20_000) }
+    }
 
     private func chromePsOutput() -> String {
         (try? SafeProcessRunner.run(executablePath: "/bin/ps", arguments: ["-axo", "pid=,command="], timeoutSec: 2.0))?.stdout ?? ""
