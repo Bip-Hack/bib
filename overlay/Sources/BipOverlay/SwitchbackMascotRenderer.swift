@@ -828,6 +828,129 @@ private struct SwitchbackMascotPainter {
         )
     }
 
+    private struct BehaviorOverlay {
+        var flipX: Double = 1.0
+        var offsetY: Double = 0.0
+        var extraRotDeg: Double = 0.0
+        var spinDeg: Double = 0.0
+        var scaleX: Double = 1.0
+        var scaleY: Double = 1.0
+        var eyeScaleMultiplier: Double = 1.0
+        var extraGazeX: Double = 0.0
+        var extraEarDeg: Double = 0.0
+        var extraArmLDeg: Double = 0.0
+        var extraArmRDeg: Double = 0.0
+        var yawnOpen: Double = 0.0
+        var shadowScale: Double = 1.0
+        var shadowAlpha: Double = 1.0
+    }
+
+    private func behaviorOverlay() -> BehaviorOverlay {
+        var overlay = BehaviorOverlay()
+        let age = context.behaviorAge
+        let t = context.time
+
+        // Smooth horizontal flip when facing left (`facing < -0.05`); neutral & right stay `+1.0`.
+        if context.facing < -0.05 {
+            let u = Self.clamp((-context.facing - 0.05) / 0.30, 0.0, 1.0)
+            let raw = 1.0 - 2.0 * u
+            overlay.flipX = raw >= 0.0 ? max(0.22, raw) : min(-0.22, raw)
+        }
+
+        switch context.behavior {
+        case .none:
+            break
+
+        case .walking:
+            let phase = age * 9.5
+            let hop = abs(sin(phase))
+            overlay.offsetY = -hop * 5.2
+            overlay.extraRotDeg = sin(phase) * 4.2
+            overlay.scaleX = 1.0 + (1.0 - hop) * 0.045 - hop * 0.03
+            overlay.scaleY = 1.0 - (1.0 - hop) * 0.045 + hop * 0.045
+            overlay.extraEarDeg = sin(phase * 1.1) * 5.5
+            overlay.extraArmLDeg = sin(phase) * 14.0
+            overlay.extraArmRDeg = -sin(phase) * 14.0
+            overlay.shadowScale = 1.0 - hop * 0.16
+            overlay.shadowAlpha = 1.0 - hop * 0.25
+
+        case .lookingAround:
+            let scan = sin(age * 2.6)
+            overlay.extraRotDeg = scan * 4.5
+            overlay.extraGazeX = scan * 2.2
+            overlay.extraEarDeg = scan * 4.0
+
+        case .celebrating:
+            let bounce = abs(sin(age * 11.0))
+            overlay.offsetY = -bounce * 7.5
+            overlay.scaleX = 1.0 - bounce * 0.05 + (1.0 - bounce) * 0.05
+            overlay.scaleY = 1.0 + bounce * 0.07 - (1.0 - bounce) * 0.05
+            overlay.eyeScaleMultiplier = 1.14
+            overlay.extraArmLDeg = 26.0 + bounce * 10.0
+            overlay.extraArmRDeg = -26.0 - bounce * 10.0
+            overlay.extraEarDeg = -8.0 - bounce * 6.0
+            overlay.shadowScale = 1.0 - bounce * 0.22
+            overlay.shadowAlpha = 1.0 - bounce * 0.32
+
+        case .yawning:
+            let yawnCurve = sin(Self.clamp(age / 2.0, 0.0, 1.0) * .pi)
+            overlay.scaleX = 1.0 - yawnCurve * 0.04
+            overlay.scaleY = 1.0 + yawnCurve * 0.05
+            overlay.eyeScaleMultiplier = 1.0 - yawnCurve * 0.72
+            overlay.extraEarDeg = yawnCurve * 7.0
+            overlay.yawnOpen = yawnCurve
+
+        case .dozing:
+            let slowBreath = sin(t * 1.4)
+            overlay.offsetY = 2.0 + slowBreath * 0.5
+            overlay.scaleX = 1.045 + slowBreath * 0.015
+            overlay.scaleY = 0.94 - slowBreath * 0.015
+            overlay.eyeScaleMultiplier = 0.12
+            overlay.extraEarDeg = 10.0
+
+        case .dragged:
+            let vx = Double(context.velocity.dx)
+            let vy = Double(context.velocity.dy)
+            let tilt = Self.clamp(vx / 32.0, -22.0, 22.0)
+            let stretchExtra = min(0.08, hypot(vx, vy) / 4500.0)
+            overlay.offsetY = -4.0
+            overlay.extraRotDeg = tilt
+            overlay.scaleX = 0.91 - stretchExtra * 0.4
+            overlay.scaleY = 1.11 + stretchExtra
+            overlay.eyeScaleMultiplier = 1.22
+            overlay.extraArmLDeg = 24.0 + sin(t * 16.0) * 10.0
+            overlay.extraArmRDeg = -24.0 - sin(t * 16.0) * 10.0
+            overlay.extraEarDeg = -6.0 - tilt * 0.35
+            overlay.shadowScale = 0.72
+            overlay.shadowAlpha = 0.45
+
+        case .landing:
+            let p = Self.clamp(age / 0.48, 0.0, 1.0)
+            let spring = exp(-p * 6.0) * sin(p * 3.0 * .pi)
+            overlay.scaleX = 1.0 + spring * 0.19
+            overlay.scaleY = 1.0 - spring * 0.17
+            overlay.offsetY = max(0.0, spring * 2.5)
+            overlay.extraEarDeg = spring * 9.0
+            overlay.shadowScale = 1.0 + spring * 0.14
+
+        case .spinning:
+            let p = Self.clamp(age / 0.60, 0.0, 1.0)
+            let eased = p < 0.5 ? 2.0 * p * p : 1.0 - pow(-2.0 * p + 2.0, 2.0) / 2.0
+            let arc = sin(p * .pi)
+            overlay.spinDeg = eased * 360.0
+            overlay.offsetY = -arc * 10.5
+            overlay.scaleX = 1.0 - arc * 0.05
+            overlay.scaleY = 1.0 + arc * 0.06
+            overlay.eyeScaleMultiplier = 1.15
+            overlay.extraArmLDeg = 28.0
+            overlay.extraArmRDeg = -28.0
+            overlay.shadowScale = 1.0 - arc * 0.28
+            overlay.shadowAlpha = 1.0 - arc * 0.40
+        }
+
+        return overlay
+    }
+
     // MARK: - Main Draw Pass (96 x 104 design space)
 
     func draw(in graphics: inout GraphicsContext, size: CGSize) {
@@ -840,6 +963,7 @@ private struct SwitchbackMascotPainter {
 
         let t = context.time
         let pose = blendedPose()
+        let behavior = behaviorOverlay()
 
         // Guard transitions rapidly (~90 ms) on blocked, eases back out cleanly.
         let guardWeight: Double
@@ -851,24 +975,31 @@ private struct SwitchbackMascotPainter {
             guardWeight = 0.0
         }
 
-        let talkWeight = context.blend { $0 == .speaking ? 1.0 : 0.0 }
-        let talkOpen = 0.32 + max(0.0, sin(t * 11.8)) * 0.68
+        let talkWeight = max(context.blend { $0 == .speaking ? 1.0 : 0.0 }, behavior.yawnOpen * (1.0 - guardWeight))
+        let talkOpen = behavior.yawnOpen > 0.05
+            ? (0.45 + behavior.yawnOpen * 0.75)
+            : (0.32 + max(0.0, sin(t * 11.8)) * 0.68)
 
         // 1. Contact shadow at (48, 97), radii 31 x 3 (soft radial feather avoids offscreen blur)
         drawSoftEllipse(
             in: &graphics,
             center: CGPoint(x: 48.0, y: 97.0),
-            rx: 34.0,
-            ry: 4.5,
-            innerColor: Color.black.opacity(0.42),
+            rx: 34.0 * behavior.shadowScale,
+            ry: 4.5 * behavior.shadowScale,
+            innerColor: Color.black.opacity(0.42 * behavior.shadowAlpha),
             outerColor: Color.black.opacity(0.0)
         )
 
-        // 2. Body transform group around (48, 90)
+        // 2. Body transform group around (48, 90), with optional 360° spin around center (48, 60)
         var body = graphics
-        body.translateBy(x: 48.0, y: 90.0 + pose.bodyY)
-        body.rotate(by: .degrees(pose.rotDeg))
-        body.scaleBy(x: pose.sx, y: pose.sy)
+        if abs(behavior.spinDeg) > 0.01 {
+            body.translateBy(x: 48.0, y: 60.0 + pose.bodyY + behavior.offsetY)
+            body.rotate(by: .degrees(behavior.spinDeg))
+            body.translateBy(x: -48.0, y: -(60.0 + pose.bodyY + behavior.offsetY))
+        }
+        body.translateBy(x: 48.0, y: 90.0 + pose.bodyY + behavior.offsetY)
+        body.rotate(by: .degrees(pose.rotDeg + behavior.extraRotDeg))
+        body.scaleBy(x: pose.sx * behavior.scaleX * behavior.flipX, y: pose.sy * behavior.scaleY)
         body.translateBy(x: -48.0, y: -90.0)
 
         // 2a. Body fill
@@ -898,7 +1029,7 @@ private struct SwitchbackMascotPainter {
         // 3. Crooked folded ear (independent rigid pivot at (38, 35))
         var earCtx = body
         earCtx.translateBy(x: 38.0, y: 35.0)
-        earCtx.rotate(by: .degrees(pose.earDeg))
+        earCtx.rotate(by: .degrees(pose.earDeg + behavior.extraEarDeg))
         earCtx.translateBy(x: -38.0, y: -35.0)
 
         earCtx.fill(geometry.earOutline, with: furShading(in: geometry.earBounds))
@@ -945,7 +1076,7 @@ private struct SwitchbackMascotPainter {
             var leftArmCtx = body
             leftArmCtx.opacity = armAlpha
             leftArmCtx.translateBy(x: 23.0, y: 64.0)
-            leftArmCtx.rotate(by: .degrees(pose.armLDeg))
+            leftArmCtx.rotate(by: .degrees(pose.armLDeg + behavior.extraArmLDeg))
             leftArmCtx.translateBy(x: -23.0, y: -64.0)
             leftArmCtx.fill(geometry.leftArm, with: armShading(in: geometry.leftArmBounds))
             leftArmCtx.stroke(geometry.leftArmHairs, with: .color(Self.armHair.opacity(0.40)), style: armHairStyle)
@@ -953,7 +1084,7 @@ private struct SwitchbackMascotPainter {
             var rightArmCtx = body
             rightArmCtx.opacity = armAlpha
             rightArmCtx.translateBy(x: 76.0, y: 64.0)
-            rightArmCtx.rotate(by: .degrees(pose.armRDeg))
+            rightArmCtx.rotate(by: .degrees(pose.armRDeg + behavior.extraArmRDeg))
             rightArmCtx.translateBy(x: -76.0, y: -64.0)
             rightArmCtx.fill(geometry.rightArm, with: armShading(in: geometry.rightArmBounds))
             rightArmCtx.stroke(geometry.rightArmHairs, with: .color(Self.armHair.opacity(0.40)), style: armHairStyle)
@@ -976,7 +1107,8 @@ private struct SwitchbackMascotPainter {
 
         // 7. Face directly on fur (tracks context.look via pose.gazeX / gazeY)
         var faceCtx = body
-        faceCtx.translateBy(x: pose.gazeX, y: pose.gazeY)
+        let signedGazeX = (pose.gazeX * (behavior.flipX < 0 ? -1.0 : 1.0)) + behavior.extraGazeX
+        faceCtx.translateBy(x: Self.clamp(signedGazeX, -3.2, 3.2), y: pose.gazeY)
 
         // Soft pink cheek blush
         drawSoftEllipse(
@@ -999,7 +1131,7 @@ private struct SwitchbackMascotPainter {
         // Bead eyes with white glint, blinking naturally except on blocked
         let rawBlink = Self.blinkFactor(at: t)
         let blink = rawBlink + (1.0 - rawBlink) * guardWeight
-        let eyeScale = max(0.06, pose.eyeScaleY * blink)
+        let eyeScale = max(0.06, pose.eyeScaleY * behavior.eyeScaleMultiplier * blink)
 
         var leftEyeCtx = faceCtx
         leftEyeCtx.translateBy(x: 34.0, y: 53.0)

@@ -30,6 +30,7 @@ from core.voice import (
     DEFAULT_VOICE_PERSONA,
     FAST_TEMPLATES,
     SARCASTIC_POOLS,
+    VOICE_PACK_EXTRA_QUOTES,
     WARM_POOLS,
     EntityResolver,
     LiveAudioController,
@@ -44,6 +45,8 @@ from core.voice import (
     format_security_ack,
     format_tool_ack,
     get_static_voice_pack_quotes,
+    is_disable_hands_free_command,
+    is_enable_hands_free_command,
     reset_voice_rotation,
     resolve_voice_persona,
     voice_text_sha256,
@@ -905,8 +908,8 @@ class TestVoicePathContainment:
         with pytest.raises(ValueError):
             OfflineSTT(model_id="../../etc/passwd")
 
-        # All 157 static quotes & locked voice_id remain intact
-        assert len(get_static_voice_pack_quotes()) == 157
+        # All 157 WARM_POOLS + 75 VOICE_PACK_EXTRA_QUOTES (232 total) & voice_id remain intact
+        assert len(get_static_voice_pack_quotes()) == 232
         assert DEFAULT_GRADIUM_VOICE_ID == "CUBXfiuKCI89YAL4"
 
 
@@ -1657,5 +1660,544 @@ class TestEntityResolverPhoneticCleanup:
             default_resolver.resolve_command("turn on dark mode and set volume to 25").resolved_text
             == "turn on dark mode and set volume to 25"
         )
+
+
+# ============================================================================
+# 9. Echo-Guard Tracking, afplay_volume, Hands-Free Stage Mode & +75 Quotes
+# ============================================================================
+
+
+class TestEchoGuardAndAfplayVolume:
+    @pytest.mark.asyncio
+    async def test_voice_out_echo_guard_window_natural_end_and_stop_playback(
+        self, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        now = [100.0]
+
+        monkeypatch.setattr(voice_mod.sys, "platform", "darwin")
+        monkeypatch.setattr(
+            voice_mod.os.path,
+            "isfile",
+            lambda p: True if p == voice_mod.AFPLAY_PATH else pathlib.Path(p).is_file(),
+        )
+        monkeypatch.setattr(voice_mod.os, "access", lambda p, mode: True)
+
+        spawned_argvs: list[list[str]] = []
+
+        class FakeAfplayProc:
+            def __init__(self, argv: list[str], *, auto_finish: bool) -> None:
+                self.argv = list(argv)
+                self._done = threading.Event()
+                if auto_finish:
+                    self._done.set()
+
+            def poll(self) -> int | None:
+                return 0 if self._done.is_set() else None
+
+            def terminate(self) -> None:
+                self._done.set()
+
+            def kill(self) -> None:
+                self._done.set()
+
+            def wait(self, timeout: float | None = None) -> int:
+                self._done.wait(timeout=timeout)
+                return 0
+
+        auto_finish_flag = [True]
+
+        def fake_popen(argv: list[str], **kwargs: Any) -> FakeAfplayProc:
+            assert kwargs.get("shell", False) is False
+            spawned_argvs.append(list(argv))
+            return FakeAfplayProc(argv, auto_finish=auto_finish_flag[0])
+
+        monkeypatch.setattr(voice_mod.subprocess, "Popen", fake_popen)
+
+        voice_id = DEFAULT_GRADIUM_VOICE_ID
+        pack_dir = tmp_path / "voice_pack" / voice_id
+        quote = "Alright Berlin, say cheese!"
+        sha = voice_text_sha256(quote)
+        wav_name = f"{sha[:16]}.wav"
+        wav_path = pack_dir / wav_name
+        _write_test_wav(wav_path, sample_rate=48_000, nframes=4800)
+        manifest = {
+            "schema_version": 1,
+            "voice_id": voice_id,
+            "voice_name": DEFAULT_GRADIUM_VOICE_NAME,
+            "sample_rate": 48_000,
+            "entries": {
+                sha: {
+                    "quote_id": "extra.camera.0",
+                    "text": quote,
+                    "file": wav_name,
+                    "sample_rate": 48_000,
+                }
+            },
+        }
+        (pack_dir / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+
+        # Clamp afplay_volume into [0.0, 1.0]
+        v_low = VoiceOut(
+            voice_pack_dir=tmp_path / "voice_pack", afplay_volume=-0.5, clock=lambda: now[0]
+        )
+        assert v_low.afplay_volume == 0.0
+        v_high = VoiceOut(
+            voice_pack_dir=tmp_path / "voice_pack", afplay_volume=2.5, clock=lambda: now[0]
+        )
+        assert v_high.afplay_volume == 1.0
+        v_high.afplay_volume = 0.0
+        assert v_high.afplay_volume == 0.0
+
+        voice = VoiceOut(
+            voice_id=voice_id,
+            voice_pack_dir=tmp_path / "voice_pack",
+            afplay_volume=0.0,
+            play_audio=True,
+            clock=lambda: now[0],
+        )
+        assert voice.is_speaking is False
+        assert voice.in_echo_guard_window(450.0) is False
+
+        # 1. Natural /usr/bin/afplay completion updates last_tts_end_monotonic & passes -v 0.00
+        now[0] = 110.0
+        res = await voice.speak(quote, offline=True, wait=True)
+        assert res.mode == "prerecorded_wav"
+        assert spawned_argvs[-1] == ["/usr/bin/afplay", "-v", "0.00", str(wav_path.resolve())]
+        assert voice.is_speaking is False
+        assert voice.last_tts_end_monotonic == pytest.approx(110.0)
+        assert voice.in_echo_guard_window(450.0, now=110.0) is True
+        assert voice.in_echo_guard_window(450.0, now=110.449) is True
+        assert voice.in_echo_guard_window(450.0, now=110.450) is False
+        assert voice.in_echo_guard_window(450.0, now=110.600) is False
+
+        # 2. stop_playback() termination ALSO updates last_tts_end_monotonic accurately
+        auto_finish_flag[0] = False
+        now[0] = 120.0
+        await voice.speak(quote, offline=True, wait=False)
+        assert voice.is_speaking is True
+        assert voice.in_echo_guard_window(450.0, now=125.0) is True
+
+        now[0] = 120.3
+        assert voice.stop_playback() is True
+        assert voice.is_speaking is False
+        assert voice.last_tts_end_monotonic == pytest.approx(120.3)
+        assert voice.in_echo_guard_window(450.0, now=120.5) is True
+        assert voice.in_echo_guard_window(450.0, now=120.749) is True
+        assert voice.in_echo_guard_window(450.0, now=120.750) is False
+
+        # 3. With afplay_volume=None, argv omits -v flag (backward compatibility)
+        auto_finish_flag[0] = True
+        voice_default_vol = VoiceOut(
+            voice_id=voice_id,
+            voice_pack_dir=tmp_path / "voice_pack",
+            afplay_volume=None,
+            play_audio=True,
+            clock=lambda: now[0],
+        )
+        await voice_default_vol.speak(quote, offline=True, wait=True)
+        assert spawned_argvs[-1] == ["/usr/bin/afplay", str(wav_path.resolve())]
+
+
+class TestHandsFreeVoiceCommandDetectors:
+    @pytest.mark.parametrize(
+        "phrase",
+        [
+            "stay listening",
+            "Stay listening!",
+            "Hey Bip, stay listening",
+            "Bip stay listening",
+            "hands-free mode",
+            "hands free mode",
+            "Hey Bip, hands-free mode",
+            "keep listening",
+            "always listen",
+            "stage mode",
+            "continuous listening",
+            "don't stop listening",
+            "Hey Bip, don't stop listening!",
+            "bip, keep listening please",
+        ],
+    )
+    def test_enable_hands_free_commands(self, phrase: str) -> None:
+        assert is_enable_hands_free_command(phrase) is True
+        assert is_disable_hands_free_command(phrase) is False
+
+    @pytest.mark.parametrize(
+        "phrase",
+        [
+            "stop listening",
+            "Hey Bip, stop listening.",
+            "stand down",
+            "Bip stand down",
+            "exit hands-free",
+            "exit hands free",
+            "hands-free off",
+            "hands free off",
+            "disable hands-free",
+            "disable hands free",
+            "go back to sleep",
+            "mute yourself",
+            "Hey Bip, go back to sleep",
+            "Bip, mute yourself!",
+        ],
+    )
+    def test_disable_hands_free_commands(self, phrase: str) -> None:
+        assert is_disable_hands_free_command(phrase) is True
+        assert is_enable_hands_free_command(phrase) is False
+
+    @pytest.mark.parametrize(
+        "phrase",
+        [
+            "",
+            "   ",
+            "Hey Bip",
+            "open Safari",
+            "set volume to 30",
+            "play jazz on Spotify",
+            "check my email",
+        ],
+    )
+    def test_ordinary_commands_match_neither(self, phrase: str) -> None:
+        assert is_enable_hands_free_command(phrase) is False
+        assert is_disable_hands_free_command(phrase) is False
+
+
+class TestWakeWordHandsFreeAndFollowupWindow:
+    def test_always_listen_vad_rms_margin_and_min_speech_ms(self) -> None:
+        now = [100.0]
+        vad_val = [0.05]
+
+        engine = WakeWordEngine(
+            enabled=True,
+            always_listen=False,
+            followup_window_sec=15.0,
+            post_tts_guard_ms=450.0,
+            min_speech_ms=320.0,
+            rms_noise_margin=2.0,
+            vad_fn=lambda _f, _sr: vad_val[0],
+            clock=lambda: now[0],
+        )
+        assert engine.always_listen is False
+        assert engine.in_followup_window() is False
+        assert engine.is_direct_capture_active() is False
+
+        ambient_frame = [0.01] * 512  # ambient_rms = 0.01 -> threshold = max(0.008, 0.02) = 0.02
+        distant_frame = [0.015] * 512  # below 0.02 noise margin
+        speech_frame = [0.06] * 512  # cleanly above 0.02 noise margin
+
+        # Prime ambient noise floor
+        for _ in range(16):
+            dec = engine.process_frame(ambient_frame)
+            assert dec.triggered is False
+
+        # With always_listen=False outside follow-up, raw speech without wake never triggers
+        vad_val[0] = 0.90
+        for _ in range(15):
+            dec = engine.process_frame(speech_frame)
+            assert dec.triggered is False
+
+        # Enable hands-free stage mode
+        engine.set_always_listen(True)
+        assert engine.always_listen is True
+        assert engine.is_direct_capture_active() is True
+
+        # 1. Brief cough / click (~128 ms = 4 frames < 320 ms) is rejected
+        vad_val[0] = 0.95
+        for _ in range(4):
+            assert engine.process_frame(speech_frame).triggered is False
+        # Silence resets accumulation
+        vad_val[0] = 0.05
+        assert engine.process_frame(ambient_frame).triggered is False
+
+        # 2. Distant chatter below RMS margin (0.015 < 0.02) is rejected even with high VAD
+        vad_val[0] = 0.90
+        for _ in range(15):
+            assert engine.process_frame(distant_frame).triggered is False
+
+        # 3. Sustained speech (>= 320 ms = 10 frames @ 32 ms) triggers hands-free capture!
+        vad_val[0] = 0.85
+        for idx in range(9):
+            dec = engine.process_frame(speech_frame)
+            assert dec.triggered is False, f"Triggered prematurely at frame {idx + 1}"
+        dec_hit = engine.process_frame(speech_frame)
+        assert dec_hit.triggered is True
+        assert dec_hit.keyword == "ALWAYS_LISTEN"
+        assert dec_hit.gate_reason == "always_listen_triggered"
+
+        # Disable hands-free mode
+        engine.set_always_listen(False)
+        engine.disarm()
+        assert engine.always_listen is False
+        assert engine.is_direct_capture_active() is False
+
+    def test_15_second_followup_window_lifecycle_and_expiry(self) -> None:
+        now = [200.0]
+        vad_val = [0.05]
+
+        engine = WakeWordEngine(
+            enabled=True,
+            always_listen=False,
+            followup_window_sec=15.0,
+            min_speech_ms=320.0,
+            vad_fn=lambda _f, _sr: vad_val[0],
+            clock=lambda: now[0],
+        )
+
+        quiet = [0.004] * 512
+        speech = [0.08] * 512
+        for _ in range(12):
+            engine.process_frame(quiet)
+
+        # Open default 15 s follow-up window
+        expiry = engine.open_followup_window()
+        assert expiry == pytest.approx(215.0)
+        assert engine.in_followup_window() is True
+        assert engine.is_direct_capture_active() is True
+        assert engine.in_followup_window(now=214.9) is True
+        assert engine.in_followup_window(now=215.0) is False
+
+        # At t=210.0 (inside 15 s window), 320 ms speech triggers FOLLOWUP capture without wake word
+        now[0] = 210.0
+        vad_val[0] = 0.90
+        triggered = None
+        for _ in range(10):
+            triggered = engine.process_frame(speech)
+        assert triggered is not None and triggered.triggered is True
+        assert triggered.keyword == "FOLLOWUP"
+        assert triggered.gate_reason == "followup_triggered"
+        engine.disarm()
+
+        # Advance past 15 s expiry -> direct capture turns OFF, requires Hey Bip again
+        now[0] = 216.0
+        assert engine.in_followup_window() is False
+        assert engine.is_direct_capture_active() is False
+        for _ in range(15):
+            assert engine.process_frame(speech).triggered is False
+
+        # Explicit clear_followup_window() closes window immediately
+        engine.open_followup_window(15.0)
+        assert engine.in_followup_window() is True
+        engine.clear_followup_window()
+        assert engine.in_followup_window() is False
+        assert engine.is_direct_capture_active() is False
+
+    def test_echo_guard_suppresses_wake_and_direct_vad_without_polluting_noise_floor(self) -> None:
+        now = [300.0]
+        vad_val = [0.05]
+        emit_kw = [""]
+
+        class StubSpotter:
+            def create_stream(self) -> Any:
+                class _St:
+                    def accept_waveform(self, sr: int, samples: list[float]) -> None:
+                        pass
+
+                return _St()
+
+            def is_ready(self, stream: Any) -> bool:
+                return False
+
+            def decode_stream(self, stream: Any) -> None:
+                pass
+
+            def get_result(self, stream: Any) -> str:
+                return emit_kw[0]
+
+            def reset_stream(self, stream: Any) -> None:
+                pass
+
+        voice = VoiceOut(play_audio=False, clock=lambda: now[0])
+        engine = WakeWordEngine(
+            enabled=True,
+            always_listen=True,
+            post_tts_guard_ms=450.0,
+            min_speech_ms=320.0,
+            echo_guard_fn=lambda: voice.in_echo_guard_window(450.0),
+            vad_fn=lambda _f, _sr: vad_val[0],
+            kws_spotter=StubSpotter(),
+            clock=lambda: now[0],
+        )
+
+        # Prime clean ambient noise floor (~0.005 RMS -> -46 dB)
+        quiet = [0.005] * 512
+        for _ in range(16):
+            engine.process_frame(quiet)
+        baseline_floor_db = engine._estimate_noise_floor_db()
+        assert baseline_floor_db == pytest.approx(-46.02, abs=0.5)
+
+        # Simulate Bip speaking loudly (and then 450 ms echo tail)
+        voice._is_speaking = True
+        loud_tts_echo = [0.25] * 512
+        vad_val[0] = 0.95
+        emit_kw[0] = "HEY_BIP"
+        for _ in range(15):
+            dec = engine.process_frame(loud_tts_echo)
+            assert dec.triggered is False
+            assert dec.suppressed_reason == "echo_suppressed"
+
+        # Playback ends at t=301.0 -> still inside 450 ms post-TTS tail at t=301.3
+        now[0] = 301.0
+        voice.stop_playback()
+        assert voice.last_tts_end_monotonic == pytest.approx(301.0)
+        now[0] = 301.3
+        for _ in range(12):
+            dec = engine.process_frame(loud_tts_echo)
+            assert dec.triggered is False
+            assert dec.suppressed_reason == "echo_suppressed"
+
+        # Ambient noise floor MUST NOT have been polluted by Bip's loud speaker output!
+        assert engine._estimate_noise_floor_db() == pytest.approx(baseline_floor_db, abs=0.5)
+
+        # Once past 450 ms echo guard (t=301.5), user speech triggers cleanly!
+        now[0] = 301.5
+        emit_kw[0] = ""
+        user_speech = [0.05] * 512
+        dec_last = None
+        for _ in range(10):
+            dec_last = engine.process_frame(user_speech)
+        assert dec_last is not None and dec_last.triggered is True
+        assert dec_last.keyword == "ALWAYS_LISTEN"
+
+    @pytest.mark.asyncio
+    async def test_live_audio_controller_hands_free_and_450ms_echo_guard(self) -> None:
+        now = [500.0]
+        vad_val = [0.05]
+        transcripts: list[str] = []
+
+        voice = VoiceOut(play_audio=False, post_speak_cooldown_sec=0.35, clock=lambda: now[0])
+        wake_engine = WakeWordEngine(
+            enabled=True,
+            always_listen=True,
+            post_tts_guard_ms=450.0,
+            min_speech_ms=320.0,
+            echo_guard_fn=lambda: voice.in_echo_guard_window(450.0),
+            vad_fn=lambda _f, _sr: vad_val[0],
+            clock=lambda: now[0],
+        )
+        stt = OfflineSTT(
+            vad_fn=lambda _f, _sr: 0.95,
+            transcribe_fn=lambda _a, **_kw: {"text": "open Photo Booth"},
+        )
+
+        async def on_transcript(text: str, _ms: float) -> None:
+            transcripts.append(text)
+
+        ctrl = LiveAudioController(
+            wake_engine=wake_engine,
+            stt=stt,
+            on_transcript=on_transcript,
+            voice_out=voice,
+            vad_fn=lambda _f, _sr: vad_val[0],
+            clock=lambda: now[0],
+        )
+
+        quiet = [0.004] * 512
+        speech = [0.08] * 512
+
+        # Prime ambient noise floor
+        for _ in range(12):
+            await ctrl.process_frame(quiet)
+
+        # Simulate TTS ending at t=501.0 -> at t=501.40 (400 ms < 450 ms) hands-free MUST suppress!
+        voice._is_speaking = True
+        now[0] = 501.0
+        voice.stop_playback()
+        now[0] = 501.40
+        vad_val[0] = 0.95
+        for _ in range(12):
+            await ctrl.process_frame(speech)
+        assert ctrl.state == LiveAudioController.STATE_IDLE_WAKE
+        assert transcripts == []
+
+        # At t=501.50 (500 ms >= 450 ms), 320 ms speech enters STATE_CAPTURING automatically!
+        now[0] = 501.50
+        for _ in range(10):
+            await ctrl.process_frame(speech)
+        assert ctrl.state == LiveAudioController.STATE_CAPTURING
+
+
+class TestExpandedStaticVoicePackQuotes:
+    def test_expanded_quote_count_uniqueness_and_all_showcase_phrases(self) -> None:
+        quotes = get_static_voice_pack_quotes()
+        assert len(quotes) >= 115
+        assert len(quotes) >= 225  # 157 original WARM_POOLS + 75 VOICE_PACK_EXTRA_QUOTES = 232
+        assert len(set(quotes.values())) == len(quotes)
+
+        extra_total = sum(len(pool) for pool in VOICE_PACK_EXTRA_QUOTES.values())
+        assert 70 <= extra_total <= 80
+
+        all_texts = set(quotes.values())
+        required_showcase_phrases = (
+            # Camera / Photo Booth
+            "Alright Berlin, say cheese!",
+            "Smile everyone — three, two, one!",
+            "Looking good!",
+            "Camera's up — strike a pose!",
+            "Got the shot!",
+            "Snap! That's a keeper.",
+            "Photo Booth is open and ready!",
+            # Photo Viewing & Editing
+            "Opening your shot!",
+            "Zooming right in!",
+            "Zooming out!",
+            "Cropped and looking sharp!",
+            "Rotated it for you!",
+            "Rotated left!",
+            "Saved!",
+            "Fitting that nicely to your screen!",
+            "Back to actual size!",
+            # Wallpaper Set & Restore
+            "Boom — you're all on my desktop now!",
+            "Back to normal — your old wallpaper's safe!",
+            "Fresh desktop look — nailed it!",
+            "Your original wallpaper is right back where it belongs!",
+            # Google Maps & Travel
+            "Charting a course to Paris!",
+            "Route's up — packing your bags yet?",
+            "Pulling up directions on Google Maps!",
+            "I opened Google Maps directions to Paris in your browser.",
+            "Directions are live on screen!",
+            # Spotify & Music
+            "Spinning that up in Spotify!",
+            "Queueing up the vibes!",
+            "Skipped!",
+            "Spotify's ready — turning up the energy!",
+            "Music's rolling in Spotify!",
+            "Paused it right there!",
+            "Back to the previous track!",
+            # Gmail, Notes & Invoices
+            "Checking your inbox!",
+            "Reading that for you now!",
+            "Invoice due date locked in!",
+            "Pulling up your latest email!",
+            "Scanned the invoice right here offline — zero bytes uploaded!",
+            "Reminder's locked in for Friday!",
+            "Notes are up and ready!",
+            # Hands-Free & Conversation Mode
+            "I'm all ears — just talk to me!",
+            "Standing by — call me when you need me!",
+            "Hands-free mode is on — speak anytime!",
+            "Hands-free mode is off — just say Hey Bip whenever!",
+            "Go ahead, I'm listening.",
+            "Still here — what's next?",
+            # Multi-Step Progress, Stage Showtime, Windows & Confirmations
+            "Showtime! Five steps, zero cloud, four-thirty on the clock.",
+            "Side by side — looking super clean!",
+            "Snapped right into place!",
+            "Moved that window over for you!",
+            "Scrolling down for you!",
+            "Scrolling back up!",
+            "Got it — switching tabs!",
+            "On it — give me just a second!",
+            "Hold up — let's double-check that before I pull the trigger.",
+            "Blocked that sneaky prompt injection cold! Nothing left your Mac.",
+            "No worries — skipped that one!",
+            "Hmm, that app didn't respond right away — trying another way!",
+            "Couldn't grab that button — let me check the screen again!",
+            "All set — what should we tackle next?",
+        )
+        for phrase in required_showcase_phrases:
+            assert phrase in all_texts, f"Missing showcase phrase in static voice pack: {phrase!r}"
+
 
 

@@ -51,6 +51,48 @@ struct MascotRenderContext: Equatable {
     let time: TimeInterval
     /// Side of the square the mascot must fit, in points.
     let size: CGFloat
+    /// High-level desktop pet behavior driven by `MascotBehaviorEngine`.
+    public var behavior: MascotBehavior = .none
+    /// Elapsed seconds inside the current `behavior`.
+    public var behaviorAge: TimeInterval = 0
+    /// Smoothed horizontal facing in `-1.0 ... +1.0` (`-1` left, `+1` right).
+    public var facing: Double = 0
+    /// Mascot window velocity in pt/s (`dx` right, `dy` down).
+    public var velocity: CGVector = .zero
+
+    init(
+        mood: MascotMood,
+        previousMood: MascotMood,
+        moodAge: TimeInterval,
+        transition: Double,
+        look: CGVector,
+        audioLevel: Double,
+        accent: MascotAccent,
+        accentWeights: MascotAccentWeights,
+        blockedFraction: Double?,
+        time: TimeInterval,
+        size: CGFloat,
+        behavior: MascotBehavior = .none,
+        behaviorAge: TimeInterval = 0,
+        facing: Double = 0,
+        velocity: CGVector = .zero
+    ) {
+        self.mood = mood
+        self.previousMood = previousMood
+        self.moodAge = moodAge
+        self.transition = transition
+        self.look = look
+        self.audioLevel = audioLevel
+        self.accent = accent
+        self.accentWeights = accentWeights
+        self.blockedFraction = blockedFraction
+        self.time = time
+        self.size = size
+        self.behavior = behavior
+        self.behaviorAge = behaviorAge
+        self.facing = facing
+        self.velocity = velocity
+    }
 
     /// Crossfades three palette entries by the smoothed accent weights.
     func tint(local: MascotRGB, cloud: MascotRGB, blocked: MascotRGB) -> MascotRGB {
@@ -140,7 +182,11 @@ final class MascotMotionSmoother {
         for state: MascotStateMachine,
         date: Date,
         size: CGFloat,
-        userPointer: PointPayload?
+        userPointer: PointPayload?,
+        behavior: MascotBehavior = .none,
+        behaviorAge: TimeInterval = 0,
+        facing: Double = 0,
+        velocity: CGVector = .zero
     ) -> MascotRenderContext {
         let isFirstFrame = lastDate == nil
         let dt = lastDate.map { min(max(date.timeIntervalSince($0), 0.0), 0.1) } ?? 0.0
@@ -179,7 +225,11 @@ final class MascotMotionSmoother {
             accentWeights: weights,
             blockedFraction: state.blockedFraction,
             time: date.timeIntervalSince(epoch),
-            size: size
+            size: size,
+            behavior: behavior,
+            behaviorAge: behaviorAge,
+            facing: facing,
+            velocity: velocity
         )
     }
 }
@@ -190,24 +240,38 @@ struct BipMascotView: View {
     let size: CGFloat
     var rendererID: String?
     var isAnimating = true
+    var behavior: MascotBehavior = .none
+    var behaviorAge: TimeInterval = 0
+    var facing: Double = 0
+    var velocity: CGVector = .zero
     /// The user's own pointer in overlay-local coordinates; an idle mascot glances at it.
     var pointerProvider: (@MainActor () -> PointPayload?)?
 
     @State private var motion = MascotMotionSmoother()
 
+    private var frameInterval: TimeInterval {
+        switch behavior {
+        case .walking, .lookingAround, .celebrating, .yawning, .dragged, .landing, .spinning:
+            return 1.0 / 60.0
+        case .none, .dozing:
+            return state.mood == .idle ? 1.0 / 15.0 : 1.0 / 30.0
+        }
+    }
+
     var body: some View {
         let entry = BipMascotCatalog.entry(id: rendererID)
-        // The frame clock itself is the main cost, so idle breathing and blinking run at 15 fps
-        // and the five active states at 30.
-        let interval = state.mood == .idle ? 1.0 / 15.0 : 1.0 / 30.0
 
-        TimelineView(.animation(minimumInterval: interval, paused: !isAnimating)) { timeline in
+        TimelineView(.animation(minimumInterval: frameInterval, paused: !isAnimating)) { timeline in
             entry.render(
                 motion.context(
                     for: state,
                     date: timeline.date,
                     size: size,
-                    userPointer: pointerProvider?()
+                    userPointer: pointerProvider?(),
+                    behavior: behavior,
+                    behaviorAge: behaviorAge,
+                    facing: facing,
+                    velocity: velocity
                 )
             )
         }

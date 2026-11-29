@@ -402,6 +402,154 @@ final class BipNativeTests: XCTestCase {
         XCTAssertEqual(nextDisp?.width, 1920)
     }
 
+    func testWindowLayoutCalculatorDualPassAXOrderAndAllClampedLayouts() throws {
+        // 1. Dual-pass AX order: AXPosition -> AXSize -> AXPosition
+        let target = CGRect(x: 720, y: 25, width: 720, height: 815)
+        XCTAssertEqual(
+            WindowLayoutCalculator.dualPassWriteSequence(for: target),
+            [.position(target.origin), .size(target.size), .position(target.origin)]
+        )
+
+        var ops: [WindowAXWriteOp] = []
+        let dualRes = WindowLayoutCalculator.applyDualPassAXFrame(
+            target,
+            setPosition: { pt in
+                ops.append(.position(pt))
+                return .success
+            },
+            setSize: { sz in
+                ops.append(.size(sz))
+                return .success
+            }
+        )
+        XCTAssertTrue(dualRes.ok)
+        XCTAssertEqual(ops, [.position(target.origin), .size(target.size), .position(target.origin)])
+
+        let failedDual = WindowLayoutCalculator.applyDualPassAXFrame(
+            target,
+            setPosition: { _ in .failure },
+            setSize: { _ in .failure }
+        )
+        XCTAssertFalse(failedDual.ok)
+
+        // 2. Visible frame with Menu Bar (25pt top) and Dock (60pt bottom) on 1440x900
+        let vis = CGRect(x: 0, y: 60, width: 1440, height: 815)
+        let primary = ScreenMetrics(
+            fullFrame: CGRect(x: 0, y: 0, width: 1440, height: 900),
+            visibleFrame: vis
+        )
+
+        // Halves & quadrants strictly inside visibleFrame
+        let topHalf = try XCTUnwrap(WindowLayoutCalculator.frame(for: "top_half", in: vis))
+        XCTAssertEqual(topHalf, CGRect(x: 0, y: 467, width: 1440, height: 408))
+        let bottomHalf = try XCTUnwrap(WindowLayoutCalculator.frame(for: "bottom_half", in: vis))
+        XCTAssertEqual(bottomHalf, CGRect(x: 0, y: 60, width: 1440, height: 407))
+        let topLeft = try XCTUnwrap(WindowLayoutCalculator.frame(for: "top_left", in: vis))
+        XCTAssertEqual(topLeft, CGRect(x: 0, y: 467, width: 720, height: 408))
+        let topRight = try XCTUnwrap(WindowLayoutCalculator.frame(for: "top_right", in: vis))
+        XCTAssertEqual(topRight, CGRect(x: 720, y: 467, width: 720, height: 408))
+        let bottomLeft = try XCTUnwrap(WindowLayoutCalculator.frame(for: "bottom_left", in: vis))
+        XCTAssertEqual(bottomLeft, CGRect(x: 0, y: 60, width: 720, height: 407))
+        let bottomRight = try XCTUnwrap(WindowLayoutCalculator.frame(for: "bottom_right", in: vis))
+        XCTAssertEqual(bottomRight, CGRect(x: 720, y: 60, width: 720, height: 407))
+
+        // AX Y-flip check: top_half starts directly below 25pt menu bar (axY == 25)
+        let topHalfAX = try XCTUnwrap(WindowLayoutCalculator.targetAXFrame(
+            layout: "top_half",
+            currentScreen: primary,
+            primaryScreenHeight: 900
+        ))
+        XCTAssertEqual(topHalfAX, CGRect(x: 0, y: 25, width: 1440, height: 408))
+
+        // 3. Relative sizing: bigger (+20%, centered around current center, clamped to visibleFrame)
+        let cur = CGRect(x: 320, y: 200, width: 800, height: 500)
+        let bigger = try XCTUnwrap(WindowLayoutCalculator.frame(for: "bigger", in: vis, currentFrame: cur))
+        XCTAssertEqual(bigger.width, 960)
+        XCTAssertEqual(bigger.height, 600)
+        XCTAssertEqual(bigger.midX, cur.midX, accuracy: 1.0)
+        XCTAssertEqual(bigger.midY, cur.midY, accuracy: 1.0)
+
+        // bigger near top-right corner clamps strictly inside visibleFrame
+        let cornerLarge = CGRect(x: 900, y: 500, width: 1300, height: 750)
+        let biggerClamped = try XCTUnwrap(WindowLayoutCalculator.frame(for: "bigger", in: vis, currentFrame: cornerLarge))
+        XCTAssertEqual(biggerClamped, vis)
+
+        // 4. Relative sizing: smaller (-20%, enforced min 420x320)
+        let smaller = try XCTUnwrap(WindowLayoutCalculator.frame(for: "smaller", in: vis, currentFrame: cur))
+        XCTAssertEqual(smaller.width, 640)
+        XCTAssertEqual(smaller.height, 400)
+        XCTAssertEqual(smaller.midX, cur.midX, accuracy: 1.0)
+        XCTAssertEqual(smaller.midY, cur.midY, accuracy: 1.0)
+
+        let tinyCur = CGRect(x: 400, y: 300, width: 450, height: 340)
+        let smallerMin = try XCTUnwrap(WindowLayoutCalculator.frame(for: "smaller", in: vis, currentFrame: tinyCur))
+        XCTAssertEqual(smallerMin.width, 420)
+        XCTAssertEqual(smallerMin.height, 320)
+
+        // 5. Relative movement: move_left, move_right, move_center (preserve current size, clamp inside visibleFrame)
+        let movedLeft = try XCTUnwrap(WindowLayoutCalculator.frame(for: "move_left", in: vis, currentFrame: cur))
+        XCTAssertEqual(movedLeft.size, cur.size)
+        XCTAssertLessThan(movedLeft.origin.x, cur.origin.x)
+        XCTAssertGreaterThanOrEqual(movedLeft.minX, vis.minX)
+
+        // Already at left edge -> stays clamped at vis.minX
+        let edgeLeft = try XCTUnwrap(WindowLayoutCalculator.frame(
+            for: "move_left",
+            in: vis,
+            currentFrame: CGRect(x: 0, y: 200, width: 600, height: 400)
+        ))
+        XCTAssertEqual(edgeLeft.minX, vis.minX)
+
+        let movedRight = try XCTUnwrap(WindowLayoutCalculator.frame(for: "move_right", in: vis, currentFrame: cur))
+        XCTAssertEqual(movedRight.size, cur.size)
+        XCTAssertGreaterThan(movedRight.origin.x, cur.origin.x)
+        XCTAssertLessThanOrEqual(movedRight.maxX, vis.maxX)
+
+        // Near right edge -> clamps to vis.maxX
+        let edgeRight = try XCTUnwrap(WindowLayoutCalculator.frame(
+            for: "move_right",
+            in: vis,
+            currentFrame: CGRect(x: 900, y: 200, width: 600, height: 400)
+        ))
+        XCTAssertEqual(edgeRight.maxX, vis.maxX)
+
+        let movedCenter = try XCTUnwrap(WindowLayoutCalculator.frame(
+            for: "move_center",
+            in: vis,
+            currentFrame: CGRect(x: 40, y: 100, width: 600, height: 400)
+        ))
+        XCTAssertEqual(movedCenter.size, CGSize(width: 600, height: 400))
+        XCTAssertEqual(movedCenter.origin.x, 420)
+        XCTAssertEqual(movedCenter.origin.y, 267)
+
+        // 6. Every supported layout stays strictly inside visibleFrame
+        let allLayouts = [
+            "left_half", "right_half", "top_half", "bottom_half",
+            "maximize", "center", "top_left", "top_right", "bottom_left", "bottom_right",
+            "next_display", "bigger", "smaller", "move_left", "move_right", "move_center",
+        ]
+        for layout in allLayouts {
+            XCTAssertTrue(WindowLayoutCalculator.isSupportedLayout(layout), "Expected \(layout) to be supported")
+            let rect = try XCTUnwrap(WindowLayoutCalculator.frame(for: layout, in: vis, currentFrame: cur))
+            XCTAssertGreaterThanOrEqual(rect.minX, vis.minX, "\(layout) violated minX")
+            XCTAssertLessThanOrEqual(rect.maxX, vis.maxX, "\(layout) violated maxX")
+            XCTAssertGreaterThanOrEqual(rect.minY, vis.minY, "\(layout) violated minY")
+            XCTAssertLessThanOrEqual(rect.maxY, vis.maxY, "\(layout) violated maxY")
+        }
+
+        // 7. targetAXFrame uses currentAXFrame cleanly for relative layouts
+        let axCur = CGRect(x: 100, y: 100, width: 600, height: 400)
+        let axMovedCenter = try XCTUnwrap(WindowLayoutCalculator.targetAXFrame(
+            layout: "move_center",
+            currentScreen: primary,
+            primaryScreenHeight: 900,
+            currentAXFrame: axCur
+        ))
+        XCTAssertEqual(axMovedCenter.size, CGSize(width: 600, height: 400))
+        XCTAssertEqual(axMovedCenter.origin.x, 420)
+        XCTAssertGreaterThanOrEqual(axMovedCenter.origin.y, 25)
+    }
+
     func testWindowLayoutCalculatorScreenContainingMultiDisplay() {
         let primaryHeight: CGFloat = 900
         let primary = ScreenMetrics(

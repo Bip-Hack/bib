@@ -3924,6 +3924,96 @@ def test_daemon_pipelines_e2e() -> None:
     asyncio.run(_run())
 
 
+def test_daemon_gmail_handsfree_pronoun_and_camera() -> None:
+    """Verify Gmail EntityResolver shield, Hands-Free Mode, pronoun 'close it', and Camera routing."""
+    import types
+
+    async def _run() -> None:
+        with tempfile.TemporaryDirectory(prefix="bip_hf_") as td:
+            dpath = pathlib.Path(td)
+            telemetry = TelemetryStore(dpath / "tel.db")
+            executed: list[tuple[str, dict[str, Any]]] = []
+            seen_prompts: list[str] = []
+
+            class _Brain:
+                def generate_tool_calls(self, cmd: str, *args: Any, **kwargs: Any) -> Any:
+                    seen_prompts.append(cmd)
+                    if "calculator" in cmd.lower() and "quit" in cmd.lower():
+                        return types.SimpleNamespace(
+                            tool_calls=[ParsedToolCall(name="quit_app", arguments={"app": "Calculator"})],
+                            plain_text="",
+                            raw_output="",
+                            llm_ms=5.0,
+                            cache_hit=False,
+                            prefill_hidden_ms=0.0,
+                        )
+                    return types.SimpleNamespace(
+                        tool_calls=[ParsedToolCall(name="open_app", arguments={"app": "Calculator"})],
+                        plain_text="",
+                        raw_output="",
+                        llm_ms=5.0,
+                        cache_hit=False,
+                        prefill_hidden_ms=0.0,
+                    )
+
+            async def executor(tool: str, args: dict[str, Any]) -> dict[str, Any]:
+                executed.append((tool, dict(args)))
+                return {"ok": True, "detail": f"stub:{tool}"}
+
+            resolver = EntityResolver(apps=["Mail", "Notes", "Calculator", "Spotify", "Photo Booth"])
+            daemon = BipDaemon(
+                socket_path=dpath / "ui.sock",
+                telemetry=telemetry,
+                entity_resolver=resolver,
+                brain=_Brain(),
+                tool_executor=executor,
+                enable_pipelines=True,
+                offline=False,
+            )
+            await daemon.start()
+            try:
+                # 1. Gmail must NEVER be fuzzy-rewritten to Apple Mail!
+                r_gmail = await daemon.run_text_turn("open Gmail and read my last email")
+                assert r_gmail["status"] == "ok"
+                assert r_gmail["pipeline"] == "gmail_read_last"
+                assert any(
+                    t == "open_url" and "mail.google.com" in str(a.get("url", ""))
+                    for t, a in executed
+                )
+
+                # 2. Hands-Free Stage Mode voice toggles
+                r_on = await daemon.run_text_turn("stay listening")
+                assert r_on["status"] == "ok"
+                assert r_on["always_listen"] is True
+                assert daemon.wake_engine.always_listen is True
+
+                r_off = await daemon.run_text_turn("stop listening")
+                assert r_off["status"] == "ok"
+                assert r_off["always_listen"] is False
+                assert daemon.wake_engine.always_listen is False
+
+                # 3. Camera workflow opens Photo Booth
+                executed.clear()
+                r_cam = await daemon.run_text_turn("open camera")
+                assert r_cam["status"] == "ok"
+                assert r_cam["action"] == "open_camera"
+                assert executed == [("open_app", {"app": "Photo Booth"})]
+
+                # 4. Open Calculator -> "close it" resolves to "quit Calculator" -> Crimson Lock confirm
+                executed.clear()
+                r_calc = await daemon.run_text_turn("open Calculator")
+                assert r_calc["status"] == "ok"
+                assert executed == [("open_app", {"app": "Calculator"})]
+                r_close = await daemon.run_text_turn("close it")
+                assert any("quit Calculator" in p for p in seen_prompts)
+                assert r_close["status"] in {"confirm_required", "ok"}
+            finally:
+                await daemon.stop()
+                telemetry.close()
+
+    asyncio.run(_run())
+
+
 def test_aikido_check_secrets_zero_findings() -> None:
     root = pathlib.Path(__file__).resolve().parent.parent
     assert scan_repo(root) == []

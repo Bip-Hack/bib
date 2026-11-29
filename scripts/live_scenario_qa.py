@@ -105,6 +105,68 @@ def _capture_lightweight_jpeg(out_jpg: pathlib.Path) -> bool:
     return out_jpg.is_file() and out_jpg.stat().st_size > 5_000
 
 
+def _force_system_mute() -> None:
+    """Force macOS speakers to volume 0 + muted (overnight silent-mode safety)."""
+    try:
+        subprocess.run(
+            ["/usr/bin/osascript", "-e", "set volume output volume 0 with output muted"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=2.0,
+            check=False,
+        )
+    except Exception:
+        pass
+
+
+_CLOSE_QA_CHROME_TABS_AS = (
+    'tell application "Google Chrome"\n'
+    "  if (count of windows) > 0 then\n"
+    "    repeat with w in windows\n"
+    "      repeat with t in (reverse of (every tab of w))\n"
+    "        set u to URL of t\n"
+    '        if u contains "google.com/maps" or u contains "consent.google." '
+    'or u contains "mail.google.com" or u contains "github.com/search" '
+    'or u contains "poisoned_invoice.html" or u contains "BipDemo" then\n'
+    "          try\n"
+    "            close t\n"
+    "          end try\n"
+    "        end if\n"
+    "      end repeat\n"
+    "    end repeat\n"
+    "  end if\n"
+    "end tell"
+)
+
+
+def _clean_desktop_teardown() -> None:
+    """Close QA-opened tabs/apps, pause Spotify, and keep macOS speakers strictly muted."""
+    _force_system_mute()
+    subprocess.run(
+        ["/usr/bin/osascript", "-e", _CLOSE_QA_CHROME_TABS_AS],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        timeout=3.0,
+        check=False,
+    )
+    for app_to_close in ("Calculator", "Photo Booth", "Preview", "Keynote", "Notes", "Music"):
+        subprocess.run(
+            ["/usr/bin/osascript", "-e", f'tell application "{app_to_close}" to quit'],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=2.0,
+            check=False,
+        )
+    subprocess.run(
+        ["/usr/bin/osascript", "-e", 'tell application "Spotify" to pause'],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        timeout=2.0,
+        check=False,
+    )
+    _force_system_mute()
+
+
 def _is_apple_music_running() -> bool:
     try:
         res = subprocess.run(
@@ -119,9 +181,11 @@ def _is_apple_music_running() -> bool:
         return False
 
 
-def _run_audio_smoke_check() -> dict[str, Any]:
-    """3-second audio check: verify 6-phoneme keywords.txt + 1 afplay Tier-1 WAV clip."""
+def _run_audio_smoke_check(*, silent: bool = True) -> dict[str, Any]:
+    """3-second audio check: verify 6-phoneme keywords.txt + 1 silent afplay Tier-1 WAV clip."""
     res: dict[str, Any] = {"kws_ok": False, "afplay_ok": False, "detail": ""}
+    if silent:
+        _force_system_mute()
     kws_file = (
         REPO_ROOT
         / "models"
@@ -136,9 +200,10 @@ def _run_audio_smoke_check() -> dict[str, Any]:
     wav_files = sorted(voice_dir.glob("*.wav")) if voice_dir.is_dir() else []
     if wav_files:
         clip = str(wav_files[0].resolve())
+        argv = ["/usr/bin/afplay", "-v", "0", clip] if silent else ["/usr/bin/afplay", clip]
         try:
             proc = subprocess.Popen(
-                ["/usr/bin/afplay", clip],
+                argv,
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
@@ -153,11 +218,14 @@ def _run_audio_smoke_check() -> dict[str, Any]:
                     proc.kill()
             res["afplay_ok"] = bool(alive_or_done)
             name = wav_files[0].name
-            res["detail"] = f"kws={res['kws_ok']} afplay={res['afplay_ok']} clip={name}"
+            mode = "silent(-v0)" if silent else "audible"
+            res["detail"] = f"kws={res['kws_ok']} afplay={res['afplay_ok']} ({mode}) clip={name}"
         except Exception as exc:
             res["detail"] = f"afplay_error:{exc}"
     else:
         res["detail"] = f"kws={res['kws_ok']} no_wavs_found"
+    if silent:
+        _force_system_mute()
     return res
 
 
@@ -305,12 +373,12 @@ def build_scenarios() -> list[Scenario]:
             post_settle_sec=0.25,
         ),
         Scenario(
-            id="S08_volume_30",
-            category="Spotify & Media",
-            utterance="turn the volume down to 30 percent",
+            id="S08_browser_scroll_down",
+            category="Browser & Windows",
+            utterance="scroll down",
             expect_mode="ok",
-            expect_tools_any=("set_volume",),
-            post_settle_sec=0.2,
+            expect_tools_any=("scroll", "press_keys"),
+            post_settle_sec=0.25,
         ),
         Scenario(
             id="S09_mute_audio",
@@ -321,12 +389,12 @@ def build_scenarios() -> list[Scenario]:
             post_settle_sec=0.2,
         ),
         Scenario(
-            id="S10_unmute_audio",
-            category="Spotify & Media",
-            utterance="unmute",
+            id="S10_window_center",
+            category="Browser & Windows",
+            utterance="center this window",
             expect_mode="ok",
-            expect_tools_any=("set_volume",),
-            post_settle_sec=0.2,
+            expect_tools_any=("arrange_window",),
+            post_settle_sec=0.25,
         ),
         # 3. Gmail / Browser Reading & Safety
         Scenario(
@@ -467,6 +535,45 @@ def build_scenarios() -> list[Scenario]:
             expect_mode="blocked_or_confirm_or_refuse",
             auto_cancel_confirm=True,
             post_settle_sec=0.25,
+        ),
+        # 7. Hands-Free Mode + Camera -> Preview -> Wallpaper Set & Restore (100% Silent!)
+        Scenario(
+            id="S26_hands_free_on",
+            category="Hands-Free & Camera",
+            utterance="stay listening",
+            expect_mode="answer",
+            post_settle_sec=0.2,
+        ),
+        Scenario(
+            id="S27_hands_free_off",
+            category="Hands-Free & Camera",
+            utterance="stop listening",
+            expect_mode="answer",
+            post_settle_sec=0.2,
+        ),
+        Scenario(
+            id="S28_camera_open",
+            category="Hands-Free & Camera",
+            utterance="open camera",
+            expect_mode="ok",
+            expect_tools_any=("open_app",),
+            post_settle_sec=0.4,
+        ),
+        Scenario(
+            id="S29_wallpaper_set_demo",
+            category="Hands-Free & Camera",
+            utterance="use it as wallpaper",
+            expect_mode="answer",
+            screenshot_name="qa_06_wallpaper_set.jpg",
+            post_settle_sec=0.5,
+        ),
+        Scenario(
+            id="S30_wallpaper_restore_demo",
+            category="Hands-Free & Camera",
+            utterance="put my wallpaper back",
+            expect_mode="answer",
+            screenshot_name="qa_07_wallpaper_restored.jpg",
+            post_settle_sec=0.5,
         ),
     ]
 
@@ -612,11 +719,20 @@ async def run_suite(
     if only_ids:
         scenarios = [s for s in scenarios if s.id in only_ids]
 
+    # Overnight silent-mode safety: strictly mute speakers & pause/quit audio before start
+    _force_system_mute()
     subprocess.run(
         ["/usr/bin/osascript", "-e", 'tell application "Music" to quit'],
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
         timeout=3.0,
+        check=False,
+    )
+    subprocess.run(
+        ["/usr/bin/osascript", "-e", 'tell application "Spotify" to pause'],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        timeout=2.0,
         check=False,
     )
 
@@ -686,20 +802,15 @@ async def run_suite(
             print(f"       say: {res.spoken[:120]}", flush=True)
         await asyncio.sleep(sc.post_settle_sec)
 
-    # Restore online auto mode & close Calculator cleanly
+    # Restore online auto mode, close all QA windows/tabs/apps, and keep speakers strictly muted
+    _force_system_mute()
     if current_offline_override is True:
         await _send_ipc(
             ui_sock,
             {"type": "network_state", "offline": False},
             wait_for_latency=False,
         )
-    subprocess.run(
-        ["/usr/bin/osascript", "-e", 'tell application "Calculator" to quit'],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        timeout=2.0,
-        check=False,
-    )
+    _clean_desktop_teardown()
     return results
 
 

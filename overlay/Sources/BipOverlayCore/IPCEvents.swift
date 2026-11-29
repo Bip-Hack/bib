@@ -292,18 +292,23 @@ public struct StatusEvent: Sendable, Equatable, Codable {
     /// Additive, optional: the exact line Bip speaks (shown verbatim in the mascot's speech bubble).
     public let say: String?
 
+    /// Additive, optional: reflects whether Hands-Free Mode (`always_listen`) is currently active.
+    public let alwaysListen: Bool?
+
     public init(
         state: AgentState,
         offline: Bool = true,
         wakeWordEnabled: Bool = true,
         audioRMS: Double = 0.0,
-        say: String? = nil
+        say: String? = nil,
+        alwaysListen: Bool? = nil
     ) {
         self.state = state
         self.offline = offline
         self.wakeWordEnabled = wakeWordEnabled
         self.audioRMS = audioRMS
         self.say = say
+        self.alwaysListen = alwaysListen
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -312,6 +317,7 @@ public struct StatusEvent: Sendable, Equatable, Codable {
         case wakeWordEnabled = "wake_word_enabled"
         case audioRMS = "audio_rms"
         case say
+        case alwaysListen = "always_listen"
     }
 
     public init(from decoder: Decoder) throws {
@@ -322,6 +328,7 @@ public struct StatusEvent: Sendable, Equatable, Codable {
         self.wakeWordEnabled = try container.decodeIfPresent(Bool.self, forKey: .wakeWordEnabled) ?? true
         self.audioRMS = try container.decodeIfPresent(Double.self, forKey: .audioRMS) ?? 0.0
         self.say = try? container.decodeIfPresent(String.self, forKey: .say)
+        self.alwaysListen = try? container.decodeIfPresent(Bool.self, forKey: .alwaysListen)
     }
 }
 
@@ -738,6 +745,27 @@ public struct TelemetrySnapshotEvent: Sendable, Equatable, Codable {
     }
 }
 
+public struct AlwaysListenStateEvent: Sendable, Equatable, Codable {
+    public let enabled: Bool
+    public let followupActive: Bool
+
+    public init(enabled: Bool, followupActive: Bool = false) {
+        self.enabled = enabled
+        self.followupActive = followupActive
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case enabled
+        case followupActive = "followup_active"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.enabled = (try? container.decodeIfPresent(Bool.self, forKey: .enabled)) ?? false
+        self.followupActive = (try? container.decodeIfPresent(Bool.self, forKey: .followupActive)) ?? false
+    }
+}
+
 // MARK: - Unified IPC Event Envelope
 
 public enum IPCEvent: Sendable, Equatable {
@@ -750,4 +778,5 @@ public enum IPCEvent: Sendable, Equatable {
     case timerUpdate(TimerUpdateEvent)
     case answerCard(AnswerCardEvent)
     case telemetrySnapshot(TelemetrySnapshotEvent)
+    case alwaysListenState(AlwaysListenStateEvent)
 }

@@ -3,8 +3,9 @@ import SwiftUI
 
 /// Rounded speech bubble with a small tail on the bottom edge pointing down at the mascot.
 struct MascotBubbleShape: Shape {
-    /// Distance from the trailing edge to the tail tip.
+    /// Distance from the trailing (or leading when `tailFromLeading` is true) edge to the tail tip.
     let tailInset: CGFloat
+    var tailFromLeading: Bool = false
     var cornerRadius: CGFloat = 15.0
     var tailSize = CGSize(width: 16.0, height: 9.0)
 
@@ -13,7 +14,8 @@ struct MascotBubbleShape: Shape {
         let box = CGRect(x: rect.minX, y: rect.minY, width: rect.width, height: max(0.0, rect.height - tailSize.height))
         let radius = min(cornerRadius, box.height / 2.0, box.width / 2.0)
         let half = tailSize.width / 2.0
-        let tipX = min(max(rect.maxX - tailInset, box.minX + radius + half), box.maxX - radius - half)
+        let rawTipX = tailFromLeading ? (rect.minX + tailInset) : (rect.maxX - tailInset)
+        let tipX = min(max(rawTipX, box.minX + radius + half), box.maxX - radius - half)
         let belly = box.maxY + tailSize.height * 0.45
 
         var path = Path()
@@ -53,10 +55,12 @@ struct MascotBubbleShape: Shape {
 /// Compact dark-glass speech bubble above the pet: what Bip hears, does and says. Crimson border when blocked.
 struct MascotBubbleView: View {
     let bubble: MascotBubble
-    /// Distance from the bubble's trailing edge to the mascot's center line.
+    /// Distance from the bubble's trailing (or leading) edge to the mascot's center line.
     let tailInset: CGFloat
     /// Hard upper bound on the bubble's width so it wraps cleanly inside the dock panel and never clips.
     var maxWidth: CGFloat = 264.0
+    /// When true, the bubble aligns leading and its tail points down near the leading edge (near left screen edge).
+    var tailFromLeading: Bool = false
 
     var body: some View {
         HStack(alignment: .top, spacing: 8) {
@@ -90,16 +94,16 @@ struct MascotBubbleView: View {
         .padding(.top, 10)
         .padding(.bottom, 18)
         .background(
-            MascotBubbleShape(tailInset: tailInset)
+            MascotBubbleShape(tailInset: tailInset, tailFromLeading: tailFromLeading)
                 .fill(BipTheme.glassFill)
         )
         .overlay(
-            MascotBubbleShape(tailInset: tailInset)
+            MascotBubbleShape(tailInset: tailInset, tailFromLeading: tailFromLeading)
                 .stroke(accent.opacity(bubble.tone == .blocked ? 0.95 : 0.55), lineWidth: bubble.tone == .blocked ? 1.8 : 1.2)
         )
         .shadow(color: (bubble.tone == .blocked ? BipTheme.crimson : Color.black).opacity(0.45), radius: 10, y: 3)
-        // Hugs short lines and wraps long ones strictly within `maxWidth`, trailing-aligned with the mascot.
-        .frame(maxWidth: maxWidth, alignment: .trailing)
+        // Hugs short lines and wraps long ones strictly within `maxWidth`, aligned with the mascot.
+        .frame(maxWidth: maxWidth, alignment: tailFromLeading ? .leading : .trailing)
         .accessibilityElement(children: .combine)
         .accessibilityLabel("Bip: \(bubble.text)")
     }

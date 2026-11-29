@@ -5,6 +5,10 @@ import BipOverlayCore
 struct MenuBarActions {
     let listenNow: @MainActor () -> Void
     let askBip: @MainActor () -> Void
+    let setHandsFree: @MainActor (Bool) -> Void
+    let toggleHandsFree: @MainActor () -> Void
+    let setWanderingPet: @MainActor (Bool) -> Void
+    let toggleWanderingPet: @MainActor () -> Void
     let openDashboard: @MainActor () -> Void
     let runDemoPreview: @MainActor () -> Void
     let quit: @MainActor () -> Void
@@ -42,6 +46,10 @@ final class MenuBarController: NSObject {
         content.header.onToggle = { [weak viewModel] isOn in
             viewModel?.setActive(isOn)
         }
+        content.handsFree.onToggle = actions.setHandsFree
+        content.handsFree.onClick = actions.toggleHandsFree
+        content.wanderingPet.onToggle = actions.setWanderingPet
+        content.wanderingPet.onClick = actions.toggleWanderingPet
         content.mascot.onClick = { [weak viewModel] in
             guard let viewModel else { return }
             viewModel.setMascotEnabled(!viewModel.menu.mascotEnabled)

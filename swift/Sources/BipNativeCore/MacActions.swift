@@ -408,17 +408,252 @@ public struct ScreenMetrics: Equatable, Sendable {
     }
 }
 
+public enum WindowAXWriteOp: Equatable, Sendable {
+    case position(CGPoint)
+    case size(CGSize)
+}
+
+public struct DualPassAXResult: Equatable, Sendable {
+    public let positionPass1: AXError
+    public let sizePass: AXError
+    public let positionPass2: AXError
+
+    public init(positionPass1: AXError, sizePass: AXError, positionPass2: AXError) {
+        self.positionPass1 = positionPass1
+        self.sizePass = sizePass
+        self.positionPass2 = positionPass2
+    }
+
+    public var ok: Bool {
+        positionPass1 == .success || sizePass == .success || positionPass2 == .success
+    }
+}
+
 public enum WindowLayoutCalculator {
+    public static let minWindowSize = CGSize(width: 420.0, height: 320.0)
+
     private static let supportedLayouts: Set<String> = [
         "left_half",
         "right_half",
+        "top_half",
+        "bottom_half",
         "maximize",
         "center",
+        "top_left",
+        "top_right",
+        "bottom_left",
+        "bottom_right",
         "next_display",
+        "bigger",
+        "smaller",
+        "move_left",
+        "move_right",
+        "move_center",
     ]
 
     public static func isSupportedLayout(_ layout: String) -> Bool {
-        supportedLayouts.contains(layout)
+        supportedLayouts.contains(normalizeLayout(layout))
+    }
+
+    private static func normalizeLayout(_ layout: String) -> String {
+        layout.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+
+    /// Clamps `rect` strictly inside `visibleFrame` (respecting Menu Bar & Dock).
+    public static func clamp(_ rect: CGRect, to visibleFrame: CGRect) -> CGRect {
+        guard visibleFrame.width > 0, visibleFrame.height > 0 else {
+            return visibleFrame
+        }
+        let w = max(1.0, min(rect.width, visibleFrame.width))
+        let h = max(1.0, min(rect.height, visibleFrame.height))
+        let minX = visibleFrame.origin.x
+        let maxX = visibleFrame.origin.x + visibleFrame.width - w
+        let minY = visibleFrame.origin.y
+        let maxY = visibleFrame.origin.y + visibleFrame.height - h
+        let x = min(max(rect.origin.x, minX), maxX)
+        let y = min(max(rect.origin.y, minY), maxY)
+        return CGRect(x: x, y: y, width: w, height: h)
+    }
+
+    /// Returns the dual-pass macOS AX write sequence: `AXPosition -> AXSize -> AXPosition`.
+    /// Defeats macOS screen-clamping bugs when resizing/moving Electron, Chrome, Spotify,
+    /// Notes, Keynote, and Preview windows across frames or multi-display bounds.
+    public static func dualPassWriteSequence(for targetFrame: CGRect) -> [WindowAXWriteOp] {
+        [
+            .position(targetFrame.origin),
+            .size(targetFrame.size),
+            .position(targetFrame.origin),
+        ]
+    }
+
+    /// Executes the dual-pass AX order (`AXPosition -> AXSize -> AXPosition`) via injected writers.
+    public static func applyDualPassAXFrame(
+        _ targetFrame: CGRect,
+        setPosition: (CGPoint) -> AXError,
+        setSize: (CGSize) -> AXError
+    ) -> DualPassAXResult {
+        let p1 = setPosition(targetFrame.origin)
+        let sz = setSize(targetFrame.size)
+        let p2 = setPosition(targetFrame.origin)
+        return DualPassAXResult(positionPass1: p1, sizePass: sz, positionPass2: p2)
+    }
+
+    /// Computes a target frame in AppKit coordinates strictly clamped inside `visibleFrame`.
+    ///
+    /// Supports:
+    /// - Halves & quadrants: `left_half`, `right_half`, `top_half`, `bottom_half`,
+    ///   `top_left`, `top_right`, `bottom_left`, `bottom_right`
+    /// - Full / centered / multi-display: `maximize`, `center`, `next_display`
+    /// - Relative sizing & movement: `bigger` (+20%), `smaller` (-20%, min 420x320),
+    ///   `move_left`, `move_right`, `move_center`
+    public static func frame(
+        for layout: String,
+        in visibleFrame: CGRect,
+        currentFrame: CGRect? = nil
+    ) -> CGRect? {
+        guard visibleFrame.width > 0, visibleFrame.height > 0 else {
+            return nil
+        }
+        let key = normalizeLayout(layout)
+        let vis = visibleFrame
+        let halfW = floor(vis.width / 2.0)
+        let halfH = floor(vis.height / 2.0)
+
+        let defaultCentered: CGRect = {
+            let w = floor(vis.width * 0.72)
+            let h = floor(vis.height * 0.78)
+            return CGRect(
+                x: vis.origin.x + floor((vis.width - w) / 2.0),
+                y: vis.origin.y + floor((vis.height - h) / 2.0),
+                width: w,
+                height: h
+            )
+        }()
+
+        let baseCurrent: CGRect = {
+            if let cur = currentFrame, cur.width > 0, cur.height > 0 {
+                return cur
+            }
+            return defaultCentered
+        }()
+
+        let rawTarget: CGRect
+        switch key {
+        case "left_half":
+            rawTarget = CGRect(
+                x: vis.origin.x,
+                y: vis.origin.y,
+                width: halfW,
+                height: vis.height
+            )
+        case "right_half":
+            rawTarget = CGRect(
+                x: vis.origin.x + halfW,
+                y: vis.origin.y,
+                width: vis.width - halfW,
+                height: vis.height
+            )
+        case "top_half":
+            // AppKit Y increases upward: upper half starts at vis.origin.y + halfH
+            rawTarget = CGRect(
+                x: vis.origin.x,
+                y: vis.origin.y + halfH,
+                width: vis.width,
+                height: vis.height - halfH
+            )
+        case "bottom_half":
+            rawTarget = CGRect(
+                x: vis.origin.x,
+                y: vis.origin.y,
+                width: vis.width,
+                height: halfH
+            )
+        case "top_left":
+            rawTarget = CGRect(
+                x: vis.origin.x,
+                y: vis.origin.y + halfH,
+                width: halfW,
+                height: vis.height - halfH
+            )
+        case "top_right":
+            rawTarget = CGRect(
+                x: vis.origin.x + halfW,
+                y: vis.origin.y + halfH,
+                width: vis.width - halfW,
+                height: vis.height - halfH
+            )
+        case "bottom_left":
+            rawTarget = CGRect(
+                x: vis.origin.x,
+                y: vis.origin.y,
+                width: halfW,
+                height: halfH
+            )
+        case "bottom_right":
+            rawTarget = CGRect(
+                x: vis.origin.x + halfW,
+                y: vis.origin.y,
+                width: vis.width - halfW,
+                height: halfH
+            )
+        case "maximize", "next_display":
+            rawTarget = vis
+        case "center":
+            rawTarget = defaultCentered
+        case "bigger":
+            let newW = min(vis.width, floor(baseCurrent.width * 1.20))
+            let newH = min(vis.height, floor(baseCurrent.height * 1.20))
+            rawTarget = CGRect(
+                x: floor(baseCurrent.midX - newW / 2.0),
+                y: floor(baseCurrent.midY - newH / 2.0),
+                width: newW,
+                height: newH
+            )
+        case "smaller":
+            let minW = min(minWindowSize.width, vis.width)
+            let minH = min(minWindowSize.height, vis.height)
+            let newW = max(minW, floor(baseCurrent.width * 0.80))
+            let newH = max(minH, floor(baseCurrent.height * 0.80))
+            rawTarget = CGRect(
+                x: floor(baseCurrent.midX - newW / 2.0),
+                y: floor(baseCurrent.midY - newH / 2.0),
+                width: newW,
+                height: newH
+            )
+        case "move_left":
+            let w = min(baseCurrent.width, vis.width)
+            let h = min(baseCurrent.height, vis.height)
+            let step = max(1.0, floor(vis.width * 0.25))
+            rawTarget = CGRect(
+                x: baseCurrent.origin.x - step,
+                y: baseCurrent.origin.y,
+                width: w,
+                height: h
+            )
+        case "move_right":
+            let w = min(baseCurrent.width, vis.width)
+            let h = min(baseCurrent.height, vis.height)
+            let step = max(1.0, floor(vis.width * 0.25))
+            rawTarget = CGRect(
+                x: baseCurrent.origin.x + step,
+                y: baseCurrent.origin.y,
+                width: w,
+                height: h
+            )
+        case "move_center":
+            let w = min(baseCurrent.width, vis.width)
+            let h = min(baseCurrent.height, vis.height)
+            rawTarget = CGRect(
+                x: vis.origin.x + floor((vis.width - w) / 2.0),
+                y: vis.origin.y + floor((vis.height - h) / 2.0),
+                width: w,
+                height: h
+            )
+        default:
+            return nil
+        }
+
+        return clamp(rawTarget, to: vis)
     }
 
     /// Converts an AX window frame (top-left origin, Y downward relative to primary display)
@@ -480,10 +715,12 @@ public enum WindowLayoutCalculator {
         layout: String,
         currentScreen: ScreenMetrics,
         primaryScreenHeight: CGFloat,
-        allScreens: [ScreenMetrics] = []
+        allScreens: [ScreenMetrics] = [],
+        currentAXFrame: CGRect? = nil
     ) -> CGRect? {
+        let key = normalizeLayout(layout)
         let chosenScreen: ScreenMetrics
-        if layout == "next_display", allScreens.count > 1 {
+        if key == "next_display", allScreens.count > 1 {
             if let idx = allScreens.firstIndex(of: currentScreen) {
                 chosenScreen = allScreens[(idx + 1) % allScreens.count]
             } else {
@@ -493,36 +730,20 @@ public enum WindowLayoutCalculator {
             chosenScreen = currentScreen
         }
 
-        let vis = chosenScreen.visibleFrame
-        let appKitTarget: CGRect
-        switch layout {
-        case "left_half":
-            appKitTarget = CGRect(
-                x: vis.origin.x,
-                y: vis.origin.y,
-                width: floor(vis.width / 2.0),
-                height: vis.height
+        let currentAppKitFrame: CGRect? = currentAXFrame.map { ax in
+            CGRect(
+                x: ax.origin.x,
+                y: primaryScreenHeight - (ax.origin.y + ax.size.height),
+                width: ax.size.width,
+                height: ax.size.height
             )
-        case "right_half":
-            let halfW = floor(vis.width / 2.0)
-            appKitTarget = CGRect(
-                x: vis.origin.x + halfW,
-                y: vis.origin.y,
-                width: vis.width - halfW,
-                height: vis.height
-            )
-        case "maximize", "next_display":
-            appKitTarget = vis
-        case "center":
-            let w = floor(vis.width * 0.72)
-            let h = floor(vis.height * 0.78)
-            appKitTarget = CGRect(
-                x: vis.origin.x + floor((vis.width - w) / 2.0),
-                y: vis.origin.y + floor((vis.height - h) / 2.0),
-                width: w,
-                height: h
-            )
-        default:
+        }
+
+        guard let appKitTarget = frame(
+            for: key,
+            in: chosenScreen.visibleFrame,
+            currentFrame: currentAppKitFrame
+        ) else {
             return nil
         }
 
@@ -1760,14 +1981,16 @@ public final class MacActions: @unchecked Sendable {
         }
         raiseWindow(window)
 
-        // Exit native macOS fullscreen before resizing/moving across halves, center, or displays.
-        if layout == "left_half" || layout == "right_half" || layout == "center" || layout == "next_display" {
+        // Exit native macOS fullscreen before resizing/moving across frames or displays.
+        let normalizedLayout = layout.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if normalizedLayout != "maximize" {
             exitFullScreenIfNeeded(window)
         }
 
-        // Detect exact display containing the target window (fixes LSUIElement / multi-display setups).
+        // Detect exact display and current AX frame of target window (supports multi-display + relative layouts).
+        let currentAXFrame = windowFrame(window)
         let currentMetrics: ScreenMetrics
-        if let axFrame = windowFrame(window),
+        if let axFrame = currentAXFrame,
            let detected = WindowLayoutCalculator.screenContaining(
                axWindowFrame: axFrame,
                screens: metrics,
@@ -1779,35 +2002,45 @@ public final class MacActions: @unchecked Sendable {
         }
 
         guard let targetFrame = WindowLayoutCalculator.targetAXFrame(
-            layout: layout,
+            layout: normalizedLayout,
             currentScreen: currentMetrics,
             primaryScreenHeight: primary.frame.height,
-            allScreens: metrics
+            allScreens: metrics,
+            currentAXFrame: currentAXFrame
         ) else {
             return fail("arrange_window", start, "Unknown layout: \(layout)")
         }
 
-        var origin = targetFrame.origin
-        var size = targetFrame.size
-        guard let posVal = AXValueCreate(.cgPoint, &origin),
-              let sizeVal = AXValueCreate(.cgSize, &size) else {
-            return fail("arrange_window", start, "Failed to construct AXValue for window frame")
-        }
+        // Dual-pass AX protocol: AXPosition -> AXSize -> AXPosition
+        let dualPass = WindowLayoutCalculator.applyDualPassAXFrame(
+            targetFrame,
+            setPosition: { pt in
+                var mutablePt = pt
+                guard let posVal = AXValueCreate(.cgPoint, &mutablePt) else {
+                    return .failure
+                }
+                return AXUIElementSetAttributeValue(window, kAXPositionAttribute as CFString, posVal)
+            },
+            setSize: { sz in
+                var mutableSz = sz
+                guard let sizeVal = AXValueCreate(.cgSize, &mutableSz) else {
+                    return .failure
+                }
+                return AXUIElementSetAttributeValue(window, kAXSizeAttribute as CFString, sizeVal)
+            }
+        )
 
-        // 3-step AX resize protocol: AXPosition -> AXSize -> AXPosition
-        let err1 = AXUIElementSetAttributeValue(window, kAXPositionAttribute as CFString, posVal)
-        let err2 = AXUIElementSetAttributeValue(window, kAXSizeAttribute as CFString, sizeVal)
-        let err3 = AXUIElementSetAttributeValue(window, kAXPositionAttribute as CFString, posVal)
-
-        let ok = (err1 == .success || err2 == .success || err3 == .success)
+        let ok = dualPass.ok
         let rectDTO = RectDTO(cgRect: targetFrame)
         return ToolExecutionResult(
             ok: ok,
             tool: "arrange_window",
             ms: elapsedMs(since: start),
-            detail: "\(running.localizedName ?? "Window") -> \(layout)",
+            detail: "\(running.localizedName ?? "Window") -> \(normalizedLayout)",
             targetRect: rectDTO,
-            error: ok ? nil : "ax_arrange_failed_\(err1.rawValue)_\(err2.rawValue)_\(err3.rawValue)"
+            error: ok
+                ? nil
+                : "ax_arrange_failed_\(dualPass.positionPass1.rawValue)_\(dualPass.sizePass.rawValue)_\(dualPass.positionPass2.rawValue)"
         )
     }
 

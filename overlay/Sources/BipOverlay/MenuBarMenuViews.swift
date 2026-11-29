@@ -169,6 +169,87 @@ final class MenuCircleIcon: NSView {
     }
 }
 
+@MainActor
+private enum MenuColors {
+    static let emeraldFill = NSColor(srgbRed: 0.06, green: 0.73, blue: 0.51, alpha: 1.0)
+    static let emeraldText = NSColor(name: nil) { appearance in
+        let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        return isDark
+            ? NSColor(srgbRed: 0.20, green: 0.85, blue: 0.60, alpha: 1.0)
+            : NSColor(srgbRed: 0.02, green: 0.58, blue: 0.40, alpha: 1.0)
+    }
+    static let emeraldPillFill = NSColor(name: nil) { appearance in
+        let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        return isDark
+            ? NSColor(srgbRed: 0.06, green: 0.73, blue: 0.51, alpha: 0.22)
+            : NSColor(srgbRed: 0.06, green: 0.73, blue: 0.51, alpha: 0.14)
+    }
+    static let emeraldPillBorder = NSColor(name: nil) { appearance in
+        let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        return isDark
+            ? NSColor(srgbRed: 0.20, green: 0.85, blue: 0.60, alpha: 0.48)
+            : NSColor(srgbRed: 0.02, green: 0.58, blue: 0.40, alpha: 0.35)
+    }
+}
+
+/// Compact emerald status pill shown in the header while Hands-Free Mode is active.
+@MainActor
+private final class HandsFreeStatusPill: NSView {
+    private let dotView = NSView()
+    private let label = menuLabel(size: 10.5, weight: .semibold, color: MenuColors.emeraldText)
+
+    init() {
+        super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+        wantsLayer = true
+        layer?.cornerRadius = 9.0
+        layer?.borderWidth = 0.75
+
+        dotView.translatesAutoresizingMaskIntoConstraints = false
+        dotView.wantsLayer = true
+        dotView.layer?.cornerRadius = 2.5
+
+        label.setContentHuggingPriority(.required, for: .horizontal)
+        label.setContentCompressionResistancePriority(.required, for: .horizontal)
+
+        addSubview(dotView)
+        addSubview(label)
+        NSLayoutConstraint.activate([
+            heightAnchor.constraint(equalToConstant: 18.0),
+            dotView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 6.5),
+            dotView.centerYAnchor.constraint(equalTo: centerYAnchor),
+            dotView.widthAnchor.constraint(equalToConstant: 5.0),
+            dotView.heightAnchor.constraint(equalToConstant: 5.0),
+            label.leadingAnchor.constraint(equalTo: dotView.trailingAnchor, constant: 4.5),
+            label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -7.0),
+            label.centerYAnchor.constraint(equalTo: centerYAnchor),
+        ])
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("HandsFreeStatusPill is created in code")
+    }
+
+    func update(text: String?) {
+        guard let text, !text.isEmpty else {
+            isHidden = true
+            return
+        }
+        isHidden = false
+        label.stringValue = text
+        needsDisplay = true
+    }
+
+    override func updateLayer() {
+        layer?.backgroundColor = MenuColors.emeraldPillFill.cgColor
+        layer?.borderColor = MenuColors.emeraldPillBorder.cgColor
+        dotView.layer?.backgroundColor = MenuColors.emeraldFill.cgColor
+    }
+
+    override var wantsUpdateLayer: Bool { true }
+}
+
 // MARK: - Rows
 
 /// `Bip` and the master switch, like the first row of the Wi-Fi or Bluetooth menu.
@@ -177,6 +258,7 @@ final class MenuHeaderRow: MenuRowView {
     var onToggle: (@MainActor (Bool) -> Void)?
 
     private let titleLabel = menuLabel(weight: .bold)
+    private let handsFreePill = HandsFreeStatusPill()
     private let toggle = NSSwitch()
 
     override func build() {
@@ -184,18 +266,24 @@ final class MenuHeaderRow: MenuRowView {
         toggle.target = self
         toggle.action = #selector(toggled(_:))
         toggle.translatesAutoresizingMaskIntoConstraints = false
+        handsFreePill.isHidden = true
         addSubview(titleLabel)
+        addSubview(handsFreePill)
         addSubview(toggle)
         NSLayoutConstraint.activate([
             titleLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: MenuMetrics.inset),
             titleLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
+            handsFreePill.leadingAnchor.constraint(equalTo: titleLabel.trailingAnchor, constant: 8.0),
+            handsFreePill.centerYAnchor.constraint(equalTo: centerYAnchor),
+            handsFreePill.trailingAnchor.constraint(lessThanOrEqualTo: toggle.leadingAnchor, constant: -8.0),
             toggle.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -MenuMetrics.inset),
             toggle.centerYAnchor.constraint(equalTo: centerYAnchor),
         ])
     }
 
-    func update(title: String, isOn: Bool) {
+    func update(title: String, isOn: Bool, handsFreeBadge: String? = nil) {
         titleLabel.stringValue = title
+        handsFreePill.update(text: handsFreeBadge)
         toggle.state = isOn ? .on : .off
         toggle.setAccessibilityLabel(title)
     }
@@ -297,6 +385,136 @@ final class MenuToggleRow: MenuRowView {
     func update(isOn: Bool) {
         icon.set(symbol: symbol, fill: isOn ? .controlAccentColor : nil)
         setAccessibilityValue(isOn)
+    }
+}
+
+/// Native macOS two-line toggle row for Hands-Free Mode (`always_listen`):
+/// vibrant emerald icon + `"Listening continuously"` when ON, quiet subtitle `"Talk without Hey Bip"` when OFF.
+@MainActor
+final class MenuHandsFreeRow: MenuRowView {
+    var onToggle: (@MainActor (Bool) -> Void)?
+
+    private let icon = MenuCircleIcon()
+    private let titleLabel = menuLabel()
+    private let subtitleLabel = menuLabel(size: NSFont.smallSystemFontSize, color: .secondaryLabelColor)
+    private let toggle = NSSwitch()
+
+    override func build() {
+        closesMenuOnClick = false
+        titleLabel.stringValue = "Hands-Free Mode"
+        subtitleLabel.stringValue = "Talk without Hey Bip"
+
+        let text = NSStackView(views: [titleLabel, subtitleLabel])
+        text.orientation = .vertical
+        text.alignment = .leading
+        text.spacing = 1.0
+        text.translatesAutoresizingMaskIntoConstraints = false
+
+        toggle.controlSize = .small
+        toggle.target = self
+        toggle.action = #selector(toggled(_:))
+        toggle.translatesAutoresizingMaskIntoConstraints = false
+        toggle.setAccessibilityLabel("Hands-Free Mode")
+
+        icon.set(symbol: "waveform.and.mic", fill: nil)
+        setAccessibilityElement(true)
+        setAccessibilityRole(.checkBox)
+        setAccessibilityLabel("Hands-Free Mode")
+
+        for view in [icon, text, toggle] {
+            addSubview(view)
+        }
+        NSLayoutConstraint.activate([
+            icon.leadingAnchor.constraint(equalTo: leadingAnchor, constant: MenuMetrics.inset),
+            icon.centerYAnchor.constraint(equalTo: centerYAnchor),
+            icon.widthAnchor.constraint(equalToConstant: MenuMetrics.circleSize),
+            icon.heightAnchor.constraint(equalToConstant: MenuMetrics.circleSize),
+            text.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: MenuMetrics.iconGap),
+            text.centerYAnchor.constraint(equalTo: centerYAnchor),
+            text.trailingAnchor.constraint(lessThanOrEqualTo: toggle.leadingAnchor, constant: -10.0),
+            toggle.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -MenuMetrics.inset),
+            toggle.centerYAnchor.constraint(equalTo: centerYAnchor),
+        ])
+    }
+
+    func update(isOn: Bool, subtitle: String) {
+        icon.set(symbol: "waveform.and.mic", fill: isOn ? MenuColors.emeraldFill : nil)
+        subtitleLabel.stringValue = subtitle
+        subtitleLabel.font = .systemFont(ofSize: NSFont.smallSystemFontSize, weight: isOn ? .medium : .regular)
+        subtitleLabel.textColor = isOn ? MenuColors.emeraldText : .secondaryLabelColor
+        toggle.state = isOn ? .on : .off
+        setAccessibilityValue(isOn)
+        toolTip = isOn
+            ? "Hands-Free Mode is active: Bip listens continuously without saying Hey Bip"
+            : "Click to enable continuous hands-free voice listening without Hey Bip"
+    }
+
+    @objc private func toggled(_ sender: NSSwitch) {
+        onToggle?(sender.state == .on)
+    }
+}
+
+/// Native macOS two-line toggle row for Wandering Pet:
+/// `"Walks & naps when idle"` when ON, `"Pinned to corner"` when OFF.
+@MainActor
+final class MenuWanderingPetRow: MenuRowView {
+    var onToggle: (@MainActor (Bool) -> Void)?
+
+    private let icon = MenuCircleIcon()
+    private let titleLabel = menuLabel()
+    private let subtitleLabel = menuLabel(size: NSFont.smallSystemFontSize, color: .secondaryLabelColor)
+    private let toggle = NSSwitch()
+
+    override func build() {
+        closesMenuOnClick = false
+        titleLabel.stringValue = "Wandering Pet"
+        subtitleLabel.stringValue = "Walks & naps when idle"
+
+        let text = NSStackView(views: [titleLabel, subtitleLabel])
+        text.orientation = .vertical
+        text.alignment = .leading
+        text.spacing = 1.0
+        text.translatesAutoresizingMaskIntoConstraints = false
+
+        toggle.controlSize = .small
+        toggle.target = self
+        toggle.action = #selector(toggled(_:))
+        toggle.translatesAutoresizingMaskIntoConstraints = false
+        toggle.setAccessibilityLabel("Wandering Pet")
+
+        icon.set(symbol: "pawprint.fill", fill: .controlAccentColor)
+        setAccessibilityElement(true)
+        setAccessibilityRole(.checkBox)
+        setAccessibilityLabel("Wandering Pet")
+
+        for view in [icon, text, toggle] {
+            addSubview(view)
+        }
+        NSLayoutConstraint.activate([
+            icon.leadingAnchor.constraint(equalTo: leadingAnchor, constant: MenuMetrics.inset),
+            icon.centerYAnchor.constraint(equalTo: centerYAnchor),
+            icon.widthAnchor.constraint(equalToConstant: MenuMetrics.circleSize),
+            icon.heightAnchor.constraint(equalToConstant: MenuMetrics.circleSize),
+            text.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: MenuMetrics.iconGap),
+            text.centerYAnchor.constraint(equalTo: centerYAnchor),
+            text.trailingAnchor.constraint(lessThanOrEqualTo: toggle.leadingAnchor, constant: -10.0),
+            toggle.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -MenuMetrics.inset),
+            toggle.centerYAnchor.constraint(equalTo: centerYAnchor),
+        ])
+    }
+
+    func update(isOn: Bool, subtitle: String) {
+        icon.set(symbol: "pawprint.fill", fill: isOn ? .controlAccentColor : nil)
+        subtitleLabel.stringValue = subtitle
+        toggle.state = isOn ? .on : .off
+        setAccessibilityValue(isOn)
+        toolTip = isOn
+            ? "Bip walks along the bottom of the screen and naps when idle"
+            : "Bip stays pinned cleanly in the corner until dragged"
+    }
+
+    @objc private func toggled(_ sender: NSSwitch) {
+        onToggle?(sender.state == .on)
     }
 }
 
@@ -436,7 +654,9 @@ final class BipMenuContent {
     let status = MenuStatusRow(height: MenuMetrics.statusRowHeight)
     let modelRow = MenuValueRow(title: "Model")
     let voiceRow = MenuValueRow(title: "Voice")
+    let handsFree = MenuHandsFreeRow(height: MenuMetrics.statusRowHeight)
     let mascot = MenuToggleRow(symbol: "face.smiling", title: "Desktop Mascot")
+    let wanderingPet = MenuWanderingPetRow(height: MenuMetrics.statusRowHeight)
     let bubbles = MenuToggleRow(symbol: "text.bubble", title: "Speech Bubbles")
     let mascotStyle = MenuValueRow(title: "Mascot Style")
     let dashboard = MenuCommandRow(title: "Open chDB Dashboard")
@@ -471,7 +691,9 @@ final class BipMenuContent {
             MenuElement(modelRow),
             MenuElement(voiceRow),
             MenuElement(nil),
+            MenuElement(handsFree),
             MenuElement(mascot),
+            MenuElement(wanderingPet),
             MenuElement(bubbles),
             MenuElement(mascotStyle),
             feedSeparator,
@@ -486,13 +708,15 @@ final class BipMenuContent {
     }
 
     func apply(_ model: MenuBarPresentation) {
-        header.update(title: model.title, isOn: model.isActive)
+        header.update(title: model.title, isOn: model.isActive, handsFreeBadge: model.handsFreeHeaderBadge)
         status.update(model)
         modelRow.update(value: model.modelName)
         modelRow.toolTip = model.modelID
         voiceRow.update(value: model.voiceName)
         voiceRow.toolTip = model.voiceID
+        handsFree.update(isOn: model.handsFreeEnabled, subtitle: model.handsFreeSubtitle)
         mascot.update(isOn: model.mascotEnabled)
+        wanderingPet.update(isOn: model.wanderingPetEnabled, subtitle: model.wanderingPetSubtitle)
         bubbles.update(isOn: model.speechBubblesEnabled)
         mascotStyle.update(value: model.mascotStyleName)
         mascotStyle.setAccessibilityValue(model.mascotStyleName)

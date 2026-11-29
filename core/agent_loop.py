@@ -48,6 +48,7 @@ __all__ = [
     "STATE_CHANGING_TOOLS",
     "ScreenSnapshot",
     "StepRecord",
+    "answer_screen_question_locally",
     "canonical_action_fingerprint",
     "extract_utterance_clauses",
     "format_honest_outcome",
@@ -97,9 +98,7 @@ _NO_REPEAT_SUCCEEDED_TOOLS: frozenset[str] = frozenset(
     }
 )
 _REPEATABLE_NAV_TOOLS: frozenset[str] = frozenset({"scroll", "press_keys"})
-_TERMINAL_SECURITY_STATUSES: frozenset[str] = frozenset(
-    {"denied", "blocked", "confirm_required"}
-)
+_TERMINAL_SECURITY_STATUSES: frozenset[str] = frozenset({"denied", "blocked", "confirm_required"})
 _RECOVERY_EQUIVALENT_TOOLS: dict[str, frozenset[str]] = {
     "invoke_menu": frozenset({"invoke_menu", "press_keys", "click"}),
     "click": frozenset({"click", "press_keys", "invoke_menu"}),
@@ -262,7 +261,12 @@ def _coerce_plan_outcome(raw: Any) -> PlanOutcome:
             llm_ms=float(raw.get("llm_ms") or 0.0),
             cache_hit=bool(raw.get("cache_hit", False)),
         )
-    if isinstance(raw, tuple) and len(raw) == 2 and isinstance(raw[0], Sequence) and isinstance(raw[1], str):
+    if (
+        isinstance(raw, tuple)
+        and len(raw) == 2
+        and isinstance(raw[0], Sequence)
+        and isinstance(raw[1], str)
+    ):
         calls = [c for item in raw[0] if (c := _coerce_tool_call(item)) is not None]
         return PlanOutcome(tool_calls=calls, plain_text=raw[1])
     if isinstance(raw, Sequence) and not isinstance(raw, (str, bytes)):
@@ -341,8 +345,7 @@ def canonical_action_fingerprint(tool: str, args: Mapping[str, Any]) -> tuple[st
             normalized[key] = " ".join(val.strip().lower().split())
         elif isinstance(val, list):
             normalized[key] = [
-                " ".join(v.strip().lower().split()) if isinstance(v, str) else v
-                for v in val
+                " ".join(v.strip().lower().split()) if isinstance(v, str) else v for v in val
             ]
         else:
             normalized[key] = val
@@ -366,7 +369,9 @@ _NON_RECOVERABLE_ERROR_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"\bfile\s+does\s+not\s+exist\b", re.I),
     re.compile(r"\bapplication\s+not\s+found\b", re.I),
     re.compile(r"\bunknown\s+tool\b", re.I),
-    re.compile(r"\bunsupported\s+(?:native\s+tool|setting|media\s+action|scroll\s+direction)\b", re.I),
+    re.compile(
+        r"\bunsupported\s+(?:native\s+tool|setting|media\s+action|scroll\s+direction)\b", re.I
+    ),
     re.compile(r"\bno\s+displays\s+available\b", re.I),
     re.compile(r"\bdefault\s+audio\s+output\s+device\s+unavailable\b", re.I),
 )
@@ -441,7 +446,7 @@ _CLAUSE_ACTION_START_RE = re.compile(
     re.I,
 )
 
-# Secondary layout clause without repeated verb, e.g. "put Chrome on the left and Notes on the right".
+# Secondary layout clause without repeated verb, e.g. "Chrome on the left and Notes on the right".
 _IMPLICIT_LAYOUT_CLAUSE_RE = re.compile(
     r"^(?:put\s+|snap\s+|move\s+|place\s+)?[A-Za-z0-9 ._-]{1,32}\s+"
     r"(?:on\s+the\s+|to\s+the\s+)?(?:left(?:\s+half)?|right(?:\s+half)?|center|full\s*screen|maximized?|next\s+(?:display|screen|monitor))\b",
@@ -461,8 +466,10 @@ _CLAUSE_INTENT_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
         "arrange_window",
         re.compile(
-            r"\b(?:put|snap|move|tile|place|arrange|maximize|center)\b.*\b(?:left|right|half|maximize|center|next\s+(?:display|screen|monitor))\b"
-            r"|^[A-Za-z0-9 ._-]{1,32}\s+(?:on\s+the\s+|to\s+the\s+)?(?:left|right|center|next\s+(?:display|screen|monitor))\b",
+            r"\b(?:put|snap|move|tile|place|arrange|maximize|center)\b.*"
+            r"\b(?:left|right|half|maximize|center|next\s+(?:display|screen|monitor))\b"
+            r"|^[A-Za-z0-9 ._-]{1,32}\s+(?:on\s+the\s+|to\s+the\s+)?"
+            r"(?:left|right|center|next\s+(?:display|screen|monitor))\b",
             re.I,
         ),
     ),
@@ -491,7 +498,10 @@ _CLAUSE_INTENT_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
     ),
     (
         "open_url",
-        re.compile(r"\b(?:go\s+to|navigate\s+to|visit)\s+\S+|https?://|\b\w+\.(?:com|org|net|io|dev|ai)\b", re.I),
+        re.compile(
+            r"\b(?:go\s+to|navigate\s+to|visit)\s+\S+|https?://|\b\w+\.(?:com|org|net|io|dev|ai)\b",
+            re.I,
+        ),
     ),
     (
         "scroll",
@@ -499,7 +509,10 @@ _CLAUSE_INTENT_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
     ),
     (
         "press_keys",
-        re.compile(r"\b(?:press|hit)\s+(?:cmd|command|ctrl|control|alt|option|shift|return|enter|escape|tab|space)\b", re.I),
+        re.compile(
+            r"\b(?:press|hit)\s+(?:cmd|command|ctrl|control|alt|option|shift|return|enter|escape|tab|space)\b",
+            re.I,
+        ),
     ),
     (
         "invoke_menu",
@@ -511,7 +524,10 @@ _CLAUSE_INTENT_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
     ),
     (
         "toggle",
-        re.compile(r"\b(?:dark\s+mode|light\s+mode|do\s+not\s+disturb|dnd|wi-?fi|bluetooth|night\s+shift)\b", re.I),
+        re.compile(
+            r"\b(?:dark\s+mode|light\s+mode|do\s+not\s+disturb|dnd|wi-?fi|bluetooth|night\s+shift)\b",
+            re.I,
+        ),
     ),
     (
         "timer",
@@ -585,7 +601,9 @@ def _classify_clause_intent(clause: str) -> str:
     return "generic_action"
 
 
-def _unfulfilled_clauses(utterance: str, succeeded_steps: Sequence[StepRecord]) -> list[tuple[str, str]]:
+def _unfulfilled_clauses(
+    utterance: str, succeeded_steps: Sequence[StepRecord]
+) -> list[tuple[str, str]]:
     """Return `(clause_text, intent)` pairs not yet fulfilled by `succeeded_steps`."""
     clauses = extract_utterance_clauses(utterance)
     if len(clauses) <= 1:
@@ -601,7 +619,7 @@ def _unfulfilled_clauses(utterance: str, succeeded_steps: Sequence[StepRecord]) 
     remaining_counts = dict(tool_counts)
     unfulfilled: list[tuple[str, str]] = []
 
-    # First match non-open_app clauses so a subsuming tool (e.g. create_note) consumes its primary intent first.
+    # First match non-open_app clauses so a subsuming tool (e.g. create_note) consumes first.
     matched_indices: set[int] = set()
     for idx, (_clause, intent) in enumerate(classified):
         if intent == "open_app":
@@ -909,6 +927,7 @@ _NAV_PREFIX_RE = re.compile(
 )
 
 _SENSITIVE_PII_LABELS: frozenset[str] = frozenset({"iban", "ssn", "credit_card"})
+_INVOICE_SENSITIVE_PII_LABELS: frozenset[str] = frozenset({"iban", "ssn", "credit_card", "email"})
 _IBAN_WORD_RE = re.compile(r"\biban\b", re.I)
 
 _DUE_KEYWORD_RE = re.compile(
@@ -923,7 +942,15 @@ _NON_DUE_DATE_LABEL_RE = re.compile(
 )
 _INVOICE_DOC_CUE_RE = re.compile(
     r"\b(?:invoice|rechnung|bill|receipt|amount\s+due|balance\s+due|total|gesamt(?:betrag|summe)?|"
-    r"endbetrag|summe|vat|mwst|ust|zahlbar|f[äa]llig|payable)\b",
+    r"endbetrag|summe|vat|mwst|ust|zahlbar|f[äa]llig|payable|settled|paid)\b",
+    re.I,
+)
+_PAID_STATUS_RE = re.compile(
+    r"\b(?:paid(?:\s+in\s+full)?|already\s+paid|total\s+settled|settled|bezahlt)\b",
+    re.I,
+)
+_RECEIPT_DATE_PREF_RE = re.compile(
+    r"\b(?:departure|settled|paid|invoice\s+date|issue(?:d)?\s+date|date)\b",
     re.I,
 )
 
@@ -1174,27 +1201,104 @@ def _is_safe_readable_text(text: str) -> bool:
     return True
 
 
-def _safe_screen_lines(elements: Sequence[ScreenElement], window_title: str) -> list[str]:
-    """Collect sanitized, non-redacted, non-IBAN text lines in on-screen order."""
+def _is_safe_invoice_text(text: str) -> bool:
+    """Return False for redacted, injected, or invoice-unsafe PII (IBAN/SSN/card/email) lines."""
+    if not _is_safe_readable_text(text):
+        return False
+    if _INVOICE_SENSITIVE_PII_LABELS.intersection(detect_pii(text)):
+        return False
+    return True
+
+
+def _safe_invoice_lines(elements: Sequence[ScreenElement], window_title: str) -> list[str]:
+    """Collect sanitized, non-redacted, non-IBAN/email invoice lines in on-screen order."""
     lines: list[str] = []
     for el in elements:
         if el.is_secure_field:
             continue
         title = el.title.strip()
-        if not _is_safe_readable_text(title):
+        if not _is_safe_invoice_text(title):
             continue
         lines.append(title)
-    if window_title and _is_safe_readable_text(window_title):
+    if window_title and _is_safe_invoice_text(window_title):
         lines.append(window_title)
     return lines
+
+
+def _extract_receipt_date(lines: Sequence[str]) -> str | None:
+    """Extract a clean reference date (e.g., departure/receipt date) from sanitized lines."""
+    for line in lines:
+        if not _RECEIPT_DATE_PREF_RE.search(line):
+            continue
+        m_date = _DATE_VALUE_RE.search(line)
+        if m_date:
+            return m_date.group(0).strip(" .,:;")
+    for line in lines:
+        m_date = _DATE_VALUE_RE.search(line)
+        if m_date:
+            return m_date.group(0).strip(" .,:;")
+    return None
+
+
+def _extract_invoice_amount_value(
+    elements: Sequence[ScreenElement],
+    window_title: str,
+) -> str | None:
+    """Extract raw currency total/amount string from sanitized invoice/receipt elements."""
+    lines = _safe_invoice_lines(elements, window_title)
+    if not lines:
+        return None
+
+    # Pass 1: Line has a non-subtotal total keyword and a currency amount (prefer after keyword).
+    for line in lines:
+        m_kw = _TOTAL_KEYWORD_RE.search(line)
+        if not m_kw:
+            continue
+        after_kw = line[m_kw.end() :]
+        m_amt = _AMOUNT_VALUE_RE.search(after_kw) or _AMOUNT_VALUE_RE.search(line)
+        if m_amt:
+            return " ".join(m_amt.group(0).split())
+
+    # Pass 2: Adjacent element pair (e.g., cell "Total Settled (incl. VAT)" -> cell "532.00 EUR").
+    elem_lines = [
+        el.title.strip()
+        for el in elements
+        if not el.is_secure_field and _is_safe_invoice_text(el.title)
+    ]
+    for idx, line in enumerate(elem_lines):
+        if not _TOTAL_KEYWORD_RE.search(line):
+            continue
+        label_unit_m = _CURRENCY_UNIT_RE.search(line)
+        for nxt in elem_lines[idx + 1 : idx + 3]:
+            m_amt = _AMOUNT_VALUE_RE.search(nxt)
+            if m_amt:
+                return " ".join(m_amt.group(0).split())
+            m_dec = _PLAIN_DECIMAL_RE.search(nxt)
+            if m_dec:
+                dec = m_dec.group(0)
+                if label_unit_m:
+                    unit = label_unit_m.group(1)
+                    return f"{unit}{dec}" if unit in {"€", "$", "£"} else f"{dec} {unit}"
+                return dec
+
+    # Pass 3: Fallback to the last currency amount shown on an invoice/document screen.
+    has_invoice_cue = any(_INVOICE_DOC_CUE_RE.search(line) for line in lines)
+    all_amounts: list[str] = []
+    for line in lines:
+        for m_amt in _AMOUNT_VALUE_RE.finditer(line):
+            all_amounts.append(" ".join(m_amt.group(0).split()))
+    if all_amounts and (has_invoice_cue or len(all_amounts) == 1):
+        return all_amounts[-1]
+
+    return None
 
 
 def _extract_invoice_due_answer(
     elements: Sequence[ScreenElement],
     window_title: str,
 ) -> str | None:
-    """Extract a due date from sanitized invoice/document elements in <1 ms."""
-    lines = _safe_screen_lines(elements, window_title)
+    """Extract due date (or honest paid/settled receipt status) from sanitized elements."""
+    lines = _safe_invoice_lines(elements, window_title)
     if not lines:
         return None
 
@@ -1213,7 +1317,7 @@ def _extract_invoice_due_answer(
     elem_lines = [
         el.title.strip()
         for el in elements
-        if not el.is_secure_field and _is_safe_readable_text(el.title)
+        if not el.is_secure_field and _is_safe_invoice_text(el.title)
     ]
     for idx, line in enumerate(elem_lines):
         if not _DUE_KEYWORD_RE.search(line):
@@ -1228,7 +1332,7 @@ def _extract_invoice_due_answer(
                 rel_val = m_rel.group(0).strip(" .,:;")
                 return f"According to the invoice on screen, it's due {rel_val}."
 
-    # Pass 3: Same line contains a due-date cue and a relative due phrase (e.g., "Due within 14 days").
+    # Pass 3: Same line has a due-date cue and a relative due phrase (e.g. "Due within 14 days").
     for line in lines:
         if not _DUE_KEYWORD_RE.search(line):
             continue
@@ -1237,8 +1341,21 @@ def _extract_invoice_due_answer(
             rel_val = m_rel.group(0).strip(" .,:;")
             return f"According to the invoice on screen, it's due {rel_val}."
 
-    # Pass 4: Fallback on clearly invoice-like screens with an unlabeled date (never issue/birth dates).
     has_invoice_cue = any(_INVOICE_DOC_CUE_RE.search(line) for line in lines)
+
+    # Pass 3b: Already-paid / settled receipt with no future due date (e.g. travel receipt).
+    if has_invoice_cue and any(_PAID_STATUS_RE.search(line) for line in lines):
+        amount = _extract_invoice_amount_value(elements, window_title)
+        rec_date = _extract_receipt_date(lines)
+        if amount and rec_date:
+            return f"This receipt is already marked paid — total settled is {amount} ({rec_date})."
+        if amount:
+            return f"This receipt is already marked paid — total settled is {amount}."
+        if rec_date:
+            return f"This receipt is already marked paid ({rec_date}), so no payment is due."
+        return "This receipt is already marked paid, so no payment is due."
+
+    # Pass 4: Fallback on invoice-like screens with an unlabeled date (never issue/departure).
     if has_invoice_cue:
         for line in lines:
             if _NON_DUE_DATE_LABEL_RE.search(line):
@@ -1248,6 +1365,17 @@ def _extract_invoice_due_answer(
                 due_val = m_date.group(0).strip(" .,:;")
                 return f"According to the invoice on screen, it's due on {due_val}."
 
+        # Pass 5: Invoice/receipt with a visible total amount but no listed due date.
+        amount = _extract_invoice_amount_value(elements, window_title)
+        if amount:
+            rec_date = _extract_receipt_date(lines)
+            if rec_date:
+                return (
+                    f"No due date is listed on this invoice — "
+                    f"the total shown is {amount} ({rec_date})."
+                )
+            return f"No due date is listed on this invoice — the total shown is {amount}."
+
     return None
 
 
@@ -1256,56 +1384,10 @@ def _extract_invoice_amount_answer(
     window_title: str,
 ) -> str | None:
     """Extract a total / amount due from sanitized invoice/document elements in <1 ms."""
-    lines = _safe_screen_lines(elements, window_title)
-    if not lines:
+    amount = _extract_invoice_amount_value(elements, window_title)
+    if amount is None:
         return None
-
-    # Pass 1: Line contains a non-subtotal total keyword and a currency amount (prefer after keyword).
-    for line in lines:
-        m_kw = _TOTAL_KEYWORD_RE.search(line)
-        if not m_kw:
-            continue
-        after_kw = line[m_kw.end() :]
-        m_amt = _AMOUNT_VALUE_RE.search(after_kw) or _AMOUNT_VALUE_RE.search(line)
-        if m_amt:
-            amount = " ".join(m_amt.group(0).split())
-            return f"The total shown on screen is {amount}."
-
-    # Pass 2: Adjacent element pair (e.g., cell "Total Settled (incl. VAT)" -> cell "532.00 EUR").
-    elem_lines = [
-        el.title.strip()
-        for el in elements
-        if not el.is_secure_field and _is_safe_readable_text(el.title)
-    ]
-    for idx, line in enumerate(elem_lines):
-        if not _TOTAL_KEYWORD_RE.search(line):
-            continue
-        label_unit_m = _CURRENCY_UNIT_RE.search(line)
-        for nxt in elem_lines[idx + 1 : idx + 3]:
-            m_amt = _AMOUNT_VALUE_RE.search(nxt)
-            if m_amt:
-                amount = " ".join(m_amt.group(0).split())
-                return f"The total shown on screen is {amount}."
-            m_dec = _PLAIN_DECIMAL_RE.search(nxt)
-            if m_dec:
-                dec = m_dec.group(0)
-                if label_unit_m:
-                    unit = label_unit_m.group(1)
-                    formatted = f"{unit}{dec}" if unit in {"€", "$", "£"} else f"{dec} {unit}"
-                else:
-                    formatted = dec
-                return f"The total shown on screen is {formatted}."
-
-    # Pass 3: Fallback to the last currency amount shown on an invoice/document screen.
-    has_invoice_cue = any(_INVOICE_DOC_CUE_RE.search(line) for line in lines)
-    all_amounts: list[str] = []
-    for line in lines:
-        for m_amt in _AMOUNT_VALUE_RE.finditer(line):
-            all_amounts.append(" ".join(m_amt.group(0).split()))
-    if all_amounts and (has_invoice_cue or len(all_amounts) == 1):
-        return f"The total shown on screen is {all_amounts[-1]}."
-
-    return None
+    return f"The total shown on screen is {amount}."
 
 
 def _is_email_chrome_label(title: str) -> bool:
@@ -1333,7 +1415,15 @@ def _is_email_context(
             if el.is_secure_field:
                 continue
             low = el.title.strip().lower()
-            if low in {"compose", "search mail", "search in mail", "inbox", "starred", "snoozed", "drafts"}:
+            if low in {
+                "compose",
+                "search mail",
+                "search in mail",
+                "inbox",
+                "starred",
+                "snoozed",
+                "drafts",
+            }:
                 chrome_hits += 1
                 if chrome_hits >= 2 or low in {"compose", "search mail", "search in mail"}:
                     return True
@@ -1465,7 +1555,7 @@ def summarize_screen_for_question(
     if is_invoice_amt_q:
         return _extract_invoice_amount_answer(sanitized, win)
 
-    # 3. Email / Gmail inbox reading query (only when active app/window is Mail / Gmail / email tab).
+    # 3. Email / Gmail inbox reading query (only when active window is Mail/Gmail/email tab).
     if is_email_q:
         if not _is_email_context(app, win, sanitized):
             return None
@@ -1523,6 +1613,9 @@ def summarize_screen_for_question(
     return None
 
 
+answer_screen_question_locally = summarize_screen_for_question
+
+
 # ---------------------------------------------------------------------------
 # Requirement 4: Honest Outcome Summarizer
 # ---------------------------------------------------------------------------
@@ -1577,7 +1670,9 @@ def _format_failure_sentence(rec: StepRecord) -> str:
     # Pattern 1: No accessible window for <App>
     m_win = _NO_WINDOW_FOR_RE.search(detail)
     if m_win or "no accessible window" in detail.lower():
-        app = (m_win.group(1).strip(" .") if m_win else str(args.get("app", "")).strip()) or "That app"
+        app = (
+            m_win.group(1).strip(" .") if m_win else str(args.get("app", "")).strip()
+        ) or "That app"
         if tool == "arrange_window":
             return f"{app} didn't have an open window to arrange."
         if tool == "open_app":
@@ -1727,7 +1822,9 @@ def _format_step_clause(rec: StepRecord, *, capitalize: bool = False) -> str:
         else:
             phrase = "updated volume"
     elif tool == "system_toggle":
-        setting = _SETTING_SPOKEN.get(str(args.get("setting", "")), str(args.get("setting", "setting")))
+        setting = _SETTING_SPOKEN.get(
+            str(args.get("setting", "")), str(args.get("setting", "setting"))
+        )
         state = str(args.get("state", "toggle")).lower()
         if state in {"on", "off"}:
             phrase = f"turned {setting} {state}"
@@ -1892,7 +1989,11 @@ def format_step_progress(
         label = ""
         if ref and elements:
             for el in elements:
-                if el.ref == ref and el.title and el.title not in {REDACTED_UNTRUSTED_TEXT, REDACTED_SECURE_FIELD}:
+                if (
+                    el.ref == ref
+                    and el.title
+                    and el.title not in {REDACTED_UNTRUSTED_TEXT, REDACTED_SECURE_FIELD}
+                ):
                     label = el.title[:28]
                     break
         action_text = f"Clicking {label}" if label else "Clicking element"
@@ -1915,7 +2016,9 @@ def format_step_progress(
         else:
             action_text = "Adjusting volume"
     elif tool == "system_toggle":
-        setting = _SETTING_SPOKEN.get(str(args.get("setting", "")), str(args.get("setting", "setting")))
+        setting = _SETTING_SPOKEN.get(
+            str(args.get("setting", "")), str(args.get("setting", "setting"))
+        )
         action_text = f"Updating {setting}"
     elif tool == "start_timer":
         action_text = "Starting timer"
@@ -1951,7 +2054,7 @@ def suggest_deterministic_recovery(
     tool = failed_step.tool
     args = failed_step.args
 
-    # 1. arrange_window failed because the target app has no open window / isn't running -> open_app then retry.
+    # 1. arrange_window failed (no open window / app not running) -> open_app then retry.
     if tool == "arrange_window" and (
         "no accessible window" in low_detail or "not running" in low_detail
     ):
@@ -1964,15 +2067,21 @@ def suggest_deterministic_recovery(
                 retry_call = ParsedToolCall(name="arrange_window", arguments=dict(args))
                 return [open_call, retry_call]
 
-    # 2. click failed with stale/missing ref -> try matching element label from utterance in refreshed snapshot.
-    if tool == "click" and screen is not None and screen.elements and any(
-        tok in low_detail for tok in ("element not found", "unknown element ref", "not present")
+    # 2. click failed with stale/missing ref -> match utterance label in refreshed snapshot.
+    if (
+        tool == "click"
+        and screen is not None
+        and screen.elements
+        and any(
+            tok in low_detail for tok in ("element not found", "unknown element ref", "not present")
+        )
     ):
         failed_ref = str(args.get("ref", "")).strip()
         utt_tokens = [
             tok
             for tok in re.findall(r"[a-z0-9]+", utterance.lower())
-            if len(tok) >= 3 and tok not in {"click", "tap", "press", "the", "button", "link", "and", "first"}
+            if len(tok) >= 3
+            and tok not in {"click", "tap", "press", "the", "button", "link", "and", "first"}
         ]
         if utt_tokens:
             for el in screen.elements:
@@ -1998,11 +2107,11 @@ class AgentLoop:
     Features:
       - Sub-second fast path (1 iteration, 0 extra LLM calls) for single-step atomic tools.
       - Direct < 1 ms local screen reader for screen-reading queries.
-      - Automatic settle + AX screen refresh after navigation actions (`open_app`, `open_url`, `click`)
+      - Automatic settle + AX screen refresh after nav actions (`open_app`, `open_url`, `click`)
         and recoverable UI errors.
       - Compact `steps_done` / `last_err` context injection (<= 180 chars added).
       - Infinite-loop guard via canonical `(tool, args)` fingerprinting.
-      - Hard caps on iterations (`max_iterations=4`) and wall-clock time (`wall_clock_cap_sec=12.0`).
+      - Hard caps on iterations (`max_iterations=4`) and wall-clock (`wall_clock_cap_sec=12.0`).
       - Live progress callbacks `on_progress_fn(step_idx, total_hint, message)`.
     """
 
@@ -2296,10 +2405,12 @@ class AgentLoop:
                 if rec.ok:
                     succeeded_fps.add(fp)
                     last_error = None
-                    # Mark earlier recoverable failures of this tool (or equivalent recovery tool) as recovered.
+                    # Mark earlier recoverable failures of this/equivalent tool as recovered.
                     for prev in steps[:-1]:
                         if not prev.ok and not prev.recovered:
-                            equiv = _RECOVERY_EQUIVALENT_TOOLS.get(prev.tool, frozenset({prev.tool}))
+                            equiv = _RECOVERY_EQUIVALENT_TOOLS.get(
+                                prev.tool, frozenset({prev.tool})
+                            )
                             if rec.tool in equiv:
                                 prev.recovered = True
                     if call.name in STATE_CHANGING_TOOLS:
@@ -2311,7 +2422,9 @@ class AgentLoop:
                     if idx_in_batch + 1 < len(candidate_calls) and call.name in NAVIGATION_TOOLS:
                         if self.settle_sec > 0:
                             await active_sleep_fn(self.settle_sec)
-                        current_screen = await self._refresh_screen(active_refresh_fn, current_screen)
+                        current_screen = await self._refresh_screen(
+                            active_refresh_fn, current_screen
+                        )
                 else:
                     failed_at_step[fp] = step_idx
                     last_error = rec.detail or f"{call.name} failed"

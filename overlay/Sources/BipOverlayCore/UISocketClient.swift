@@ -116,6 +116,12 @@ public final class UISocketClient: Sendable {
         encodeJSONLine(ConfirmReplyPayload(actionId: actionId, approved: approved))
     }
 
+    /// Encodes `{"type":"always_listen","enabled":true|false}\n` as a single NDJSON line (no embedded newlines).
+    public static func encodeAlwaysListenCommand(enabled: Bool) -> Data {
+        let line = "{\"type\":\"always_listen\",\"enabled\":\(enabled ? "true" : "false")}\n"
+        return Data(line.utf8)
+    }
+
     private static func encodeJSONLine<T: Encodable>(_ payload: T) -> String? {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
@@ -151,6 +157,13 @@ public final class UISocketClient: Sendable {
         return send(line: line)
     }
 
+    /// Toggles Hands-Free Mode (`always_listen`) in the core (`{"type":"always_listen","enabled":true|false}\n`).
+    /// Returns false when there is no open connection to write to.
+    @discardableResult
+    public func sendAlwaysListen(enabled: Bool) -> Bool {
+        send(data: Self.encodeAlwaysListenCommand(enabled: enabled))
+    }
+
     /// Process id of the core that accepted the open `ui.sock` connection, or `nil` while disconnected.
     public func corePID() -> pid_t? {
         connection.withLock { fd in
@@ -173,7 +186,11 @@ public final class UISocketClient: Sendable {
     }
 
     private func send(line: String) -> Bool {
-        let bytes = Array((line + "\n").utf8)
+        send(data: Data((line + "\n").utf8))
+    }
+
+    private func send(data: Data) -> Bool {
+        let bytes = Array(data)
         return connection.withLock { fd in
             guard fd >= 0 else { return false }
             var offset = 0

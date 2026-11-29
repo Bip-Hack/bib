@@ -36,29 +36,83 @@ def _unused_loopback_port() -> int:
         return int(sock.getsockname()[1])
 
 
+class _FakeMouse:
+    def __init__(self) -> None:
+        self.clicks: list[tuple[float, float]] = []
+
+    async def click(self, x: float, y: float) -> None:
+        self.clicks.append((x, y))
+
+
+class _FakeElement:
+    def __init__(
+        self,
+        *,
+        box: dict[str, float] | None = None,
+        events: list[str] | None = None,
+    ) -> None:
+        self._box = box
+        self.events = events if events is not None else []
+        self.eval_scripts: list[str] = []
+        self.element_clicks = 0
+
+    def as_element(self) -> _FakeElement:
+        return self
+
+    async def evaluate(self, script: str, arg: Any = None) -> Any:
+        self.eval_scripts.append(script)
+        if "scrollIntoView" in script:
+            self.events.append("scrollIntoView")
+        return None
+
+    async def bounding_box(self) -> dict[str, float] | None:
+        self.events.append("bounding_box")
+        return self._box
+
+    async def click(self) -> None:
+        self.events.append("element.click")
+        self.element_clicks += 1
+
+
 class _FakePage:
     def __init__(
         self,
         url: str = "https://example.org",
         *,
+        title: str = "Test",
         visible: bool = True,
         ready_state: str = "complete",
         lines: list[Any] | None = None,
         cookie_dismiss: bool = False,
+        refs: dict[str, _FakeElement] | None = None,
+        has_mouse: bool = True,
     ) -> None:
         self.url = url
+        self._title = title
         self.visible = visible
         self.ready_state = ready_state
         self.lines: list[Any] = list(lines) if lines is not None else []
         self.cookie_dismiss = cookie_dismiss
+        self.refs: dict[str, _FakeElement] = dict(refs) if refs is not None else {}
         self.brought_to_front = 0
         self.goto_calls: list[tuple[str, str | None]] = []
         self.cookie_checks = 0
         self.scroll_calls: list[list[int]] = []
+        self.scroll_to_edge_calls: list[tuple[str, Any]] = []
+        self.close_calls = 0
         self._closed = False
+        if has_mouse:
+            self.mouse = _FakeMouse()
 
     def is_closed(self) -> bool:
         return self._closed
+
+    async def title(self) -> str:
+        return self._title
+
+    async def close(self) -> None:
+        self.close_calls += 1
+        self._closed = True
 
     async def bring_to_front(self) -> None:
         self.brought_to_front += 1
@@ -67,6 +121,9 @@ class _FakePage:
     async def goto(self, url: str, *, wait_until: str | None = None) -> None:
         self.goto_calls.append((url, wait_until))
         self.url = url
+
+    async def evaluate_handle(self, script: str, arg: Any = None) -> Any:
+        return self.refs.get(str(arg))
 
     async def evaluate(self, script: str, arg: Any = None) -> Any:
         if "visibilityState" in script:
@@ -80,11 +137,16 @@ class _FakePage:
                 return {"dismissed": True, "via": "#onetrust-reject-all-handler"}
             return {"dismissed": False, "via": None}
         if script == VISIBLE_TEXT_EXTRACT_JS:
-            return {"url": self.url, "title": "Test", "lines": list(self.lines)}
+            return {"url": self.url, "title": self._title, "lines": list(self.lines)}
         if "window.location.href" in script:
             return self.url
+        if "document.title" in script:
+            return self._title
         if "scrollBy" in script and isinstance(arg, list):
             self.scroll_calls.append(arg)
+            return None
+        if "scrollTo" in script:
+            self.scroll_to_edge_calls.append((script, arg))
             return None
         return None
 
@@ -615,3 +677,179 @@ class TestBackwardCompatibility:
         snap = await ctrl.extract_viewport(auto_dismiss_cookies=False)
         assert snap.url == "https://www.google.com/maps"
         assert snap.refs == {"e1"}
+
+
+# ============================================================================
+# 7. Browser Automation Perfection (click_ref, scroll_to_edge, EU consent, tabs)
+# ============================================================================
+
+
+class TestBrowserAutomationPerfection:
+    @pytest.mark.asyncio
+    async def test_click_ref_scrolls_centered_then_pointer_clicks_center(self) -> None:
+        events: list[str] = []
+        elem = _FakeElement(
+            box={"x": 100.0, "y": 240.0, "width": 80.0, "height": 40.0},
+            events=events,
+        )
+        page = _FakePage(url="https://example.org", refs={"e3": elem})
+        orig_mouse_click = page.mouse.click
+
+        async def _tracked_click(x: float, y: float) -> None:
+            events.append("mouse.click")
+            await orig_mouse_click(x, y)
+
+        page.mouse.click = _tracked_click  # type: ignore[method-assign]
+        ctrl = BrowserController(browser=_FakeBrowser([_FakeContext([page])]))
+
+        res = await ctrl.click_ref("e3")
+        assert res["ok"] is True
+        assert res["ref"] == "e3"
+        assert res["method"] == "pointer_click"
+        assert res["target_rect"] == {"x": 100.0, "y": 240.0, "w": 80.0, "h": 40.0}
+        assert events == ["scrollIntoView", "bounding_box", "mouse.click"]
+        assert any('block: "center"' in s and 'inline: "center"' in s for s in elem.eval_scripts)
+        assert page.mouse.clicks == [(140.0, 260.0)]
+        assert elem.element_clicks == 0
+
+    @pytest.mark.asyncio
+    async def test_click_ref_falls_back_to_element_click_and_raises_on_missing(self) -> None:
+        events: list[str] = []
+        elem_no_box = _FakeElement(box=None, events=events)
+        page = _FakePage(url="https://example.org", refs={"e2": elem_no_box})
+        ctrl = BrowserController(browser=_FakeBrowser([_FakeContext([page])]))
+
+        res = await ctrl.click_ref("e2")
+        assert res["ok"] is True
+        assert res["method"] == "element_click"
+        assert events == ["scrollIntoView", "bounding_box", "element.click"]
+        assert elem_no_box.element_clicks == 1
+
+        with pytest.raises(KeyError):
+            await ctrl.click_ref("e99")
+
+    @pytest.mark.asyncio
+    async def test_scroll_to_edge_top_bottom_and_validation(self) -> None:
+        page = _FakePage(url="https://example.org")
+        ctrl = BrowserController(browser=_FakeBrowser([_FakeContext([page])]))
+
+        res_bottom = await ctrl.scroll_to_edge("bottom")
+        assert res_bottom == {"ok": True, "edge": "bottom"}
+        res_top = await ctrl.scroll_to_edge("top")
+        assert res_top == {"ok": True, "edge": "top"}
+
+        assert len(page.scroll_to_edge_calls) == 2
+        assert page.scroll_to_edge_calls[0][1] == "bottom"
+        assert "document.body.scrollHeight" in page.scroll_to_edge_calls[0][0]
+        assert "smooth" in page.scroll_to_edge_calls[0][0]
+        assert page.scroll_to_edge_calls[1][1] == "top"
+
+        with pytest.raises(ValueError):
+            await ctrl.scroll_to_edge("middle")  # type: ignore[arg-type]
+
+    @pytest.mark.asyncio
+    async def test_dismiss_cookie_banner_includes_eu_and_german_consent_labels(self) -> None:
+        js_low = COOKIE_BANNER_DISMISS_JS.lower()
+        for label in (
+            "alle akzeptieren",
+            "alle ablehnen",
+            "zustimmen",
+            "accept all",
+            "reject all",
+            "i agree",
+        ):
+            assert label in js_low
+
+        page = _FakePage(url="https://consent.google.com/", cookie_dismiss=True)
+        ctrl = BrowserController(browser=_FakeBrowser([_FakeContext([page])]))
+        assert await ctrl.dismiss_cookie_banner(page) is True
+        assert await ctrl.dismiss_cookie_banner(page) is False
+
+    @pytest.mark.asyncio
+    async def test_switch_tab_by_index_url_and_title_substring(self) -> None:
+        t0 = _FakePage(
+            url="https://mail.google.com/mail/u/0/#inbox",
+            title="Inbox - Gmail",
+            visible=True,
+        )
+        t1 = _FakePage(
+            url="https://www.google.com/maps/dir//Paris",
+            title="Berlin to Paris - Google Maps",
+            visible=False,
+        )
+        t2 = _FakePage(url="https://github.com/B0yko/bip", title="Bip Repository", visible=False)
+        ctx = _FakeContext([t0, t1, t2])
+        ctrl = BrowserController(browser=_FakeBrowser([ctx]))
+
+        # Switch by 0-based index
+        r_idx = await ctrl.switch_tab(1)
+        assert r_idx == {
+            "ok": True,
+            "index": 1,
+            "url": "https://www.google.com/maps/dir//Paris",
+            "title": "Berlin to Paris - Google Maps",
+            "tab_count": 3,
+        }
+        assert t1.brought_to_front == 1
+        assert await ctrl.get_active_page() is t1
+
+        # Switch by title substring (case-insensitive)
+        r_title = await ctrl.switch_tab("bip repository")
+        assert r_title["ok"] is True
+        assert r_title["index"] == 2
+        assert t2.brought_to_front == 1
+
+        # Switch by URL substring
+        r_url = await ctrl.switch_tab("mail.google.com")
+        assert r_url["ok"] is True
+        assert r_url["index"] == 0
+
+        # Error cases
+        with pytest.raises(IndexError):
+            await ctrl.switch_tab(5)
+        with pytest.raises(IndexError):
+            await ctrl.switch_tab(-1)
+        with pytest.raises(LookupError):
+            await ctrl.switch_tab("nonexistent-domain.example")
+        with pytest.raises(ValueError):
+            await ctrl.switch_tab("   ")
+        with pytest.raises(ValueError):
+            await ctrl.switch_tab(True)
+
+    @pytest.mark.asyncio
+    async def test_close_tab_refuses_last_tab_and_closes_when_multiple_open(self) -> None:
+        # 1. Single tab: refuses to close!
+        solo = _FakePage(url="https://example.org", visible=True)
+        ctrl_solo = BrowserController(browser=_FakeBrowser([_FakeContext([solo])]))
+        res_refused = await ctrl_solo.close_tab()
+        assert res_refused == {
+            "ok": False,
+            "closed": False,
+            "reason": "cannot_close_last_tab",
+            "remaining_tabs": 1,
+        }
+        assert solo.close_calls == 0
+        assert solo.is_closed() is False
+
+        # 2. Two tabs: closes active tab and focuses remaining tab
+        t0 = _FakePage(url="https://mail.google.com/", visible=False)
+        t1 = _FakePage(url="https://www.google.com/maps", visible=True)
+        ctrl_multi = BrowserController(browser=_FakeBrowser([_FakeContext([t0, t1])]))
+
+        res_closed = await ctrl_multi.close_tab()
+        assert res_closed == {
+            "ok": True,
+            "closed": True,
+            "closed_url": "https://www.google.com/maps",
+            "remaining_tabs": 1,
+        }
+        assert t1.close_calls == 1
+        assert t1.is_closed() is True
+        assert t0.brought_to_front == 1
+        assert await ctrl_multi.get_active_page() is t0
+
+        # Second call now refuses to close the last remaining tab!
+        res_second = await ctrl_multi.close_tab()
+        assert res_second["ok"] is False
+        assert res_second["reason"] == "cannot_close_last_tab"
+        assert t0.close_calls == 0

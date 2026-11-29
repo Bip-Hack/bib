@@ -1,0 +1,1576 @@
+"""Universal Camera -> Photo -> Preview Edit -> Wallpaper Set & Restore Engine for Bip.
+
+Provides a deterministic, Aikido-SAST-clean macOS workflow covering:
+  1. Natural-language intent detection (`CameraWallpaperIntent`,
+     `detect_camera_wallpaper_intent`) across six actions:
+       - `open_camera`       -> launches Photo Booth
+       - `take_photo`        -> activates Photo Booth, triggers shutter, watches for new photo
+       - `open_photo`        -> resolves latest/last photo and opens it cleanly in Preview
+       - `edit_photo`        -> universal Preview/image manipulation (zoom, rotate, crop, save,
+                                fit to screen, actual size) with strict window/app guards
+       - `set_wallpaper`     -> validates photo, backs up current desktop wallpaper(s) once
+                                (`~/.config/bip/previous_wallpaper.json`, 0o600), sets desktop
+       - `restore_wallpaper` -> validates and restores saved original desktop wallpaper(s)
+  2. Native macOS Wallpaper & Photo Engine (`validate_image_path`, `WallpaperManager`):
+       - Zero shell invocation (`shell=False` only), zero AppleScript string interpolation
+         (static constant `on run argv` scripts via `/usr/bin/osascript -- <arg>`).
+       - Strict path validation rejecting NUL bytes, `..` traversal, non-regular files,
+         escaping symlinks, and disallowed extensions.
+       - Atomic `0o600` state files in `0o700` state directory (`~/.config/bip`).
+  3. Async Executor (`execute_camera_wallpaper_intent`) orchestrating Bip tools
+     (`open_app`, `press_keys`, `click`, `open_file`) alongside `WallpaperManager`.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import inspect
+import json
+import os
+import pathlib
+import re
+import stat
+import subprocess
+import tempfile
+import time
+from collections.abc import Awaitable, Callable, Mapping, Sequence
+from dataclasses import dataclass
+from typing import Any
+
+from core.security import sanitize_screen_elements, strip_invisible_and_control
+
+__all__ = [
+    "ALLOWED_IMAGE_EXTENSIONS",
+    "CAMERA_WALLPAPER_ACTIONS",
+    "DEFAULT_OSASCRIPT_TIMEOUT_SEC",
+    "DEFAULT_OPEN_TIMEOUT_SEC",
+    "EDIT_SUB_ACTIONS",
+    "CameraWallpaperIntent",
+    "WallpaperManager",
+    "default_allowed_image_roots",
+    "default_photo_search_dirs",
+    "detect_camera_wallpaper_intent",
+    "execute_camera_wallpaper_intent",
+    "find_shutter_button_ref",
+    "validate_image_path",
+]
+
+# ---------------------------------------------------------------------------
+# Type Aliases
+# ---------------------------------------------------------------------------
+
+SubprocessResult = tuple[int, str, str]
+CommandRunner = Callable[..., SubprocessResult | subprocess.CompletedProcess[str]]
+ExecuteToolFn = Callable[[str, dict[str, Any]], Awaitable[Any] | Any]
+RefreshScreenFn = Callable[[], Awaitable[Any] | Any]
+SleepFn = Callable[[float], Awaitable[None]]
+
+# ---------------------------------------------------------------------------
+# Constants
+# ---------------------------------------------------------------------------
+
+CAMERA_WALLPAPER_ACTIONS: frozenset[str] = frozenset(
+    {
+        "open_camera",
+        "take_photo",
+        "open_photo",
+        "edit_photo",
+        "set_wallpaper",
+        "restore_wallpaper",
+    }
+)
+
+EDIT_SUB_ACTIONS: frozenset[str] = frozenset(
+    {
+        "zoom_in",
+        "zoom_out",
+        "rotate_right",
+        "rotate_left",
+        "crop",
+        "save",
+        "fit_to_screen",
+        "actual_size",
+    }
+)
+
+ALLOWED_IMAGE_EXTENSIONS: frozenset[str] = frozenset(
+    {
+        ".jpg",
+        ".jpeg",
+        ".png",
+        ".heic",
+        ".heif",
+        ".tiff",
+        ".tif",
+        ".webp",
+        ".bmp",
+    }
+)
+
+_SYSTEM_DESKTOP_PICTURE_ROOTS: tuple[pathlib.Path, ...] = (
+    pathlib.Path("/System/Library/Desktop Pictures"),
+    pathlib.Path("/Library/Desktop Pictures"),
+)
+
+_SYSTEM_DESKTOP_EXTRA_EXTENSIONS: frozenset[str] = frozenset({".madesktop"})
+
+DEFAULT_OSASCRIPT_TIMEOUT_SEC = 5.0
+DEFAULT_OPEN_TIMEOUT_SEC = 3.0
+MAX_UTTERANCE_CHARS = 512
+MAX_SCAN_ENTRIES_PER_DIR = 2000
+MAX_POLL_ITERATIONS = 30
+
+# Spoken acknowledgments
+ACK_OPEN_CAMERA = "Opening Photo Booth!"
+ACK_TAKE_PHOTO = "Alright Berlin, say cheese!"
+ACK_OPEN_PHOTO = "Opening your photo in Preview!"
+ACK_SET_WALLPAPER = "Boom — you're all on my desktop now!"
+ACK_RESTORE_WALLPAPER = "Back to normal — your old wallpaper's safe!"
+
+_EDIT_SPECS: dict[str, tuple[tuple[str, ...], str]] = {
+    "zoom_in": (("cmd+=", "cmd+="), "Zooming right in!"),
+    "zoom_out": (("cmd+-", "cmd+-"), "Zooming out!"),
+    "rotate_right": (("cmd+r",), "Rotated it for you!"),
+    "rotate_left": (("cmd+l",), "Rotated left!"),
+    "crop": (("cmd+k",), "Cropped and looking sharp!"),
+    "save": (("cmd+s",), "Saved!"),
+    "fit_to_screen": (("cmd+9",), "Fit to screen!"),
+    "actual_size": (("cmd+0",), "Back to actual size!"),
+}
+
+# ---------------------------------------------------------------------------
+# Static Constant AppleScripts (ZERO string interpolation; argv-only)
+# ---------------------------------------------------------------------------
+
+_GET_WALLPAPERS_AS = (
+    "on run argv\n"
+    '    tell application "System Events"\n'
+    "        set outLines to {}\n"
+    "        repeat with d in desktops\n"
+    "            set p to picture of d\n"
+    "            try\n"
+    "                set pPath to POSIX path of (p as alias)\n"
+    "            on error\n"
+    "                set pPath to (p as text)\n"
+    "            end try\n"
+    "            set end of outLines to pPath\n"
+    "        end repeat\n"
+    "        set AppleScript's text item delimiters to linefeed\n"
+    "        return outLines as text\n"
+    "    end tell\n"
+    "end run"
+)
+
+_SET_WALLPAPER_AS = (
+    "on run argv\n"
+    "    set imgPath to item 1 of argv\n"
+    '    tell application "System Events"\n'
+    "        repeat with d in desktops\n"
+    "            set picture of d to POSIX file imgPath\n"
+    "        end repeat\n"
+    "    end tell\n"
+    "end run"
+)
+
+_SET_DESKTOP_WALLPAPER_AS = (
+    "on run argv\n"
+    "    set deskIdx to (item 1 of argv) as integer\n"
+    "    set imgPath to item 2 of argv\n"
+    '    tell application "System Events"\n'
+    "        if deskIdx <= (count of desktops) then\n"
+    "            set picture of (desktop deskIdx) to POSIX file imgPath\n"
+    "        end if\n"
+    "    end tell\n"
+    "end run"
+)
+
+_ALLOWED_OSASCRIPT_SOURCES: frozenset[str] = frozenset(
+    {
+        _GET_WALLPAPERS_AS,
+        _SET_WALLPAPER_AS,
+        _SET_DESKTOP_WALLPAPER_AS,
+    }
+)
+
+# ---------------------------------------------------------------------------
+# Utterance Normalization & Intent Detection Regexes
+# ---------------------------------------------------------------------------
+
+_WHITESPACE_RE = re.compile(r"\s+")
+_LEADING_WAKE_RE = re.compile(
+    r"^(?:(?:hey\s+bip|ok(?:ay)?\s+bip|yo\s+bip|bip)[\s,.:;!-]+)*"
+    r"(?:(?:please|kindly)[\s,]+)*"
+    r"(?:(?:can|could|would|will)\s+you\s+)?"
+    r"(?:(?:please|kindly)[\s,]+)*"
+    r"(?:go\s+ahead\s+and\s+)?",
+    re.IGNORECASE,
+)
+_TRAILING_PUNCT_RE = re.compile(r"[.!?,;:\s]+$")
+_TRAILING_POLITE_RE = re.compile(
+    r"(?:[\s,]+(?:please|thanks|thank\s+you|now|for\s+me))+$",
+    re.IGNORECASE,
+)
+
+# Restore wallpaper (checked before set_wallpaper so "put my wallpaper back" never collides)
+_RESTORE_WALLPAPER_RE = re.compile(
+    r"(?:"
+    r"\b(?:put|change|switch|set|bring|turn)\s+(?:my\s+|the\s+)?(?:desktop\s+)?(?:wallpaper|background)\s+back\b"
+    r"|\b(?:restore|revert|reset|undo)\s+(?:my\s+|the\s+|to\s+(?:my\s+|the\s+)?)?"
+    r"(?:old\s+|previous\s+|original\s+)?(?:desktop\s+)?(?:wallpaper|background)\b"
+    r"|\b(?:old|previous|original)\s+(?:desktop\s+)?wallpaper\s+back\b"
+    r"|\b(?:go|switch|change)\s+back\s+to\s+(?:my\s+|the\s+)?(?:old|previous|original)\s+(?:desktop\s+)?(?:wallpaper|background)\b"
+    r"|\brestore\s+wallpaper\b"
+    r")",
+    re.IGNORECASE,
+)
+
+# Set wallpaper
+_SET_WALLPAPER_RE = re.compile(
+    r"(?:"
+    r"\b(?:use|set|make|put)\s+(?:(?:it|this|that|the\s+photo|this\s+photo|that\s+photo|"
+    r"the\s+picture|this\s+picture|that\s+picture|the\s+image|this\s+image|my\s+photo|my\s+picture)\s+)?"
+    r"(?:as\s+)?(?:my\s+|the\s+)?(?:desktop\s+)?(?:wallpaper|background)\b"
+    r"|\bput\s+(?:it|this|that|the\s+photo|this\s+photo|that\s+photo|the\s+picture|this\s+picture|that\s+picture|the\s+image)\s+"
+    r"(?:on|onto|as)\s+(?:my\s+|the\s+)?desktop(?:\s+(?:wallpaper|background))?\b"
+    r"|\bset\s+(?:as\s+)?(?:my\s+|the\s+)?desktop\s+(?:wallpaper|background)\b"
+    r"|\bchange\s+(?:my\s+|the\s+)?(?:desktop\s+)?wallpaper\s+to\s+(?:it|this|that|this\s+photo|this\s+picture|the\s+photo|the\s+picture)\b"
+    r")",
+    re.IGNORECASE,
+)
+
+# Take photo
+_TAKE_PHOTO_RE = re.compile(
+    r"(?:"
+    r"\b(?:take|snap|capture|shoot|click)\s+(?:a\s+|an\s+|the\s+|another\s+|one\s+)?"
+    r"(?:picture|photo|photograph|selfie|pic|shot)\b"
+    r"|\bmake\s+(?:a\s+|an\s+|another\s+|one\s+)(?:picture|photo|photograph|selfie|pic|shot)\b"
+    r"(?!\s+(?:a\s+(?:bit|little)\s+)?(?:bigger|larger|smaller)\b)"
+    r"|\bsay\s+cheese\b"
+    r")",
+    re.IGNORECASE,
+)
+
+# Open camera / Photo Booth
+_OPEN_CAMERA_RE = re.compile(
+    r"(?:"
+    r"\b(?:open|launch|start|show|activate)\s+(?:the\s+|my\s+)?(?:camera|photo\s*booth)\b"
+    r"|\b(?:turn|switch)\s+on\s+(?:the\s+|my\s+)?camera\b"
+    r"|\b(?:turn|switch)\s+(?:the\s+|my\s+)?camera\s+on\b"
+    r")",
+    re.IGNORECASE,
+)
+
+# Open last/captured photo in Preview
+_OPEN_PHOTO_RE = re.compile(
+    r"(?:"
+    r"\b(?:open|show(?:\s+me)?|view|display|preview)\s+"
+    r"(?:this|that|the|my)\s+(?:last\s+|latest\s+|newest\s+|recent\s+|captured\s+)?"
+    r"(?:picture|photo|photograph|pic|image|selfie)\b"
+    r"|\b(?:open|show(?:\s+me)?|view)\s+(?:last|latest|newest)\s+(?:picture|photo|pic|image|selfie)\b"
+    r"|\bopen\s+(?:it|this|that)\s+in\s+preview\b"
+    r")",
+    re.IGNORECASE,
+)
+
+# Guard against hijacking window management or other apps during edit_photo
+_WINDOW_GUARD_RE = re.compile(
+    r"\b(?:window|windows|pane|tab|tabs|font|text|volume|brightness|dock|sidebar)\b",
+    re.IGNORECASE,
+)
+
+_OTHER_APP_GUARD_RE = re.compile(
+    r"\b(?:"
+    r"google\s+chrome|chrome|safari|arc|firefox|brave(?:\s+browser)?|"
+    r"apple\s+notes|notes|spotify|apple\s+music|music|slack|"
+    r"visual\s+studio\s+code|vs\s*code|vscode|cursor|figma|"
+    r"terminal|iterm2?|warp|finder|calendar|reminders|mail|"
+    r"messages|imessage|linear|notion|obsidian|discord|telegram|"
+    r"whatsapp|photos|calculator|keynote|pages|numbers|"
+    r"activity\s+monitor|system\s+settings|system\s+preferences|settings|"
+    r"photo\s*booth|photobooth"
+    r")\b",
+    re.IGNORECASE,
+)
+
+# Treat "zoom" as the Zoom videoconferencing app when NOT used as zoom in / zoom out
+_ZOOM_APP_GUARD_RE = re.compile(
+    r"(?:\bmake\s+zoom\s+(?:bigger|smaller|larger)\b|\b(?:in|on)\s+zoom\b|\bzoom\s+app\b)",
+    re.IGNORECASE,
+)
+
+# Non-image nouns that should not trigger bare "save"
+_NON_PHOTO_SAVE_GUARD_RE = re.compile(
+    r"\b(?:reminder|event|note|bookmark|password|contact|draft|email|message|code|script)\b",
+    re.IGNORECASE,
+)
+
+_EXPLICIT_EDIT_CONTEXT_RE = re.compile(
+    r"\b(?:picture|photo|photograph|pic|image|preview|zoom|crop|rotate|save|fit\s+to\s+screen|actual\s+size)\b",
+    re.IGNORECASE,
+)
+
+# Specific edit_photo patterns
+_EDIT_FIT_TO_SCREEN_RE = re.compile(
+    r"\b(?:fit(?:\s+(?:it|this|that|the\s+(?:photo|picture|image)))?\s+to\s+(?:the\s+)?screen|zoom\s+to\s+fit)\b",
+    re.IGNORECASE,
+)
+_EDIT_ACTUAL_SIZE_RE = re.compile(
+    r"\b(?:actual\s+size|original\s+size|reset\s+zoom|100\s*%|full\s+size)\b",
+    re.IGNORECASE,
+)
+_EDIT_ZOOM_IN_RE = re.compile(
+    r"(?:"
+    r"\bzoom\s+in\b"
+    r"|\bmake\s+(?:it|this|that|the\s+(?:photo|picture|image)|this\s+(?:photo|picture|image)|that\s+(?:photo|picture|image))\s+(?:a\s+(?:bit|little)\s+)?(?:bigger|larger)\b"
+    r"|^(?:a\s+(?:bit|little)\s+)?(?:bigger|larger)$"
+    r"|\b(?:enlarge|magnify)\s+(?:it|this|that|the\s+(?:photo|picture|image)|this\s+(?:photo|picture|image))\b"
+    r")",
+    re.IGNORECASE,
+)
+_EDIT_ZOOM_OUT_RE = re.compile(
+    r"(?:"
+    r"\bzoom\s+out\b"
+    r"|\bmake\s+(?:it|this|that|the\s+(?:photo|picture|image)|this\s+(?:photo|picture|image)|that\s+(?:photo|picture|image))\s+(?:a\s+(?:bit|little)\s+)?smaller\b"
+    r"|^(?:a\s+(?:bit|little)\s+)?smaller$"
+    r"|\bshrink\s+(?:it|this|that|the\s+(?:photo|picture|image)|this\s+(?:photo|picture|image))\b"
+    r")",
+    re.IGNORECASE,
+)
+_EDIT_ROTATE_LEFT_RE = re.compile(
+    r"(?:"
+    r"\b(?:rotate|turn)\s+(?:(?:it|this|that|the\s+(?:photo|picture|image)|this\s+(?:photo|picture|image))\s+)?(?:left|counter[\s-]?clockwise)\b"
+    r"|\b(?:rotate|turn)\s+(?:left|counter[\s-]?clockwise)\b"
+    r")",
+    re.IGNORECASE,
+)
+_EDIT_ROTATE_RIGHT_RE = re.compile(
+    r"(?:"
+    r"\b(?:rotate|turn)\s+(?:(?:it|this|that|the\s+(?:photo|picture|image)|this\s+(?:photo|picture|image))\s+)?(?:right|clockwise)\b"
+    r"|\b(?:rotate|turn)\s+(?:right|clockwise)\b"
+    r"|\brotate\s+(?:it|this|that|the\s+(?:photo|picture|image)|this\s+(?:photo|picture|image)|that\s+(?:photo|picture|image))\b"
+    r"|^rotate$"
+    r")",
+    re.IGNORECASE,
+)
+_EDIT_CROP_RE = re.compile(
+    r"(?:"
+    r"\bcrop\s+(?:it|this|that|the\s+(?:photo|picture|image)|this\s+(?:photo|picture|image)|that\s+(?:photo|picture|image))\b"
+    r"|^crop$"
+    r")",
+    re.IGNORECASE,
+)
+_EDIT_SAVE_RE = re.compile(
+    r"(?:"
+    r"\bsave\s+(?:it|this|that|changes|the\s+(?:photo|picture|image|file)|this\s+(?:photo|picture|image|file)|that\s+(?:photo|picture|image|file)|(?:photo|picture|image))\b"
+    r"|^save$"
+    r")",
+    re.IGNORECASE,
+)
+
+# Photo Booth shutter button AX matching
+_REF_PATTERN = re.compile(r"^e[1-9][0-9]*$")
+_SHUTTER_LABEL_RE = re.compile(
+    r"\b(?:take\s+(?:photo|picture|a\s+photo|a\s+picture)|shutter|capture\s+(?:photo|picture)|camera\s+shutter|snap)\b",
+    re.IGNORECASE,
+)
+_SHUTTER_EXCLUDE_RE = re.compile(
+    r"\b(?:video|movie|record|effects?|four|4-up|delete|trash|close|quit|share|export|cancel)\b",
+    re.IGNORECASE,
+)
+
+
+# ---------------------------------------------------------------------------
+# Intent Dataclass & Detector
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class CameraWallpaperIntent:
+    """Normalized intent for camera, Preview editing, and desktop wallpaper workflows."""
+
+    action: str
+    sub_action: str = ""
+    spoken_ack: str = ""
+    keys: tuple[str, ...] = ()
+    target_app: str = ""
+    raw_utterance: str = ""
+    normalized_utterance: str = ""
+
+
+def _normalize_utterance(utterance: str) -> str:
+    if not isinstance(utterance, str):
+        return ""
+    cleaned = strip_invisible_and_control(utterance)[:MAX_UTTERANCE_CHARS]
+    cleaned = _WHITESPACE_RE.sub(" ", cleaned).strip()
+    cleaned = _TRAILING_PUNCT_RE.sub("", cleaned).strip()
+    cleaned = _LEADING_WAKE_RE.sub("", cleaned).strip()
+    cleaned = _TRAILING_POLITE_RE.sub("", cleaned).strip()
+    cleaned = _TRAILING_PUNCT_RE.sub("", cleaned).strip()
+    return cleaned.lower()
+
+
+def _is_preview_front(front_app: str) -> bool:
+    return str(front_app or "").strip().lower() == "preview"
+
+
+def _is_photo_booth_front(front_app: str) -> bool:
+    norm = str(front_app or "").strip().lower().replace(" ", "")
+    return norm == "photobooth"
+
+
+def _detect_edit_photo_sub_action(
+    normalized: str,
+    *,
+    front_app: str,
+    last_photo_path: str,
+) -> str | None:
+    if not normalized:
+        return None
+    if _WINDOW_GUARD_RE.search(normalized):
+        return None
+    if _OTHER_APP_GUARD_RE.search(normalized):
+        return None
+    if _ZOOM_APP_GUARD_RE.search(normalized):
+        return None
+
+    is_preview = _is_preview_front(front_app)
+    has_last_photo = bool(str(last_photo_path or "").strip())
+    has_explicit_kw = bool(_EXPLICIT_EDIT_CONTEXT_RE.search(normalized))
+    has_edit_context = is_preview or has_last_photo or has_explicit_kw
+
+    if _EDIT_FIT_TO_SCREEN_RE.search(normalized):
+        return "fit_to_screen"
+    if _EDIT_ACTUAL_SIZE_RE.search(normalized):
+        return "actual_size"
+
+    if _EDIT_ROTATE_LEFT_RE.search(normalized):
+        if has_edit_context or "turn" in normalized:
+            return "rotate_left"
+    if _EDIT_ROTATE_RIGHT_RE.search(normalized):
+        if has_edit_context or "turn" in normalized:
+            return "rotate_right"
+
+    if _EDIT_CROP_RE.search(normalized):
+        return "crop"
+
+    if _EDIT_SAVE_RE.search(normalized):
+        if _NON_PHOTO_SAVE_GUARD_RE.search(normalized):
+            return None
+        if normalized == "save" and not (is_preview or has_last_photo):
+            return None
+        return "save"
+
+    if _EDIT_ZOOM_IN_RE.search(normalized):
+        if has_edit_context:
+            return "zoom_in"
+    if _EDIT_ZOOM_OUT_RE.search(normalized):
+        if has_edit_context:
+            return "zoom_out"
+
+    return None
+
+
+def detect_camera_wallpaper_intent(
+    utterance: str,
+    *,
+    front_app: str = "",
+    last_photo_path: str = "",
+) -> CameraWallpaperIntent | None:
+    """Detect camera, Preview edit, or wallpaper intent from a spoken utterance."""
+    if not isinstance(utterance, str) or not utterance.strip():
+        return None
+
+    normalized = _normalize_utterance(utterance)
+    if not normalized:
+        return None
+
+    # 1. Restore wallpaper (must precede set_wallpaper)
+    if _RESTORE_WALLPAPER_RE.search(normalized):
+        return CameraWallpaperIntent(
+            action="restore_wallpaper",
+            spoken_ack=ACK_RESTORE_WALLPAPER,
+            raw_utterance=utterance,
+            normalized_utterance=normalized,
+        )
+
+    # 2. Set wallpaper
+    if _SET_WALLPAPER_RE.search(normalized):
+        return CameraWallpaperIntent(
+            action="set_wallpaper",
+            spoken_ack=ACK_SET_WALLPAPER,
+            raw_utterance=utterance,
+            normalized_utterance=normalized,
+        )
+
+    # 3. Take photo
+    if _TAKE_PHOTO_RE.search(normalized) or (
+        normalized == "cheese" and _is_photo_booth_front(front_app)
+    ):
+        return CameraWallpaperIntent(
+            action="take_photo",
+            spoken_ack=ACK_TAKE_PHOTO,
+            target_app="Photo Booth",
+            raw_utterance=utterance,
+            normalized_utterance=normalized,
+        )
+
+    # 4. Open camera / Photo Booth (must precede open_photo)
+    if _OPEN_CAMERA_RE.search(normalized):
+        return CameraWallpaperIntent(
+            action="open_camera",
+            spoken_ack=ACK_OPEN_CAMERA,
+            target_app="Photo Booth",
+            raw_utterance=utterance,
+            normalized_utterance=normalized,
+        )
+
+    # 5. Open last / captured photo in Preview
+    if _OPEN_PHOTO_RE.search(normalized):
+        return CameraWallpaperIntent(
+            action="open_photo",
+            spoken_ack=ACK_OPEN_PHOTO,
+            target_app="Preview",
+            raw_utterance=utterance,
+            normalized_utterance=normalized,
+        )
+
+    # 6. Universal Preview / image edit shortcuts
+    sub_action = _detect_edit_photo_sub_action(
+        normalized,
+        front_app=front_app,
+        last_photo_path=last_photo_path,
+    )
+    if sub_action is not None:
+        keys, spoken_ack = _EDIT_SPECS[sub_action]
+        return CameraWallpaperIntent(
+            action="edit_photo",
+            sub_action=sub_action,
+            spoken_ack=spoken_ack,
+            keys=keys,
+            target_app="Preview",
+            raw_utterance=utterance,
+            normalized_utterance=normalized,
+        )
+
+    return None
+
+
+# ---------------------------------------------------------------------------
+# Path Validation (Aikido-SAST-Clean)
+# ---------------------------------------------------------------------------
+
+
+def default_allowed_image_roots() -> tuple[pathlib.Path, ...]:
+    """Return canonical allowed root directories for image & wallpaper paths."""
+    raw_roots = [
+        pathlib.Path.home(),
+        *_SYSTEM_DESKTOP_PICTURE_ROOTS,
+        pathlib.Path(tempfile.gettempdir()),
+    ]
+    resolved_roots: list[pathlib.Path] = []
+    seen: set[str] = set()
+    for root in raw_roots:
+        try:
+            canon = root.expanduser().resolve()
+        except OSError:
+            canon = root.expanduser()
+        key = str(canon)
+        if key not in seen:
+            seen.add(key)
+            resolved_roots.append(canon)
+    return tuple(resolved_roots)
+
+
+def default_photo_search_dirs() -> tuple[pathlib.Path, ...]:
+    """Return ordered directories to scan for newly captured or recent photos."""
+    home = pathlib.Path.home()
+    return (
+        home / "Pictures" / "Photo Booth Library" / "Pictures",
+        home / "Pictures",
+        home / "Desktop",
+    )
+
+
+def _is_within_root(resolved_path: pathlib.Path, root: pathlib.Path) -> bool:
+    try:
+        resolved_root = root.expanduser().resolve()
+    except OSError:
+        return False
+    try:
+        return (
+            resolved_path.is_relative_to(resolved_root)
+            and os.path.commonpath([str(resolved_root), str(resolved_path)]) == str(resolved_root)
+        )
+    except ValueError:
+        return False
+
+
+def validate_image_path(
+    path: str | pathlib.Path,
+    *,
+    allowed_roots: Sequence[pathlib.Path] | None = None,
+    allow_system_desktop_bundles: bool = False,
+) -> pathlib.Path:
+    """Validate an image file path strictly against traversal, symlink escapes, and extensions.
+
+    Rejects:
+      - empty paths, NUL bytes, CR/LF control chars
+      - `..` path traversal segments
+      - non-existent or non-regular files (directories, FIFOs, sockets, devices)
+      - symlinks or paths resolving outside `allowed_roots`
+      - extensions outside `ALLOWED_IMAGE_EXTENSIONS` (unless `allow_system_desktop_bundles`
+        is True and the resolved file lives under macOS system Desktop Pictures directories)
+    """
+    raw_str = os.fspath(path)
+    if not isinstance(raw_str, str) or not raw_str.strip():
+        raise ValueError("Image path must be a non-empty string or Path")
+    if "\x00" in raw_str or "\n" in raw_str or "\r" in raw_str:
+        raise ValueError("Image path contains forbidden control or NUL characters")
+
+    raw_path = pathlib.Path(raw_str)
+    if ".." in raw_path.parts:
+        raise ValueError(f"Path traversal segment '..' rejected: {raw_str!r}")
+
+    try:
+        expanded = raw_path.expanduser()
+        resolved = expanded.resolve(strict=True)
+    except OSError as exc:
+        raise ValueError(f"Image path does not exist or cannot be resolved: {raw_str!r}") from exc
+
+    try:
+        st = resolved.stat()
+    except OSError as exc:
+        raise ValueError(f"Cannot stat image path: {resolved}") from exc
+
+    if not stat.S_ISREG(st.st_mode):
+        raise ValueError(f"Image path must be a regular file: {resolved}")
+
+    roots = tuple(allowed_roots) if allowed_roots is not None else default_allowed_image_roots()
+    if not any(_is_within_root(resolved, root) for root in roots):
+        raise ValueError(f"Image path outside allowed roots: {resolved}")
+
+    suffix = resolved.suffix.lower()
+    if suffix not in ALLOWED_IMAGE_EXTENSIONS:
+        in_system_desktop = allow_system_desktop_bundles and any(
+            _is_within_root(resolved, sys_root) for sys_root in _SYSTEM_DESKTOP_PICTURE_ROOTS
+        )
+        if not (in_system_desktop and suffix in _SYSTEM_DESKTOP_EXTRA_EXTENSIONS):
+            raise ValueError(f"Disallowed image extension {suffix!r} for path: {resolved}")
+
+    return resolved
+
+
+# ---------------------------------------------------------------------------
+# Static Subprocess Execution (Zero Shell, Zero Interpolation)
+# ---------------------------------------------------------------------------
+
+
+def _run_static_osascript(
+    script: str,
+    *args: str,
+    timeout: float = DEFAULT_OSASCRIPT_TIMEOUT_SEC,
+) -> SubprocessResult:
+    """Run strictly allowlisted static AppleScript via `/usr/bin/osascript` with fixed args."""
+    if script not in _ALLOWED_OSASCRIPT_SOURCES:
+        raise ValueError("Refused non-allowlisted AppleScript source")
+
+    try:
+        if len(args) == 0:
+            proc = subprocess.run(
+                ["/usr/bin/osascript", "-e", script],
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+                check=False,
+            )
+        elif len(args) == 1:
+            proc = subprocess.run(
+                ["/usr/bin/osascript", "-e", script, "--", args[0]],
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+                check=False,
+            )
+        elif len(args) == 2:
+            proc = subprocess.run(
+                ["/usr/bin/osascript", "-e", script, "--", args[0], args[1]],
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+                check=False,
+            )
+        else:
+            raise ValueError(f"Unexpected AppleScript argument count: {len(args)}")
+        return (
+            int(proc.returncode),
+            str(proc.stdout or "").strip(),
+            str(proc.stderr or "").strip(),
+        )
+    except subprocess.TimeoutExpired:
+        return (124, "", "osascript timed out")
+    except OSError as exc:
+        return (1, "", str(exc))
+
+
+def _run_static_open_preview(
+    safe_image_path: pathlib.Path,
+    *,
+    timeout: float = DEFAULT_OPEN_TIMEOUT_SEC,
+) -> SubprocessResult:
+    """Open a pre-validated image file in Preview via `/usr/bin/open -a Preview -- <path>`."""
+    try:
+        proc = subprocess.run(
+            ["/usr/bin/open", "-a", "Preview", "--", str(safe_image_path)],
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+        return (
+            int(proc.returncode),
+            str(proc.stdout or "").strip(),
+            str(proc.stderr or "").strip(),
+        )
+    except subprocess.TimeoutExpired:
+        return (124, "", "open Preview timed out")
+    except OSError as exc:
+        return (1, "", str(exc))
+
+
+def _invoke_custom_runner(
+    runner: CommandRunner,
+    argv: tuple[str, ...],
+    timeout: float,
+) -> SubprocessResult:
+    """Invoke an injected sync runner accepting `(argv, timeout)` or `(argv,)`."""
+    try:
+        sig = inspect.signature(runner)
+        positional = [
+            p
+            for p in sig.parameters.values()
+            if p.kind
+            in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+        ]
+        has_varargs = any(
+            p.kind == inspect.Parameter.VAR_POSITIONAL for p in sig.parameters.values()
+        )
+        has_timeout_kw = "timeout" in sig.parameters or any(
+            p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+        )
+        if has_varargs or len(positional) >= 2:
+            res = runner(argv, timeout)
+        elif has_timeout_kw:
+            res = runner(argv, timeout=timeout)
+        else:
+            res = runner(argv)
+    except (TypeError, ValueError):
+        res = runner(argv)
+
+    if isinstance(res, subprocess.CompletedProcess):
+        return (int(res.returncode), str(res.stdout or "").strip(), str(res.stderr or "").strip())
+    if hasattr(res, "returncode") and hasattr(res, "stdout") and hasattr(res, "stderr"):
+        return (
+            int(getattr(res, "returncode")),
+            str(getattr(res, "stdout") or "").strip(),
+            str(getattr(res, "stderr") or "").strip(),
+        )
+    rc, out, err = res
+    return (int(rc), str(out or "").strip(), str(err or "").strip())
+
+
+# ---------------------------------------------------------------------------
+# Native macOS Wallpaper & Photo Manager
+# ---------------------------------------------------------------------------
+
+
+class WallpaperManager:
+    """Safe macOS wallpaper backup/set/restore and recent-photo state manager."""
+
+    def __init__(
+        self,
+        state_dir: pathlib.Path | None = None,
+        *,
+        runner: CommandRunner | None = None,
+        allowed_roots: Sequence[pathlib.Path] | None = None,
+        timeout_sec: float = DEFAULT_OSASCRIPT_TIMEOUT_SEC,
+    ) -> None:
+        self._runner = runner
+        self._timeout_sec = float(timeout_sec)
+        self._state_dir = self._resolve_state_dir(state_dir)
+        self._allowed_roots = (
+            tuple(allowed_roots) if allowed_roots is not None else default_allowed_image_roots()
+        )
+
+    @property
+    def uses_custom_runner(self) -> bool:
+        return self._runner is not None
+
+    @property
+    def state_dir(self) -> pathlib.Path:
+        return self._state_dir
+
+    @property
+    def backup_path(self) -> pathlib.Path:
+        return self._state_dir / "previous_wallpaper.json"
+
+    @property
+    def last_photo_state_path(self) -> pathlib.Path:
+        return self._state_dir / "last_photo.json"
+
+    @property
+    def allowed_roots(self) -> tuple[pathlib.Path, ...]:
+        return self._allowed_roots
+
+    @property
+    def restore_allowed_roots(self) -> tuple[pathlib.Path, ...]:
+        combined: list[pathlib.Path] = list(self._allowed_roots)
+        for sys_root in _SYSTEM_DESKTOP_PICTURE_ROOTS:
+            if sys_root not in combined:
+                combined.append(sys_root)
+        return tuple(combined)
+
+    @staticmethod
+    def _resolve_state_dir(state_dir: pathlib.Path | None) -> pathlib.Path:
+        home_root = pathlib.Path.home().resolve()
+        tmp_root = pathlib.Path(tempfile.gettempdir()).resolve()
+        if state_dir is None:
+            candidate = pathlib.Path.home() / ".config" / "bip"
+            allowed_state_roots = (home_root,)
+        else:
+            raw_str = os.fspath(state_dir)
+            if not raw_str or "\x00" in raw_str or "\n" in raw_str or "\r" in raw_str:
+                raise ValueError("Invalid state_dir path")
+            raw_path = pathlib.Path(raw_str)
+            if ".." in raw_path.parts:
+                raise ValueError(f"Path traversal rejected in state_dir: {raw_str!r}")
+            candidate = raw_path.expanduser()
+            allowed_state_roots = (home_root, tmp_root)
+
+        resolved = candidate.resolve()
+        if not any(_is_within_root(resolved, root) for root in allowed_state_roots):
+            raise ValueError(f"state_dir must stay within $HOME or temp directory: {resolved}")
+        return resolved
+
+    def _ensure_state_dir(self) -> pathlib.Path:
+        if self._state_dir.is_symlink():
+            raise ValueError(f"Refusing symlinked state_dir: {self._state_dir}")
+        self._state_dir.mkdir(parents=True, exist_ok=True)
+        os.chmod(self._state_dir, 0o700)
+        return self._state_dir
+
+    def _write_json_atomic(self, target: pathlib.Path, payload: Mapping[str, Any]) -> None:
+        self._ensure_state_dir()
+        if target.is_symlink():
+            raise ValueError(f"Refusing to write through symlink: {target}")
+        if not _is_within_root(target.resolve(strict=False), self._state_dir):
+            raise ValueError(f"State file escapes state_dir: {target}")
+
+        encoded = (json.dumps(payload, indent=2, sort_keys=True) + "\n").encode("utf-8")
+        fd, tmp_name = tempfile.mkstemp(prefix=".bip-tmp-", dir=str(self._state_dir))
+        tmp_path = pathlib.Path(tmp_name)
+        try:
+            os.chmod(tmp_path, 0o600)
+            with os.fdopen(fd, "wb") as handle:
+                handle.write(encoded)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.chmod(tmp_path, 0o600)
+            os.replace(tmp_path, target)
+            os.chmod(target, 0o600)
+        except Exception:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+            raise
+
+    def _read_json_file(self, target: pathlib.Path) -> dict[str, Any] | None:
+        if not target.exists():
+            return None
+        if target.is_symlink():
+            raise ValueError(f"Refusing symlinked state file: {target}")
+        if not _is_within_root(target.resolve(strict=True), self._state_dir):
+            raise ValueError(f"State file escapes state_dir: {target}")
+        try:
+            raw = target.read_text(encoding="utf-8")
+            parsed = json.loads(raw)
+        except (OSError, json.JSONDecodeError):
+            return None
+        return parsed if isinstance(parsed, dict) else None
+
+    def _run_osascript(self, script: str, *args: str) -> SubprocessResult:
+        if script not in _ALLOWED_OSASCRIPT_SOURCES:
+            raise ValueError("Refused non-allowlisted AppleScript source")
+        if self._runner is not None:
+            argv: tuple[str, ...]
+            if len(args) == 0:
+                argv = ("/usr/bin/osascript", "-e", script)
+            elif len(args) == 1:
+                argv = ("/usr/bin/osascript", "-e", script, "--", args[0])
+            elif len(args) == 2:
+                argv = ("/usr/bin/osascript", "-e", script, "--", args[0], args[1])
+            else:
+                raise ValueError(f"Unexpected AppleScript argument count: {len(args)}")
+            return _invoke_custom_runner(self._runner, argv, self._timeout_sec)
+        return _run_static_osascript(script, *args, timeout=self._timeout_sec)
+
+    def open_in_preview(self, image_path: str | pathlib.Path) -> dict[str, Any]:
+        """Validate and open an image in Preview using static `/usr/bin/open -a Preview --`."""
+        safe_path = validate_image_path(image_path, allowed_roots=self._allowed_roots)
+        if self._runner is not None:
+            argv = ("/usr/bin/open", "-a", "Preview", "--", str(safe_path))
+            rc, out, err = _invoke_custom_runner(self._runner, argv, DEFAULT_OPEN_TIMEOUT_SEC)
+        else:
+            rc, out, err = _run_static_open_preview(safe_path, timeout=DEFAULT_OPEN_TIMEOUT_SEC)
+        return {
+            "ok": rc == 0,
+            "path": str(safe_path),
+            "stdout": out,
+            "error": err if rc != 0 else "",
+        }
+
+    def get_current_wallpapers(self) -> list[str]:
+        """Return POSIX paths of the current wallpaper for every macOS desktop."""
+        rc, out, _err = self._run_osascript(_GET_WALLPAPERS_AS)
+        if rc != 0 or not out:
+            return []
+        paths: list[str] = []
+        for raw_line in out.splitlines():
+            line = raw_line.strip()
+            if not line:
+                continue
+            # Also handle comma-separated fallback if a mock returns AppleScript list format
+            if line.startswith("/"):
+                paths.append(line)
+        return paths
+
+    def _load_active_backup(self) -> list[str] | None:
+        data = self._read_json_file(self.backup_path)
+        if not data:
+            return None
+        wallpapers = data.get("wallpapers")
+        if not isinstance(wallpapers, list):
+            return None
+        cleaned = [
+            str(item).strip()
+            for item in wallpapers
+            if isinstance(item, str) and item.strip()
+        ]
+        return cleaned if cleaned else None
+
+    def set_wallpaper(self, image_path: str | pathlib.Path) -> dict[str, Any]:
+        """Validate `image_path`, preserve original wallpaper backup once, and apply wallpaper."""
+        safe_path = validate_image_path(image_path, allowed_roots=self._allowed_roots)
+
+        existing_backup = self._load_active_backup()
+        backup_saved = False
+        if existing_backup is not None:
+            previous_wallpapers = existing_backup
+        else:
+            previous_wallpapers = self.get_current_wallpapers()
+            if previous_wallpapers:
+                self._write_json_atomic(
+                    self.backup_path,
+                    {
+                        "version": 1,
+                        "saved_at": time.time(),
+                        "wallpapers": previous_wallpapers,
+                    },
+                )
+                backup_saved = True
+
+        rc, _out, err = self._run_osascript(_SET_WALLPAPER_AS, str(safe_path))
+        if rc != 0:
+            return {
+                "ok": False,
+                "image_path": str(safe_path),
+                "backup_saved": backup_saved,
+                "previous_wallpapers": list(previous_wallpapers),
+                "error": err or f"osascript exited with code {rc}",
+            }
+
+        return {
+            "ok": True,
+            "image_path": str(safe_path),
+            "backup_saved": backup_saved,
+            "previous_wallpapers": list(previous_wallpapers),
+        }
+
+    def restore_wallpaper(self) -> dict[str, Any]:
+        """Validate and restore original desktop wallpaper(s) from `previous_wallpaper.json`."""
+        if not self.backup_path.exists():
+            return {
+                "ok": False,
+                "restored": [],
+                "error": "No saved wallpaper backup found",
+            }
+
+        saved = self._load_active_backup()
+        if not saved:
+            return {
+                "ok": False,
+                "restored": [],
+                "error": "Saved wallpaper backup is empty or invalid",
+            }
+
+        validated: list[pathlib.Path] = [
+            validate_image_path(
+                raw_item,
+                allowed_roots=self.restore_allowed_roots,
+                allow_system_desktop_bundles=True,
+            )
+            for raw_item in saved
+        ]
+
+        restored_paths: list[str] = []
+        if len(validated) == 1 or len({str(p) for p in validated}) == 1:
+            target_path = validated[0]
+            rc, _out, err = self._run_osascript(_SET_WALLPAPER_AS, str(target_path))
+            if rc != 0:
+                return {
+                    "ok": False,
+                    "restored": [],
+                    "error": err or f"osascript exited with code {rc}",
+                }
+            restored_paths = [str(p) for p in validated]
+        else:
+            for idx, target_path in enumerate(validated, start=1):
+                rc, _out, err = self._run_osascript(
+                    _SET_DESKTOP_WALLPAPER_AS,
+                    str(idx),
+                    str(target_path),
+                )
+                if rc != 0:
+                    return {
+                        "ok": False,
+                        "restored": restored_paths,
+                        "error": err or f"osascript exited with code {rc} on desktop {idx}",
+                    }
+                restored_paths.append(str(target_path))
+
+        self.backup_path.unlink(missing_ok=True)
+        return {
+            "ok": True,
+            "restored": restored_paths,
+        }
+
+    def save_last_photo(self, path: str | pathlib.Path) -> pathlib.Path:
+        """Validate and persist the most recently captured/opened photo path (`0o600`)."""
+        safe_path = validate_image_path(path, allowed_roots=self._allowed_roots)
+        self._write_json_atomic(
+            self.last_photo_state_path,
+            {
+                "version": 1,
+                "path": str(safe_path),
+                "saved_at": time.time(),
+            },
+        )
+        return safe_path
+
+    def load_last_photo(self) -> pathlib.Path | None:
+        """Load and re-validate the last captured/opened photo path if it still exists."""
+        try:
+            data = self._read_json_file(self.last_photo_state_path)
+        except ValueError:
+            return None
+        if not data:
+            return None
+        raw = data.get("path")
+        if not isinstance(raw, str) or not raw.strip():
+            return None
+        try:
+            return validate_image_path(raw, allowed_roots=self._allowed_roots)
+        except ValueError:
+            return None
+
+    def find_newest_photo(
+        self,
+        *,
+        search_dirs: Sequence[pathlib.Path] | None = None,
+        since_mtime: float = 0.0,
+    ) -> pathlib.Path | None:
+        """Scan photo directories (bounded, non-recursive) for the newest allowed image."""
+        dirs = tuple(search_dirs) if search_dirs is not None else default_photo_search_dirs()
+        best_path: pathlib.Path | None = None
+        best_mtime: float = float(since_mtime)
+
+        for directory in dirs:
+            try:
+                dir_path = pathlib.Path(directory).expanduser()
+                if not dir_path.exists() or not dir_path.is_dir():
+                    continue
+                entries_seen = 0
+                with os.scandir(dir_path) as it:
+                    for entry in it:
+                        entries_seen += 1
+                        if entries_seen > MAX_SCAN_ENTRIES_PER_DIR:
+                            break
+                        if entry.name.startswith("."):
+                            continue
+                        suffix = pathlib.Path(entry.name).suffix.lower()
+                        if suffix not in ALLOWED_IMAGE_EXTENSIONS:
+                            continue
+                        try:
+                            safe_file = validate_image_path(
+                                entry.path,
+                                allowed_roots=self._allowed_roots,
+                            )
+                            st = safe_file.stat()
+                        except (ValueError, OSError):
+                            continue
+                        if since_mtime > 0.0 and st.st_mtime <= since_mtime:
+                            continue
+                        if best_path is None or st.st_mtime > best_mtime:
+                            best_path = safe_file
+                            best_mtime = st.st_mtime
+            except OSError:
+                continue
+
+        return best_path
+
+
+# ---------------------------------------------------------------------------
+# AX Shutter Helper & Async Executor
+# ---------------------------------------------------------------------------
+
+
+def _extract_elements_and_app(snapshot: Any) -> tuple[str, list[Any]]:
+    if snapshot is None:
+        return "", []
+    if isinstance(snapshot, Mapping):
+        front_app = str(snapshot.get("front_app") or snapshot.get("active_app") or "")
+        raw_elements = snapshot.get("elements")
+        if raw_elements is None:
+            raw_elements = snapshot.get("screen_elements") or ()
+    else:
+        front_app = str(
+            getattr(snapshot, "front_app", "") or getattr(snapshot, "active_app", "") or ""
+        )
+        raw_elements = getattr(snapshot, "elements", None)
+        if raw_elements is None:
+            raw_elements = getattr(snapshot, "screen_elements", ()) or ()
+    sanitized, _ = sanitize_screen_elements(raw_elements)
+    return front_app.strip(), sanitized
+
+
+def find_shutter_button_ref(snapshot: Any) -> str | None:
+    """Find a visible Photo Booth shutter button ref (`eN`) in a sanitized AX snapshot."""
+    _front_app, elements = _extract_elements_and_app(snapshot)
+    for el in elements:
+        ref = str(getattr(el, "ref", "") or "").strip()
+        if not _REF_PATTERN.fullmatch(ref):
+            continue
+        role = str(getattr(el, "role", "") or "").strip().lower()
+        title = str(getattr(el, "title", "") or "").strip()
+        value = str(getattr(el, "value", "") or "").strip()
+        combined = f"{title} {value}".strip()
+        if not combined:
+            continue
+        if role and "button" not in role and role not in {"axbutton", "btn"}:
+            continue
+        if _SHUTTER_EXCLUDE_RE.search(combined):
+            continue
+        if _SHUTTER_LABEL_RE.search(combined):
+            return ref
+    return None
+
+
+async def _call_tool(
+    execute_tool_fn: ExecuteToolFn,
+    tool: str,
+    args: dict[str, Any],
+    tool_log: list[dict[str, Any]],
+) -> tuple[bool, str, Any]:
+    res = execute_tool_fn(tool, args)
+    if inspect.isawaitable(res):
+        res = await res
+
+    ok = True
+    detail = ""
+    if isinstance(res, Mapping):
+        ok = bool(res.get("ok", True))
+        detail = str(res.get("detail") or res.get("error") or res.get("message") or "")
+    elif isinstance(res, bool):
+        ok = res
+    elif res is not None:
+        ok = bool(getattr(res, "ok", True))
+        detail = str(getattr(res, "detail", "") or getattr(res, "error", "") or "")
+
+    tool_log.append({"tool": tool, "args": dict(args), "ok": ok, "detail": detail})
+    return ok, detail, res
+
+
+async def _call_refresh(refresh_screen_fn: RefreshScreenFn | None) -> Any:
+    if refresh_screen_fn is None:
+        return None
+    try:
+        res = refresh_screen_fn()
+        if inspect.isawaitable(res):
+            res = await res
+        return res
+    except Exception:
+        return None
+
+
+async def _run_manager_call(wm: WallpaperManager, fn: Callable[..., Any], *args: Any) -> Any:
+    if wm.uses_custom_runner:
+        return fn(*args)
+    return await asyncio.to_thread(fn, *args)
+
+
+async def execute_camera_wallpaper_intent(
+    intent: CameraWallpaperIntent,
+    *,
+    execute_tool_fn: ExecuteToolFn,
+    wallpaper_manager: WallpaperManager | None = None,
+    refresh_screen_fn: RefreshScreenFn | None = None,
+    sleep_fn: SleepFn = asyncio.sleep,
+    photo_search_dirs: Sequence[pathlib.Path] | None = None,
+    photo_wait_timeout_sec: float = 4.5,
+    photo_poll_interval_sec: float = 0.25,
+) -> dict[str, Any]:
+    """Execute a `CameraWallpaperIntent` end-to-end using Bip tools and `WallpaperManager`."""
+    wm = wallpaper_manager if wallpaper_manager is not None else WallpaperManager()
+    tools: list[dict[str, Any]] = []
+    action = intent.action
+
+    if action == "open_camera":
+        ok, detail, _ = await _call_tool(
+            execute_tool_fn,
+            "open_app",
+            {"app": "Photo Booth"},
+            tools,
+        )
+        return {
+            "ok": ok,
+            "action": action,
+            "spoken_ack": intent.spoken_ack or ACK_OPEN_CAMERA,
+            "photo_path": None,
+            "detail": detail or ("Opened Photo Booth" if ok else "Failed to open Photo Booth"),
+            "tools": tools,
+        }
+
+    if action == "take_photo":
+        existing_before = wm.find_newest_photo(search_dirs=photo_search_dirs)
+        before_mtime = 0.0
+        if existing_before is not None:
+            try:
+                before_mtime = existing_before.stat().st_mtime
+            except OSError:
+                before_mtime = 0.0
+        since_mtime = max(time.time() - 0.005, before_mtime)
+
+        open_ok, open_detail, _ = await _call_tool(
+            execute_tool_fn,
+            "open_app",
+            {"app": "Photo Booth"},
+            tools,
+        )
+        if not open_ok:
+            return {
+                "ok": False,
+                "action": action,
+                "spoken_ack": "I couldn't open Photo Booth.",
+                "photo_path": None,
+                "detail": open_detail or "Failed to open Photo Booth",
+                "tools": tools,
+            }
+
+        await sleep_fn(0.35)
+        snapshot = await _call_refresh(refresh_screen_fn)
+        shutter_ref = find_shutter_button_ref(snapshot)
+
+        shutter_ok = False
+        shutter_detail = ""
+        if shutter_ref is not None:
+            shutter_ok, shutter_detail, _ = await _call_tool(
+                execute_tool_fn,
+                "click",
+                {"ref": shutter_ref},
+                tools,
+            )
+
+        if not shutter_ok:
+            shutter_ok, shutter_detail, _ = await _call_tool(
+                execute_tool_fn,
+                "press_keys",
+                {"keys": "return"},
+                tools,
+            )
+
+        if not shutter_ok:
+            return {
+                "ok": False,
+                "action": action,
+                "spoken_ack": "I couldn't trigger the camera shutter.",
+                "photo_path": None,
+                "detail": shutter_detail or "Failed to trigger shutter",
+                "tools": tools,
+            }
+
+        captured: pathlib.Path | None = None
+        poll_interval = max(0.05, float(photo_poll_interval_sec))
+        max_wait = max(0.0, float(photo_wait_timeout_sec))
+        elapsed = 0.0
+        polls = 0
+        while polls < MAX_POLL_ITERATIONS:
+            captured = wm.find_newest_photo(
+                search_dirs=photo_search_dirs,
+                since_mtime=since_mtime,
+            )
+            if captured is not None:
+                break
+            if elapsed >= max_wait:
+                break
+            await sleep_fn(poll_interval)
+            elapsed += poll_interval
+            polls += 1
+
+        saved_path_str: str | None = None
+        if captured is not None:
+            saved_path = wm.save_last_photo(captured)
+            saved_path_str = str(saved_path)
+            detail_msg = f"Captured photo: {saved_path.name}"
+        else:
+            detail_msg = "Triggered shutter in Photo Booth (no new photo file detected yet)"
+
+        return {
+            "ok": True,
+            "action": action,
+            "spoken_ack": intent.spoken_ack or ACK_TAKE_PHOTO,
+            "photo_path": saved_path_str,
+            "detail": detail_msg,
+            "tools": tools,
+        }
+
+    if action == "open_photo":
+        photo_path = wm.load_last_photo()
+        if photo_path is None:
+            photo_path = wm.find_newest_photo(search_dirs=photo_search_dirs)
+            if photo_path is not None:
+                photo_path = wm.save_last_photo(photo_path)
+
+        if photo_path is None:
+            return {
+                "ok": False,
+                "action": action,
+                "spoken_ack": "I couldn't find a recent photo to open.",
+                "photo_path": None,
+                "detail": "No recent photo found in session state or photo folders",
+                "tools": tools,
+            }
+
+        open_ok, open_detail, _ = await _call_tool(
+            execute_tool_fn,
+            "open_file",
+            {"path": str(photo_path)},
+            tools,
+        )
+
+        need_preview_fallback = not open_ok
+        if open_ok and refresh_screen_fn is not None:
+            await sleep_fn(0.2)
+            snap = await _call_refresh(refresh_screen_fn)
+            front_app, _ = _extract_elements_and_app(snap)
+            if front_app and not _is_preview_front(front_app):
+                need_preview_fallback = True
+        elif open_ok and open_detail:
+            lowered_detail = open_detail.lower()
+            if "photos" in lowered_detail and "preview" not in lowered_detail:
+                need_preview_fallback = True
+
+        if need_preview_fallback:
+            preview_res = await _run_manager_call(wm, wm.open_in_preview, photo_path)
+            preview_detail = str(
+                preview_res.get("error") or f"Opened {photo_path.name} in Preview"
+            )
+            tools.append(
+                {
+                    "tool": "open_in_preview",
+                    "args": {"path": str(photo_path)},
+                    "ok": bool(preview_res.get("ok")),
+                    "detail": preview_detail,
+                }
+            )
+            open_ok = bool(preview_res.get("ok"))
+            open_detail = (
+                f"Opened {photo_path.name} in Preview"
+                if open_ok
+                else str(preview_res.get("error") or "Failed to open photo in Preview")
+            )
+
+        return {
+            "ok": open_ok,
+            "action": action,
+            "spoken_ack": (intent.spoken_ack or ACK_OPEN_PHOTO)
+            if open_ok
+            else "I couldn't open the photo in Preview.",
+            "photo_path": str(photo_path),
+            "detail": open_detail or f"Opened {photo_path.name} in Preview",
+            "tools": tools,
+        }
+
+    if action == "edit_photo":
+        keys = intent.keys
+        if not keys and intent.sub_action in _EDIT_SPECS:
+            keys = _EDIT_SPECS[intent.sub_action][0]
+
+        if not keys:
+            return {
+                "ok": False,
+                "action": action,
+                "spoken_ack": "I didn't catch which photo edit you wanted.",
+                "photo_path": None,
+                "detail": f"Unknown edit_photo sub_action: {intent.sub_action!r}",
+                "tools": tools,
+            }
+
+        all_ok = True
+        last_detail = ""
+        for idx, chord in enumerate(keys):
+            if idx > 0:
+                await sleep_fn(0.08)
+            ok, detail, _ = await _call_tool(
+                execute_tool_fn,
+                "press_keys",
+                {"keys": chord},
+                tools,
+            )
+            if not ok:
+                all_ok = False
+                last_detail = detail or f"press_keys failed for {chord}"
+                break
+            last_detail = detail or f"Sent {chord}"
+
+        last_photo = wm.load_last_photo()
+        return {
+            "ok": all_ok,
+            "action": action,
+            "spoken_ack": intent.spoken_ack
+            if all_ok
+            else "I couldn't apply that edit.",
+            "photo_path": str(last_photo) if last_photo is not None else None,
+            "detail": last_detail or f"Executed {intent.sub_action}",
+            "tools": tools,
+        }
+
+    if action == "set_wallpaper":
+        photo_path = wm.load_last_photo()
+        if photo_path is None:
+            photo_path = wm.find_newest_photo(search_dirs=photo_search_dirs)
+            if photo_path is not None:
+                photo_path = wm.save_last_photo(photo_path)
+
+        if photo_path is None:
+            return {
+                "ok": False,
+                "action": action,
+                "spoken_ack": "I couldn't find a photo to use as your wallpaper.",
+                "photo_path": None,
+                "detail": "No recent photo available for wallpaper",
+                "tools": tools,
+            }
+
+        try:
+            result = await _run_manager_call(wm, wm.set_wallpaper, photo_path)
+        except ValueError as exc:
+            tools.append(
+                {
+                    "tool": "set_wallpaper",
+                    "args": {"path": str(photo_path)},
+                    "ok": False,
+                    "detail": str(exc),
+                }
+            )
+            return {
+                "ok": False,
+                "action": action,
+                "spoken_ack": "I couldn't set that file as your wallpaper.",
+                "photo_path": str(photo_path),
+                "detail": str(exc),
+                "tools": tools,
+            }
+
+        ok = bool(result.get("ok"))
+        tools.append(
+            {
+                "tool": "set_wallpaper",
+                "args": {"path": str(result.get("image_path") or photo_path)},
+                "ok": ok,
+                "backup_saved": bool(result.get("backup_saved")),
+                "detail": str(result.get("error") or f"Wallpaper set to {photo_path.name}"),
+            }
+        )
+        return {
+            "ok": ok,
+            "action": action,
+            "spoken_ack": (intent.spoken_ack or ACK_SET_WALLPAPER)
+            if ok
+            else "I couldn't update your desktop wallpaper.",
+            "photo_path": str(result.get("image_path") or photo_path),
+            "detail": (
+                f"Wallpaper set to {photo_path.name}"
+                if ok
+                else str(result.get("error") or "Failed to set wallpaper")
+            ),
+            "tools": tools,
+        }
+
+    if action == "restore_wallpaper":
+        try:
+            result = await _run_manager_call(wm, wm.restore_wallpaper)
+        except ValueError as exc:
+            tools.append(
+                {
+                    "tool": "restore_wallpaper",
+                    "args": {},
+                    "ok": False,
+                    "detail": str(exc),
+                }
+            )
+            return {
+                "ok": False,
+                "action": action,
+                "spoken_ack": "I couldn't safely validate the saved wallpaper backup.",
+                "photo_path": None,
+                "detail": str(exc),
+                "tools": tools,
+            }
+
+        ok = bool(result.get("ok"))
+        restored = result.get("restored") or []
+        restore_detail = str(
+            result.get("error") or f"Restored {len(restored)} desktop wallpaper(s)"
+        )
+        tools.append(
+            {
+                "tool": "restore_wallpaper",
+                "args": {},
+                "ok": ok,
+                "restored": list(restored),
+                "detail": restore_detail,
+            }
+        )
+        return {
+            "ok": ok,
+            "action": action,
+            "spoken_ack": (intent.spoken_ack or ACK_RESTORE_WALLPAPER)
+            if ok
+            else "I don't have a saved wallpaper backup to restore.",
+            "photo_path": str(restored[0]) if restored else None,
+            "detail": (
+                f"Restored {len(restored)} desktop wallpaper(s)"
+                if ok
+                else str(result.get("error") or "No saved wallpaper backup found")
+            ),
+            "tools": tools,
+        }
+
+    return {
+        "ok": False,
+        "action": action,
+        "spoken_ack": "I don't recognize that camera or wallpaper action.",
+        "photo_path": None,
+        "detail": f"Unsupported action: {action!r}",
+        "tools": tools,
+    }

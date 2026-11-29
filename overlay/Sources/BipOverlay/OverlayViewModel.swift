@@ -19,6 +19,9 @@ final class OverlayViewModel {
     /// Alias for `engine` so views can read `viewModel.state.activeConfirm` directly.
     var state: ChoreographyEngine { engine }
     private(set) var mascot: MascotStateMachine
+    private(set) var behaviorEngine: MascotBehaviorEngine
+    /// True when the mascot and speech bubble flip leading-aligned near the left edge of `visibleFrame`.
+    private(set) var isMascotLeadingAligned = false
     private(set) var menu: MenuBarViewModel
     private(set) var presentation = CompanionPresentation()
     /// Plain display data for the native menu under the menu bar item.
@@ -36,10 +39,18 @@ final class OverlayViewModel {
     @ObservationIgnored var onMenuPresentationChange: (@MainActor (MenuBarPresentation) -> Void)?
     /// AppKit side of the interactive confirmation card: called whenever `state.activeConfirm != nil` changes.
     @ObservationIgnored var onActiveConfirmChange: (@MainActor (Bool) -> Void)?
+    /// AppKit side of the floating mascot panel: called whenever wandering or drag moves `panelOrigin`.
+    @ObservationIgnored var onMascotOriginChange: (@MainActor (CGPoint) -> Void)?
+    /// AppKit hook called each tick to keep panel click-through geometry synced with the cursor.
+    @ObservationIgnored var onTickVisualSync: (@MainActor () -> Void)?
 
     @ObservationIgnored private var lastConfirmVisible = false
     @ObservationIgnored private let config: LaunchConfig
     @ObservationIgnored private let userDefaults: UserDefaults
+    @ObservationIgnored private let behaviorEpoch: Date
+    @ObservationIgnored private var dockScreenFrame: CGRect = .zero
+    @ObservationIgnored private var dockVisibleFrame: CGRect = .zero
+    @ObservationIgnored private var dockLayout = MascotDockLayout()
     @ObservationIgnored private var socketClient: UISocketClient?
     @ObservationIgnored private var streamTask: Task<Void, Never>?
     @ObservationIgnored private var previewTask: Task<Void, Never>?
@@ -49,11 +60,13 @@ final class OverlayViewModel {
         let startedAt = Date()
         self.config = config
         self.userDefaults = userDefaults
+        self.behaviorEpoch = startedAt
         self.hudPillEnabled = config.hudPillEnabled
         let resolvedMascotID = BipMascotCatalog.initialID(
             launchConfigID: config.mascotRendererID,
             defaults: userDefaults
         )
+        let wanderingEnabled = MenuBarViewModel.loadWanderingPetEnabled(defaults: userDefaults)
         let engine = ChoreographyEngine(
             screen: screen,
             lightsOutEnabled: config.lightsOutOnStart,
@@ -62,11 +75,13 @@ final class OverlayViewModel {
         )
         let menu = MenuBarViewModel(
             mascotEnabled: config.mascotEnabled,
+            wanderingPetEnabled: wanderingEnabled,
             speechBubblesEnabled: config.speechBubblesEnabled,
             mascotRendererID: resolvedMascotID
         )
         self.engine = engine
         self.mascot = MascotStateMachine(now: startedAt)
+        self.behaviorEngine = MascotBehaviorEngine(wanderingEnabled: wanderingEnabled)
         self.menu = menu
         self.mascotRendererID = resolvedMascotID
         self.menuPresentation = menu.presentation(engine: engine, mood: .idle)
@@ -104,6 +119,94 @@ final class OverlayViewModel {
         self.safeInsets = safeInsets
     }
 
+    /// Configures live screen & visible bounds for the floating pet host and syncs `behaviorEngine`.
+    func configureMascotDock(
+        screenFrame: CGRect,
+        visibleFrame: CGRect,
+        panelOrigin: CGPoint,
+        layout: MascotDockLayout
+    ) {
+        dockScreenFrame = screenFrame
+        dockVisibleFrame = visibleFrame
+        dockLayout = layout
+        isMascotLeadingAligned = false
+
+        var nextBehavior = behaviorEngine
+        nextBehavior.syncPanelOrigin(panelOrigin, panelSize: layout.panelSize, visibleFrame: visibleFrame)
+        behaviorEngine = nextBehavior
+
+        let insets = MascotSafeInsets.fromAppKit(screenFrame: screenFrame, visibleFrame: visibleFrame)
+        let eyeOrigin = MascotBehaviorEngine.mascotEyeOrigin(
+            panelOrigin: behaviorEngine.panelOrigin,
+            panelSize: layout.panelSize,
+            screenFrame: screenFrame,
+            layout: layout,
+            isLeadingAligned: isMascotLeadingAligned
+        )
+        updateMascotDock(eyeOrigin: eyeOrigin, safeInsets: insets)
+    }
+
+    // MARK: - Living Pet Drag & Double-Click
+
+    func beginMascotDrag(at screenPoint: CGPoint, panelOrigin: CGPoint) {
+        let timestamp = Date()
+        now = timestamp
+        var nextBehavior = behaviorEngine
+        nextBehavior.beginDrag(
+            at: screenPoint,
+            panelOrigin: panelOrigin,
+            now: timestamp.timeIntervalSince(behaviorEpoch)
+        )
+        behaviorEngine = nextBehavior
+        refreshPresentation()
+    }
+
+    @discardableResult
+    func updateMascotDrag(to screenPoint: CGPoint, dt: TimeInterval) -> CGPoint {
+        let timestamp = Date()
+        now = timestamp
+        var nextBehavior = behaviorEngine
+        _ = nextBehavior.updateDrag(
+            to: screenPoint,
+            dt: dt,
+            panelSize: dockLayout.panelSize,
+            visibleFrame: dockVisibleFrame,
+            now: timestamp.timeIntervalSince(behaviorEpoch)
+        )
+        behaviorEngine = nextBehavior
+        reconcileAlignmentFlipIfNeeded()
+        syncMascotEyeOrigin()
+        onMascotOriginChange?(behaviorEngine.panelOrigin)
+        return behaviorEngine.panelOrigin
+    }
+
+    @discardableResult
+    func endMascotDrag() -> CGPoint {
+        let timestamp = Date()
+        now = timestamp
+        var nextBehavior = behaviorEngine
+        _ = nextBehavior.endDrag(
+            panelSize: dockLayout.panelSize,
+            visibleFrame: dockVisibleFrame,
+            now: timestamp.timeIntervalSince(behaviorEpoch)
+        )
+        behaviorEngine = nextBehavior
+        reconcileAlignmentFlipIfNeeded()
+        syncMascotEyeOrigin()
+        onMascotOriginChange?(behaviorEngine.panelOrigin)
+        refreshPresentation()
+        return behaviorEngine.panelOrigin
+    }
+
+    func triggerMascotDoubleClickSpin() {
+        let timestamp = Date()
+        now = timestamp
+        var nextBehavior = behaviorEngine
+        nextBehavior.triggerDoubleClickSpin(now: timestamp.timeIntervalSince(behaviorEpoch))
+        behaviorEngine = nextBehavior
+        refreshPresentation()
+    }
+
     // MARK: - Menu Bar & Hotkey Actions
 
     /// `⌥⌘L`: drops or lifts the blackout curtain. The glowing cursor keeps working on top of it;
@@ -123,6 +226,25 @@ final class OverlayViewModel {
         guard menu.mascotEnabled != enabled else { return }
         menu.mascotEnabled = enabled
         refreshPresentation()
+    }
+
+    func setWanderingPetEnabled(_ enabled: Bool) {
+        guard menu.wanderingPetEnabled != enabled || behaviorEngine.wanderingEnabled != enabled else { return }
+        menu.setWanderingPet(enabled, defaults: userDefaults)
+        var nextBehavior = behaviorEngine
+        nextBehavior.wanderingEnabled = enabled
+        behaviorEngine = nextBehavior
+        refreshPresentation()
+    }
+
+    @discardableResult
+    func toggleWanderingPet() -> Bool {
+        let enabled = menu.toggleWanderingPet(defaults: userDefaults)
+        var nextBehavior = behaviorEngine
+        nextBehavior.wanderingEnabled = enabled
+        behaviorEngine = nextBehavior
+        refreshPresentation()
+        return enabled
     }
 
     func setSpeechBubblesEnabled(_ enabled: Bool) {
@@ -149,6 +271,25 @@ final class OverlayViewModel {
         userDefaults.set(next, forKey: BipMascotCatalog.userDefaultsKey)
         refreshPresentation()
         return next
+    }
+
+    /// Sets Hands-Free Mode (`always_listen`) immediately in the UI and forwards it to the core over `ui.sock`.
+    @discardableResult
+    func setHandsFree(_ enabled: Bool) -> Bool {
+        menu.setHandsFree(enabled)
+        engine.alwaysListenEnabled = enabled
+        refreshPresentation()
+        return config.mockMode || (socketClient?.sendAlwaysListen(enabled: enabled) ?? false)
+    }
+
+    /// Toggles Hands-Free Mode (`always_listen`) immediately in the UI and sends the command over `ui.sock`.
+    @discardableResult
+    func toggleHandsFree() -> Bool {
+        let enabled = menu.toggleHandsFree()
+        engine.alwaysListenEnabled = enabled
+        refreshPresentation()
+        _ = config.mockMode || (socketClient?.sendAlwaysListen(enabled: enabled) ?? false)
+        return enabled
     }
 
     /// `⌥B` / "Listen Now": asks the core over `ui.sock` to start listening and shows the listening
@@ -245,10 +386,25 @@ final class OverlayViewModel {
             menu = nextMenu
         }
 
+        // Instant snap-to-attention on the exact event frame whenever an active mood arrives.
+        if mascot.mood != .idle, dockVisibleFrame.width > 0, dockVisibleFrame.height > 0 {
+            var nextBehavior = behaviorEngine
+            nextBehavior.tick(
+                now: timestamp.timeIntervalSince(behaviorEpoch),
+                mood: mascot.mood,
+                lookVector: mascot.look,
+                panelSize: dockLayout.panelSize,
+                visibleFrame: dockVisibleFrame
+            )
+            if nextBehavior != behaviorEngine {
+                behaviorEngine = nextBehavior
+            }
+        }
+
         refreshPresentation()
     }
 
-    /// Advances countdowns, drag interpolation, mascot dwell timers and bubble expiry to `current`.
+    /// Advances countdowns, drag interpolation, mascot dwell timers, living pet behavior, and bubble expiry.
     func tick(at current: Date) {
         now = current
         engine.tick(now: current)
@@ -258,7 +414,77 @@ final class OverlayViewModel {
         if nextMascot != mascot {
             mascot = nextMascot
         }
+
+        if dockVisibleFrame.width > 0, dockVisibleFrame.height > 0 {
+            let previousOrigin = behaviorEngine.panelOrigin
+            var nextBehavior = behaviorEngine
+            nextBehavior.tick(
+                now: current.timeIntervalSince(behaviorEpoch),
+                mood: mascot.mood,
+                lookVector: mascot.look,
+                panelSize: dockLayout.panelSize,
+                visibleFrame: dockVisibleFrame
+            )
+            if nextBehavior != behaviorEngine {
+                behaviorEngine = nextBehavior
+            }
+            reconcileAlignmentFlipIfNeeded()
+            if behaviorEngine.panelOrigin != previousOrigin {
+                syncMascotEyeOrigin()
+                onMascotOriginChange?(behaviorEngine.panelOrigin)
+            }
+        }
+
         refreshPresentation()
+        onTickVisualSync?()
+    }
+
+    /// Flips speech-bubble & mascot alignment cleanly when Bip approaches the left screen edge,
+    /// shifting `panelOrigin.x` by the exact opposite delta so Bip never jumps a single pixel.
+    private func reconcileAlignmentFlipIfNeeded() {
+        let shiftDelta = MascotBehaviorEngine.alignmentShiftDelta(
+            panelSize: dockLayout.panelSize,
+            layout: dockLayout
+        )
+        guard shiftDelta > 1.0,
+              dockVisibleFrame.width >= dockLayout.panelSize.width + shiftDelta + behaviorEngine.config.safeInset * 2.0
+        else {
+            return
+        }
+
+        let inset = behaviorEngine.config.safeInset
+        let minX = dockVisibleFrame.minX + inset
+
+        if !isMascotLeadingAligned, behaviorEngine.panelOrigin.x <= minX + 16.0 {
+            isMascotLeadingAligned = true
+            var nextBehavior = behaviorEngine
+            nextBehavior.applyAlignmentFlipShift(
+                deltaX: shiftDelta,
+                panelSize: dockLayout.panelSize,
+                visibleFrame: dockVisibleFrame
+            )
+            behaviorEngine = nextBehavior
+        } else if isMascotLeadingAligned, behaviorEngine.panelOrigin.x >= minX + shiftDelta + 96.0 {
+            isMascotLeadingAligned = false
+            var nextBehavior = behaviorEngine
+            nextBehavior.applyAlignmentFlipShift(
+                deltaX: -shiftDelta,
+                panelSize: dockLayout.panelSize,
+                visibleFrame: dockVisibleFrame
+            )
+            behaviorEngine = nextBehavior
+        }
+    }
+
+    private func syncMascotEyeOrigin() {
+        guard dockScreenFrame.width > 0, dockScreenFrame.height > 0 else { return }
+        mascot.eyeOrigin = MascotBehaviorEngine.mascotEyeOrigin(
+            panelOrigin: behaviorEngine.panelOrigin,
+            panelSize: dockLayout.panelSize,
+            screenFrame: dockScreenFrame,
+            layout: dockLayout,
+            isLeadingAligned: isMascotLeadingAligned
+        )
     }
 
     private func refreshPresentation() {
@@ -295,8 +521,9 @@ final class OverlayViewModel {
                 guard let self else { break }
                 self.tick(at: Date())
 
-                // ~30fps during drag/countdown animations (and for the legacy pill's ticking timer),
-                // ~12fps while a queued mascot mood waits out its dwell, 4Hz otherwise for low CPU.
+                // 60 fps while the living desktop pet is walking, dragging, landing, spinning, or
+                // animating; 30 fps during active cursor effects; ~10 Hz otherwise for crisp click-through
+                // and low CPU.
                 let needsHighRate: Bool
                 switch self.engine.activeEffect {
                 case .geminiDrag, .crimsonLock:
@@ -306,12 +533,14 @@ final class OverlayViewModel {
                         || (self.hudPillEnabled && self.engine.activeTimer?.state == "running")
                 }
                 let intervalNs: UInt64
-                if needsHighRate {
+                if self.behaviorEngine.needsHighFrameRate {
+                    intervalNs = 16_666_667
+                } else if needsHighRate {
                     intervalNs = 33_000_000
                 } else if self.mascot.hasPendingTransitions {
                     intervalNs = 80_000_000
                 } else {
-                    intervalNs = 250_000_000
+                    intervalNs = 100_000_000
                 }
                 try? await Task.sleep(nanoseconds: intervalNs)
             }

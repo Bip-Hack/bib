@@ -24,6 +24,7 @@ from core.pipelines import (
     extract_gmail_summary,
     extract_invoice_facts,
     extract_maps_route_summary,
+    find_google_consent_ref,
     find_spotify_search_ref,
     format_invoice_reminder_summary,
     maps_fallback_summary,
@@ -586,6 +587,93 @@ async def test_execute_maps_pipeline_success_and_fallback() -> None:
     assert fb_result.spoken_summary == "I opened Google Maps directions to Paris in your browser."
 
 
+async def test_execute_maps_pipeline_dismisses_eu_google_consent_wall() -> None:
+    clock = FakeClock()
+    spec = detect_computer_use_pipeline("find the way to Paris on Google Maps")
+    assert spec is not None
+
+    consent_clicked = False
+    calls: list[tuple[str, dict[str, Any]]] = []
+
+    async def exec_tool(tool: str, args: dict[str, Any]) -> dict[str, Any]:
+        nonlocal consent_clicked
+        calls.append((tool, dict(args)))
+        if tool == "click" and args.get("ref") == "e4":
+            consent_clicked = True
+        return {"ok": True, "status": "ok"}
+
+    async def refresh() -> dict[str, Any]:
+        if not consent_clicked:
+            return {
+                "front_app": "Google Chrome",
+                "window_title": "Bevor Sie zu Google weitergehen",
+                "active_url": "https://consent.google.com/m?continue=https://www.google.com/maps/dir//Paris",
+                "elements": [
+                    {
+                        "ref": "e1",
+                        "role": "AXStaticText",
+                        "title": "Bevor Sie zu Google weitergehen",
+                    },
+                    {"ref": "e3", "role": "AXButton", "title": "Weitere Optionen"},
+                    {"ref": "e4", "role": "AXButton", "title": "Alle akzeptieren"},
+                    {"ref": "e5", "role": "AXButton", "title": "Alle ablehnen"},
+                ],
+            }
+        return {
+            "front_app": "Google Chrome",
+            "window_title": "Berlin to Paris - Google Maps",
+            "active_url": "https://www.google.com/maps/dir//Paris",
+            "elements": [
+                {"ref": "e1", "role": "AXStaticText", "title": "10 hr 34 min · 1,054 km via A2"}
+            ],
+        }
+
+    result = await execute_pipeline(
+        spec,
+        execute_tool_fn=exec_tool,
+        refresh_screen_fn=refresh,
+        sleep_fn=clock.sleep,
+        clock_fn=clock,
+    )
+    assert result.status == "ok"
+    assert calls == [
+        ("open_url", {"url": "https://www.google.com/maps/dir//Paris"}),
+        ("click", {"ref": "e4"}),
+    ]
+    assert result.extracted_data["consent_dismissed_ref"] == "e4"
+    assert len(result.settle_results) == 2
+    assert result.spoken_summary == (
+        "I opened Google Maps to Paris. Best route is 10 hr 34 min (1,054 km) via A2."
+    )
+
+
+def test_find_google_consent_ref_matches_eu_and_english_buttons() -> None:
+    de_elems = [
+        ScreenElement(ref="e1", role="AXStaticText", title="Bevor Sie zu Google weitergehen"),
+        ScreenElement(ref="e2", role="AXButton", title="Alle ablehnen"),
+        ScreenElement(ref="e3", role="AXButton", title="Alle akzeptieren"),
+    ]
+    assert find_google_consent_ref(de_elems) == "e3"
+
+    en_reject = [
+        ScreenElement(ref="e1", role="AXButton", title="More options"),
+        ScreenElement(ref="e2", role="AXButton", title="Reject all"),
+    ]
+    assert find_google_consent_ref(en_reject) == "e2"
+
+    agree_elems = [
+        ScreenElement(ref="e5", role="AXButton", title="I agree"),
+    ]
+    assert find_google_consent_ref(agree_elems) == "e5"
+
+    # Disabled or secure elements are ignored
+    blocked_elems = [
+        ScreenElement(ref="e1", role="AXButton", title="Accept all", enabled=False),
+        ScreenElement(ref="e2", role="AXSecureTextField", title="Accept all", secure=True),
+    ]
+    assert find_google_consent_ref(blocked_elems) is None
+
+
 # ---------------------------------------------------------------------------
 # 4. Pipeline 2: Spotify Specific Search & Play (`spotify_search_play`)
 # ---------------------------------------------------------------------------
@@ -613,7 +701,7 @@ def test_detect_spotify_search_play_specific_queries(
     assert spec.metadata["spotify_web_search_url"].startswith("https://open.spotify.com/search/")
     assert [s.tool for s in spec.steps] == ["open_app", "press_keys", "media_control"]
     assert spec.steps[0].args == {"app": "Spotify"}
-    assert spec.steps[1].args == {"keys": "cmd+k"}
+    assert spec.steps[1].args == {"keys": "cmd+l"}
     assert spec.steps[2].args == {"action": "play"}
 
 
@@ -712,9 +800,11 @@ async def test_execute_spotify_pipeline_ax_search_and_offline_fallback() -> None
     assert res.status == "ok"
     assert res.extracted_data["typed_in_spotify"] is True
     assert res.extracted_data["spotify_search_ref"] == "e7"
+    assert 0.8 in clock.sleeps
     assert executed == [
         ("open_app", {"app": "Spotify"}),
-        ("press_keys", {"keys": "cmd+k"}),
+        ("press_keys", {"keys": "cmd+l"}),
+        ("click", {"ref": "e7"}),
         ("type_text", {"ref": "e7", "text": "Daft Punk", "submit": True}),
         ("media_control", {"action": "play"}),
     ]
@@ -753,8 +843,15 @@ async def test_execute_spotify_pipeline_ax_search_and_offline_fallback() -> None
     [
         "open Gmail and read my last email",
         "open Gmail and read my last mail",
+        "open gmail, read the last email",
+        "open Gmail and then read my last email",
+        "open Gmail, then read me my latest email",
         "check my latest email in Gmail",
+        "check my latest email on Gmail",
+        "read my last email in Gmail",
         "read my latest email in Gmail",
+        "what's my latest email in Gmail?",
+        "check Gmail for my latest email",
         "Hey Bip, open Gmail and summarize my newest email please",
     ],
 )
@@ -774,6 +871,9 @@ def test_detect_gmail_read_last_pipeline(utterance: str) -> None:
         "email alice@example.com about demo day",
         "open Apple Mail and read my last email",
         "check my latest email in Mail",
+        "open Gmail and compose a new email",
+        "open Gmail and send my last email",
+        "reply to my last email in Gmail",
     ],
 )
 def test_detect_gmail_read_last_guards(utterance: str) -> None:

@@ -220,6 +220,8 @@ public struct ChoreographyEngine: Sendable, Equatable {
     public var agentState: AgentState
     public var isOffline: Bool
     public var wakeWordEnabled: Bool
+    public var alwaysListenEnabled: Bool
+    public var followupListening: Bool
     public var audioRMS: Double
     public var latestLatencyMs: Int?
     public var latestModel: String?
@@ -253,6 +255,8 @@ public struct ChoreographyEngine: Sendable, Equatable {
         self.agentState = .idle
         self.isOffline = true
         self.wakeWordEnabled = true
+        self.alwaysListenEnabled = false
+        self.followupListening = false
         self.audioRMS = 0.0
         self.latestLatencyMs = nil
         self.latestModel = nil
@@ -324,6 +328,9 @@ public struct ChoreographyEngine: Sendable, Equatable {
             if let count = snapshot.redactedPIICount {
                 totalPIIRedacted = max(totalPIIRedacted, count)
             }
+        case let .alwaysListenState(state):
+            alwaysListenEnabled = state.enabled
+            followupListening = state.followupActive
         }
     }
 
@@ -382,6 +389,9 @@ public struct ChoreographyEngine: Sendable, Equatable {
         agentState = status.state
         isOffline = status.offline
         wakeWordEnabled = status.wakeWordEnabled
+        if let alwaysListen = status.alwaysListen {
+            alwaysListenEnabled = alwaysListen
+        }
         audioRMS = min(max(status.audioRMS, 0.0), 1.0)
 
         if status.state == .idle || status.state == .wakeArmed {

@@ -123,6 +123,8 @@ public struct MenuBarPresentation: Sendable, Equatable {
     public let stateText: String
     public let tone: MenuBarStatusTone
     public let isActive: Bool
+    /// Compact emerald pill in the menu header when Hands-Free Mode is active (`"Hands-Free ON"`).
+    public let handsFreeHeaderBadge: String?
 
     /// `Offline · 0 B uploaded`
     public let privacyText: String
@@ -140,7 +142,12 @@ public struct MenuBarPresentation: Sendable, Equatable {
     public let voiceID: String
 
     // Companion switches
+    public let handsFreeEnabled: Bool
+    public let followupListening: Bool
+    public let handsFreeSubtitle: String
     public let mascotEnabled: Bool
+    public let wanderingPetEnabled: Bool
+    public let wanderingPetSubtitle: String
     public let speechBubblesEnabled: Bool
     public let mascotStyleID: String
     public let mascotStyleName: String
@@ -202,13 +209,32 @@ public struct RecentAction: Sendable, Equatable, Identifiable {
 /// `presentation` turns it into plain display data. Pure value type: no AppKit, no SwiftUI.
 public struct MenuBarViewModel: Sendable, Equatable {
     public static let recentActionLimit = 4
+    public static let wanderingPetDefaultsKey = "BipWanderingPetEnabled"
+
+    /// Reads the persisted `Wandering Pet` toggle from `UserDefaults`, defaulting to `true` when unset.
+    public static func loadWanderingPetEnabled(defaults: UserDefaults = .standard) -> Bool {
+        guard defaults.object(forKey: wanderingPetDefaultsKey) != nil else {
+            return true
+        }
+        return defaults.bool(forKey: wanderingPetDefaultsKey)
+    }
+
+    /// Persists the `Wandering Pet` toggle to `UserDefaults` under `"BipWanderingPetEnabled"`.
+    public static func saveWanderingPetEnabled(_ enabled: Bool, defaults: UserDefaults = .standard) {
+        defaults.set(enabled, forKey: wanderingPetDefaultsKey)
+    }
 
     // User switches
     /// Master switch: off hides every Bip visual (cursor overlay and mascot) while events keep flowing.
     public var isActive: Bool
     public var mascotEnabled: Bool
+    public var wanderingPetEnabled: Bool
     public var speechBubblesEnabled: Bool
     public var mascotRendererID: String
+    /// Hands-Free Mode (`always_listen`): talk continuously without saying "Hey Bip".
+    public private(set) var handsFreeEnabled: Bool = false
+    /// Active post-turn follow-up listening window reported by `always_listen_state`.
+    public private(set) var followupListening: Bool = false
 
     // Live telemetry folded from `ui.sock`
     public private(set) var recentActions: [RecentAction]
@@ -226,14 +252,20 @@ public struct MenuBarViewModel: Sendable, Equatable {
     public init(
         isActive: Bool = true,
         mascotEnabled: Bool = true,
+        wanderingPetEnabled: Bool = true,
         speechBubblesEnabled: Bool = true,
         mascotRendererID: String = BipMascotCatalog.defaultID,
+        handsFreeEnabled: Bool = false,
+        followupListening: Bool = false,
         stack: BipStackInfo = BipStackInfo()
     ) {
         self.isActive = isActive
         self.mascotEnabled = mascotEnabled
+        self.wanderingPetEnabled = wanderingPetEnabled
         self.speechBubblesEnabled = speechBubblesEnabled
         self.mascotRendererID = BipMascotCatalog.resolve(mascotRendererID).id
+        self.handsFreeEnabled = handsFreeEnabled
+        self.followupListening = followupListening
         self.recentActions = []
         self.sessionBytesUploaded = 0
         self.latestModel = nil
@@ -241,6 +273,32 @@ public struct MenuBarViewModel: Sendable, Equatable {
         self.latestTotalMs = nil
         self.stack = stack
         self.actionSequence = 0
+    }
+
+    public mutating func setWanderingPet(_ enabled: Bool, defaults: UserDefaults? = nil) {
+        wanderingPetEnabled = enabled
+        if let defaults {
+            Self.saveWanderingPetEnabled(enabled, defaults: defaults)
+        }
+    }
+
+    @discardableResult
+    public mutating func toggleWanderingPet(defaults: UserDefaults? = nil) -> Bool {
+        wanderingPetEnabled.toggle()
+        if let defaults {
+            Self.saveWanderingPetEnabled(wanderingPetEnabled, defaults: defaults)
+        }
+        return wanderingPetEnabled
+    }
+
+    public mutating func setHandsFree(_ enabled: Bool) {
+        handsFreeEnabled = enabled
+    }
+
+    @discardableResult
+    public mutating func toggleHandsFree() -> Bool {
+        handsFreeEnabled.toggle()
+        return handsFreeEnabled
     }
 
     @discardableResult
@@ -299,7 +357,16 @@ public struct MenuBarViewModel: Sendable, Equatable {
                 sessionBytesUploaded = max(sessionBytesUploaded, bytes)
             }
 
-        case .status, .transcript, .confirmRequest, .timerUpdate, .answerCard:
+        case let .status(status):
+            if let alwaysListen = status.alwaysListen {
+                handsFreeEnabled = alwaysListen
+            }
+
+        case let .alwaysListenState(state):
+            handsFreeEnabled = state.enabled
+            followupListening = state.followupActive
+
+        case .transcript, .confirmRequest, .timerUpdate, .answerCard:
             break
         }
     }
@@ -431,6 +498,7 @@ public struct MenuBarViewModel: Sendable, Equatable {
             stateText: stateText(engine: engine, mood: mood),
             tone: statusTone(engine: engine, mood: mood),
             isActive: isActive,
+            handsFreeHeaderBadge: handsFreeEnabled ? "Hands-Free ON" : nil,
             privacyText: privacyText(engine: engine),
             isPrivacyClean: engine.isOffline && sessionBytesUploaded == 0,
             modelName: Self.displayModelName(activeModel(engine: engine)),
@@ -439,7 +507,12 @@ public struct MenuBarViewModel: Sendable, Equatable {
             latencyDetail: latencyParts.isEmpty ? nil : latencyParts.joined(separator: " · "),
             voiceName: stack.voiceName,
             voiceID: stack.voiceID,
+            handsFreeEnabled: handsFreeEnabled,
+            followupListening: followupListening,
+            handsFreeSubtitle: handsFreeEnabled ? "Listening continuously" : "Talk without Hey Bip",
             mascotEnabled: mascotEnabled,
+            wanderingPetEnabled: wanderingPetEnabled,
+            wanderingPetSubtitle: wanderingPetEnabled ? "Walks & naps when idle" : "Pinned to corner",
             speechBubblesEnabled: speechBubblesEnabled,
             mascotStyleID: style.id,
             mascotStyleName: style.menuDisplayName,

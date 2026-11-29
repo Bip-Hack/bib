@@ -13,7 +13,7 @@ import asyncio
 import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import urlparse
 
 from core.security import (
@@ -44,8 +44,8 @@ DEFAULT_AUTO_ATTACH_TIMEOUT_SEC = 0.35
 DEFAULT_SETTLE_TIMEOUT_SEC = 3.0
 DEFAULT_SETTLE_POLL_INTERVAL_SEC = 0.15
 
-# ~40-line EU cookie-banner auto-dismiss script
-# (OneTrust, Cookiebot, Didomi, Usercentrics, generic)
+# ~55-line EU cookie-banner & Google consent auto-dismiss script
+# (OneTrust, Cookiebot, Didomi, Usercentrics, Google EU consent, generic)
 COOKIE_BANNER_DISMISS_JS = r"""
 () => {
   const knownSelectors = [
@@ -61,6 +61,10 @@ COOKIE_BANNER_DISMISS_JS = r"""
   const rejectTextRe = new RegExp(
     '^(reject all|decline all|decline|deny|accept necessary|only essential|' +
     'necessary only|alle ablehnen|ablehnen|nur notwendige)$',
+    'i'
+  );
+  const consentAcceptTextRe = new RegExp(
+    '^(alle akzeptieren|zustimmen|accept all|i agree)$',
     'i'
   );
   const roots = [document];
@@ -81,17 +85,32 @@ COOKIE_BANNER_DISMISS_JS = r"""
       parseFloat(s.opacity) > 0
     );
   };
+  const buttonLabel = (el) => (
+    el.innerText ||
+    el.getAttribute('aria-label') ||
+    (el.tagName === 'INPUT' ? el.value : '') ||
+    ''
+  ).trim().replace(/\s+/g, ' ');
   for (const root of roots) {
     for (const sel of knownSelectors) {
       const btn = root.querySelector(sel);
       if (btn && isVisible(btn)) { btn.click(); return { dismissed: true, via: sel }; }
     }
   }
+  const clickableSelector =
+    'button, [role="button"], a, input[type="submit"], input[type="button"]';
   for (const root of roots) {
-    for (const btn of root.querySelectorAll('button, [role="button"], a')) {
+    for (const btn of root.querySelectorAll(clickableSelector)) {
       if (!isVisible(btn)) continue;
-      const txt = (btn.innerText || btn.getAttribute('aria-label') || '').trim();
+      const txt = buttonLabel(btn);
       if (rejectTextRe.test(txt)) { btn.click(); return { dismissed: true, via: txt }; }
+    }
+  }
+  for (const root of roots) {
+    for (const btn of root.querySelectorAll(clickableSelector)) {
+      if (!isVisible(btn)) continue;
+      const txt = buttonLabel(btn);
+      if (consentAcceptTextRe.test(txt)) { btn.click(); return { dismissed: true, via: txt }; }
     }
   }
   return { dismissed: false, via: null };
@@ -548,6 +567,27 @@ class BrowserController:
             pass
         return ""
 
+    async def _read_page_title(self, page: Any) -> str:
+        title_attr = getattr(page, "title", None)
+        if callable(title_attr):
+            try:
+                res = title_attr()
+                if asyncio.iscoroutine(res):
+                    res = await res
+                if isinstance(res, str):
+                    return res
+            except Exception:
+                pass
+        elif isinstance(title_attr, str):
+            return title_attr
+        try:
+            evaluated = await page.evaluate("() => document.title || ''")
+            if isinstance(evaluated, str):
+                return evaluated
+        except Exception:
+            pass
+        return ""
+
     async def get_active_page(self) -> Any:
         """Return the currently active visible Chrome tab."""
         if self._browser is None:
@@ -841,7 +881,7 @@ class BrowserController:
         return snapshot
 
     async def click_ref(self, ref: str) -> dict[str, Any]:
-        """Trusted Playwright click on live `window.__agentRefs[ref]`."""
+        """Scroll `window.__agentRefs[ref]` into view centered, then dispatch pointer click."""
         page = await self.get_active_page()
         handle = await page.evaluate_handle(
             "(r) => (window.__agentRefs && window.__agentRefs[r]) || null",
@@ -850,9 +890,60 @@ class BrowserController:
         element = handle.as_element() if hasattr(handle, "as_element") else handle
         if element is None:
             raise KeyError(f"Element ref '{ref}' not found in live window.__agentRefs")
+
+        # 1. Scroll element to viewport center so offscreen links/buttons become clickable.
+        scrolled = False
+        if hasattr(element, "evaluate"):
+            try:
+                await element.evaluate(
+                    '(el) => el.scrollIntoView({block: "center", inline: "center"})'
+                )
+                scrolled = True
+            except Exception:
+                pass
+        if not scrolled:
+            try:
+                await page.evaluate(
+                    '(r) => { const el = window.__agentRefs && window.__agentRefs[r]; '
+                    'if (el && el.scrollIntoView) '
+                    'el.scrollIntoView({block: "center", inline: "center"}); }',
+                    ref,
+                )
+            except Exception:
+                pass
+
+        # 2. Dispatch real pointer click via bounding box center (fallback to element.click()).
+        box: Any = None
+        if hasattr(element, "bounding_box"):
+            try:
+                box = await element.bounding_box()
+            except Exception:
+                box = None
+
+        mouse = getattr(page, "mouse", None)
+        if (
+            isinstance(box, Mapping)
+            and float(box.get("width", 0) or 0) > 0
+            and float(box.get("height", 0) or 0) > 0
+            and mouse is not None
+            and hasattr(mouse, "click")
+        ):
+            bx = float(box["x"])
+            by = float(box["y"])
+            bw = float(box["width"])
+            bh = float(box["height"])
+            await mouse.click(bx + bw / 2.0, by + bh / 2.0)
+            rect: dict[str, float] | None = {
+                "x": round(bx, 2),
+                "y": round(by, 2),
+                "w": round(bw, 2),
+                "h": round(bh, 2),
+            }
+            return {"ok": True, "ref": ref, "method": "pointer_click", "target_rect": rect}
+
         await element.click()
         rect = self._last_snapshot.rect_for(ref) if self._last_snapshot else None
-        return {"ok": True, "ref": ref, "target_rect": rect}
+        return {"ok": True, "ref": ref, "method": "element_click", "target_rect": rect}
 
     async def type_ref(self, ref: str, text: str, *, submit: bool = False) -> dict[str, Any]:
         """Trusted Playwright fill/type into live `window.__agentRefs[ref]`."""
@@ -885,6 +976,109 @@ class BrowserController:
         }.get(direction, (0, px))
         await page.evaluate("([x, y]) => window.scrollBy(x, y)", [dx, dy])
         return {"ok": True, "direction": direction, "dx": dx, "dy": dy}
+
+    async def scroll_to_edge(self, edge: Literal["top", "bottom"]) -> dict[str, Any]:
+        """Smooth-scroll active page to the very top or very bottom."""
+        edge_norm = str(edge).strip().lower()
+        if edge_norm not in {"top", "bottom"}:
+            raise ValueError(f"Unsupported scroll edge: {edge!r} (expected 'top' or 'bottom')")
+        page = await self.get_active_page()
+        await page.evaluate(
+            "(targetEdge) => window.scrollTo({"
+            "top: targetEdge === 'bottom' ? (document.body ? document.body.scrollHeight : 0) : 0, "
+            "behavior: 'smooth'"
+            "})",
+            edge_norm,
+        )
+        return {"ok": True, "edge": edge_norm}
+
+    async def switch_tab(self, target: int | str) -> dict[str, Any]:
+        """Switch active browser tab by 0-based index or URL/title substring."""
+        if self._browser is None:
+            await self.connect()
+        if self._browser is None:
+            raise RuntimeError("CDP browser connection not initialized")
+        pages = self._collect_open_pages()
+        if not pages:
+            raise RuntimeError("No open Chrome pages available over CDP")
+
+        if isinstance(target, bool):
+            raise ValueError("Tab target must be a 0-based int index or URL/title substring")
+
+        chosen: Any | None = None
+        chosen_idx = -1
+        chosen_url = ""
+        chosen_title = ""
+
+        if isinstance(target, int):
+            if target < 0 or target >= len(pages):
+                raise IndexError(f"Tab index {target} out of range (open tabs: {len(pages)})")
+            chosen = pages[target]
+            chosen_idx = target
+            chosen_url = await self._read_page_url(chosen)
+            chosen_title = await self._read_page_title(chosen)
+        elif isinstance(target, str):
+            needle = target.strip().lower()
+            if not needle:
+                raise ValueError("Tab target substring must not be empty")
+            for idx, page in enumerate(pages):
+                url = await self._read_page_url(page)
+                title = await self._read_page_title(page)
+                if needle in url.lower() or needle in title.lower():
+                    chosen = page
+                    chosen_idx = idx
+                    chosen_url = url
+                    chosen_title = title
+                    break
+            if chosen is None:
+                raise LookupError(f"No open tab matching {target!r}")
+        else:
+            raise TypeError(f"Unsupported tab target type: {type(target).__name__}")
+
+        if hasattr(chosen, "bring_to_front"):
+            await chosen.bring_to_front()
+        self._active_page = chosen
+        return {
+            "ok": True,
+            "index": chosen_idx,
+            "url": chosen_url,
+            "title": chosen_title,
+            "tab_count": len(pages),
+        }
+
+    async def close_tab(self) -> dict[str, Any]:
+        """Close the active browser tab, refusing to close the last remaining tab."""
+        if self._browser is None:
+            await self.connect()
+        if self._browser is None:
+            raise RuntimeError("CDP browser connection not initialized")
+        pages = self._collect_open_pages()
+        if len(pages) <= 1:
+            return {
+                "ok": False,
+                "closed": False,
+                "reason": "cannot_close_last_tab",
+                "remaining_tabs": len(pages),
+            }
+
+        target = await self.get_active_page()
+        closed_url = await self._read_page_url(target)
+        await target.close()
+
+        remaining = [p for p in self._collect_open_pages() if p is not target]
+        if remaining:
+            self._active_page = remaining[-1]
+            if hasattr(self._active_page, "bring_to_front"):
+                await self._active_page.bring_to_front()
+        else:
+            self._active_page = None
+
+        return {
+            "ok": True,
+            "closed": True,
+            "closed_url": closed_url,
+            "remaining_tabs": len(remaining),
+        }
 
     async def open_url(self, url: str) -> dict[str, Any]:
         validated = validate_http_url(url)

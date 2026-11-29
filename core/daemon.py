@@ -47,6 +47,11 @@ from core.agent_loop import (
     summarize_screen_for_question,
 )
 from core.browser import BrowserController
+from core.camera_and_wallpaper import (
+    WallpaperManager,
+    detect_camera_wallpaper_intent,
+    execute_camera_wallpaper_intent,
+)
 from core.ipc import DEFAULT_SOCKET_PATH, VALID_INCOMING_TYPES, IPCServer
 from core.media_and_apps import (
     SpotifyController,
@@ -99,6 +104,8 @@ from core.voice import (
     format_escalate_ack,
     format_security_ack,
     format_tool_ack,
+    is_disable_hands_free_command,
+    is_enable_hands_free_command,
     resolve_voice_persona,
     scan_installed_apps,
 )
@@ -109,7 +116,14 @@ CaptureWindowFn = Callable[[int], Awaitable[dict[str, Any]]]
 DEFAULT_NATIVE_SOCKET_PATH = pathlib.Path.home() / "Library" / "Caches" / "Bip" / "native.sock"
 DEFAULT_TRACE_LOG_PATH = REPO_ROOT / "runs" / "live_traces.jsonl"
 _NATIVE_STREAM_LIMIT = 16 * 1024 * 1024  # 16 MiB for base64 1280px PNG captures
-_DAEMON_INCOMING_TYPES: frozenset[str] = VALID_INCOMING_TYPES | frozenset({"trigger_listen", "utterance", "quit"})
+_DAEMON_INCOMING_TYPES: frozenset[str] = VALID_INCOMING_TYPES | frozenset(
+    {"trigger_listen", "utterance", "quit", "always_listen"}
+)
+_PRONOUN_APP_ACTION_RE = re.compile(
+    r"^(?:(?:hey\s+bip|bip)[\s,]+)?(?P<verb>close|quit|exit|kill|shut\s+down|hide|minimize)\s+"
+    r"(?P<pron>it|that|this|that\s+app|this\s+app|the\s+app)\s*[.!?]*$",
+    re.IGNORECASE,
+)
 _INTRA_TURN_UI_TOOLS: frozenset[str] = frozenset(
     {"click", "type_text", "press_keys", "scroll", "escalate", "invoke_menu"}
 )
@@ -971,6 +985,7 @@ class BipDaemon:
         self.model_label = model_label
         self.memory = memory
         self.recipes = recipes
+        self.wallpaper_manager = WallpaperManager()
         self._enable_pipelines = bool(enable_pipelines)
         self._non_blocking_tts = bool(non_blocking_tts)
         self._max_agent_iterations = max(1, int(max_agent_iterations))
@@ -1135,6 +1150,7 @@ class BipDaemon:
             "offline": self.breaker.offline,
             "online": not self.breaker.offline,
             "wake_word_enabled": self.wake_engine.enabled,
+            "always_listen": bool(getattr(self.wake_engine, "always_listen", False)),
             "audio_rms": round(float(audio_rms), 4),
         }
         if say:
@@ -1569,6 +1585,18 @@ class BipDaemon:
             self.wake_engine.set_enabled(enabled)
             await self._emit_status("wake_armed" if enabled else "idle")
 
+        elif ctype == "always_listen":
+            enabled = bool(cmd.get("enabled", False))
+            self.wake_engine.set_always_listen(enabled)
+            await self.ipc.broadcast(
+                {
+                    "type": "always_listen_state",
+                    "enabled": enabled,
+                    "followup_active": self.wake_engine.in_followup_window(),
+                }
+            )
+            await self._emit_status("wake_armed" if (enabled or self.wake_engine.enabled) else "idle")
+
         elif ctype == "network_state":
             offline = bool(cmd.get("offline", True))
             self.breaker.set_offline(offline)
@@ -1852,6 +1880,94 @@ class BipDaemon:
             }
 
         await self._emit_status("thinking")
+
+        # Voice toggle for Hands-Free Stage Mode ("stay listening" / "stop listening")
+        if is_enable_hands_free_command(clean_command) or is_disable_hands_free_command(clean_command):
+            enabling = is_enable_hands_free_command(clean_command)
+            self.wake_engine.set_always_listen(enabling)
+            if not enabling:
+                self.wake_engine.clear_followup_window()
+            spoken_ack = (
+                "I'm all ears — just talk to me!"
+                if enabling
+                else "Standing by — call me when you need me!"
+            )
+            await self.ipc.broadcast(
+                {
+                    "type": "always_listen_state",
+                    "enabled": enabling,
+                    "followup_active": self.wake_engine.in_followup_window(),
+                }
+            )
+            await self.ipc.broadcast(
+                {
+                    "type": "answer_card",
+                    "turn_id": turn_id,
+                    "source": "local",
+                    "text": spoken_ack,
+                    "cached_age_sec": 0,
+                    "citations": [],
+                }
+            )
+            tts_ttfb_ms = await self._speak_line(spoken_ack)
+            total_ms = (time.perf_counter() - t_start) * 1000.0 + stt_ms
+            latency_event = {
+                "type": "latency",
+                "turn_id": turn_id,
+                "model": self.model_label,
+                "offline": self.breaker.offline,
+                "ax_ms": round(self._context.ax_ms, 2),
+                "prefill_hidden_ms": 0.0,
+                "stt_ms": round(stt_ms, 2),
+                "llm_ms": 0.0,
+                "exec_ms": 0.0,
+                "tts_ttfb_ms": round(tts_ttfb_ms, 2),
+                "total_post_release_ms": round(total_ms, 2),
+                "redacted_pii_boxes": 0,
+            }
+            await self.ipc.broadcast(latency_event)
+            await self._emit_status("wake_armed" if (enabling or self.wake_engine.enabled) else "idle")
+            return {
+                "turn_id": turn_id,
+                "status": "ok",
+                "tools": [],
+                "always_listen": enabling,
+                "bytes_uploaded": 0,
+                "redacted_pii_boxes": 0,
+                "latency": latency_event,
+            }
+
+        # Universal Camera -> Photo -> Preview Edit -> Wallpaper Set & Restore workflow
+        if self._enable_pipelines:
+            last_photo = self.wallpaper_manager.load_last_photo()
+            cw_intent = detect_camera_wallpaper_intent(
+                clean_command,
+                front_app=self._context.front_app,
+                last_photo_path=str(last_photo) if last_photo is not None else "",
+            )
+            if cw_intent is not None:
+                return await self._run_camera_wallpaper_turn(
+                    turn_id=turn_id,
+                    t_start=t_start,
+                    command_text=command_text,
+                    clean_command=clean_command,
+                    stt_ms=stt_ms,
+                    intent=cw_intent,
+                )
+
+        # Resolve short pronoun app actions ("close it", "quit it") deterministically
+        # against the most recently opened app (or frontmost app) before MLXBrain sees it.
+        pron_match = _PRONOUN_APP_ACTION_RE.match(clean_command.strip())
+        if pron_match is not None:
+            target_app = ""
+            if self._context.recent_apps:
+                target_app = self._context.recent_apps[0]
+            elif self._context.front_app and self._context.front_app.lower() not in {"unknown", ""}:
+                target_app = self._context.front_app
+            if target_app:
+                verb = pron_match.group("verb").lower()
+                mapped_verb = "quit" if verb in {"close", "quit", "exit", "kill", "shut down"} else verb
+                clean_command = f"{mapped_verb} {target_app}"
 
         # Fast autonomous computer-use pipelines (Maps directions, Spotify artist search,
         # Gmail read-last-email, multi-app Invoice -> Reminder) — every step stays guarded
@@ -2463,7 +2579,8 @@ class BipDaemon:
             },
         )
         if self._state != "confirm":
-            await self._emit_status("wake_armed" if self.wake_engine.enabled else "idle")
+            self.wake_engine.open_followup_window(15.0)
+            await self._emit_status("wake_armed" if (self.wake_engine.enabled or self.wake_engine.always_listen) else "idle")
 
         return {
             "turn_id": turn_id,
@@ -2728,13 +2845,159 @@ class BipDaemon:
             },
         )
         if self._state != "confirm":
-            await self._emit_status("wake_armed" if self.wake_engine.enabled else "idle")
+            self.wake_engine.open_followup_window(15.0)
+            await self._emit_status("wake_armed" if (self.wake_engine.enabled or self.wake_engine.always_listen) else "idle")
         return {
             "turn_id": turn_id,
             "status": turn_status,
             "pipeline": spec.name,
             "tools": executed_tools,
             "bytes_uploaded": bytes_uploaded,
+            "redacted_pii_boxes": 0,
+            "latency": latency_event,
+        }
+
+    async def _run_camera_wallpaper_turn(
+        self,
+        *,
+        turn_id: str,
+        t_start: float,
+        command_text: str,
+        clean_command: str,
+        stt_ms: float,
+        intent: Any,
+    ) -> dict[str, Any]:
+        """Run Camera -> Photo -> Preview Edit -> Wallpaper Set/Restore turn with IPC & traces."""
+        self._log(f"[camera_wallpaper] Executing '{intent.action}' ({intent.sub_action or '-'})")
+        exec_t0 = time.perf_counter()
+        executed_tools: list[str] = []
+        trace_steps: list[dict[str, Any]] = []
+        step_counter = [0]
+
+        async def _guarded_exec(tool: str, args: dict[str, Any]) -> dict[str, Any]:
+            step_counter[0] += 1
+            step_num = step_counter[0]
+            call_args = dict(args)
+            executed_tools.append(tool)
+            validation, decision = self.firewall.check_tool_call(
+                tool,
+                call_args,
+                active_app=self._context.front_app,
+                window_title=self._context.window_title,
+                screen_elements=self._context.screen_elements,
+                turn_id=turn_id,
+                enforce_snapshot_refs=bool(self._context.screen_elements and tool in {"click", "type_text"}),
+            )
+            effective_rect = decision.target_rect or self._resolve_ref_rect(call_args)
+            if not validation.ok or decision.tier == SafetyTier.BLOCKED:
+                trace_steps.append(
+                    {"step": step_num, "tool": tool, "args": call_args, "outcome": "denied", "detail": decision.reason}
+                )
+                return {"ok": False, "status": "denied", "detail": decision.reason}
+            st0 = time.perf_counter()
+            step_res = await self._execute_tool(turn_id, tool, call_args, step=step_num)
+            sms = round((time.perf_counter() - st0) * 1000.0, 2)
+            ok = bool(step_res.get("ok", True))
+            if ok and tool == "open_app":
+                opened = str(call_args.get("app", "")).strip()
+                if opened:
+                    self._record_recent_app(opened)
+            trace_steps.append(
+                {
+                    "step": step_num,
+                    "tool": tool,
+                    "args": call_args,
+                    "outcome": "ok" if ok else "error",
+                    "exec_ms": sms,
+                    "detail": str(step_res.get("detail", "")),
+                }
+            )
+            await self.ipc.broadcast(
+                self._build_tool_event(
+                    turn_id=turn_id,
+                    step=step_num,
+                    tool=tool,
+                    args=call_args,
+                    target_rect=step_res.get("target_rect", effective_rect),
+                    status="ok" if ok else "error",
+                    ms=sms,
+                    detail=str(step_res.get("detail", "")),
+                )
+            )
+            return step_res
+
+        async def _refresh_screen() -> dict[str, Any]:
+            if self.native_client is not None:
+                await self.refresh_context(timeout=1.0)
+            return {
+                "front_app": self._context.front_app,
+                "window_title": self._context.window_title,
+                "active_url": self._context.active_url,
+                "elements": list(self._context.screen_elements),
+            }
+
+        await self._emit_status("acting")
+        cw_res = await execute_camera_wallpaper_intent(
+            intent,
+            execute_tool_fn=_guarded_exec,
+            wallpaper_manager=self.wallpaper_manager,
+            refresh_screen_fn=_refresh_screen,
+        )
+        ok = bool(cw_res.get("ok", False))
+        turn_status = "ok" if ok else "error"
+        spoken_ack = str(cw_res.get("spoken_ack") or cw_res.get("detail") or "Done.")
+
+        await self.ipc.broadcast(
+            {
+                "type": "answer_card",
+                "turn_id": turn_id,
+                "source": "local",
+                "text": spoken_ack,
+                "cached_age_sec": 0,
+                "citations": [],
+            }
+        )
+        exec_ms = (time.perf_counter() - exec_t0) * 1000.0
+        tts_ttfb_ms = await self._speak_line(spoken_ack)
+        total_ms = (time.perf_counter() - t_start) * 1000.0 + stt_ms
+        latency_event = {
+            "type": "latency",
+            "turn_id": turn_id,
+            "model": self.model_label,
+            "offline": self.breaker.offline,
+            "ax_ms": round(self._context.ax_ms, 2),
+            "prefill_hidden_ms": 0.0,
+            "stt_ms": round(stt_ms, 2),
+            "llm_ms": 0.0,
+            "exec_ms": round(exec_ms, 2),
+            "tts_ttfb_ms": round(tts_ttfb_ms, 2),
+            "total_post_release_ms": round(total_ms, 2),
+            "redacted_pii_boxes": 0,
+        }
+        await self.ipc.broadcast(latency_event)
+        self.trace.record(
+            "turn",
+            {
+                "turn_id": turn_id,
+                "camera_wallpaper_action": intent.action,
+                "utterance_raw": command_text,
+                "utterance_resolved": clean_command,
+                "steps": trace_steps,
+                "spoken_ack": spoken_ack,
+                "exec_ms": round(exec_ms, 2),
+                "total_post_release_ms": round(total_ms, 2),
+                "status": turn_status,
+            },
+        )
+        self.wake_engine.open_followup_window(15.0)
+        await self._emit_status("wake_armed" if (self.wake_engine.enabled or self.wake_engine.always_listen) else "idle")
+        return {
+            "turn_id": turn_id,
+            "status": turn_status,
+            "action": intent.action,
+            "photo_path": cw_res.get("photo_path"),
+            "tools": executed_tools,
+            "bytes_uploaded": 0,
             "redacted_pii_boxes": 0,
             "latency": latency_event,
         }
@@ -3596,17 +3859,28 @@ async def _run_daemon_forever(
         log_fn("[mic] Disabled (--no-mic) — type any command (or 'quit' to exit):")
     else:
         vad_fn, vad_reset_fn = await asyncio.to_thread(create_silero_vad)
+        echo_guard = (
+            (lambda: voice_out.in_echo_guard_window(450.0))
+            if (voice_out is not None and not no_tts)
+            else None
+        )
         try:
             live_wake = await asyncio.to_thread(
                 WakeWordEngine.from_local_models,
                 enabled=True,
                 vad_fn=vad_fn,
+                echo_guard_fn=echo_guard,
                 on_log=log_fn,
             )
             daemon.wake_engine = live_wake
         except Exception as exc:
             log_fn(f"[wake] Local sherpa-onnx KWS unavailable ({exc}); Push-to-Talk [Enter] remains active")
-            daemon.wake_engine = WakeWordEngine(enabled=False, vad_fn=vad_fn, on_log=log_fn)
+            daemon.wake_engine = WakeWordEngine(
+                enabled=False,
+                vad_fn=vad_fn,
+                echo_guard_fn=echo_guard,
+                on_log=log_fn,
+            )
 
         stt = OfflineSTT(vad_fn=vad_fn)
         daemon.stt = stt

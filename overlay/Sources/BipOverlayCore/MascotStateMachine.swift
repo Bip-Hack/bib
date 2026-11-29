@@ -598,7 +598,7 @@ public struct MascotStateMachine: Sendable, Equatable {
             guard !answer.isEmpty else { return }
             showSpeech(answer, caption: badgeFormatter.answerSourceBadge(for: card), engine: engine, now: now)
 
-        case .latency, .timerUpdate, .telemetrySnapshot:
+        case .latency, .timerUpdate, .telemetrySnapshot, .alwaysListenState:
             break
         }
     }

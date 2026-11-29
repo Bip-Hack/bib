@@ -46,27 +46,62 @@ final class OverlayAppDelegate: NSObject, NSApplicationDelegate {
         overlayPanel.orderFrontRegardless()
         self.panel = overlayPanel
 
-        // Corner mascot: its own click-through panel pinned bottom-right, below the cursor overlay.
+        // Corner mascot: click-through-safe draggable floating pet panel, below the cursor overlay.
         let tracker = MascotPointerTracker(screenFrame: frame)
         let initialDockFrame = screen.map {
             mascotLayout.appKitFrame(screenFrame: $0.frame, visibleFrame: $0.visibleFrame)
         } ?? NSRect(origin: frame.origin, size: mascotLayout.panelSize)
         let dockPanel = MascotDockPanel(frame: initialDockFrame)
-        let dockHostingView = NSHostingView(
+        let dockHostingView = MascotInteractiveHostingView(
             rootView: MascotDockView(
                 viewModel: vm,
                 layout: mascotLayout,
                 pointerTracker: tracker
-            )
+            ),
+            layout: mascotLayout
         )
         // Lock hosting view sizing so SwiftUI speech-bubble updates can never resize the NSPanel
-        // past `visibleFrame.maxX` and push the trailing-aligned mascot off-screen.
+        // past `visibleFrame.maxX` and push the mascot off-screen.
         dockHostingView.sizingOptions = []
         dockHostingView.frame = NSRect(origin: .zero, size: initialDockFrame.size)
         dockHostingView.autoresizingMask = [.width, .height]
+        dockHostingView.isMascotVisible = { [weak vm] in
+            vm?.presentation.mascotVisible ?? false
+        }
+        dockHostingView.isLeadingAligned = { [weak vm] in
+            vm?.isMascotLeadingAligned ?? false
+        }
+        dockHostingView.onDragBegan = { [weak vm, weak dockPanel] screenPoint in
+            guard let vm, let dockPanel else { return }
+            vm.beginMascotDrag(at: screenPoint, panelOrigin: dockPanel.frame.origin)
+        }
+        dockHostingView.onDragChanged = { [weak vm] screenPoint, dt in
+            _ = vm?.updateMascotDrag(to: screenPoint, dt: dt)
+        }
+        dockHostingView.onDragEnded = { [weak vm] in
+            _ = vm?.endMascotDrag()
+        }
+        dockHostingView.onDoubleClick = { [weak self, weak vm] in
+            vm?.triggerMascotDoubleClickSpin()
+            self?.listenNow()
+        }
         dockPanel.contentView = dockHostingView
         self.pointerTracker = tracker
         self.mascotPanel = dockPanel
+
+        vm.onMascotOriginChange = { [weak dockPanel] origin in
+            dockPanel?.setFrameOrigin(origin)
+        }
+        vm.onTickVisualSync = { [weak self, weak vm, weak dockPanel] in
+            guard let self, let vm, let dockPanel else { return }
+            dockPanel.updateClickThrough(
+                mascotVisible: vm.presentation.mascotVisible,
+                isDragging: vm.behaviorEngine.isDragging,
+                layout: self.mascotLayout,
+                isLeadingAligned: vm.isMascotLeadingAligned
+            )
+        }
+
         pinMascot(to: screen, geometry: geometry)
         dockPanel.orderFrontRegardless()
 
@@ -117,6 +152,18 @@ final class OverlayAppDelegate: NSObject, NSApplicationDelegate {
                         DispatchQueue.main.async {
                             self?.showCommandBar()
                         }
+                    },
+                    setHandsFree: { [weak vm] enabled in
+                        _ = vm?.setHandsFree(enabled)
+                    },
+                    toggleHandsFree: { [weak vm] in
+                        _ = vm?.toggleHandsFree()
+                    },
+                    setWanderingPet: { [weak vm] enabled in
+                        vm?.setWanderingPetEnabled(enabled)
+                    },
+                    toggleWanderingPet: { [weak vm] in
+                        _ = vm?.toggleWanderingPet()
                     },
                     openDashboard: { [weak self] in self?.openDashboard() },
                     runDemoPreview: { [weak vm] in vm?.runDemoPreview() },
@@ -177,6 +224,8 @@ final class OverlayAppDelegate: NSObject, NSApplicationDelegate {
         menuBar?.tearDown()
         menuBar = nil
         viewModel?.onActiveConfirmChange = nil
+        viewModel?.onMascotOriginChange = nil
+        viewModel?.onTickVisualSync = nil
         commandBarPanel?.orderOut(nil)
         confirmPanel?.orderOut(nil)
         viewModel?.stop()
@@ -225,10 +274,12 @@ final class OverlayAppDelegate: NSObject, NSApplicationDelegate {
     private func pinMascot(to screen: NSScreen?, geometry: ScreenGeometry) {
         guard let screen, let mascotPanel else { return }
         pointerTracker?.screenFrame = screen.frame
-        let eyeOrigin = mascotPanel.pin(to: screen, geometry: geometry, layout: mascotLayout)
-        viewModel?.updateMascotDock(
-            eyeOrigin: eyeOrigin,
-            safeInsets: MascotSafeInsets.fromAppKit(screenFrame: screen.frame, visibleFrame: screen.visibleFrame)
+        _ = mascotPanel.pin(to: screen, geometry: geometry, layout: mascotLayout)
+        viewModel?.configureMascotDock(
+            screenFrame: screen.frame,
+            visibleFrame: screen.visibleFrame,
+            panelOrigin: mascotPanel.frame.origin,
+            layout: mascotLayout
         )
     }
 

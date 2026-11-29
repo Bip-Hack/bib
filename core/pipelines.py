@@ -72,6 +72,7 @@ __all__ = [
     "extract_gmail_summary",
     "extract_invoice_facts",
     "extract_maps_route_summary",
+    "find_google_consent_ref",
     "find_spotify_search_ref",
     "format_invoice_reminder_summary",
     "maps_fallback_summary",
@@ -933,10 +934,90 @@ _MAPS_VIA_RE = re.compile(
     re.IGNORECASE,
 )
 _MAPS_CONSENT_RE = re.compile(
-    r"\b(?:before\s+you\s+continue\s+to\s+google|accept\s+all|reject\s+all|"
+    r"\b(?:before\s+you\s+continue(?:\s+to\s+google)?|bevor\s+sie\s+zu\s+google(?:\s+weitergehen)?|"
+    r"accept\s+all|reject\s+all|alle\s+akzeptieren|alle\s+ablehnen|zustimmen|"
     r"we\s+use\s+cookies|privacy\s+and\s+terms)\b",
     re.IGNORECASE,
 )
+_GOOGLE_CONSENT_BUTTON_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"^(?:alle\s+akzeptieren|accept\s+all)$", re.IGNORECASE),
+    re.compile(r"^(?:alle\s+ablehnen|reject\s+all)$", re.IGNORECASE),
+    re.compile(r"^(?:i\s+agree|zustimmen)$", re.IGNORECASE),
+    re.compile(
+        r"\b(?:alle\s+akzeptieren|accept\s+all|alle\s+ablehnen|reject\s+all|i\s+agree|zustimmen)\b",
+        re.IGNORECASE,
+    ),
+)
+_CLICKABLE_CONSENT_ROLES: frozenset[str] = frozenset(
+    {
+        "axbutton",
+        "button",
+        "axlink",
+        "link",
+        "submit",
+    }
+)
+
+
+def _is_google_consent_snapshot(snapshot: Mapping[str, Any]) -> bool:
+    """Return True when a live browser snapshot is stuck on Google's EU consent wall."""
+    active_url = str(snapshot.get("active_url") or "").lower()
+    if "consent.google." in active_url:
+        return True
+
+    window_title = str(snapshot.get("window_title") or "").lower()
+    page_text = str(snapshot.get("page_text") or "").lower()
+    for text in (window_title, page_text):
+        if (
+            "consent.google.com" in text
+            or "bevor sie zu google" in text
+            or "before you continue" in text
+        ):
+            return True
+
+    for elem in snapshot.get("elements") or ():
+        title = (
+            elem.title
+            if isinstance(elem, ScreenElement)
+            else str(elem.get("title") or "") if isinstance(elem, Mapping) else ""
+        ).lower()
+        if "bevor sie zu google" in title or "before you continue" in title:
+            return True
+    return False
+
+
+def find_google_consent_ref(
+    elements: Sequence[ScreenElement | Mapping[str, Any]],
+) -> str | None:
+    """Locate a clickable EU Google consent button ref (`eN`) in sanitized live elements."""
+    sanitized, _ = sanitize_screen_elements(elements or ())
+    best_ref: str | None = None
+    best_score = -1
+
+    for elem in sanitized:
+        if elem.is_secure_field or not elem.enabled:
+            continue
+        if not elem.ref or not re.fullmatch(r"e[1-9][0-9]*", elem.ref):
+            continue
+        if not elem.title or not _is_safe_text_line(elem.title):
+            continue
+
+        title = _clean_inline(elem.title, max_len=120)
+        matched_rank: int | None = None
+        for rank, pat in enumerate(_GOOGLE_CONSENT_BUTTON_PATTERNS):
+            if pat.search(title):
+                matched_rank = rank
+                break
+        if matched_rank is None:
+            continue
+
+        role_low = elem.role.lower()
+        score = (10 - matched_rank * 2) + (3 if role_low in _CLICKABLE_CONSENT_ROLES else 0)
+        if score > best_score:
+            best_score = score
+            best_ref = elem.ref
+
+    return best_ref
 
 
 def _normalize_duration_label(raw: str) -> str:
@@ -1264,7 +1345,7 @@ def _detect_spotify_search_pipeline(clean_case: str) -> PipelineSpec | None:
         ),
         PipelineStep(
             tool="press_keys",
-            args={"keys": "cmd+k"},
+            args={"keys": "cmd+l"},
             caption=cap_search,
             expect_app="Spotify",
             settle_timeout_sec=1.0,
@@ -1300,20 +1381,36 @@ _APPLE_MAIL_GUARD_RE = re.compile(
     r"\b(?:apple\s+mail|mail\s+app|(?:in|on|via|using)\s+mail)\b",
     re.IGNORECASE,
 )
+_GMAIL_COMPOSE_SEND_GUARD_RE = re.compile(
+    r"\b(?:compose|send|reply|forward|draft|delete|archive|"
+    r"write\s+(?:an?\s+|a\s+new\s+)?(?:e-?mail|mail|message))\b",
+    re.IGNORECASE,
+)
 _GMAIL_READ_LAST_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(
-        r"^(?:open|launch|go\s+to|check|show(?:\s+me)?|pull\s+up)\s+(?:my\s+)?gmail(?:\s+inbox)?"
+        r"^(?:open|launch|go\s+to|check|show(?:\s+me)?|pull\s+up|bring\s+up|switch\s+to)\s+"
+        r"(?:my\s+)?gmail(?:\s+inbox)?"
         r"(?:\s+(?:in|on)\s+(?:google\s+)?chrome)?"
-        r"(?:[\s,]+and|\s*,)\s+"
-        r"(?:read|check|show(?:\s+me)?|summarize|tell\s+me(?:\s+about)?)\s+"
+        r"(?:[\s,]+(?:and(?:\s+then)?|then)|\s*,)\s+"
+        r"(?:read(?:\s+me)?|check|show(?:\s+me)?|summarize|tell\s+me(?:\s+about)?|see|get)\s+"
         r"(?:my\s+|the\s+)?(?:last|latest|newest|most\s+recent|recent|top|first|unread)\s+"
-        r"(?:e-?mail|mail|message|gmail)$",
+        r"(?:e-?mails?|mails?|messages?|gmail)"
+        r"(?:\s+(?:to\s+me|for\s+me|in\s+(?:google\s+)?chrome))?$",
         re.IGNORECASE,
     ),
     re.compile(
-        r"^(?:read|check|show(?:\s+me)?|summarize)\s+"
+        r"^(?:read(?:\s+me)?|check|show(?:\s+me)?|summarize|tell\s+me(?:\s+about)?|"
+        r"what(?:'s|\s+is))\s+"
         r"(?:my\s+|the\s+)?(?:last|latest|newest|most\s+recent|recent|top|first|unread)\s+"
-        r"(?:(?:e-?mail|mail|message)\s+(?:in|on|from)\s+gmail|gmail(?:\s+(?:e-?mail|mail|message))?)$",
+        r"(?:(?:e-?mails?|mails?|messages?)\s+(?:in|on|from)\s+(?:my\s+)?gmail(?:\s+inbox)?|"
+        r"gmail(?:\s+(?:e-?mails?|mails?|messages?))?)"
+        r"(?:\s+(?:to\s+me|for\s+me|in\s+(?:google\s+)?chrome))?$",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"^(?:open|check|look\s+in|search)\s+(?:my\s+)?gmail(?:\s+inbox)?\s+for\s+"
+        r"(?:my\s+|the\s+)?(?:last|latest|newest|most\s+recent|recent|top|first|unread)\s+"
+        r"(?:e-?mails?|mails?|messages?)$",
         re.IGNORECASE,
     ),
 )
@@ -1533,7 +1630,11 @@ def extract_gmail_summary(
 
 
 def _detect_gmail_read_last_pipeline(clean_case: str) -> PipelineSpec | None:
-    if "@" in clean_case or _APPLE_MAIL_GUARD_RE.search(clean_case):
+    if (
+        "@" in clean_case
+        or _APPLE_MAIL_GUARD_RE.search(clean_case)
+        or _GMAIL_COMPOSE_SEND_GUARD_RE.search(clean_case)
+    ):
         return None
     if not any(pat.match(clean_case) for pat in _GMAIL_READ_LAST_PATTERNS):
         return None
@@ -2295,6 +2396,49 @@ async def execute_pipeline(
         if decision.escalated:
             escalations.append(decision)
 
+        # EU Google Consent Wall recovery (`consent.google.com`):
+        # Click Accept/Reject button and re-settle up to 2.5 s so Maps loads the route.
+        if _is_google_consent_snapshot(settle.snapshot):
+            consent_elements = settle.snapshot.get("elements", ())
+            consent_ref = find_google_consent_ref(consent_elements)
+            if consent_ref is not None:
+                valid_refs = [
+                    el.ref for el in consent_elements if isinstance(el, ScreenElement)
+                ]
+                click_args = {"ref": consent_ref}
+                ok_consent, res_consent = await _invoke_tool(
+                    execute_tool_fn,
+                    "click",
+                    click_args,
+                    snapshot_refs=valid_refs,
+                )
+                executed_steps.append(
+                    {
+                        "tool": "click",
+                        "args": click_args,
+                        "ok": ok_consent,
+                        "result": res_consent,
+                    }
+                )
+                extracted_data["consent_dismissed_ref"] = consent_ref
+                if ok_consent:
+                    consent_sig = settle.final_signature
+                    settle = await wait_for_screen_settle(
+                        refresh_screen_fn,
+                        initial_sig=consent_sig,
+                        expect_url_contains=step.expect_url_contains,
+                        expect_text_hints=step.expect_text_hints,
+                        timeout_sec=2.5,
+                        sleep_fn=sleep_fn,
+                        clock_fn=clock_fn,
+                    )
+                    settle_results.append(settle)
+                    dec_consent = strat.record_step(
+                        consent_sig, settle.final_signature, step_ok=ok_consent
+                    )
+                    if dec_consent.escalated:
+                        escalations.append(dec_consent)
+
         await _emit_progress(
             on_progress_fn,
             progress_events,
@@ -2434,7 +2578,7 @@ async def execute_pipeline(
             escalations.append(dec1)
         current_sig = settle1.final_signature
 
-        # Step 2: press_keys("cmd+k") -> discover live AX search ref -> type_text(ref, query)
+        # Step 2: press_keys("cmd+l") -> discover AX search ref -> click + type_text(ref, query)
         key_step = spec.steps[1]
         await _emit_progress(
             on_progress_fn,
@@ -2462,6 +2606,16 @@ async def execute_pipeline(
         search_ref = find_spotify_search_ref(live_elements)
         if search_ref is not None and query:
             valid_refs = [el.ref for el in live_elements if isinstance(el, ScreenElement)]
+            click_args = {"ref": search_ref}
+            ok_click, res_click = await _invoke_tool(
+                execute_tool_fn,
+                "click",
+                click_args,
+                snapshot_refs=valid_refs,
+            )
+            executed_steps.append(
+                {"tool": "click", "args": click_args, "ok": ok_click, "result": res_click}
+            )
             type_args = {"ref": search_ref, "text": query, "submit": True}
             ok_type, res_type = await _invoke_tool(
                 execute_tool_fn,
@@ -2474,6 +2628,8 @@ async def execute_pipeline(
             )
             typed_in_spotify = ok_type
             extracted_data["spotify_search_ref"] = search_ref
+            if ok_type:
+                await sleep_fn(0.8)
         elif web_url and not strat.offline:
             url_args = {"url": web_url}
             ok_url, res_url = await _invoke_tool(execute_tool_fn, "open_url", url_args)
