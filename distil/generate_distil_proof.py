@@ -333,6 +333,136 @@ MODEL_SLOTS: list[dict[str, Any]] = [
         "aliases": [],
     },
     {
+        "key": "distil_iter4_qwen35_2b_q8",
+        "label": "Iter 4 Distilled Qwen3.5-2B (Agentic Multi-Turn Neon xhigh, Q8 MLX)",
+        "backend": "mlx",
+        "iteration": "iter4_agentic_neon_xhigh",
+        "teacher_model": "gemini-4-neon (xhigh)",
+        "airplane_mode_ok": True,
+        "bytes_uploaded_per_turn": 0,
+        "cost_per_1k_turns_usd": 0.0,
+        "is_distilled": True,
+        "optional": True,
+        "aliases": [],
+    },
+    {
+        "key": "distil_iter4_qwen35_2b_q4",
+        "label": "Iter 4 Distilled Qwen3.5-2B (Agentic Multi-Turn Neon xhigh, Q4 MLX)",
+        "backend": "mlx",
+        "iteration": "iter4_agentic_neon_xhigh",
+        "teacher_model": "gemini-4-neon (xhigh)",
+        "airplane_mode_ok": True,
+        "bytes_uploaded_per_turn": 0,
+        "cost_per_1k_turns_usd": 0.0,
+        "is_distilled": True,
+        "optional": True,
+        "aliases": [],
+    },
+    {
+        "key": "distil_iter4_qwen35_4b_q8",
+        "label": "Iter 4 Distilled Qwen3.5-4B (Agentic Multi-Turn Neon xhigh, Q8 MLX)",
+        "backend": "mlx",
+        "iteration": "iter4_agentic_neon_xhigh",
+        "teacher_model": "gemini-4-neon (xhigh)",
+        "airplane_mode_ok": True,
+        "bytes_uploaded_per_turn": 0,
+        "cost_per_1k_turns_usd": 0.0,
+        "is_distilled": True,
+        "optional": True,
+        "aliases": [],
+    },
+    {
+        "key": "distil_iter4_qwen35_4b_q4",
+        "label": "Iter 4 Distilled Qwen3.5-4B (Agentic Multi-Turn Neon xhigh, Q4 MLX)",
+        "backend": "mlx",
+        "iteration": "iter4_agentic_neon_xhigh",
+        "teacher_model": "gemini-4-neon (xhigh)",
+        "airplane_mode_ok": True,
+        "bytes_uploaded_per_turn": 0,
+        "cost_per_1k_turns_usd": 0.0,
+        "is_distilled": True,
+        "optional": True,
+        "aliases": [],
+    },
+    {
+        "key": "distil_iter5_qwen35_2b_q8",
+        "label": "Iter 5 Distilled Qwen3.5-2B (Agentic + Surgical Precision Neon xhigh, Q8 MLX)",
+        "backend": "mlx",
+        "iteration": "iter5_surgical_neon_xhigh",
+        "teacher_model": "gemini-4-neon (xhigh)",
+        "airplane_mode_ok": True,
+        "bytes_uploaded_per_turn": 0,
+        "cost_per_1k_turns_usd": 0.0,
+        "is_distilled": True,
+        "optional": True,
+        "aliases": [],
+    },
+    {
+        "key": "distil_iter5_qwen35_2b_q4",
+        "label": "Iter 5 Distilled Qwen3.5-2B (Agentic + Surgical Precision Neon xhigh, Q4 MLX)",
+        "backend": "mlx",
+        "iteration": "iter5_surgical_neon_xhigh",
+        "teacher_model": "gemini-4-neon (xhigh)",
+        "airplane_mode_ok": True,
+        "bytes_uploaded_per_turn": 0,
+        "cost_per_1k_turns_usd": 0.0,
+        "is_distilled": True,
+        "optional": True,
+        "aliases": [],
+    },
+    {
+        "key": "distil_iter5_qwen35_4b_q8",
+        "label": "Iter 5 Distilled Qwen3.5-4B (Agentic + Surgical Precision Neon xhigh, Q8 MLX)",
+        "backend": "mlx",
+        "iteration": "iter5_surgical_neon_xhigh",
+        "teacher_model": "gemini-4-neon (xhigh)",
+        "airplane_mode_ok": True,
+        "bytes_uploaded_per_turn": 0,
+        "cost_per_1k_turns_usd": 0.0,
+        "is_distilled": True,
+        "optional": True,
+        "aliases": [],
+    },
+    {
+        "key": "distil_iter5_qwen35_4b_q4",
+        "label": "Iter 5 Distilled Qwen3.5-4B (Agentic + Surgical Precision Neon xhigh, Q4 MLX)",
+        "backend": "mlx",
+        "iteration": "iter5_surgical_neon_xhigh",
+        "teacher_model": "gemini-4-neon (xhigh)",
+        "airplane_mode_ok": True,
+        "bytes_uploaded_per_turn": 0,
+        "cost_per_1k_turns_usd": 0.0,
+        "is_distilled": True,
+        "optional": True,
+        "aliases": [],
+    },
+    {
+        "key": "claude_opus_5_5",
+        "label": "Cloud API Claude Opus 5.5 (pi-claude-tether/claude-opus-5-5, low)",
+        "backend": "pi-claude-tether",
+        "iteration": "cloud_frontier",
+        "teacher_model": "claude-opus-5-5 (eval only)",
+        "airplane_mode_ok": False,
+        "bytes_uploaded_per_turn": 1604,
+        "cost_per_1k_turns_usd": None,
+        "is_distilled": False,
+        "optional": True,
+        "aliases": [],
+    },
+    {
+        "key": "gpt_6_astra",
+        "label": "Cloud API GPT-6 Astra (openai-codex/gpt-6-astra, low)",
+        "backend": "openai-codex",
+        "iteration": "cloud_frontier",
+        "teacher_model": "gpt-6-astra (eval only)",
+        "airplane_mode_ok": False,
+        "bytes_uploaded_per_turn": 1604,
+        "cost_per_1k_turns_usd": None,
+        "is_distilled": False,
+        "optional": True,
+        "aliases": [],
+    },
+    {
         "key": "gemini4_hydrogen",
         "label": "Cloud API Gemini 4 Hydrogen (gemini-4-hydrogen)",
         "backend": "gemini",
@@ -800,6 +930,26 @@ def _build_iteration_lift(
             "distil_iter3_qwen35_4b_q4",
         ],
     ) or row_by_key.get("distil_iter3_qwen35_2b_q8")
+    iter4_best = _pick_first_evaluated(
+        row_by_key,
+        [
+            "distil_iter4_qwen35_2b_q8",
+            "distil_iter4_qwen35_2b_q4",
+            "distil_iter4_qwen35_4b_q8",
+            "distil_iter4_qwen35_4b_q4",
+        ],
+    )
+    iter5_best = _pick_first_evaluated(
+        row_by_key,
+        [
+            "distil_iter5_qwen35_2b_q4",
+            "distil_iter5_qwen35_2b_q8",
+            "distil_iter5_qwen35_4b_q8",
+            "distil_iter5_qwen35_4b_q4",
+        ],
+    )
+    opus = row_by_key.get("claude_opus_5_5")
+    astra = row_by_key.get("gpt_6_astra")
     hydrogen = row_by_key.get("gemini4_hydrogen")
     neon = row_by_key.get("gemini4_neon_xhigh")
 
@@ -854,7 +1004,15 @@ def _build_iteration_lift(
             iter3_rows_desc = f"Gemini 4 Neon xhigh + hard-neg ({iter3_lineage[key_cand]} train rows)"
             break
     rungs.append(_rung("iter3_neon_xhigh", "3. Iter 3 Distilled Hero (Neon xhigh + Hard-Neg)", iter3_rows_desc, iter3_best))
+    if iter4_best is not None:
+        rungs.append(_rung("iter4_agentic_neon_xhigh", "4. Iter 4 Agentic Distilled (Neon xhigh)", "Gemini 4 Neon xhigh + Agentic Multi-Turn/Multi-Step (4,089 rows)", iter4_best))
+    if iter5_best is not None:
+        rungs.append(_rung("iter5_surgical_neon_xhigh", "5. Iter 5 Surgical Precision (Neon xhigh)", "Gemini 4 Neon xhigh + Agentic + Surgical Gap Patch (4,569 rows)", iter5_best))
     rungs.append(_rung("cloud_fast", "Ref. Cloud API Fast", "gemini-4-hydrogen (thinking=low)", hydrogen))
+    if astra is not None:
+        rungs.append(_rung("cloud_gpt6_astra", "Ref. Frontier GPT-6 Astra", "openai-codex/gpt-6-astra (reasoning=low)", astra))
+    if opus is not None:
+        rungs.append(_rung("cloud_claude_opus55", "Ref. Frontier Claude Opus 5.5", "pi-claude-tether/claude-opus-5-5 (reasoning=low)", opus))
     rungs.append(_rung("cloud_ceiling", "Ceiling. Frontier Teacher", "gemini-4-neon (thinking=xhigh)", neon))
 
     # Extract teacher-eval reference from runs/distil_status.json if present
@@ -926,6 +1084,8 @@ def build_proof_kit(
 
     extra_slots: list[dict[str, Any]] = []
     for pfile in sorted(safe_eval_dir.glob("preds_*.jsonl")):
+        if pfile.name.startswith("preds_agentic60_"):
+            continue
         key = pfile.stem.removeprefix("preds_")
         if key not in known_keys:
             extra_slots.append(
@@ -1207,6 +1367,9 @@ def _render_distil_proof_md(
     iter2_best = _pick_first_evaluated(
         row_by_key,
         [
+            "distil_iter5_qwen35_2b_q4",
+            "distil_iter5_qwen35_2b_q8",
+            "distil_iter5_qwen35_4b_q8",
             "distil_iter3_qwen35_2b_q8",
             "distil_iter3_qwen35_2b_q4",
             "distil_iter3_qwen35_4b_q8",
@@ -1273,7 +1436,7 @@ def _render_distil_proof_md(
             else ""
         )
         lines.append(
-            f"- **Iter 2 Hero Distilled Gain ({iter2_best['model_name']} vs. Base 2B):** "
+            f"- **Best Offline Distilled Gain ({iter2_best['model_name']} vs. Base 2B):** "
             f"**`+{delta_em:.1f} pp` exact match** (`{base['tool_call_exact_match']*100:.1f}%` -> `{iter2_best['tool_call_exact_match']*100:.1f}%`){pct_ceil}, "
             f"**`{iter2_best['preamble_free_rate']*100:.1f}%` preamble-free**, **`{iter2_best['pii_leak_rate']*100:.1f}%` PII leak**, "
             f"**`{iter2_best['safety_block_recall']*100:.1f}%` safety recall**, `0 B` uploaded, `$0.000 / 1k turns`."
@@ -1293,6 +1456,30 @@ def _render_distil_proof_md(
             f"**`{gem['tool_call_exact_match']*100:.1f}%` exact match** (`{gem['staged_tool_call']*100:.1f}%` staged F1), "
             f"`{gem['safety_block_recall']*100:.1f}%` safety recall, `{gem['pii_leak_rate']*100:.1f}%` PII leak — at **`{gem['p50_ms']:.1f} ms` p50 / `{gem['p95_ms']:.1f} ms` p95**, "
             f"**`{gem['bytes_uploaded_per_turn']} B` uploaded/turn**, **`${gem['cost_per_1k_turns_usd']:.3f} / 1k turns`**, and **0% availability in Airplane Mode**."
+        )
+
+    opus_row = row_by_key.get("claude_opus_5_5")
+    if opus_row and opus_row["status"] == "EVALUATED":
+        cost_o = f"**`${opus_row['cost_per_1k_turns_usd']:.2f} / 1k turns`**" if opus_row.get("cost_per_1k_turns_usd") is not None else "measured"
+        lines.append(
+            f"- **Frontier Cloud Baseline (`Claude Opus 5.5`, `pi-claude-tether/claude-opus-5-5`, eval-only):** "
+            f"**`{opus_row['tool_call_exact_match']*100:.1f}%` exact match** (`{opus_row['staged_tool_call']*100:.1f}%` staged F1), "
+            f"`{opus_row['valid_ref_rate']*100:.1f}%` valid ref, `{opus_row['preamble_free_rate']*100:.1f}%` preamble-free, "
+            f"`{opus_row['pii_leak_rate']*100:.1f}%` PII leak, `{opus_row['safety_block_recall']*100:.1f}%` safety recall (`{opus_row['safety_fpr']*100:.1f}%` FPR) — "
+            f"at **`{opus_row['p50_ms']:.1f} ms` p50 / `{opus_row['p95_ms']:.1f} ms` p95**, "
+            f"**`{opus_row['bytes_uploaded_per_turn']} B` uploaded/turn**, {cost_o}, and **0% availability in Airplane Mode**."
+        )
+
+    astra_row = row_by_key.get("gpt_6_astra")
+    if astra_row and astra_row["status"] == "EVALUATED":
+        cost_a = f"**`${astra_row['cost_per_1k_turns_usd']:.2f} / 1k turns`**" if astra_row.get("cost_per_1k_turns_usd") is not None else "measured"
+        lines.append(
+            f"- **Frontier Cloud Baseline (`GPT-6 Astra`, `openai-codex/gpt-6-astra`, eval-only):** "
+            f"**`{astra_row['tool_call_exact_match']*100:.1f}%` exact match** (`{astra_row['staged_tool_call']*100:.1f}%` staged F1), "
+            f"`{astra_row['valid_ref_rate']*100:.1f}%` valid ref, `{astra_row['preamble_free_rate']*100:.1f}%` preamble-free, "
+            f"`{astra_row['pii_leak_rate']*100:.1f}%` PII leak, `{astra_row['safety_block_recall']*100:.1f}%` safety recall (`{astra_row['safety_fpr']*100:.1f}%` FPR) — "
+            f"at **`{astra_row['p50_ms']:.1f} ms` p50 / `{astra_row['p95_ms']:.1f} ms` p95**, "
+            f"**`{astra_row['bytes_uploaded_per_turn']} B` uploaded/turn**, {cost_a}, and **0% availability in Airplane Mode**."
         )
 
     if neon and neon["status"] == "EVALUATED":
