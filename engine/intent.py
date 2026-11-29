@@ -16,6 +16,11 @@ import re
 from dataclasses import dataclass
 from typing import Literal
 
+try:
+    from .make_reel import is_reel_prompt
+except ImportError:
+    from make_reel import is_reel_prompt
+
 TurnKind = Literal["chat", "action", "teach", "approve", "reject", "undo", "clarify"]
 
 # Whisper and Apple STT regularly hear the wake name "Bib" as one of these.
@@ -146,6 +151,9 @@ def classify_turn(transcript: str, *, has_pending_action: bool = False) -> TurnI
 
     if _TEACH_RE.search(prompt):
         return TurnIntent("teach", prompt, "teach_request")
+
+    if is_reel_prompt(prompt):
+        return TurnIntent("action", prompt, "make_reel_skill")
 
     if _SCREEN_QUESTION_RE.search(prompt):
         return TurnIntent("chat", prompt, "screen_question")

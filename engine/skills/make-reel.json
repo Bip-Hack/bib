@@ -1,0 +1,37 @@
+{
+  "id": "make-reel",
+  "name": "Make Reel & Captions",
+  "description": "Offline short-form video editor: picks the best moments, cuts on beats and scene changes with ffmpeg, adds Acuity-style bold animated word-by-word English captions from local Whisper timestamps, mixes an optional local licensed music bed, and exports 9:16 + 16:9.",
+  "author": "bip-team",
+  "triggers": [
+    "reel",
+    "make a reel",
+    "cut my",
+    "vacation cut",
+    "miami trip",
+    "miami",
+    "captions",
+    "add captions",
+    "subtitles",
+    "trim",
+    "make it shorter",
+    "highlight video",
+    "montage"
+  ],
+  "apps": [
+    "Finder",
+    "Photos",
+    "QuickTime Player",
+    "Final Cut Pro",
+    "iMovie",
+    "CapCut"
+  ],
+  "system_prompt": "You are BIP's offline video editor buddy. Speak English only. Route reel cuts, animated caption overlays, trims, and 9:16 + 16:9 exports to the local make_reel pipeline cleanly without deleting original footage.",
+  "examples": [
+    "BIP, cut my Miami trip into a 30-second reel with captions",
+    "Make a 20-second highlight reel with bold captions",
+    "Make it shorter and add word-by-word captions",
+    "Trim my reel to 15 seconds"
+  ],
+  "default_mood": "excited"
+}

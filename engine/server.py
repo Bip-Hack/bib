@@ -93,6 +93,12 @@ try:
         resolve_teach_steps,
         serialize_teach_prompt,
     )
+    from .make_reel import (
+        ReelRequest,
+        is_reel_prompt,
+        parse_reel_prompt,
+        run_make_reel,
+    )
     from .telemetry import TelemetryStore
     from .voice import HybridVoiceDaemon, SentenceChunker, VoiceMode
     from .vonage_2fa import TwoFAChannel, Vonage2FAGate
@@ -161,6 +167,12 @@ except ImportError:
         plan_teach_steps_fallback,
         resolve_teach_steps,
         serialize_teach_prompt,
+    )
+    from make_reel import (
+        ReelRequest,
+        is_reel_prompt,
+        parse_reel_prompt,
+        run_make_reel,
     )
     from telemetry import TelemetryStore
     from voice import HybridVoiceDaemon, SentenceChunker, VoiceMode
@@ -2768,6 +2780,17 @@ async def run_command_endpoint(req: CommandRequest) -> Any:
         )
 
     if (
+        not is_safety_context(req.prompt)
+        and _find_destructive_keyword(req.prompt) is None
+        and is_reel_prompt(req.prompt)
+    ):
+        return await _run_make_reel_pipeline(
+            prompt=req.prompt,
+            dry_run=bool(req.dry_run or settings_store.dry_run),
+            voice_enabled=req.voice_enabled,
+        )
+
+    if (
         req.draw_mode is True
         or (
             req.draw_mode is None
@@ -4650,6 +4673,185 @@ async def set_draw_mode(req: DrawModeRequest) -> dict[str, Any]:
     return status
 
 
+class MakeReelEndpointRequest(BaseModel):
+    prompt: str = "BIP, cut my Miami trip into a 30-second reel with captions"
+    source_dir: str | None = None
+    output_dir: str | None = None
+    target_duration: float | None = None
+    captions: bool | None = None
+    music_path: str | None = None
+    aspects: list[str] | None = None
+    open_result: bool = True
+    dry_run: bool = False
+    voice_enabled: bool | None = None
+    use_whisper: bool = True
+    generate_gif: bool = False
+
+
+async def _run_make_reel_pipeline(
+    *,
+    prompt: str,
+    source_dir: str | None = None,
+    output_dir: str | None = None,
+    target_duration: float | None = None,
+    captions: bool | None = None,
+    music_path: str | None = None,
+    aspects: list[str] | None = None,
+    open_result: bool = True,
+    dry_run: bool = False,
+    voice_enabled: bool | None = None,
+    use_whisper: bool = True,
+    generate_gif: bool = False,
+) -> dict[str, Any]:
+    """Run the offline `make_reel` skill, broadcasting live notch progress events over `/ws`."""
+    total_start = time.perf_counter()
+    action_id = f"reel_{uuid.uuid4().hex[:10]}"
+    parsed = parse_reel_prompt(prompt)
+    effective_duration = float(target_duration) if target_duration is not None else parsed.target_duration
+    effective_captions = bool(captions) if captions is not None else parsed.captions
+    effective_aspects = tuple(aspects) if aspects else parsed.aspects
+    should_speak = voice_enabled if voice_enabled is not None else voice_daemon.enabled
+
+    async def _on_progress(progress: float, stage: str, detail: str) -> None:
+        pct = int(round(max(0.0, min(1.0, progress)) * 100))
+        await hub.broadcast(
+            {
+                "type": "reel_progress",
+                "state": "working",
+                "beam": "active",
+                "action": "make_reel",
+                "action_id": action_id,
+                "skill": "make-reel",
+                "progress": round(progress, 3),
+                "stage": stage,
+                "progress_stage": stage,
+                "target_label": f"{stage} {pct}%",
+                "speech": detail,
+                "model": "ffmpeg+whisper-local",
+                "risk": "safe",
+                "prompt": prompt,
+                "timestamp": _utc_now(),
+            },
+            update_last_event=False,
+        )
+
+    reel_req = ReelRequest(
+        source_dir=source_dir,
+        output_dir=output_dir,
+        target_duration=effective_duration,
+        captions=effective_captions,
+        music_path=music_path,
+        aspects=effective_aspects,
+        open_result=open_result and not dry_run,
+        language="en",
+        title=parsed.topic,
+        prompt=prompt,
+        dry_run=dry_run,
+        use_whisper=use_whisper,
+        generate_gif=generate_gif,
+    )
+
+    try:
+        reel_res = await run_make_reel(reel_req, progress_cb=_on_progress)
+    except FileNotFoundError as exc:
+        msg = str(exc)
+        err_event = {
+            "type": "result",
+            "state": "default",
+            "beam": "alert",
+            "action": "make_reel",
+            "action_id": action_id,
+            "skill": "make-reel",
+            "target_label": "Footage not found",
+            "text": msg,
+            "speech": "I could not find your Miami clips folder yet. Drop the clips into BIP-Miami-Trip and try again.",
+            "risk": "safe",
+            "executed": False,
+            "requires_approval": False,
+            "requires_confirmation": False,
+            "prompt": prompt,
+            "timestamp": _utc_now(),
+        }
+        await hub.broadcast(err_event)
+        return {"ok": False, "error": msg, **err_event}
+
+    total_ms = round((time.perf_counter() - total_start) * 1000.0, 2)
+    payload: dict[str, Any] = {
+        "type": "result",
+        "state": "default",
+        "beam": "done",
+        "action": "make_reel",
+        "action_id": action_id,
+        "skill": "make-reel",
+        "target_id": None,
+        "target_label": f"{parsed.topic} ({int(round(reel_res.actual_duration))}s)",
+        "target_rect": None,
+        "window_rect": None,
+        "text": reel_res.speech,
+        "speech": reel_res.speech,
+        "mood": "excited",
+        "risk": "safe",
+        "risk_level": "safe",
+        "dry_run": dry_run,
+        "executed": not dry_run,
+        "requires_approval": False,
+        "requires_confirmation": False,
+        "safety_reason": None,
+        "source_mode": "offline",
+        "source_label": "Offline · ffmpeg + Whisper",
+        "bytes_sent_cloud": 0,
+        "app": "QuickTime Player",
+        "model": "ffmpeg+whisper-local",
+        "active_tier": FAST_TIER,
+        "routed_tier": FAST_TIER,
+        "routing_reason": "skill:make_reel",
+        "latency_ms": total_ms,
+        "ax_ms": 0.0,
+        "llm_ms": 0.0,
+        "progress": 1.0,
+        "stage": "Reel ready",
+        "reel": reel_res.to_dict(),
+        "outputs": reel_res.outputs,
+        "prompt": prompt,
+        "timestamp": _utc_now(),
+    }
+    await hub.broadcast(payload)
+    telemetry_store.log_action(
+        app_name="QuickTime Player",
+        prompt=prompt,
+        action="make_reel",
+        target_id=None,
+        ax_ms=0.0,
+        llm_ms=0.0,
+        total_ms=total_ms,
+        model_mode="local",
+        success=True,
+        ax_backend="make_reel",
+        bytes_sent_cloud=0,
+    )
+    if should_speak and reel_res.speech:
+        voice_daemon.speak_nonblocking(reel_res.speech, play=True)
+    return {"ok": True, **payload}
+
+
+@app.post("/api/skills/make-reel")
+async def make_reel_endpoint(req: MakeReelEndpointRequest) -> dict[str, Any]:
+    return await _run_make_reel_pipeline(
+        prompt=req.prompt,
+        source_dir=req.source_dir,
+        output_dir=req.output_dir,
+        target_duration=req.target_duration,
+        captions=req.captions,
+        music_path=req.music_path,
+        aspects=req.aspects,
+        open_result=req.open_result,
+        dry_run=req.dry_run,
+        voice_enabled=req.voice_enabled,
+        use_whisper=req.use_whisper,
+        generate_gif=req.generate_gif,
+    )
+
+
 @app.get("/api/draw/samples")
 async def get_draw_samples() -> dict[str, Any]:
     return {"samples": f13_draw_manager.list_samples()}
@@ -5120,6 +5322,9 @@ _VOICE_ACTION_FIELDS = (
     "model",
     "llm_ms",
     "ax_ms",
+    "skill",
+    "outputs",
+    "reel",
 )
 
 
@@ -5258,13 +5463,25 @@ async def _iter_voice_action_turn(req: VoiceStreamTurnRequest, kind: str, prompt
                 voice_enabled=should_speak,
             )
         else:
-            routing = decide_initial_route(prompt)
-            if routing.tier == DEEP_TIER and should_speak:
-                filler = persona_state.escalation_filler(
-                    safety_override=is_safety_context(prompt),
-                    reason=routing.reason,
+            if (
+                not is_safety_context(prompt)
+                and _find_destructive_keyword(prompt) is None
+                and is_reel_prompt(prompt)
+                and should_speak
+            ):
+                parsed_reel = parse_reel_prompt(prompt)
+                cap_note = " with animated captions" if parsed_reel.captions else ""
+                yield spoken.say(
+                    f"On it — cutting your {parsed_reel.topic} into a {int(round(parsed_reel.target_duration))}-second reel{cap_note}."
                 )
-                yield spoken.say(filler)
+            else:
+                routing = decide_initial_route(prompt)
+                if routing.tier == DEEP_TIER and should_speak:
+                    filler = persona_state.escalation_filler(
+                        safety_override=is_safety_context(prompt),
+                        reason=routing.reason,
+                    )
+                    yield spoken.say(filler)
             command = CommandRequest(
                 prompt=prompt,
                 pid=req.pid,

@@ -185,6 +185,10 @@ public struct PlovEvent: Sendable, Equatable, Decodable {
     public var cloudProvider: String?
     public var handoffStatus: String?
     public var bytesSentCloud: Int?
+    /// Normalized 0...1 task progress emitted by long-running local skills (e.g. `make_reel`).
+    public var progress: Double?
+    /// Short stage label paired with `progress` (e.g. `"Whisper captions"`, `"Exporting 9:16"`).
+    public var progressStage: String?
     /// Web sources behind an Online Research answer (Tavily), empty for local answers.
     public var searchSources: [BipResearchSource] = []
 
@@ -250,7 +254,9 @@ public struct PlovEvent: Sendable, Equatable, Decodable {
         cloudFallback: Bool? = nil,
         cloudProvider: String? = nil,
         handoffStatus: String? = nil,
-        bytesSentCloud: Int? = nil
+        bytesSentCloud: Int? = nil,
+        progress: Double? = nil,
+        progressStage: String? = nil
     ) {
         self.eventType = eventType
         self.state = state
@@ -314,6 +320,8 @@ public struct PlovEvent: Sendable, Equatable, Decodable {
         self.cloudProvider = cloudProvider
         self.handoffStatus = handoffStatus
         self.bytesSentCloud = bytesSentCloud
+        self.progress = progress
+        self.progressStage = progressStage
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -381,6 +389,9 @@ public struct PlovEvent: Sendable, Equatable, Decodable {
         case cloudProvider = "cloud_provider"
         case handoffStatus = "handoff_status"
         case bytesSentCloud = "bytes_sent_cloud"
+        case progress
+        case progressStage = "progress_stage"
+        case stage
         case searchSources = "search_sources"
         case x
         case y
@@ -491,6 +502,14 @@ public struct PlovEvent: Sendable, Equatable, Decodable {
         self.cloudProvider = try container.decodeIfPresent(String.self, forKey: .cloudProvider)
         self.handoffStatus = try container.decodeIfPresent(String.self, forKey: .handoffStatus)
         self.bytesSentCloud = Self.decodeOptionalRoundedInt(from: container, forKey: .bytesSentCloud)
+        if let rawProgress = try container.decodeIfPresent(Double.self, forKey: .progress) {
+            self.progress = min(1.0, max(0.0, rawProgress))
+        } else {
+            self.progress = nil
+        }
+        let decodedProgressStage = try container.decodeIfPresent(String.self, forKey: .progressStage)
+        let decodedStage = try container.decodeIfPresent(String.self, forKey: .stage)
+        self.progressStage = decodedProgressStage ?? decodedStage
         self.searchSources = (try? container.decodeIfPresent([BipResearchSource].self, forKey: .searchSources)) ?? []
 
         self.latencyMs = Self.decodeOptionalRoundedInt(from: container, forKey: .latencyMs)
