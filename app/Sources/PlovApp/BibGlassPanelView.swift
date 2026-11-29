@@ -442,7 +442,10 @@ struct BibGlassPanelView: View {
                 Spacer(minLength: 64)
                 BibUserBubble(
                     text: turn.text,
-                    isLive: turn.text.isEmpty && state.isVoiceListening && turn.id == session.turns.last?.id
+                    isLive: turn.text.isEmpty && state.isVoiceListening && turn.id == session.turns.last?.id,
+                    level: state.voiceInputLevel,
+                    isSilent: state.isVoiceInputSilent,
+                    micName: state.voiceInputDeviceName
                 )
             }
             .padding(.top, previous == nil ? 4 : 30)
@@ -1035,12 +1038,37 @@ struct BibPanelAvatar: View {
 struct BibUserBubble: View {
     let text: String
     let isLive: Bool
+    /// Live mic loudness, drawn as a meter beside "Listening…" so it's obvious BIP hears.
+    var level: VoiceInputLevel? = nil
+    /// No voice for a few seconds on an open mic.
+    var isSilent: Bool = false
+    var micName: String? = nil
 
     var body: some View {
         Group {
-            if isLive {
-                Text("Listening…")
-                    .foregroundStyle(Color.white.opacity(0.58))
+            if isLive && isSilent {
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 7) {
+                        Image(systemName: "mic.slash")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(BipInk.think)
+                        Text("I can't hear you")
+                            .foregroundStyle(Color.white.opacity(0.96))
+                    }
+                    Text(micName.map { "Listening on \($0). Check it's unmuted, or pick another mic in Settings > Voice." }
+                         ?? "Check your mic is unmuted, or pick another one in Settings > Voice.")
+                        .font(.system(size: 12))
+                        .foregroundStyle(Color.white.opacity(0.58))
+                }
+                .accessibilityElement(children: .combine)
+            } else if isLive {
+                HStack(spacing: 8) {
+                    if let level {
+                        ListeningLevelBars(level: level, barCount: 5, barWidth: 2.4, spacing: 2, height: 14, color: .white.opacity(0.9))
+                    }
+                    Text("Listening…")
+                        .foregroundStyle(Color.white.opacity(0.58))
+                }
             } else {
                 Text(text)
                     .foregroundStyle(Color.white.opacity(0.96))
@@ -1062,6 +1090,7 @@ struct BibUserBubble: View {
         )
         .contentTransition(.opacity)
         .animation(.easeOut(duration: 0.16), value: text)
+        .animation(.easeOut(duration: 0.2), value: isSilent)
     }
 }
 

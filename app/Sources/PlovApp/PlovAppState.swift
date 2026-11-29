@@ -128,6 +128,11 @@ final class PlovAppState {
     var notchStateMachine = NotchDockStateMachine()
     var isVoiceListening: Bool = false
     var liveTranscript: String = ""
+    /// True once BIP has listened for a few seconds without hearing a voice, so the panel can
+    /// say "I can't hear you" instead of an open-ended "Listening…".
+    var isVoiceInputSilent: Bool = false
+    /// The microphone BIP is listening on, named in the "I can't hear you" hint.
+    var voiceInputDeviceName: String?
     var voiceErrorMessage: String?
     /// Privacy permission currently blocking voice capture; drives the in-UI Settings banner.
     var voicePermissionIssue: VoicePermissionIssue?

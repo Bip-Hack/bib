@@ -151,7 +151,16 @@ final class SpeechInputController {
     private var activeBackend: SpeechRecognitionBackend = .appleOnDevice
     private var activeSource: PushToTalkSource = .hotkeyHold
     private var latestTranscript: String = ""
-    private var didHearSpeechActivity: Bool = false
+    private var didHearSpeechActivity: Bool = false {
+        didSet {
+            if didHearSpeechActivity, state.isVoiceInputSilent {
+                state.isVoiceInputSilent = false
+            }
+        }
+    }
+    private var silenceWarningTask: Task<Void, Never>?
+    /// How long an open mic may stay quiet before BIP says it can't hear anything.
+    static let silenceWarningDelay: Duration = .seconds(3)
     private let whisperPCMBuffer = WhisperPCMBuffer()
 
     private let silenceEndpointMs: Int = 750
@@ -477,6 +486,7 @@ final class SpeechInputController {
         state.lastErrorMessage = nil
         state.voiceErrorMessage = nil
         state.liveTranscript = ""
+        state.isVoiceInputSilent = false
         state.isVoiceListening = true
         state.isPaused = false
         state.speech = Self.listeningMessage
@@ -524,7 +534,27 @@ final class SpeechInputController {
             }
             self.activeBackend = permission.effectiveBackend
             self.startAudioCapture(sessionID: sessionID, backend: permission.effectiveBackend)
+            self.scheduleSilenceWarning(sessionID: sessionID)
         }
+    }
+
+    /// After a few quiet seconds on an open mic, flag it so the panel can say BIP hears nothing
+    /// and name the mic it is listening on (a muted or wrong input is the usual cause).
+    private func scheduleSilenceWarning(sessionID: UUID) {
+        silenceWarningTask?.cancel()
+        silenceWarningTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: Self.silenceWarningDelay)
+            guard let self, !Task.isCancelled, self.activeSessionID == sessionID,
+                  self.stateMachine.phase.isListening, !self.didHearSpeechActivity
+            else { return }
+            self.state.voiceInputDeviceName = Self.inputDeviceName(uid: self.settingsProvider().micDeviceUID)
+            self.state.isVoiceInputSilent = true
+        }
+    }
+
+    private static func inputDeviceName(uid: String) -> String? {
+        let device = uid == "system_default" ? nil : AVCaptureDevice(uniqueID: uid)
+        return (device ?? AVCaptureDevice.default(for: .audio))?.localizedName
     }
 
     private func resolveAndRequestPermissions() async -> SpeechPermissionState {

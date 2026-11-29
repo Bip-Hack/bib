@@ -108,16 +108,18 @@ struct VoicePermissionBanner: View {
                     .foregroundStyle(BipInk.mute)
                     .fixedSize(horizontal: false, vertical: true)
 
+                // macOS asks only once; after a "Don't Allow" the switch lives in System Settings,
+                // so the one clear action is Allow, which opens exactly that switch.
                 Button(action: openSettings) {
                     HStack(spacing: 4) {
-                        Text("Open Settings")
+                        Text(isRunningFromAppBundle ? "Allow" : "How to fix")
                         Image(systemName: "arrow.up.forward")
                             .font(.system(size: 9.5, weight: .bold))
                     }
                 }
                 .buttonStyle(BipCapsuleButtonStyle(kind: .primary))
                 .padding(.top, 6)
-                .help("Open System Settings > Privacy & Security")
+                .help("Opens System Settings > Privacy & Security > \(issue == .microphone ? "Microphone" : "Speech Recognition") with BIP's switch")
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 

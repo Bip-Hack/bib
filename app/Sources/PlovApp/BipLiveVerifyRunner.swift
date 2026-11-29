@@ -13,7 +13,8 @@ import SwiftUI
 /// PNG stills and H.264 MP4 recordings without requiring Screen Recording TCC permission.
 /// `BIP_LIVE_VERIFY_MODE` picks `stills`, `videos`, `notch-drag`, `all` (those three),
 /// `notch-band` (the top band at hardware-notch height in every presentation), or `compare`
-/// (the Base vs BIP pill against every top surface).
+/// (the Base vs BIP pill against every top surface), or `listening` (live meter, "I can't
+/// hear you", live transcript, blocked-mic card).
 @MainActor
 final class BipLiveVerifyRunner {
     enum WallpaperTheme: String, CaseIterable {
@@ -77,6 +78,9 @@ final class BipLiveVerifyRunner {
             }
             if mode == "compare" {
                 await runCompareSuite()
+            }
+            if mode == "listening" {
+                await runListeningSuite()
             }
             pointerWindow?.orderOut(nil)
             backdropWindow?.orderOut(nil)
@@ -425,6 +429,52 @@ final class BipLiveVerifyRunner {
                 try? await Task.sleep(for: .milliseconds(800))
                 captureNotchCrop(name: "\(prefix)-5-answer")
             }
+        }
+        resetScene(simulateNotch: false, edge: .top)
+    }
+
+    // MARK: - Listening Feedback Suite
+
+    /// What BIP shows while it listens: the live meter, the "I can't hear you" hint after a
+    /// quiet open mic, a live transcript, and the blocked-mic card with its Allow button.
+    private func runListeningSuite() async {
+        notchController.suspendsPointerTracking = true
+        defer { notchController.suspendsPointerTracking = false }
+        for theme in WallpaperTheme.allCases {
+            installBackdrop(theme: theme, showsHardwareCutout: true)
+
+            resetScene(simulateNotch: true, edge: .top)
+            state.isVoiceListening = true
+            state.isVoiceInputSilent = false
+            state.voiceInputLevel.update(rms: 0.05)
+            BibAudioLevelMeter.shared.push(rms: 0.05)
+            state.panelSession.setUserText("", live: true)
+            if let anchor = notchController.panelAnchor {
+                glassPanelController.presentChatPanel(anchoredTo: anchor.frame, edge: anchor.edge)
+            }
+            state.syncNotchActivity()
+            try? await Task.sleep(for: .milliseconds(700))
+            captureStills(prefix: "listen-\(theme.rawValue)-1-listening")
+
+            state.voiceInputLevel.update(rms: 0.0001)
+            state.voiceInputDeviceName = "MacBook Pro Microphone"
+            state.isVoiceInputSilent = true
+            try? await Task.sleep(for: .milliseconds(600))
+            captureStills(prefix: "listen-\(theme.rawValue)-2-cant-hear")
+
+            state.isVoiceInputSilent = false
+            state.voiceInputLevel.update(rms: 0.06)
+            state.liveTranscript = "Open Safari and find flights to"
+            state.panelSession.setUserText(state.liveTranscript, live: true)
+            try? await Task.sleep(for: .milliseconds(600))
+            captureStills(prefix: "listen-\(theme.rawValue)-3-transcript")
+
+            resetScene(simulateNotch: true, edge: .top)
+            state.voicePermissionIssue = .microphone
+            state.syncNotchActivity()
+            try? await Task.sleep(for: .milliseconds(800))
+            captureStills(prefix: "listen-\(theme.rawValue)-4-mic-blocked")
+            state.voicePermissionIssue = nil
         }
         resetScene(simulateNotch: false, edge: .top)
     }
