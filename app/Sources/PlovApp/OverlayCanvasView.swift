@@ -344,7 +344,7 @@ private struct TargetAXHighlightView: View {
             )
             .overlay(
                 ZStack {
-                    // Dark casing: the ice-white brackets otherwise vanish on white documents.
+                    // Dark casing: the near-white brackets otherwise vanish on white documents.
                     brackets.stroke(Color.black.opacity(0.35), style: StrokeStyle(lineWidth: 4.2, lineCap: .round))
                     brackets
                         .stroke(palette.highlight.opacity(0.92), style: StrokeStyle(lineWidth: 2.0, lineCap: .round))

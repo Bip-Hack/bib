@@ -292,6 +292,8 @@ def test_command_low_confidence_escalation_emits_filler_and_falls_back_gracefull
     test_voice = HybridVoiceDaemon(mode="offline_phonon", enabled=True)
     spoken: list[str] = []
     monkeypatch.setattr(test_voice, "speak_nonblocking", lambda text, play=True: spoken.append(text))
+    # This test covers the missing-8B fallback; a nearly full disk on the test machine would take the disk-guard branch instead.
+    monkeypatch.setattr(router, "get_free_disk_gb", lambda _path=None: 100.0)
 
     # Case 1: 8B server available -> 2B target_id miss escalates to 8B with "One sec..." filler
     async def _healthy_both(_client: httpx.AsyncClient, _url: str) -> bool:

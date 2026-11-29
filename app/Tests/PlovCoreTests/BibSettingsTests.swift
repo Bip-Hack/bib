@@ -129,6 +129,34 @@ struct BibSettingsTests {
         #expect(s5 == .disabled)
     }
 
+    @Test("Settings saved before browser mode keep their values and gain browser defaults")
+    func decodesOlderSettingsWithoutBrowserKeys() throws {
+        var edited = BibSettings()
+        edited.placement = .menuBarOnly
+        edited.dryRun = true
+        var object = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(edited)) as? [String: Any])
+        for key in ["browserModeEnabled", "browserProfileName", "browserProfileEmail"] {
+            #expect(object.removeValue(forKey: key) != nil)
+        }
+        let decoded = try JSONDecoder().decode(BibSettings.self, from: JSONSerialization.data(withJSONObject: object))
+        #expect(decoded.placement == .menuBarOnly)
+        #expect(decoded.dryRun == true)
+        #expect(decoded.browserModeEnabled == true)
+        #expect(decoded.browserProfileName.isEmpty)
+    }
+
+    @Test("Browser mode settings reach the engine payload trimmed")
+    func browserSettingsPayload() {
+        var settings = BibSettings()
+        settings.browserModeEnabled = false
+        settings.browserProfileName = "  Ada Lovelace "
+        settings.browserProfileEmail = "ada@example.com\n"
+        let payload = settings.toEnginePayload(networkOnline: true)
+        #expect(payload.browser_mode_enabled == false)
+        #expect(payload.browser_profile_name == "Ada Lovelace")
+        #expect(payload.browser_profile_email == "ada@example.com")
+    }
+
     @Test("Hotkey combos format symbols and match key codes accurately")
     func hotkeyFormattingAndMatching() {
         #expect(BibHotkeyCombo.defaultPushToTalk.displayString == "⌥Space")

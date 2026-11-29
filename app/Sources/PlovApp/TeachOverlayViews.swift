@@ -270,13 +270,13 @@ struct TeachProgressBannerView: View {
 
     private func dotColor(for status: AnnotationStepStatus, isRevealed: Bool, isSpokenBeat: Bool) -> Color {
         if status == .completed {
-            return Color(red: 0.19, green: 0.82, blue: 0.35)
+            return BipInk.ok
         }
         if isSpokenBeat {
-            return Color(red: 0.45, green: 0.88, blue: 1.0)
+            return Color(bipHex: 0xFFE7C8)
         }
         if isRevealed {
-            return Color(red: 0.38, green: 0.65, blue: 1.0).opacity(0.75)
+            return Color(bipHex: 0xFFC98F).opacity(0.75)
         }
         return .white.opacity(0.22)
     }
@@ -544,7 +544,7 @@ private struct OrganicRingAnnotationView: View {
             if status == .completed {
                 Image(systemName: "checkmark.circle.fill")
                     .font(.system(size: 15, weight: .bold))
-                    .foregroundStyle(Color(red: 0.19, green: 0.82, blue: 0.35))
+                    .foregroundStyle(BipInk.ok)
                     .background(Circle().fill(.black.opacity(0.85)).padding(-1))
                     .position(x: ring.boundingRect.maxX - 4, y: ring.boundingRect.minY + 4)
                     .transition(
@@ -793,7 +793,7 @@ private struct StepBadgeAnnotationView: View {
         case .upcoming: 0.6
         }
         let numberFill: Color = switch status {
-        case .completed: Color(red: 0.19, green: 0.82, blue: 0.35)
+        case .completed: BipInk.ok
         case .active: palette.primary
         case .upcoming: Color.white.opacity(0.14)
         }
@@ -810,13 +810,14 @@ private struct StepBadgeAnnotationView: View {
                 if status == .completed {
                     Image(systemName: "checkmark")
                         .font(.system(size: 10, weight: .heavy))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(BipInk.ink0)
                         .transition(reduceMotion ? .opacity : .scale(scale: 0.5).combined(with: .opacity))
                 } else if let stepNumber {
                     Text("\(stepNumber)")
                         .font(.system(size: 11, weight: .bold, design: .rounded))
                         .monospacedDigit()
-                        .foregroundStyle(.white)
+                        // Dark ink on the warm light (white on peach was unreadable).
+                        .foregroundStyle(status == .active ? BipInk.ink0 : .white)
                         .transition(.opacity)
                 }
             }
@@ -824,7 +825,7 @@ private struct StepBadgeAnnotationView: View {
             if !displayLabel.isEmpty {
                 Text(displayLabel)
                     .font(.system(size: 12, weight: .semibold, design: .rounded))
-                    .foregroundStyle(.white.opacity(status == .completed ? 0.78 : 0.96))
+                    .foregroundStyle(.white.opacity(status == .completed ? 0.62 : (status == .active ? 0.96 : 0.7)))
                     .strikethrough(status == .completed, color: .white.opacity(0.45))
                     .lineLimit(1)
             }
@@ -835,7 +836,8 @@ private struct StepBadgeAnnotationView: View {
         .frame(maxWidth: frame.width, minHeight: frame.height)
         .background(
             Capsule(style: .continuous)
-                .fill(PlovGlass.obsidianTint.opacity(isActive ? 0.94 : 0.82))
+                // Opaque ink: a see-through pill let the text behind it bleed into the label.
+                .fill(BipInk.ink1)
                 .overlay(
                     Capsule(style: .continuous)
                         .strokeBorder(
@@ -851,7 +853,8 @@ private struct StepBadgeAnnotationView: View {
         // Rest at exactly 1.0 so the label text stays pixel-crisp; scale only during entrance.
         .scaleEffect(appeared || reduceMotion ? 1.0 : 0.92)
         .offset(y: appeared || reduceMotion ? 0 : 4)
-        .opacity(appeared || reduceMotion ? opacity : 0)
+        // Nearly opaque at every status so text behind the pill cannot bleed into the label.
+        .opacity(appeared || reduceMotion ? max(opacity, 0.92) : 0)
         .animation(reduceMotion ? PlovMotion.reducedFade : PlovMotion.targetSnap, value: status)
         .position(x: frame.midX, y: frame.midY)
         .onAppear {

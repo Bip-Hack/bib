@@ -203,6 +203,11 @@ class EngineSettingsStore:
     tavily_enabled: bool = False
     clickhouse_memory_enabled: bool = True
 
+    # Browser mode (Safari + Chrome). Profile values only ever fill fields after approval.
+    browser_mode_enabled: bool = True
+    browser_profile_name: str = ""
+    browser_profile_email: str = ""
+
     # Live connectivity hint from macOS NWPathMonitor
     network_online: bool = True
 
@@ -268,6 +273,13 @@ class EngineSettingsStore:
         if "network_online" in patch and patch["network_online"] is not None:
             self.network_online = bool(patch["network_online"])
 
+        if "browser_mode_enabled" in patch and patch["browser_mode_enabled"] is not None:
+            self.browser_mode_enabled = bool(patch["browser_mode_enabled"])
+        if isinstance(patch.get("browser_profile_name"), str):
+            self.browser_profile_name = patch["browser_profile_name"].strip()[:120]
+        if isinstance(patch.get("browser_profile_email"), str):
+            self.browser_profile_email = patch["browser_profile_email"].strip()[:254]
+
         return self.to_dict()
 
     def to_dict(self) -> dict[str, Any]:
@@ -297,4 +309,7 @@ class EngineSettingsStore:
             "tavily_enabled": self.tavily_enabled and not self.offline_only,
             "clickhouse_memory_enabled": self.clickhouse_memory_enabled,
             "network_online": self.network_online,
+            "browser_mode_enabled": self.browser_mode_enabled,
+            "browser_profile_name": self.browser_profile_name,
+            "browser_profile_email": self.browser_profile_email,
         }

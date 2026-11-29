@@ -103,7 +103,7 @@ struct LassoOverlayView: View {
                 .blur(radius: 9)
                 .opacity(0.75 * pulse)
 
-            // Dark casing under the ink so the cyan ribbon still reads on white pages.
+            // Dark casing under the ink so the light ribbon still reads on white pages.
             strokeShape
                 .stroke(
                     Color.black.opacity(0.28),
