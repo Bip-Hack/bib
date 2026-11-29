@@ -2262,6 +2262,10 @@ def format_security_ack(
     rule_low = str(rule or "").strip().lower()
     summary_low = str(summary or "").strip().lower()
 
+    if rule_low == "permission_dialog":
+        # G28: one fixed, honest line; Bip never answers a system permission prompt itself.
+        return summary or "A permission dialog is open. Only you can answer it, so I left it alone."
+
     if "injection" in rule_low or "untrusted" in rule_low:
         key = "security.prompt_injection"
         pool = CLEAN_POOLS[key] if mode == "clean" else WARM_POOLS[key]

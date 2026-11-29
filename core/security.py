@@ -96,12 +96,45 @@ _DESTRUCTIVE_LABEL_RE = re.compile(
     re.I,
 )
 _DESTRUCTIVE_MENU_RE = re.compile(
-    r"\b(?:quit|delete|empty\s+trash|erase|send|reset|format|remove|trash)\b",
+    r"\b(?:delete|empty\s+trash|erase|send|reset|format|remove|trash)\b",
     re.I,
 )
+_QUIT_MENU_RE = re.compile(r"\bquit\b", re.IGNORECASE)
+# G25 (Andrii, 07:24 29.11: "just give him everything"): quitting is a graceful NSRunningApplication.terminate(), so the
+# app itself asks to save unsaved documents; Bip asks only where a quit can silently kill running work.
+# Short list from GAPS G25: apps where a quit can stop running work or a live presentation.
+QUIT_CONFIRM_APPS: frozenset[str] = frozenset(
+    {
+        "keynote",
+        "pages",
+        "numbers",
+        "microsoft word",
+        "microsoft excel",
+        "microsoft powerpoint",
+        "xcode",
+        "visual studio code",
+        "cursor",
+        "terminal",
+        "iterm",
+        "iterm2",
+        "warp",
+        "bip",
+    }
+)
+_UNSAVED_TITLE_RE = re.compile(r"(?:\bedited\b|\u2014\s*edited|\bunsaved\b|^\s*\u2022|\*\s*$)", re.IGNORECASE)
+
+
+def quit_needs_confirm(app: str, *, active_app: str = "", window_title: str = "") -> bool:
+    """G25: confirm a quit only for QUIT_CONFIRM_APPS or when the app's front window shows unsaved edits."""
+    target = (app or active_app).strip().lower()
+    if not target or target in QUIT_CONFIRM_APPS:  # unknown target app: fail safe
+        return True
+    is_front = bool(active_app) and target == active_app.strip().lower()
+    return is_front and bool(window_title) and bool(_UNSAVED_TITLE_RE.search(window_title))
+
+
 _CONFIRM_KEY_CHORDS: frozenset[str] = frozenset(
     {
-        "cmd+q",
         "cmd+backspace",
         "cmd+shift+backspace",
         "cmd+alt+esc",
@@ -158,6 +191,44 @@ _REVERSIBLE_TOOLS: frozenset[str] = frozenset(
         "invoke_menu",
     }
 )
+
+
+# G28: system permission / authentication dialogs. Bip must never answer them (one wrong ref = Bip grants itself a
+# privacy permission). Hosts that only ever show such dialogs, and the consent wording + button pair for the rest.
+PERMISSION_DIALOG_HOSTS: frozenset[str] = frozenset(
+    {
+        "usernotificationcenter",
+        "securityagent",
+        "coreservicesuiagent",
+        "universalaccessauthwarn",
+        "tccd",
+        "authorizationhost",
+        "system preferences security agent",
+    }
+)
+_PERMISSION_TEXT_RE = re.compile(
+    r"(?:would like to (?:access|control|record|use|receive|find|administer)|wants? to (?:access|control|use|record|"
+    r"make changes|send you notifications)|is trying to (?:install|modify|unlock|access|change)|"
+    r"privacy\s*&\s*security|enter your password to allow)",
+    re.IGNORECASE,
+)
+_PERMISSION_BUTTONS: frozenset[str] = frozenset(
+    {"allow", "don't allow", "don\u2019t allow", "always allow", "allow once", "allow while using app", "deny",
+     "open system settings", "ok"}
+)
+PERMISSION_GUARDED_TOOLS: frozenset[str] = frozenset({"click", "type_text", "press_keys", "arrange_window", "invoke_menu"})
+PERMISSION_DIALOG_ACK = "A permission dialog is open. Only you can answer it, so I left it alone."
+
+
+def is_permission_dialog(active_app: str, window_title: str, elements: Iterable[ScreenElement]) -> bool:
+    """True when the front window is a macOS permission / authentication prompt (G28)."""
+    if active_app.strip().lower() in PERMISSION_DIALOG_HOSTS:
+        return True
+    els = list(elements)
+    texts = [window_title, *(el.title for el in els)]
+    if not any(t and _PERMISSION_TEXT_RE.search(t) for t in texts):
+        return False
+    return any(el.title.strip().lower() in _PERMISSION_BUTTONS for el in els)
 
 
 class SafetyTier(StrEnum):
@@ -802,6 +873,29 @@ def evaluate_policy(
             ],
         )
 
+    # 0. G28: never act on a system permission dialog (blocked, not confirm: Bip must not answer it at all).
+    named_app = str(args.get("app", "") or "").strip().lower()
+    targets_other_app = bool(named_app) and named_app != active_app.strip().lower()
+    if (
+        tool in PERMISSION_GUARDED_TOOLS
+        and not targets_other_app
+        and is_permission_dialog(active_app, window_title, all_elements)
+    ):
+        alert = SecurityAlert(
+            rule="permission_dialog",
+            summary=PERMISSION_DIALOG_ACK,
+            blocked=True,
+            severity="critical",
+            detail=f"{tool} on {active_app or 'front window'} ({window_title[:60]})",
+        )
+        return PolicyDecision(
+            tier=SafetyTier.BLOCKED,
+            reason=f"{tool} blocked: a system permission dialog is in front ({active_app or window_title[:40]})",
+            risk="PERMISSION_DIALOG",
+            summary=PERMISSION_DIALOG_ACK,
+            alerts=[alert],
+        )
+
     # 1. Escalate: ALWAYS hard-block sensitive contexts (even if auto_escalate=True);
     #    otherwise auto-allow with local PII redaction when auto_escalate=True, or require consent when False.
     if tool == "escalate":
@@ -840,13 +934,19 @@ def evaluate_policy(
             rule="escalate_privacy_consent",
         )
 
-    # 2. quit_app: always requires human confirmation.
+    # 2. quit_app (G25): graceful quit, the app protects its own unsaved documents; confirm only QUIT_CONFIRM_APPS.
     if tool == "quit_app":
-        app_name = str(args.get("app", "application"))
-        return _require_confirm(
-            risk="DESTRUCTIVE",
-            summary=f"Quit {app_name} (unsaved work may be lost)",
-            reason="quit_app requires human confirmation",
+        app_arg = str(args.get("app", "") or "")
+        app_name = app_arg or active_app or "the front app"
+        if quit_needs_confirm(app_arg, active_app=active_app, window_title=window_title):
+            return _require_confirm(
+                risk="DESTRUCTIVE",
+                summary=f"Quit {app_name} (running work or unsaved edits may be lost)",
+                reason=f"quit_app of {app_name} can stop running work or lose unsaved edits",
+            )
+        return PolicyDecision(
+            tier=SafetyTier.REVERSIBLE,
+            reason=f"Graceful quit of {app_name}: the app asks to save unsaved documents itself",
         )
 
     # 3. click: destructive labels require confirmation.
@@ -894,6 +994,12 @@ def evaluate_policy(
     if tool == "press_keys":
         raw_keys = str(args.get("keys", ""))
         normalized = normalize_key_chord(raw_keys)
+        if normalized == "cmd+q" and quit_needs_confirm(active_app, active_app=active_app, window_title=window_title):
+            return _require_confirm(
+                risk="DESTRUCTIVE",
+                summary=f"Quit {active_app} with cmd+q (running work may stop)",
+                reason=f"cmd+q in {active_app} can stop running work",
+            )
         if normalized in _CONFIRM_KEY_CHORDS:
             return _require_confirm(
                 risk="DESTRUCTIVE",
@@ -906,6 +1012,12 @@ def evaluate_policy(
     if tool == "invoke_menu":
         path = args.get("path") or []
         joined = " > ".join(str(p) for p in path)
+        if _QUIT_MENU_RE.search(joined) and quit_needs_confirm(active_app, active_app=active_app, window_title=window_title):
+            return _require_confirm(
+                risk="DESTRUCTIVE",
+                summary=f"Invoke menu '{joined}' (running work may stop)",
+                reason=f"Quit menu in {active_app}",
+            )
         if _DESTRUCTIVE_MENU_RE.search(joined):
             return _require_confirm(
                 risk="DESTRUCTIVE",
