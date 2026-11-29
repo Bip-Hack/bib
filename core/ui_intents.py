@@ -1,0 +1,763 @@
+"""Deterministic UI intents and model tool-call guards (v1.0.4, audit 29.11 M1-M3, M7, M10, M11).
+
+Runs in the model path of `BipDaemon._run_text_turn_unlocked`, after the conversation lane,
+desktop_control, pipelines, dual split and recipes have declined, and BEFORE the 2B model:
+
+* `plan_turn` claims four utterance families with 0 model calls:
+  - search  : "search (for) X (on <site>)", "look up X", "find X on youtube"
+              -> web_search(site, X) on a known site, else type X + Return into the page's
+              search field, or into the System Settings search field.
+  - write   : "write (down) X", "type X", "note X", "message X", "say X", "ask X"
+              -> type_text into the focused field or the app's composer (never sends).
+  - click   : "press / click / tap / hit / choose / select / open / go to <label>"
+              -> click the unique best label match, re-snapshotting with goal=<label> first;
+              a hard verb (press/click/tap/hit) with no match says "I don't see <label>."
+  - calendar: "go to / choose / show <date>" in Calendar -> "I can't pick dates yet." (safe).
+* `guard_tool_calls` filters every model tool call before execution: no container or
+  unlabeled clicks, no click/press/type for a question, no click for a write intent, no
+  type_text without an explicit typing intent or with text that is the utterance itself.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Awaitable, Callable, Sequence
+from dataclasses import dataclass, field
+from difflib import SequenceMatcher
+from typing import Any
+from urllib.parse import unquote_plus, urlparse
+
+from core.mlx_brain import ParsedToolCall
+from core.tools_schema import TOOL_NAMES
+
+CONTAINER_ROLES = frozenset(
+    {
+        "axoutline",
+        "axlist",
+        "axtable",
+        "axgroup",
+        "axscrollarea",
+        "axsplitgroup",
+        "axwebarea",
+        "axbrowser",
+        "axwindow",
+        "axtoolbar",
+        "axtabgroup",
+        "axlayoutarea",
+    }
+)
+TEXT_ROLES = frozenset({"axtextfield", "axtextarea", "axcombobox", "axsearchfield"})
+ACTIONABLE_ROLES = frozenset(
+    {
+        "axbutton",
+        "axlink",
+        "axcheckbox",
+        "axradiobutton",
+        "axmenuitem",
+        "axmenubutton",
+        "axpopupbutton",
+        "axcell",
+        "axrow",
+        "axtab",
+        "axdisclosuretriangle",
+        "axmenubaritem",
+    }
+)
+BROWSERS = frozenset(
+    {"google chrome", "safari", "arc", "firefox", "brave browser", "microsoft edge", "chromium", "orion"}
+)
+SITES = ("youtube", "google", "maps", "amazon", "wikipedia", "github")
+_SITE_ALIASES = {
+    "youtube": "youtube",
+    "you tube": "youtube",
+    "google maps": "maps",
+    "maps": "maps",
+    "google": "google",
+    "amazon": "amazon",
+    "wikipedia": "wikipedia",
+    "github": "github",
+    "git hub": "github",
+}
+_SITE_ALT = "|".join(sorted((re.escape(k) for k in _SITE_ALIASES), key=len, reverse=True))
+
+STOP_WORDS = frozenset(
+    {
+        "the", "a", "an", "on", "to", "of", "for", "please", "that", "this", "it", "button", "tab",
+        "link", "item", "option", "icon", "menu", "you", "can", "me", "my", "now", "just", "and",
+        "in", "at", "there", "here", "one", "thing", "called", "named", "with", "is",
+    }
+)
+# Generic words that appear on many controls ("Show all", "New message"): they count less.
+WEAK_WORDS = frozenset({"all", "more", "new", "show", "see", "view", "go", "open", "ok"})
+CLICK_THRESHOLD = 0.45
+CLICK_MARGIN = 0.12
+RESNAPSHOT_MAX_ELEMENTS = 80
+
+_WORD_RE = re.compile(r"[a-z0-9]+")
+
+
+def _norm(text: str) -> str:
+    return " ".join(_WORD_RE.findall(str(text or "").lower()))
+
+
+def similarity(a: str, b: str) -> float:
+    """Normalized character similarity of two texts (0..1)."""
+    na, nb = _norm(a), _norm(b)
+    if not na or not nb:
+        return 0.0
+    return SequenceMatcher(None, na, nb).ratio()
+
+
+def _tokens(text: str) -> list[str]:
+    return [t for t in _WORD_RE.findall(str(text or "").lower()) if t not in STOP_WORDS]
+
+
+def _el_role(el: Any) -> str:
+    return str(getattr(el, "role", "") or "").strip().lower()
+
+
+def _el_title(el: Any) -> str:
+    return " ".join(str(getattr(el, "title", "") or "").split())
+
+
+def _el_enabled(el: Any) -> bool:
+    return bool(getattr(el, "enabled", True))
+
+
+def _front(front_app: str | None) -> str:
+    return str(front_app or "").strip().lower()
+
+
+def is_system_settings(front_app: str | None) -> bool:
+    return _front(front_app) in {"system settings", "system preferences"}
+
+
+def is_browser(front_app: str | None) -> bool:
+    return _front(front_app) in BROWSERS
+
+
+# ---------------------------------------------------------------- questions / intents
+
+_QUESTION_HEAD_RE = re.compile(
+    r"^\s*(?:(?:ok(?:ay)?|so|and|but|hmm|um|well|wait)[,\s]+)*"
+    r"(?:which|what|what's|whats|where|where's|who|whose|whom|when|why|how(?!\s+about)|"
+    r"was\s+(?:it|that)|is\s+(?:it|that|this|there)|are\s+(?:there|they|those)|"
+    r"did\s+(?:you|it|i)|do\s+you\s+(?:know|see|think))\b",
+    re.IGNORECASE,
+)
+
+
+def is_question(utterance: str) -> bool:
+    """A question never clicks, presses or types (M10 "which one was it")."""
+    text = str(utterance or "").strip()
+    if not text:
+        return False
+    if text.endswith("?"):
+        # "Can you please close the window?" is a polite command, not a question.
+        return not re.match(r"^\s*(?:can|could|would|will)\s+you\b", text, re.IGNORECASE)
+    return bool(_QUESTION_HEAD_RE.match(text))
+
+
+_TYPING_INTENT_RE = re.compile(
+    r"\b(?:type|typing|write|writing|enter|put|fill(?:\s+in)?|search\s+for|search|look\s+up|"
+    r"reply|respond|answer\s+with|message|note\s+down|jot|say|ask|input|insert|paste|dictate)\b",
+    re.IGNORECASE,
+)
+
+
+def has_typing_intent(utterance: str) -> bool:
+    return bool(_TYPING_INTENT_RE.search(str(utterance or "")))
+
+
+_WRITE_VERB_RE = re.compile(r"\b(?:write|type|message|note|say|ask|reply|text)\b", re.IGNORECASE)
+
+
+# ---------------------------------------------------------------- search
+
+_SEARCH_RE = re.compile(
+    r"(?:\b(?:search(?:\s+for)?|look\s+up)|^google)\s+(?P<q>.+?)"
+    rf"(?:\s+(?:on|in|at|using|with)\s+(?P<site>{_SITE_ALT}))?\s*[.!?]*$",
+    re.IGNORECASE,
+)
+_FIND_ON_SITE_RE = re.compile(
+    rf"(?:^|\b)find\s+(?P<q>.+?)\s+(?:on|in)\s+(?P<site>{_SITE_ALT})\s*[.!?]*$",
+    re.IGNORECASE,
+)
+_QUERY_TRAIL_RE = re.compile(r"\s+(?:please|for\s+me|now|again)\s*$", re.IGNORECASE)
+_QUERY_HEAD_RE = re.compile(r"^(?:for\s+|the\s+web\s+for\s+)", re.IGNORECASE)
+
+
+@dataclass(slots=True)
+class SearchIntent:
+    query: str
+    site: str | None  # named in the utterance
+
+
+def parse_search(utterance: str) -> SearchIntent | None:
+    text = " ".join(str(utterance or "").split())
+    m = _SEARCH_RE.search(text) or _FIND_ON_SITE_RE.search(text)
+    if m is None:
+        return None
+    query = m.group("q").strip(" .,!?\"'")
+    query = _QUERY_HEAD_RE.sub("", query)
+    while True:
+        cut = _QUERY_TRAIL_RE.sub("", query)
+        if cut == query:
+            break
+        query = cut
+    query = query.strip(" .,!?\"'")
+    if not query or _norm(query) in {"it", "that", "this", "something", "again", "it again"}:
+        return None
+    site_raw = (m.group("site") or "").strip().lower()
+    site = _SITE_ALIASES.get(" ".join(site_raw.split())) if site_raw else None
+    return SearchIntent(query=query, site=site)
+
+
+def site_from_url(url: str | None) -> str | None:
+    raw = str(url or "").strip()
+    if not raw:
+        return None
+    try:
+        parsed = urlparse(raw if "://" in raw else f"https://{raw}")
+    except ValueError:
+        return None
+    host = (parsed.hostname or "").lower()
+    path = parsed.path or ""
+    if host.endswith("youtube.com") or host == "youtu.be":
+        return "youtube"
+    if host.startswith("maps.google.") or (".google." in f".{host}" and path.startswith("/maps")):
+        return "maps"
+    if re.search(r"(?:^|\.)google\.[a-z.]+$", host):
+        return "google"
+    if re.search(r"(?:^|\.)amazon\.[a-z.]+$", host):
+        return "amazon"
+    if host.endswith("wikipedia.org"):
+        return "wikipedia"
+    if host.endswith("github.com"):
+        return "github"
+    return None
+
+
+def _is_address_bar(el: Any) -> bool:
+    title = _el_title(el).lower()
+    return "address" in title or "search or type" in title or "search or enter" in title or "url" in title
+
+
+def find_search_field(elements: Sequence[Any], *, allow_address_bar: bool = False) -> Any | None:
+    best: Any | None = None
+    best_rank = -1
+    for el in elements:
+        role = _el_role(el)
+        if role not in TEXT_ROLES or not _el_enabled(el) or getattr(el, "secure", False):
+            continue
+        title = _el_title(el).lower()
+        if _is_address_bar(el) and not allow_address_bar:
+            continue
+        if role == "axsearchfield":
+            rank = 3
+        elif "search" in title:
+            rank = 2
+        else:
+            continue
+        if bool(getattr(el, "focused", False)):
+            rank += 1
+        if rank > best_rank:
+            best, best_rank = el, rank
+    return best
+
+
+# ---------------------------------------------------------------- click by label
+
+_HARD_CLICK = r"press(?:\s+on)?|click(?:\s+on)?|tap(?:\s+on)?|hit"
+_SOFT_CLICK = r"choose|select|pick|open|go\s+to|switch\s+to"
+_CLICK_RE = re.compile(rf"\b(?P<verb>{_HARD_CLICK}|{_SOFT_CLICK})\s+(?P<label>.+?)\s*[.!?]*$", re.IGNORECASE)
+_KEY_WORDS = frozenset(
+    {
+        "enter", "return", "escape", "esc", "tab", "space", "spacebar", "delete", "backspace",
+        "cmd", "command", "control", "ctrl", "shift", "option", "alt", "up", "down", "left",
+        "right", "home", "end", "pageup", "pagedown", "fn",
+    }
+    | {f"f{i}" for i in range(1, 13)}
+)
+
+
+_SOFT_DENY = frozenset(
+    {"window", "windows", "tab", "tabs", "app", "apps", "application", "file", "files", "folder",
+     "folders", "finder", "document", "documents", "downloads", "desktop", "trash", "settings"}
+)
+
+
+@dataclass(slots=True)
+class ClickIntent:
+    label: str
+    hard: bool  # press/click/tap/hit: a miss says "I don't see X."
+    raw: str = ""  # the label before "button/tab/link" stripping
+
+
+def parse_click(utterance: str) -> ClickIntent | None:
+    text = " ".join(str(utterance or "").split())
+    for m in reversed(list(_CLICK_RE.finditer(text))):
+        label = raw = m.group("label").strip(" .,!?\"'")
+        label = re.sub(r"^(?:on\s+)?(?:the\s+)?(?:button|tab|link|option|item)\s+", "", label, flags=re.IGNORECASE)
+        label = re.sub(r"\s+(?:button|tab|link|option|item|icon)$", "", label, flags=re.IGNORECASE)
+        label = re.sub(r"^(?:the|a|an|on|that|this)\s+", "", label, flags=re.IGNORECASE).strip()
+        words = _tokens(label)
+        if not words:
+            continue
+        if all(w in _KEY_WORDS or len(w) == 1 for w in words):
+            return None  # "press enter", "press cmd k": a key chord, not a label
+        verb = m.group("verb").lower().split()[0]
+        return ClickIntent(label=label, hard=verb in {"press", "click", "tap", "hit"}, raw=raw)
+    return None
+
+
+def _tok_match(a: str, b: str) -> bool:
+    if a == b:
+        return True
+    if len(a) >= 3 and len(b) >= 3 and (a.startswith(b) or b.startswith(a)):
+        return True
+    return len(a) >= 4 and len(b) >= 4 and SequenceMatcher(None, a, b).ratio() >= 0.8
+
+
+def score_label(label: str, title: str) -> float:
+    """Score an element title against a spoken label (0..1+)."""
+    nl, nt = _norm(label), _norm(title)
+    if not nl or not nt:
+        return 0.0
+    if nl == nt:
+        return 1.2
+    lt = _tokens(label) or nl.split()
+    tt = _tokens(title) or nt.split()
+    if not lt or not tt:
+        return 0.0
+    weight = {w: (0.3 if w in WEAK_WORDS else 1.0) for w in lt}
+    total = sum(weight.values())
+    covered = sum(weight[w] for w in lt if any(_tok_match(w, t) for t in tt))
+    coverage = covered / total if total else 0.0
+    if coverage <= 0.0:
+        return 0.0
+    hit_title = sum(1 for t in tt if any(_tok_match(w, t) for w in lt))
+    precision = hit_title / len(tt)
+    score = 0.75 * coverage + 0.25 * precision
+    if nt.startswith(nl):
+        score += 0.1
+    return score
+
+
+def best_label_match(label: str, elements: Sequence[Any]) -> tuple[Any | None, float, bool]:
+    """Return (element, score, unique) of the best clickable match above the threshold."""
+    scored: list[tuple[float, Any]] = []
+    for el in elements:
+        role = _el_role(el)
+        title = _el_title(el)
+        if role in CONTAINER_ROLES or not title or not _el_enabled(el) or getattr(el, "secure", False):
+            continue
+        s = score_label(label, title)
+        if s <= 0.0:
+            continue
+        if role in ACTIONABLE_ROLES:
+            s += 0.05
+        scored.append((s, el))
+    if not scored:
+        return None, 0.0, False
+    scored.sort(key=lambda p: p[0], reverse=True)
+    best_s, best_el = scored[0]
+    if best_s < CLICK_THRESHOLD:
+        return None, best_s, False
+    unique = len(scored) == 1 or (best_s - scored[1][0]) >= CLICK_MARGIN
+    return best_el, best_s, unique
+
+
+# ---------------------------------------------------------------- write / type
+
+_WRITE_RE = re.compile(
+    r"(?:^|[,.;!?]\s*|\b(?:in|into|to)\s+[\w .'-]{1,40}?\s+|\b(?:please|now|and|then|just|cool|ok|okay)\s+)"
+    r"(?P<verb>write(?:\s+down)?|type(?:\s+in)?|note(?:\s+down)?|message|say|ask|reply(?:\s+with)?)\s+"
+    r"(?P<text>.+?)\s*$",
+    re.IGNORECASE,
+)
+_CREATE_NOTE_RE = re.compile(r"\b(?:make|create|new|add|start)\s+(?:a\s+|an\s+)?(?:new\s+)?note\b", re.IGNORECASE)
+_COMPOSER_WORDS = ("message", "reply", "write", "ask", "prompt", "chat", "compose", "comment", "type", "send")
+
+
+def parse_write(utterance: str) -> str | None:
+    text = " ".join(str(utterance or "").split())
+    if not text or _CREATE_NOTE_RE.search(text):
+        return None
+    m = _WRITE_RE.search(text)
+    if m is None:
+        return None
+    body = m.group("text").strip()
+    quoted = re.match(r'^["“\'](.+?)["”\']?[.!?]?$', body)
+    if quoted:
+        body = quoted.group(1)
+    body = re.sub(r"^(?:that|this|the\s+text|the\s+words?)\s+(?=\S)", "", body, flags=re.IGNORECASE)
+    body = re.sub(r"\s+(?:please|for\s+me)\s*[.!?]*$", "", body, flags=re.IGNORECASE).strip(" ,")
+    if not _norm(body) or _norm(body) in {"it", "that", "this", "something", "a message", "message"}:
+        return None
+    verb = m.group("verb").lower()
+    if verb.startswith(("say", "ask", "message")) and re.match(r"^(?:to|me|you)\b", body, re.IGNORECASE):
+        return None
+    return body.rstrip(".") if not body.endswith(("?", "!")) else body
+
+
+def find_composer(elements: Sequence[Any]) -> Any | None:
+    best: Any | None = None
+    best_rank = -1
+    text_fields = [
+        el for el in elements
+        if _el_role(el) in TEXT_ROLES and _el_enabled(el) and not getattr(el, "secure", False)
+        and not _is_address_bar(el)
+    ]
+    for el in text_fields:
+        role = _el_role(el)
+        title = _el_title(el).lower()
+        rank = 0
+        if bool(getattr(el, "focused", False)):
+            rank += 10
+        if role == "axtextarea":
+            rank += 3
+        if any(w in title for w in _COMPOSER_WORDS):
+            rank += 2
+        if "search" in title or role == "axsearchfield":
+            rank -= 4
+        if rank > best_rank:
+            best, best_rank = el, rank
+    if best is None:
+        return None
+    if best_rank < 0 and len(text_fields) > 1:
+        return None
+    return best
+
+
+# ---------------------------------------------------------------- calendar
+
+_MONTHS = (
+    "january|february|march|april|may|june|july|august|september|october|november|december|"
+    "jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec"
+)
+_DATE_RE = re.compile(
+    rf"\b(?:go\s+to|choose|show(?:\s+me)?|pick|select|open|jump\s+to)\b.*?"
+    rf"(?:\b(?:{_MONTHS})\b\.?\s+\d{{1,2}}|\b\d{{1,2}}(?:st|nd|rd|th)?\s+(?:of\s+)?(?:{_MONTHS})\b|"
+    rf"\b(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b)",
+    re.IGNORECASE,
+)
+
+
+def parse_calendar_date(utterance: str) -> bool:
+    return bool(_DATE_RE.search(str(utterance or "")))
+
+
+# ---------------------------------------------------------------- quick_ops (Worker F) hook
+
+
+async def try_quick_op(utterance: str, context: Any, daemon: Any) -> dict[str, Any] | None:
+    """Run core.quick_ops.try_quick_op first when that module exists; a missing module is a no-op."""
+    try:
+        from core import quick_ops  # type: ignore[attr-defined]
+    except ImportError:
+        return None
+    fn = getattr(quick_ops, "try_quick_op", None)
+    if fn is None:
+        return None
+    res = await fn(utterance, context, daemon)
+    return res if isinstance(res, dict) else None
+
+
+# ---------------------------------------------------------------- bare query after a search site (item 8)
+
+_LAST_SITE: dict[str, Any] = {"site": None, "ts": 0.0}
+LAST_SITE_TTL_SEC = 90.0
+_BARE_DENY = frozenset(
+    {
+        "open", "close", "play", "pause", "stop", "go", "scroll", "click", "press", "type", "quit", "show",
+        "hide", "mute", "unmute", "next", "previous", "back", "forward", "skip", "like", "subscribe",
+        "reload", "refresh", "yes", "no", "yeah", "yep", "nope", "ok", "okay", "thanks", "thank", "cancel",
+        "hey", "hi", "hello", "bip", "louder", "quieter", "again", "more", "less", "up", "down",
+        "maximize", "minimize", "fullscreen", "full", "great", "cool", "nice", "good", "perfect", "wait",
+        "done", "sure", "right", "left", "it", "this", "that", "send", "delete", "undo", "redo", "save",
+        "search", "find", "volume", "screenshot", "hmm", "um", "uh", "wow", "fine", "please", "try",
+        "enter", "return", "escape", "home", "new", "exit", "and", "the", "a", "so", "now",
+    }
+)
+
+
+def note_opened_url(url: str, now: float) -> None:
+    """Remember that Bip just opened a site with search (youtube, google, ...)."""
+    site = site_from_url(url)
+    if site is not None:
+        _LAST_SITE["site"], _LAST_SITE["ts"] = site, float(now)
+
+
+def recent_site(now: float) -> str | None:
+    site = _LAST_SITE.get("site")
+    if site and (float(now) - float(_LAST_SITE.get("ts", 0.0))) <= LAST_SITE_TTL_SEC:
+        return str(site)
+    return None
+
+
+def parse_bare_query(utterance: str) -> str | None:
+    """A bare 1-3 word noun phrase ("Music", "lofi beats") is a search query on the front site."""
+    text = str(utterance or "").strip().strip(".!")
+    if not text or "?" in text or "," in text:
+        return None
+    words = _WORD_RE.findall(text.lower())
+    if not 1 <= len(words) <= 3 or len(words) != len(text.split()):
+        return None
+    if words[0] in _BARE_DENY or any(w in {"please", "it", "this", "that", "again", "me", "you"} for w in words):
+        return None
+    if all(w in _BARE_DENY or w.isdigit() for w in words):
+        return None
+    return text
+
+
+# ---------------------------------------------------------------- plan
+
+ResnapshotFn = Callable[[str, int], Awaitable[Sequence[Any] | None]]
+
+
+@dataclass(slots=True)
+class UIPlan:
+    kind: str
+    tool_calls: list[ParsedToolCall] = field(default_factory=list)
+    say: str = ""
+    query: str = ""
+    expect_url_change: bool = False
+
+
+def _call(name: str, **args: Any) -> ParsedToolCall:
+    return ParsedToolCall(name=name, arguments=dict(args), raw="ui_intents", format="ui_intents")
+
+
+def _speakable(label: str) -> str:
+    words = label.strip(" .,!?\"'").split()
+    return " ".join(words[:5]) or "that"
+
+
+async def _resnap(resnapshot: ResnapshotFn | None, goal: str) -> Sequence[Any] | None:
+    if resnapshot is None:
+        return None
+    try:
+        return await resnapshot(goal, RESNAPSHOT_MAX_ELEMENTS)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+async def plan_turn(
+    utterance: str,
+    *,
+    front_app: str | None,
+    active_url: str | None,
+    elements: Sequence[Any],
+    resnapshot: ResnapshotFn | None = None,
+    last_site: str | None = None,
+) -> UIPlan | None:
+    """Return a deterministic plan for the utterance, or None to let the model decide.
+
+    `last_site` is a search site Bip opened in the last `LAST_SITE_TTL_SEC` seconds.
+    """
+    text = " ".join(str(utterance or "").split())
+    if not text or is_question(text):
+        return None
+    front = _front(front_app)
+    elements = list(elements or ())
+
+    # M7: dates in Calendar never become clicks on "Day" / "Month".
+    if front == "calendar" and parse_calendar_date(text):
+        return UIPlan(kind="calendar", say="I can't pick dates yet.")
+
+    # 1. search
+    search = parse_search(text)
+    if search is not None:
+        cur_site = site_from_url(active_url) if is_browser(front_app) else None
+        site = search.site or cur_site
+        if site is not None:
+            return UIPlan(
+                kind="search",
+                tool_calls=[_call("web_search", site=site, query=search.query)],
+                query=search.query,
+                expect_url_change=True,
+            )
+        if is_system_settings(front_app):
+            fld = find_search_field(elements)
+            if fld is None:
+                fresh = await _resnap(resnapshot, "search")
+                fld = find_search_field(fresh or ())
+            if fld is None:
+                return UIPlan(kind="search", say="I don't see the search field.")
+            return UIPlan(
+                kind="search",
+                tool_calls=[_call("type_text", ref=fld.ref, text=search.query, submit=False)],
+                query=search.query,
+            )
+        if is_browser(front_app):
+            fld = find_search_field(elements)
+            if fld is None:
+                fresh = await _resnap(resnapshot, "search")
+                fld = find_search_field(fresh or ())
+            if fld is not None:
+                return UIPlan(
+                    kind="search",
+                    tool_calls=[_call("type_text", ref=fld.ref, text=search.query, submit=True)],
+                    query=search.query,
+                    expect_url_change=True,
+                )
+            # Only the address bar (or nothing): a Google results URL does the same, verified.
+            return UIPlan(
+                kind="search",
+                tool_calls=[_call("web_search", site="google", query=search.query)],
+                query=search.query,
+                expect_url_change=True,
+            )
+        # Another app (Finder, Mail, ...): its own search semantics stay with the model.
+        return None
+
+    # 1b. item 8: "Music" right after Bip opened YouTube, or while a search site is front
+    bare = parse_bare_query(text)
+    if bare is not None:
+        front_site = site_from_url(active_url) if is_browser(front_app) else None
+        site = front_site or (last_site if (is_browser(front_app) or not front) else None)
+        if site is not None:
+            return UIPlan(
+                kind="search",
+                tool_calls=[_call("web_search", site=site, query=bare)],
+                query=bare,
+                expect_url_change=True,
+            )
+
+    # 2. write / type into the front app's field (supervisor 09:36 cases)
+    if front not in {"notes", ""}:
+        body = parse_write(text)
+        if body is not None:
+            fld = find_composer(elements)
+            fresh = None
+            if fld is None:
+                fresh = await _resnap(resnapshot, "message text field")
+                fld = find_composer(fresh or ())
+            if fld is None:
+                if not elements and not fresh:
+                    return None  # no snapshot at all: the focused-typing path decides
+                return UIPlan(kind="type", say="I don't see a text field.")
+            return UIPlan(kind="type", tool_calls=[_call("type_text", ref=fld.ref, text=body, submit=False)])
+
+    # 3. click by label
+    click = parse_click(text)
+    if click is None:
+        return None
+    if is_system_settings(front_app) and not click.hard:
+        return None  # panes ("go to VPN", "open Bluetooth") belong to the desktop_control route
+    if not click.hard and front in {"finder", ""}:
+        return None  # Finder folders and "open <app>" stay with their routes
+    if not click.hard and set(_WORD_RE.findall((click.raw or click.label).lower())) & _SOFT_DENY:
+        return None  # "open a window one more", "open a new tab": window/app routes
+    el, _score, unique = best_label_match(click.label, elements)
+    fresh = None
+    if el is None or not unique:
+        fresh = await _resnap(resnapshot, click.label)
+        if fresh:
+            el, _score, unique = best_label_match(click.label, fresh)
+    if not elements and not fresh:
+        return None  # no snapshot at all: nothing to ground a label in
+    if el is not None and unique:
+        return UIPlan(kind="click", tool_calls=[_call("click", ref=el.ref)])
+    if click.hard:
+        return UIPlan(kind="click", say=f"I don't see {_speakable(click.label)}.")
+    return None  # soft verb ("open Slack"): the model or app routes decide
+
+
+def verify_plan(plan: UIPlan, *, before_url: str, after_url: str, elements: Sequence[Any]) -> bool:
+    """Search effect check: the URL changed (or carries the query), or a field holds the query."""
+    if not plan.query:
+        return True
+    q = _norm(plan.query)
+    if after_url and after_url != before_url:
+        return True
+    if q and q in _norm(unquote_plus(after_url or "")):
+        return True
+    for el in elements or ():
+        if _el_role(el) in TEXT_ROLES and q and q in _norm(_el_title(el)):
+            return True
+    return not plan.expect_url_change
+
+
+# ---------------------------------------------------------------- guards
+
+__all__ = ["TOOL_NAMES", "GuardResult", "UIPlan", "guard_tool_calls", "plan_turn", "verify_plan"]
+
+
+@dataclass(slots=True)
+class GuardResult:
+    calls: list[ParsedToolCall]
+    line: str = ""
+    blocked: list[tuple[str, str]] = field(default_factory=list)  # (tool, reason)
+
+
+def _chord_mentioned(keys: str, utterance: str) -> bool:
+    words = set(_WORD_RE.findall(utterance.lower()))
+    parts = [p for p in re.split(r"[+\s-]+", keys.lower()) if p]
+    alias = {"cmd": {"cmd", "command"}, "ctrl": {"ctrl", "control"}, "alt": {"alt", "option"},
+             "opt": {"option", "alt"}, "esc": {"esc", "escape"}, "return": {"return", "enter"},
+             "enter": {"enter", "return"}}
+    return any(words & alias.get(p, {p}) for p in parts)
+
+
+def guard_tool_calls(
+    utterance: str,
+    calls: Sequence[ParsedToolCall],
+    elements: Sequence[Any],
+) -> GuardResult:
+    """Drop unsafe model tool calls; when anything is dropped and nothing is left, say one line."""
+    text = " ".join(str(utterance or "").split())
+    by_ref = {str(getattr(el, "ref", "")): el for el in elements or ()}
+    question = is_question(text)
+    typing = has_typing_intent(text)
+    write_intent = parse_write(text) is not None or bool(
+        re.match(r"^\s*(?:(?:cool|ok|okay|so|now|please)[,\s]+)*(?:write|type|message|note|say|ask|reply)\b", text, re.IGNORECASE)
+    )
+    click_intent = parse_click(text)
+    kept: list[ParsedToolCall] = []
+    blocked: list[tuple[str, str]] = []
+    for call in calls:
+        name = call.name
+        args = dict(call.arguments or {})
+        reason = ""
+        if question and name in {"click", "press_keys", "type_text", "scroll"}:
+            reason = "question"
+        elif name == "click":
+            el = by_ref.get(str(args.get("ref", "")))
+            if write_intent:
+                reason = "write_intent"
+            elif el is not None and _el_role(el) in CONTAINER_ROLES:
+                reason = "container"
+            elif el is not None and not _el_title(el):
+                reason = "empty_label"
+            elif el is not None and click_intent is not None and score_label(click_intent.label, _el_title(el)) <= 0.0:
+                reason = "label_mismatch"
+        elif name == "type_text":
+            typed = str(args.get("text", ""))
+            if not typing and len(calls) <= 2:  # the 2B model's one-shot picks (M5, M11)
+                reason = "no_typing_intent"
+            elif similarity(typed, text) >= 0.7:
+                reason = "meta_utterance"
+        elif name == "press_keys":
+            keys = str(args.get("keys", ""))
+            if click_intent is not None and click_intent.hard and not _chord_mentioned(keys, text):
+                reason = "label_not_chord"
+        if reason:
+            blocked.append((name, reason))
+        else:
+            kept.append(call)
+    line = ""
+    if blocked and not kept:
+        reasons = {r for _, r in blocked}
+        if "question" in reasons:
+            line = "I'm not sure."
+        elif reasons & {"no_typing_intent", "meta_utterance"}:
+            line = "What should I type?"
+        elif "write_intent" in reasons:
+            line = "I don't see a text field."
+        elif click_intent is not None:
+            line = f"I don't see {_speakable(click_intent.label)}."
+        else:
+            line = "I don't see that."
+    return GuardResult(calls=kept, line=line, blocked=blocked)

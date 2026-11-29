@@ -98,6 +98,7 @@ from core.security import (
     validate_tool_call,
 )
 from core import conversation as _conversation
+from core import ui_intents as _ui_intents
 from core.telemetry import (
     AgentRunRecord,
     SecurityEventRecord,
@@ -218,6 +219,7 @@ _RAW_DESKTOP_INTENT_ACTIONS: frozenset[str] = frozenset(
         "relative_volume",
         "local_datetime",
         "draft_message",
+        "settings_pane",
         "smart_scroll",
     }
 )
@@ -1834,6 +1836,39 @@ class BipDaemon:
             ax_ms=ax_ms,
         )
 
+    async def _ui_resnapshot(self, goal: str, max_elements: int) -> list[ScreenElement] | None:
+        """Goal-ranked, larger BipNative snapshot for ui_intents; installs it as the turn's context."""
+        if self.native_client is None:
+            return None
+        front = str(self._context.front_app or "").strip() or None
+        try:
+            snap = await self.native_client.snapshot(
+                app=front, goal=goal, max_elements=int(max_elements), timeout=0.9
+            )
+        except Exception:  # noqa: BLE001
+            return None
+        if not isinstance(snap, Mapping) or not snap.get("ok", False):
+            return None
+        elems = snap.get("elements")
+        if not isinstance(elems, list) or not elems:
+            return None
+        snap_front = str(snap.get("front_app") or "").strip()
+        if front and snap_front and snap_front.lower() != front.lower():
+            return None  # the front app changed under us: never click into another app
+        raw_rect = snap.get("window_rect") or snap.get("window_frame")
+        self.update_screen_snapshot(
+            elems,
+            front_app=front,
+            window_id=snap.get("window_id"),
+            window_title=str(snap.get("window_title") or self._context.window_title or ""),
+            active_url=str(snap.get("active_url") or self._context.active_url or ""),
+            snapshot_id=str(snap["snapshot_id"]) if isinstance(snap.get("snapshot_id"), str) else None,
+            window_rect=raw_rect if isinstance(raw_rect, Mapping) else None,
+            ax_ms=float(snap.get("ax_ms", 0.0) or 0.0),
+            clear_stale=True,
+        )
+        return list(self._context.screen_elements)
+
     async def refresh_context(self, *, timeout: float = 1.2) -> bool:
         """Query BipNative AX `snapshot` RPC (bounded timeout) to refresh live screen context.
 
@@ -2873,6 +2908,37 @@ class BipDaemon:
             if (not dual_split and self.recipes is not None)
             else None
         )
+        # v1.0.4: deterministic search / write / click-by-label before the 2B model (0 model calls).
+        ui_plan: _ui_intents.UIPlan | None = None
+        ui_before_url = str(self._context.active_url or "")
+        if self._enable_pipelines and not forced_quit_app and not dual_split and recipe_match is None:
+            try:  # Worker F's quick ops (Notes body, folders, their own retry) run first
+                quick_res = await _ui_intents.try_quick_op(
+                    clean_command,
+                    {
+                        "front_app": self._context.front_app,
+                        "active_url": self._context.active_url,
+                        "window_title": self._context.window_title,
+                        "screen_elements": list(self._context.screen_elements),
+                        "turn_id": turn_id,
+                    },
+                    self,
+                )
+            except Exception as exc:  # noqa: BLE001
+                self._log(f"[quick_ops] failed: {exc!r}")
+                quick_res = None
+            if quick_res is not None:
+                return quick_res
+            ui_plan = await _ui_intents.plan_turn(
+                clean_command,
+                front_app=self._context.front_app,
+                active_url=self._context.active_url,
+                elements=self._context.screen_elements,
+                resnapshot=self._ui_resnapshot,
+                last_site=_ui_intents.recent_site(time.monotonic()),
+            )
+            if ui_plan is not None:
+                self._log(f"[ui_intent] {ui_plan.kind}: {[c.name for c in ui_plan.tool_calls]} say={ui_plan.say!r}")
         if forced_quit_app:
             tool_calls = [ParsedToolCall(name="quit_app", arguments={"app": forced_quit_app})]
         elif dual_split and len(dual_split) == 2:
@@ -2920,6 +2986,9 @@ class BipDaemon:
                 tool_calls.append(ParsedToolCall(name=r_tool, arguments=r_args))
             recipe_ack = recipe_match.spoken_ack or ""
             self._log(f"[recipe] Matched local workflow '{recipe_match.recipe_name}' ({len(tool_calls)} steps)")
+        elif ui_plan is not None:
+            tool_calls = list(ui_plan.tool_calls)
+            plain_text = ui_plan.say
         elif self.brain is not None:
             gen_result = await asyncio.to_thread(
                 self.brain.generate_tool_calls,
@@ -2936,6 +3005,12 @@ class BipDaemon:
             cache_hit = bool(gen_result.cache_hit)
             if gen_result.prefill_hidden_ms > 0:
                 prefill_hidden_ms = gen_result.prefill_hidden_ms
+            guard = _ui_intents.guard_tool_calls(clean_command, tool_calls, self._context.screen_elements)
+            if guard.blocked:
+                self._log(f"[ui_guard] blocked {guard.blocked}")
+                tool_calls = guard.calls
+                if guard.line:
+                    plain_text = guard.line
         else:
             plain_text = "No local model loaded."
 
@@ -2955,6 +3030,7 @@ class BipDaemon:
         spoken_ack = ""
         just_opened_spotify = False
         installed_apps = [name for name, _ in self.entity_resolver._entries.get("app", ())]
+        unsupported_tools: list[str] = []
 
         async def _run_batch(batch_calls: list[ParsedToolCall], *, iteration: int) -> None:
             nonlocal bytes_uploaded, turn_redacted_pii_boxes, turn_status, security_ack, awaiting_confirm, just_opened_spotify
@@ -2971,6 +3047,26 @@ class BipDaemon:
                 idx_in_batch += 1
                 step = len(executed_tools) + 1
                 call_args = dict(call.arguments)
+
+                # v1.0.4: a hallucinated tool (e.g. `delete_timer`) is "can't do that yet", not a safety event.
+                if call.name not in _ui_intents.TOOL_NAMES:
+                    self._log(f"[agent] unsupported tool {call.name!r} from the model")
+                    if turn_status != "denied":
+                        turn_status = "unsupported"
+                    unsupported_tools.append(call.name)
+                    trace_steps.append(
+                        {
+                            "step": step,
+                            "iteration": iteration,
+                            "tool": call.name,
+                            "args": dict(call_args),
+                            "outcome": "unsupported",
+                            "verified": False,
+                            "exec_ms": 0.0,
+                            "detail": f"Unsupported tool {call.name}",
+                        }
+                    )
+                    continue
 
                 # G23: Dedupe start_timer steps within a single recipe/turn so the Pitch timer is never started twice.
                 if call.name == "start_timer":
@@ -3137,6 +3233,16 @@ class BipDaemon:
                     sec_rule = blocked_alert.rule if blocked_alert is not None else (decision.risk or "blocked")
                     sec_summary = blocked_alert.summary if blocked_alert is not None else decision.reason
                     security_ack = format_security_ack(sec_rule, sec_summary, persona=self.voice_persona)
+                    # v1.0.4: one event per real guardrail block (overlay mascot turns red).
+                    await self.ipc.broadcast(
+                        {
+                            "type": "guardrail",
+                            "turn_id": turn_id,
+                            "tool": call.name,
+                            "reason": str(sec_rule or "blocked"),
+                            "summary": str(sec_summary or "")[:120],
+                        }
+                    )
                     continue
 
                 if decision.tier == SafetyTier.CONFIRM_REQUIRED and decision.action_id is not None:
@@ -3375,11 +3481,34 @@ class BipDaemon:
 
         # Iteration 1
         await _run_batch(tool_calls, iteration=1)
+        for _ok_name, _ok_args, _ok_res, _ok_ms in ok_calls:
+            if _ok_name in {"open_url", "web_search", "open_app"}:
+                _site_url = str(_ok_res.get("url") or _ok_args.get("url") or "")
+                if not _site_url and _ok_name == "web_search":
+                    _site_url = {"youtube": "https://www.youtube.com", "google": "https://www.google.com",
+                                 "maps": "https://maps.google.com", "amazon": "https://www.amazon.com",
+                                 "wikipedia": "https://en.wikipedia.org", "github": "https://github.com"}.get(
+                        str(_ok_args.get("site", "")), "")
+                _ui_intents.note_opened_url(_site_url, time.monotonic())
+
+        if ui_plan is not None and ui_plan.query and ok_calls and self.native_client is not None:
+            await asyncio.sleep(0.35)
+            await self.refresh_context(timeout=0.8)
+            if not _ui_intents.verify_plan(
+                ui_plan,
+                before_url=ui_before_url,
+                after_url=str(self._context.active_url or ""),
+                elements=self._context.screen_elements,
+            ):
+                self._log(f"[ui_intent] search not verified for {ui_plan.query!r}")
+                plain_text = "The search didn't go through."
 
         # Multi-step Observe -> Plan -> Act -> Verify loop (ONLY triggers on unfulfilled compound goals or unrecovered errors).
         # G23: Never re-enter multi-step LLM re-planning after a deterministic recipe already ran its steps
         # (unless the recipe explicitly declared a follow_up like gmail-inbox's read_last_email).
-        allow_multi_step = recipe_match is None or bool(recipe_match.variables.get("follow_up"))
+        allow_multi_step = ui_plan is None and (
+            recipe_match is None or bool(recipe_match.variables.get("follow_up"))
+        )
         if (
             allow_multi_step
             and self.brain is not None
@@ -3427,7 +3556,9 @@ class BipDaemon:
                 llm_ms += next_gen.llm_ms
                 fresh_calls = [
                     c
-                    for c in next_gen.tool_calls
+                    for c in _ui_intents.guard_tool_calls(
+                        clean_command, next_gen.tool_calls, self._context.screen_elements
+                    ).calls
                     if canonical_action_fingerprint(c.name, c.arguments) not in attempted_fingerprints
                 ]
                 if not fresh_calls:
@@ -3477,6 +3608,8 @@ class BipDaemon:
         ]
         if security_ack:
             spoken_ack = security_ack
+        elif unsupported_tools and not ok_calls:
+            spoken_ack = "I can't do that yet."
         elif recipe_match is not None:
             # G23: Build recipe spoken ack strictly from actual step outcomes via RecipeMatch.outcome_ack().
             spoken_ack = recipe_match.outcome_ack(recipe_step_outcomes)
