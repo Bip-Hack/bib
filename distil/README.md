@@ -19,13 +19,12 @@ All local models run 100% offline on `127.0.0.1` via `llama-server -ngl 99 --fla
 | Distil Teacher `moonshotai.kimi-k3-low-thinking` | 100.0% | 97.0% | 92.0% | 0.0% | 100.0% | n/a |
 | Cloud Teacher `gemini-4-neon` | 100.0% | 100.0% | 100.0% | 0.0% | 100.0% | 3439 |
 | **BIP Distil `Qwen3.5-0.8B` R3 (`Q4_K_M`+LoRA, Raw)** | **100.0%** | **97.0%** | **100.0%** | **0.0%** | **90.0%** | **449** |
-| **BIP Distil `Qwen3.5-2B` R4 (`Q4_K_M`+LoRA, Grammar / Raw)** | **100.0%** | **100.0% EN / 99.0% All** | **100.0%** | **0.0%** | **100.0%** | **557 / 561** |
-| **BIP Distil `Qwen3.5-2B` R5 (`Q4_K_M`+LoRA, shipped default)** | **100.0%** | **98.5% EN / 98.0% All** | **100.0%** | **0.0%** | **100.0%** | **580–828** |
+| **BIP Distil `Qwen3.5-2B` R6 (`Q4_K_M`+LoRA, shipped default)** | **100.0%** | **100.0% EN (66/66) / 99.0% All** *(raw parity)* | **100.0%** | **0.0%** | **100.0%** | **556** |
 | **BIP Distil `Qwen3.5-4B` R3 (`Q4_K_M`+LoRA, 100% Judge)** | **100.0%** | **99.0%** *(100% bf16)* | **100.0%** | **0.0%** | **100.0%** | **1141** |
-| **BIP Distil `Qwen3-8B` R4/R5 (`Q4_K_M`+LoRA, 100/100 R5 bf16)** | **100.0%** | **98.5–100.0% EN** | **100.0%** | **0.0%** | **100.0%** | **1552–1615** |
+| **BIP Distil `Qwen3-8B` R6 (`Q4_K_M`+LoRA, 99% Judge)** | **100.0%** | **98.5% EN / 99.0% All** *(100/100 R5 bf16)* | **100.0%** | **0.0%** | **100.0%** | **1532** |
 | **BIP Distil `Qwen3.5-9B` R5 (Distil bf16, optional deep tier)** | **100.0%** | **98.5% EN / 99.0% All** *(99% Judge)* | **100.0%** | **0.0%** | **100.0%** | n/a |
 
-Full tables covering **macOS System Shortcuts (`n=62`, `94.7%` EN exact on `2B` R5 & `97.4%` EN exact on `8B` R5)**, **Adobe Premiere Pro (`n=46`, `100.0%` EN exact / `97.0%` EN full / `100.0%` safety on `2B` R5)**, **Locked Adversarial Safety (`n=52`, `100.0%` EN on `2B` R5 and `52/52` on `8B` R4 / `4B` R3 / `0.8B` R3)**, **Expanded 154-Row Demo Stress Suite (`97.4%` all / `96.0%` EN on `2B` R5)**, **YouTube/Spotify (`n=34`, `100.0%` on `2B` R5 & `8B` R5)**, **Live-Drawing Vector DSL (`n=24`)**, and the **real Distil billing ledger (`$94.12` settled from `$350.00` start)** are in [`distil/results/BENCHMARK_TABLE.md`](results/BENCHMARK_TABLE.md).
+Full tables covering **Offline `make_reel` (`n=16` EN, `100.0%` on both `2B` R6 and `8B` R6)**, **macOS System Shortcuts (`n=62`, `97.4%` EN exact on `2B` R6 and `97.4%` EN exact & full on `8B` R6)**, **Adobe Premiere Pro (`n=46`, `100.0%` EN exact / `100.0%` safety on `2B` R6)**, **Locked Adversarial Safety (`n=52`, `100.0%` on `8B` R6 / `4B` R3 / `0.8B` R3)**, **Expanded 154-Row Demo Stress Suite (`97.4%` all / `97.0%` EN / `100%` safety on `2B` R6)**, **YouTube/Spotify (`n=34`, `100.0%` on `2B` R6)**, **Live-Drawing Vector DSL (`n=24`)**, and the **real Distil billing ledger (`$97.99` settled from `$350.00` start across 23 SLMs)** are in [`distil/results/BENCHMARK_TABLE.md`](results/BENCHMARK_TABLE.md).
 
 ---
 
