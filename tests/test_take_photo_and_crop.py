@@ -448,3 +448,273 @@ def test_open_it_elsewhere_is_not_hijacked() -> None:
         detect_camera_wallpaper_intent("open it", front_app="Finder", last_photo_path="/x.jpg")
         is None
     )
+
+
+# ---------------------------------------------------------------------------
+# Coverage restored from the pre-1.0.4 take_photo tests, adapted to the cmd+t trigger
+# ---------------------------------------------------------------------------
+
+
+def _eperm(monkeypatch: pytest.MonkeyPatch, pb_dir: pathlib.Path) -> None:
+    import os
+
+    real_scandir = os.scandir
+
+    def eperm_pb_scandir(path: Any) -> Any:
+        if pathlib.Path(path) == pb_dir:
+            raise PermissionError(1, "Operation not permitted", str(path))
+        return real_scandir(path)
+
+    monkeypatch.setattr(os, "scandir", eperm_pb_scandir)
+
+
+class StripBooth:
+    """Photo Booth seen only through AX: cmd+t adds a thumbnail to the strip (or not)."""
+
+    def __init__(self, *, grows: bool) -> None:
+        self.grows = grows
+        self.thumbs = 2
+        self.calls: list[tuple[str, dict[str, Any]]] = []
+
+    async def exec(self, tool: str, args: dict[str, Any]) -> dict[str, Any]:
+        self.calls.append((tool, dict(args)))
+        if tool == "press_keys" and args.get("keys") == "cmd+t" and self.grows:
+            self.thumbs += 1
+        return {"ok": True}
+
+    async def refresh(self) -> dict[str, Any]:
+        screen = _pb_screen()
+        screen["elements"] = screen["elements"] + [
+            {"ref": f"e{10 + i}", "role": "AXImage", "title": ""} for i in range(self.thumbs)
+        ]
+        return screen
+
+
+def _clip_runner(payload: bytes | None):
+    from core.camera_and_wallpaper import _SAVE_CLIPBOARD_PNG_AS
+
+    def runner(argv: tuple[str, ...]) -> tuple[int, str, str]:
+        if argv[0] == "/usr/bin/osascript" and argv[2] == _SAVE_CLIPBOARD_PNG_AS:
+            if payload is None:
+                return (1, "", "No image on clipboard")
+            pathlib.Path(argv[4]).write_bytes(payload)
+            return (0, "png", "")
+        return (0, "", "")
+
+    return runner
+
+
+@pytest.mark.asyncio
+async def test_take_photo_eperm_strip_grows_extracts_via_clipboard_and_persists(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pb_dir = tmp_path / "Photo Booth Library" / "Pictures"
+    pb_dir.mkdir(parents=True)
+    bip_dir = tmp_path / "Pictures" / "Bip"
+    bip_dir.mkdir(parents=True)
+    _eperm(monkeypatch, pb_dir)
+    wm = WallpaperManager(
+        state_dir=tmp_path / "state",
+        runner=_clip_runner(b"\x89PNG\r\n\x1a\nberlin-selfie"),
+        allowed_roots=[tmp_path],
+    )
+    booth = StripBooth(grows=True)
+    intent = detect_camera_wallpaper_intent("take a picture")
+    assert intent is not None
+    res = await execute_camera_wallpaper_intent(
+        intent,
+        execute_tool_fn=booth.exec,
+        wallpaper_manager=wm,
+        refresh_screen_fn=booth.refresh,
+        sleep_fn=_noop_sleep,
+        photo_search_dirs=[pb_dir, bip_dir],
+        pointer_click_fn=lambda _x, _y: True,
+    )
+    assert res["ok"] is True and res["verified"] is True
+    saved = pathlib.Path(res["photo_path"])
+    assert saved.read_bytes() == b"\x89PNG\r\n\x1a\nberlin-selfie"
+    assert saved.parent == bip_dir.resolve()
+    assert wm.load_last_photo() == saved
+    tools = [t for t, _ in booth.calls]
+    # cmd+c only after the strip proved a new photo and its thumbnail was selected
+    assert tools == ["open_app", "press_keys", "click", "press_keys"]
+    assert booth.calls[2] == ("click", {"ref": "e12"})
+    assert booth.calls[3] == ("press_keys", {"keys": "cmd+c"})
+
+    # "open the latest photo" resolves the extracted copy from last_photo.json
+    open_intent = detect_camera_wallpaper_intent("open the latest photo")
+    assert open_intent is not None
+    r_open = await execute_camera_wallpaper_intent(
+        open_intent,
+        execute_tool_fn=booth.exec,
+        wallpaper_manager=wm,
+        sleep_fn=_noop_sleep,
+        photo_search_dirs=[pb_dir],
+    )
+    assert r_open["ok"] is True and r_open["photo_path"] == str(saved)
+
+
+@pytest.mark.asyncio
+async def test_take_photo_eperm_falls_back_to_capture_window_when_clipboard_empty(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pb_dir = tmp_path / "Photo Booth Library" / "Pictures"
+    pb_dir.mkdir(parents=True)
+    _eperm(monkeypatch, pb_dir)
+    wm = WallpaperManager(
+        state_dir=tmp_path / "state", runner=_clip_runner(None), allowed_roots=[tmp_path]
+    )
+    booth = StripBooth(grows=True)
+
+    async def fake_capture() -> bytes:
+        return b"\x89PNG\r\n\x1a\nwindow-capture-bytes"
+
+    intent = detect_camera_wallpaper_intent("take a photo")
+    assert intent is not None
+    res = await execute_camera_wallpaper_intent(
+        intent,
+        execute_tool_fn=booth.exec,
+        wallpaper_manager=wm,
+        refresh_screen_fn=booth.refresh,
+        sleep_fn=_noop_sleep,
+        photo_search_dirs=[pb_dir],
+        capture_window_fn=fake_capture,
+        pointer_click_fn=lambda _x, _y: True,
+    )
+    assert res["ok"] is True
+    saved = pathlib.Path(res["photo_path"])
+    assert saved.read_bytes() == b"\x89PNG\r\n\x1a\nwindow-capture-bytes"
+    assert wm.load_last_photo() == saved
+
+
+@pytest.mark.asyncio
+async def test_take_photo_eperm_strip_unchanged_fails_and_never_sends_cmd_c(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pb_dir = tmp_path / "Photo Booth Library" / "Pictures"
+    pb_dir.mkdir(parents=True)
+    _eperm(monkeypatch, pb_dir)
+    wm = WallpaperManager(
+        state_dir=tmp_path / "state",
+        runner=_clip_runner(b"\x89PNG\r\n\x1a\nOLD-selection"),
+        allowed_roots=[tmp_path],
+    )
+    booth = StripBooth(grows=False)
+    clicks: list[tuple[float, float]] = []
+    intent = detect_camera_wallpaper_intent("make a picture")
+    assert intent is not None
+    res = await execute_camera_wallpaper_intent(
+        intent,
+        execute_tool_fn=booth.exec,
+        wallpaper_manager=wm,
+        refresh_screen_fn=booth.refresh,
+        sleep_fn=_noop_sleep,
+        photo_search_dirs=[pb_dir],
+        pointer_click_fn=lambda x, y: clicks.append((x, y)) or True,
+    )
+    assert res["ok"] is False and res["photo_path"] is None
+    assert "thumbnail strip" in res["detail"]
+    assert clicks == [(620.0, 720.0)]  # one CGEvent retry
+    assert ("press_keys", {"keys": "cmd+c"}) not in booth.calls
+    assert wm.load_last_photo() is None
+
+
+@pytest.mark.asyncio
+async def test_take_photo_eperm_without_screen_source_fails_honestly(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pb_dir = tmp_path / "Photo Booth Library" / "Pictures"
+    pb_dir.mkdir(parents=True)
+    _eperm(monkeypatch, pb_dir)
+    booth = StripBooth(grows=True)
+    intent = detect_camera_wallpaper_intent("take a photo")
+    assert intent is not None
+    res = await execute_camera_wallpaper_intent(
+        intent,
+        execute_tool_fn=booth.exec,
+        wallpaper_manager=_wm(tmp_path),
+        refresh_screen_fn=None,
+        sleep_fn=_noop_sleep,
+        photo_search_dirs=[pb_dir],
+    )
+    assert res["ok"] is False and "not readable" in res["detail"]
+    assert ("press_keys", {"keys": "cmd+c"}) not in booth.calls
+
+
+@pytest.mark.asyncio
+async def test_take_photo_file_written_late_in_countdown_is_found_without_screen(
+    tmp_path: pathlib.Path,
+) -> None:
+    pb = tmp_path / "pb"
+    pb.mkdir()
+    calls: list[tuple[str, dict[str, Any]]] = []
+    sleeps: list[float] = []
+
+    async def exec_(tool: str, args: dict[str, Any]) -> dict[str, Any]:
+        calls.append((tool, args))
+        return {"ok": True}
+
+    async def countdown_sleep(sec: float) -> None:
+        sleeps.append(sec)
+        if len(sleeps) == 13:  # 0.3 s activation + 12 polls x 0.25 s = the 3 s countdown
+            (pb / "Photo on late.jpg").write_bytes(b"\xff\xd8")
+
+    intent = detect_camera_wallpaper_intent("take a photo")
+    assert intent is not None
+    res = await execute_camera_wallpaper_intent(
+        intent,
+        execute_tool_fn=exec_,
+        wallpaper_manager=_wm(tmp_path),
+        refresh_screen_fn=None,
+        sleep_fn=countdown_sleep,
+        photo_search_dirs=[pb],
+    )
+    assert res["ok"] is True and res["photo_path"].endswith("Photo on late.jpg")
+    assert calls == [("open_app", {"app": "Photo Booth"}), ("press_keys", {"keys": "cmd+t"})]
+    assert sum(sleeps) <= 0.3 + 6.0 + 1e-6
+
+
+@pytest.mark.asyncio
+async def test_take_photo_front_poll_exits_immediately_or_after_one_step(
+    tmp_path: pathlib.Path,
+) -> None:
+    pb = tmp_path / "pb"
+    pb.mkdir()
+    booth = FakePhotoBooth(pb, fires_on="cmd+t")
+    intent = detect_camera_wallpaper_intent("take a photo")
+    assert intent is not None
+
+    slept_fast: list[float] = []
+
+    async def rec_fast(sec: float) -> None:
+        slept_fast.append(sec)
+
+    res = await execute_camera_wallpaper_intent(
+        intent,
+        execute_tool_fn=booth.exec,
+        wallpaper_manager=_wm(tmp_path),
+        refresh_screen_fn=booth.refresh,
+        sleep_fn=rec_fast,
+        photo_search_dirs=[pb],
+    )
+    assert res["ok"] is True and slept_fast == []  # front on first refresh, file on first poll
+
+    n = {"refresh": 0}
+    slept_one: list[float] = []
+
+    async def rec_one(sec: float) -> None:
+        slept_one.append(sec)
+
+    async def second_front() -> dict[str, Any]:
+        n["refresh"] += 1
+        return _pb_screen("Finder" if n["refresh"] == 1 else "Photo Booth")
+
+    res2 = await execute_camera_wallpaper_intent(
+        intent,
+        execute_tool_fn=booth.exec,
+        wallpaper_manager=_wm(tmp_path),
+        refresh_screen_fn=second_front,
+        sleep_fn=rec_one,
+        photo_search_dirs=[pb],
+    )
+    assert res2["ok"] is True and slept_one == [0.1]

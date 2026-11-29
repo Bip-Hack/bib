@@ -2171,9 +2171,13 @@ def default_photo_booth_pictures_dir() -> pathlib.Path:
 
 
 def _snapshot_photo_dirs(dirs: Sequence[pathlib.Path]) -> tuple[PhotoDirSnapshot, bool]:
-    """Return {dir: image names} and whether at least one directory was readable."""
+    """Return {dir: image names} and whether EVERY directory could be listed.
+
+    A directory Photo Booth has not created yet counts as readable (empty). Any other
+    OSError (macOS TCC EPERM on `Photo Booth Library`) makes the file signal unusable.
+    """
     snap: PhotoDirSnapshot = {}
-    readable = False
+    readable = True
     for directory in dirs:
         root = pathlib.Path(directory).expanduser()
         names: set[str] = set()
@@ -2184,14 +2188,43 @@ def _snapshot_photo_dirs(dirs: Sequence[pathlib.Path]) -> tuple[PhotoDirSnapshot
                         continue
                     if pathlib.Path(entry.name).suffix.lower() in ALLOWED_IMAGE_EXTENSIONS:
                         names.add(entry.name)
-            readable = True
         except FileNotFoundError:
-            # Photo Booth creates its library on the first capture: empty but watchable.
-            readable = True
+            pass
         except OSError:
+            readable = False
             continue
         snap[str(root)] = names
     return snap, readable
+
+
+_THUMB_ROLES: frozenset[str] = frozenset({"aximage", "image", "axcell", "cell"})
+
+
+def _photo_booth_thumbnails(snapshot: Any) -> list[Any]:
+    _front, elements = _extract_elements_and_app(snapshot)
+    return [
+        el
+        for el in elements
+        if str(getattr(el, "role", "") or "").strip().lower() in _THUMB_ROLES
+        and _REF_PATTERN.fullmatch(str(getattr(el, "ref", "") or ""))
+    ]
+
+
+def photo_booth_strip_fingerprint(snapshot: Any) -> tuple[int, str]:
+    """Return (thumbnail count, identity of the newest thumbnail) of Photo Booth's strip."""
+    thumbs = _photo_booth_thumbnails(snapshot)
+    if not thumbs:
+        return (0, "")
+    last = thumbs[-1]
+    rect = getattr(last, "rect", None)
+    return (len(thumbs), f"{getattr(last, 'title', '')}|{rect!r}")
+
+
+def _strip_grew(before: tuple[int, str], after: tuple[int, str]) -> bool:
+    """A new photo shows as one more thumbnail, or a different newest one (full strip)."""
+    if after[0] > before[0]:
+        return True
+    return after[0] > 0 and after[0] == before[0] and after[1] != before[1]
 
 
 def _find_new_photo(
@@ -2346,13 +2379,16 @@ async def _execute_take_photo(
     photo_wait_timeout_sec: float,
     photo_poll_interval_sec: float,
     pointer_click_fn: Callable[[float, float], bool] | None,
+    capture_window_fn: CaptureWindowFn | None = None,
 ) -> dict[str, Any]:
     """Take a Photo Booth photo and succeed only when a NEW image file appears.
 
     1. Activate Photo Booth and wait until it is frontmost (its window is then key).
     2. Press Photo Booth's own shortcut cmd+t (File > Take Photo); menu fallback if the
        chord cannot be sent.
-    3. Watch the capture folder for a new file (3 s countdown + margin, ~6 s cap).
+    3. Watch the capture folder for a new file (3 s countdown + margin, ~6 s cap). When the
+       folder is not listable (TCC EPERM), watch the AX thumbnail strip instead and copy the
+       new photo out (select newest thumbnail, cmd+c -> ~/Pictures/Bip, or window capture).
     4. No new file: one real CGEvent click at the shutter button's centre, watch again.
     5. Still nothing: honest failure (`ok: False`) with a raw `detail`.
     """
@@ -2408,21 +2444,41 @@ async def _execute_take_photo(
             shutter_detail or "cmd+t and File > Take Photo both failed",
         )
 
-    if not readable:
-        return _fail(
-            "I pressed the shutter but can't see the photo folder.",
-            "Photo Booth Library/Pictures is not readable (permission denied); "
-            "a new photo cannot be verified",
-        )
-
     max_wait = max(0.0, float(photo_wait_timeout_sec))
     poll = max(0.05, float(photo_poll_interval_sec))
-    captured = await _wait_for_new_photo(
-        baseline, watch_dirs, wm, sleep_fn=sleep_fn, max_wait=max_wait, poll_interval=poll
-    )
+    # File signal when the library is listable; else (TCC EPERM) the AX thumbnail strip.
+    signal = "file" if readable else "ax_strip"
+    if signal == "ax_strip" and refresh_screen_fn is None:
+        return _fail(
+            "I pressed the shutter but can't see the photo folder.",
+            "Photo Booth Library/Pictures not readable (permission denied) and no screen "
+            "source for the thumbnail strip; a new photo cannot be verified",
+        )
+    strip_before = photo_booth_strip_fingerprint(snapshot)
+
+    async def _await_signal() -> pathlib.Path | bool | None:
+        if signal == "file":
+            return await _wait_for_new_photo(
+                baseline, watch_dirs, wm, sleep_fn=sleep_fn, max_wait=max_wait, poll_interval=poll
+            )
+        elapsed = 0.0
+        step = max(poll, 0.25)
+        while True:
+            snap_now = await _call_refresh(refresh_screen_fn)
+            if _strip_grew(strip_before, photo_booth_strip_fingerprint(snap_now)):
+                return True
+            if elapsed >= max_wait:
+                return None
+            wait = min(step, max_wait - elapsed)
+            if wait <= 0.0:
+                return None
+            await sleep_fn(wait)
+            elapsed += wait
+
+    got = await _await_signal()
     attempts = ["cmd+t"]
 
-    if captured is None:
+    if got is None:
         snap = await _call_refresh(refresh_screen_fn) if refresh_screen_fn is not None else snapshot
         center = find_shutter_button_center(snap)
         clicker = pointer_click_fn if pointer_click_fn is not None else post_cgevent_click
@@ -2441,23 +2497,56 @@ async def _execute_take_photo(
             )
             attempts.append("cgevent_click")
             if clicked:
-                captured = await _wait_for_new_photo(
-                    baseline,
-                    watch_dirs,
-                    wm,
-                    sleep_fn=sleep_fn,
-                    max_wait=max_wait,
-                    poll_interval=poll,
-                )
+                got = await _await_signal()
         else:
             attempts.append("no shutter rect for click retry")
 
-    if captured is None:
+    if got is None:
+        where = (
+            ", ".join(str(d) for d in watch_dirs)
+            if signal == "file"
+            else "Photo Booth thumbnail strip (library not readable)"
+        )
         return _fail(
             "Photo Booth didn't snap, the camera seems shy today.",
-            f"No new photo in {', '.join(str(d) for d in watch_dirs)} after "
-            f"{' + '.join(attempts)} (waited {max_wait:.1f}s each)",
+            f"No new photo in {where} after {' + '.join(attempts)} (waited {max_wait:.1f}s each)",
         )
+
+    if isinstance(got, pathlib.Path):
+        captured = got
+    else:
+        # The strip proves a new photo exists; copy it out for "open it / crop it / wallpaper":
+        # select the newest thumbnail, then cmd+c -> ~/Pictures/Bip (or a window capture).
+        tools.append(
+            {"tool": "photo_booth_strip", "args": {}, "ok": True, "detail": "New thumbnail appeared"}
+        )
+        snap_new = await _call_refresh(refresh_screen_fn)
+        thumbs = _photo_booth_thumbnails(snap_new)
+        if thumbs:
+            await _call_tool(
+                execute_tool_fn, "click", {"ref": str(getattr(thumbs[-1], "ref", ""))}, tools
+            )
+            await sleep_fn(0.2)
+        captured = await extract_photo_from_photo_booth(
+            execute_tool_fn=execute_tool_fn,
+            wallpaper_manager=wm,
+            tools=tools,
+            sleep_fn=sleep_fn,
+            dest_dir=_resolve_bip_dest_dir(wm, photo_search_dirs),
+            capture_window_fn=capture_window_fn,
+            activate_photo_booth=False,
+        )
+        if captured is None:
+            return {
+                "ok": True,
+                "verified": True,
+                "action": action,
+                "spoken_ack": intent.spoken_ack or ACK_TAKE_PHOTO,
+                "photo_path": None,
+                "detail": "Photo taken (new thumbnail in Photo Booth) but no copy could be "
+                "extracted for follow-ups (clipboard and window capture empty)",
+                "tools": tools,
+            }
 
     saved_path = wm.save_last_photo(captured)
     return {
@@ -2765,6 +2854,7 @@ async def execute_camera_wallpaper_intent(
             photo_wait_timeout_sec=photo_wait_timeout_sec,
             photo_poll_interval_sec=photo_poll_interval_sec,
             pointer_click_fn=pointer_click_fn,
+            capture_window_fn=capture_window_fn,
         )
 
     if action == "open_photo":
