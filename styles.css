@@ -30,7 +30,7 @@
 }
 
 *, *::before, *::after { box-sizing: border-box; }
-html { -webkit-text-size-adjust: 100%; scroll-padding-top: 32px; background: #000; }
+html { -webkit-text-size-adjust: 100%; -webkit-tap-highlight-color: transparent; scroll-padding-top: 32px; background: #000; }
 body {
   margin: 0;
   background: #000;
@@ -76,11 +76,17 @@ main { overflow: clip; }
 .pill-icon { width: 15px; height: 15px; flex: none; }
 .pill-icon.apple { width: 15px; height: 15px; margin-top: -2px; }
 .pill.light { background: #fff; color: #0c0b0a; }
-.pill.light:hover { background: rgba(255, 255, 255, 0.86); }
 .pill.glass { background: rgba(255, 255, 255, 0.13); color: #fff; -webkit-backdrop-filter: blur(12px); backdrop-filter: blur(12px); }
-.pill.glass:hover { background: rgba(255, 255, 255, 0.2); }
 .pill.dark { background: rgba(255, 255, 255, 0.1); color: #fff; box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.12); }
-.pill.dark:hover { background: rgba(255, 255, 255, 0.16); }
+.pill.light:active { background: rgba(255, 255, 255, 0.86); }
+.pill.glass:active { background: rgba(255, 255, 255, 0.2); }
+.pill.dark:active { background: rgba(255, 255, 255, 0.16); }
+/* hover only where a precise pointer can hover, so taps on phones never leave a stuck state */
+@media (hover: hover) and (pointer: fine) {
+  .pill.light:hover { background: rgba(255, 255, 255, 0.86); }
+  .pill.glass:hover { background: rgba(255, 255, 255, 0.2); }
+  .pill.dark:hover { background: rgba(255, 255, 255, 0.16); }
+}
 
 /* Header */
 .site-header { position: absolute; inset: 0 0 auto; z-index: 50; }
@@ -321,7 +327,7 @@ main { overflow: clip; }
 .slab.yours { background: rgba(255, 231, 200, 0.05); box-shadow: none; outline: 1px dashed rgba(255, 231, 200, 0.6); outline-offset: -1px; }
 .slab.yours .slab-name { color: var(--eye-glow); }
 .slab.yours .slab-note { color: rgba(255, 255, 255, 0.64); }
-@media (hover: hover) { .slab:hover { transform: translateY(-2px); } .slab.yours:hover { outline-style: solid; } }
+@media (hover: hover) and (pointer: fine) { .slab:hover { transform: translateY(-2px); } .slab.yours:hover { outline-style: solid; } }
 
 /* Pricing */
 .pricing { max-width: var(--col); margin: 72px auto 0; padding: 0 24px 36px; scroll-margin-top: 32px; }
@@ -363,7 +369,7 @@ main { overflow: clip; }
   font-weight: 600;
   box-shadow: inset 0 1px rgba(255, 255, 255, 0.45), 0 4px 16px -4px rgba(199, 166, 255, 0.5);
 }
-.pill.iris:hover { filter: brightness(1.08); }
+@media (hover: hover) and (pointer: fine) { .pill.iris:hover { filter: brightness(1.08); } }
 .plan-features { margin-top: 28px; padding-top: 24px; border-top: 1px solid var(--line); }
 .plan[data-plan="brain"] .plan-features { border-top-color: rgba(199, 166, 255, 0.16); }
 .features-lead { font-size: 13px; font-weight: 500; line-height: 20px; color: var(--tx-3); }
@@ -376,6 +382,42 @@ main { overflow: clip; }
 .feature-title { font-size: 13px; font-weight: 500; line-height: 20px; color: #fff; }
 .feature-detail { font-size: 12px; line-height: 1.45; color: var(--tx-3); }
 .pricing-fine { margin-top: 24px; font-size: 13px; color: rgba(255, 255, 255, 0.56); }
+
+/* Hero: the two other systems, quiet under the buttons */
+.hero-alt { margin-top: 12px; padding-inline: 24px; font-size: 13px; color: var(--tx-3); }
+.hero-alt a {
+  display: inline-block;
+  padding: 4px 1px;
+  color: rgba(242, 239, 232, 0.82);
+  text-decoration: underline;
+  text-decoration-color: rgba(242, 239, 232, 0.28);
+  text-underline-offset: 3px;
+  transition: color 0.16s, text-decoration-color 0.16s;
+}
+
+/* Download */
+.download { max-width: var(--col); margin: 72px auto 0; padding-inline: 24px; scroll-margin-top: 32px; }
+.dl-list { margin-top: clamp(28px, 4vw, 40px); border-top: 1px solid rgba(255, 255, 255, 0.09); }
+.dl-row { display: grid; gap: 10px; padding: 20px 0; border-bottom: 1px solid rgba(255, 255, 255, 0.09); }
+@media (min-width: 760px) {
+  .dl-row { grid-template-columns: minmax(0, 3fr) minmax(0, 5fr) auto; align-items: center; gap: 24px; }
+}
+.dl-os { display: flex; align-items: center; gap: 10px; }
+.dl-icon { width: 18px; height: 18px; flex: none; color: var(--bone); }
+.dl-icon.apple { margin-top: -3px; }
+.dl-name { font-size: 15px; font-weight: 500; letter-spacing: -0.01em; color: #fff; }
+.dl-you { display: none; padding: 0 6px; border-radius: 4px; background: rgba(255, 231, 200, 0.12); color: var(--eye-glow); font-size: 11px; font-weight: 500; line-height: 18px; white-space: nowrap; }
+.dl-row[data-current] .dl-you { display: inline-block; }
+.dl-req { max-width: 52ch; font-size: 14px; line-height: 1.5; letter-spacing: -0.011em; color: rgba(242, 239, 232, 0.62); text-wrap: pretty; }
+.dl-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
+.dl-actions .pill { min-width: 132px; }
+.dl-guide { display: inline-flex; align-items: center; min-height: 34px; font-size: 13.5px; color: rgba(255, 255, 255, 0.72); transition: color 0.1s; }
+.download .pricing-fine a { color: rgba(255, 255, 255, 0.82); text-decoration: underline; text-decoration-color: rgba(255, 255, 255, 0.28); text-underline-offset: 3px; }
+@media (hover: hover) and (pointer: fine) {
+  .hero-alt a:hover, .download .pricing-fine a:hover { color: #fff; text-decoration-color: rgba(242, 239, 232, 0.7); }
+  .dl-guide:hover { color: #fff; }
+  .dl-guide:hover .ext { color: rgba(255, 255, 255, 0.6); translate: 1px -1px; }
+}
 
 /* FAQ */
 .faq { display: grid; gap: 28px; max-width: var(--col); margin: 72px auto 0; padding-inline: 24px; scroll-margin-top: 32px; }
@@ -403,9 +445,11 @@ main { overflow: clip; }
 .foot-nav h2 { font-size: 13px; font-weight: 500; line-height: 1; color: rgba(255, 255, 255, 0.54); }
 .foot-nav ul { display: grid; gap: 2px; margin-top: 12px; }
 .foot-nav a, .foot-nav .team li { display: inline-flex; align-items: center; min-height: 28px; font-size: 14px; letter-spacing: -0.005em; color: rgba(255, 255, 255, 0.72); transition: color 0.1s; }
-.foot-nav a:hover { color: #fff; }
 .ext { width: 14px; height: 14px; margin-left: 2px; color: rgba(255, 255, 255, 0.3); transition: color 0.1s, translate 0.16s var(--ease); }
-.foot-nav a:hover .ext { color: rgba(255, 255, 255, 0.6); translate: 1px -1px; }
+@media (hover: hover) and (pointer: fine) {
+  .foot-nav a:hover { color: #fff; }
+  .foot-nav a:hover .ext { color: rgba(255, 255, 255, 0.6); translate: 1px -1px; }
+}
 .foot-base {
   grid-column: 1 / -1;
   display: flex;
@@ -431,7 +475,7 @@ main { overflow: clip; }
 @keyframes slab-in { from { opacity: 0; translate: 0 10px; } to { opacity: 1; translate: 0 0; } }
 
 @media (max-width: 640px) {
-  .bar, .rows, .pricing, .faq, .foot-inner { padding-inline: 16px; }
+  .bar, .rows, .pricing, .download, .faq, .foot-inner { padding-inline: 16px; }
   .stage-window { padding-inline: 12px; }
   .loop-body { padding: 32px 16px 40px; }
   .notch { width: 132px; height: 28px; }

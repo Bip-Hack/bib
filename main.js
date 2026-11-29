@@ -180,6 +180,42 @@
     });
   }
 
+  // Downloads: the primary button follows the visitor's OS; the other two become the secondary links.
+  // The release URLs live once, on the rows in #download. Phones and unknown systems keep the Mac default.
+  const systems = {
+    mac: { name: "Mac", icon: "#i-apple" },
+    windows: { name: "Windows", icon: "#i-windows" },
+    linux: { name: "Linux", icon: "#i-linux" },
+  };
+  const ua = navigator.userAgent;
+  const platform = (navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || "";
+  const os = /Android|iPhone|iPad|iPod/i.test(ua) ? "mac"
+    : /win/i.test(platform) || /Windows NT/.test(ua) ? "windows"
+    : (/linux/i.test(platform) || /Linux|X11|CrOS/.test(ua)) && !/Android/i.test(ua) ? "linux"
+    : "mac";
+  const fileFor = (key) => document.querySelector(`.dl-row[data-os="${key}"] .pill`);
+  if (fileFor(os)) {
+    const { name, icon } = systems[os];
+    document.querySelectorAll("[data-dl]").forEach((link) => {
+      link.href = fileFor(os).href;
+      link.querySelector("use").setAttribute("href", icon);
+      link.querySelector(".pill-icon").classList.toggle("apple", os === "mac");
+      link.querySelector("[data-dl-label]").textContent = `Download for ${name}`;
+    });
+    document.querySelectorAll("[data-os-name]").forEach((el) => { el.textContent = name; });
+    const others = Object.keys(systems).filter((key) => key !== os);
+    document.querySelectorAll("[data-alt]").forEach((link, i) => {
+      link.href = fileFor(others[i]).href;
+      link.textContent = systems[others[i]].name;
+    });
+    document.querySelectorAll(".dl-row").forEach((row) => {
+      const current = row.dataset.os === os;
+      row.toggleAttribute("data-current", current);
+      row.querySelector(".pill").classList.toggle("light", current);
+      row.querySelector(".pill").classList.toggle("dark", !current);
+    });
+  }
+
   // Entrances fire once, when a group is a fifth visible.
   const enter = new IntersectionObserver((entries) => {
     entries.forEach((entry) => {

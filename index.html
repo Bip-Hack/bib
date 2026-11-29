@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>BIP - the voice agent that lives in your notch</title>
-<meta name="description" content="BIP is a voice agent for the Mac. It lives in the notch, drives your apps through Accessibility and acts in 259 ms with Wi-Fi off. Distilled on Distil Labs for $7.10.">
+<meta name="description" content="BIP is a voice agent for the Mac. It lives in the notch, drives your apps through Accessibility and acts in 259 ms with Wi-Fi off. Distilled on Distil Labs for $7.10. Also on Windows and Linux.">
 <meta name="theme-color" content="#000000">
 <meta name="color-scheme" content="dark">
 <meta property="og:title" content="BIP - the voice agent that lives in your notch">
@@ -21,6 +21,8 @@
 <svg width="0" height="0" style="position:absolute" aria-hidden="true">
   <symbol id="i-apple" viewBox="0 0 24 24"><path fill="currentColor" d="M12.152 6.896c-.948 0-2.415-1.078-3.96-1.04-2.04.027-3.91 1.183-4.961 3.014-2.117 3.675-.546 9.103 1.519 12.09 1.013 1.454 2.208 3.09 3.792 3.039 1.52-.065 2.09-.987 3.935-.987 1.831 0 2.35.987 3.96.948 1.637-.026 2.676-1.48 3.676-2.948 1.156-1.688 1.636-3.325 1.662-3.415-.039-.013-3.182-1.221-3.22-4.857-.026-3.04 2.48-4.494 2.597-4.559-1.429-2.09-3.623-2.324-4.39-2.376-2-.156-3.675 1.09-4.61 1.09zM15.53 3.83c.843-1.012 1.4-2.427 1.245-3.83-1.207.052-2.662.805-3.532 1.818-.78.896-1.454 2.338-1.273 3.714 1.338.104 2.715-.688 3.559-1.701"/></symbol>
   <symbol id="i-github" viewBox="0 0 24 24"><path fill="currentColor" d="M12 .297c-6.63 0-12 5.373-12 12 0 5.303 3.438 9.8 8.205 11.385.6.113.82-.258.82-.577 0-.285-.01-1.04-.015-2.04-3.338.724-4.042-1.61-4.042-1.61C4.422 18.07 3.633 17.7 3.633 17.7c-1.087-.744.084-.729.084-.729 1.205.084 1.838 1.236 1.838 1.236 1.07 1.835 2.809 1.305 3.495.998.108-.776.417-1.305.76-1.605-2.665-.3-5.466-1.332-5.466-5.93 0-1.31.465-2.38 1.235-3.22-.135-.303-.54-1.523.105-3.176 0 0 1.005-.322 3.3 1.23.96-.267 1.98-.399 3-.405 1.02.006 2.04.138 3 .405 2.28-1.552 3.285-1.23 3.285-1.23.645 1.653.24 2.873.12 3.176.765.84 1.23 1.91 1.23 3.22 0 4.61-2.805 5.625-5.475 5.92.42.36.81 1.096.81 2.22 0 1.606-.015 2.896-.015 3.286 0 .315.21.69.825.57C20.565 22.092 24 17.592 24 12.297c0-6.627-5.373-12-12-12"/></symbol>
+  <symbol id="i-windows" viewBox="0 0 24 24"><path fill="currentColor" d="M3 3h8.5v8.5H3zM12.5 3H21v8.5h-8.5zM3 12.5h8.5V21H3zM12.5 12.5H21V21h-8.5z"/></symbol>
+  <symbol id="i-linux" viewBox="0 0 16 16"><rect x="1.75" y="2.75" width="12.5" height="10.5" rx="2.25" fill="none" stroke="currentColor" stroke-width="1.4"/><path fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" d="M4.75 6.25 6.5 8l-1.75 1.75M8.5 10h2.75"/></symbol>
   <symbol id="i-check" viewBox="0 0 16 16"><path fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" d="M3.5 8.5l3 3 6-7"/></symbol>
   <symbol id="i-ext" viewBox="0 0 16 16"><path fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" d="M6 4.5h5.5V10M11.2 4.8 4.5 11.5"/></symbol>
 </svg>
@@ -46,9 +48,10 @@
       <h1 id="headline" class="hero-headline">The voice agent that lives in your <em>notch</em>.</h1>
       <p class="hero-description"><span class="strong">Acts in 259 ms with Wi-Fi off.</span> Say “Hey BIP” and it drives your apps through Accessibility. Your voice and your screen never leave the Mac.</p>
       <div class="hero-cta">
-        <a class="pill light" href="https://github.com/Bip-Hack/bip#quickstart"><svg class="pill-icon apple" aria-hidden="true"><use href="#i-apple"/></svg>Download for Mac</a>
+        <a class="pill light" data-dl href="https://github.com/Bip-Hack/bip/releases/download/v1.0.0/BIP-1.0.0-macOS.zip"><svg class="pill-icon apple" aria-hidden="true"><use href="#i-apple"/></svg><span data-dl-label>Download for Mac</span></a>
         <a class="pill glass" href="https://github.com/Bip-Hack/bip" target="_blank" rel="noopener"><svg class="pill-icon" aria-hidden="true"><use href="#i-github"/></svg>View on GitHub</a>
       </div>
+      <p class="hero-alt">Also on <a data-alt href="https://github.com/Bip-Hack/bip/releases/download/v1.0.0/BIP-1.0.0-Windows.zip">Windows</a> and <a data-alt href="https://github.com/Bip-Hack/bip/releases/download/v1.0.0/BIP-1.0.0-Linux.tar.gz">Linux</a> · <a href="#download">All downloads</a></p>
     </section>
 
     <figure class="stage-window">
@@ -175,10 +178,10 @@
     <h2 id="pricing-title" class="rows-title"><span class="strong">The whole bill.</span></h2>
     <div class="plans">
       <article class="plan" data-plan="free" style="--i:0" aria-labelledby="plan-free">
-        <div class="plan-head"><h3 class="plan-name" id="plan-free">BIP for Mac</h3></div>
+        <div class="plan-head"><h3 class="plan-name" id="plan-free">BIP for <span data-os-name>Mac</span></h3></div>
         <p class="plan-price"><span class="amount">$0</span></p>
-        <p class="plan-note">Everything runs on your Mac. No account, no subscription, no per-command meter.</p>
-        <div class="plan-cta"><a class="pill light" href="https://github.com/Bip-Hack/bip#quickstart"><svg class="pill-icon apple" aria-hidden="true"><use href="#i-apple"/></svg>Download for Mac</a></div>
+        <p class="plan-note">Everything runs on your computer. No account, no subscription, no per-command meter.</p>
+        <div class="plan-cta"><a class="pill light" data-dl href="https://github.com/Bip-Hack/bip/releases/download/v1.0.0/BIP-1.0.0-macOS.zip"><svg class="pill-icon apple" aria-hidden="true"><use href="#i-apple"/></svg><span data-dl-label>Download for Mac</span></a></div>
         <div class="plan-features">
           <p class="features-lead">Includes</p>
           <ul>
@@ -209,12 +212,44 @@
     <p class="pricing-fine">For scale: its teacher, Gemini 4 Neon, costs $27.15 per 1,000 commands. BIP costs $0.</p>
   </section>
 
+  <section class="download" id="download" aria-labelledby="download-title">
+    <h2 id="download-title" class="rows-title"><span class="strong">Get BIP.</span> Free and open source, the same engine and firewall on every system.</h2>
+    <ul class="dl-list">
+      <li class="dl-row" data-os="mac">
+        <div class="dl-os"><svg class="dl-icon apple" aria-hidden="true"><use href="#i-apple"/></svg><h3 class="dl-name">macOS</h3><span class="dl-you">Your system</span></div>
+        <p class="dl-req">Apple silicon, macOS 26. The installer builds and signs Bip.app with the Xcode command line tools.</p>
+        <div class="dl-actions">
+          <a class="pill light" href="https://github.com/Bip-Hack/bip/releases/download/v1.0.0/BIP-1.0.0-macOS.zip" aria-label="Download BIP for macOS, zip">Download .zip</a>
+          <a class="dl-guide" href="https://github.com/Bip-Hack/bip#quickstart" target="_blank" rel="noopener" aria-label="macOS setup guide (opens in a new tab)">Setup guide<svg class="ext" aria-hidden="true"><use href="#i-ext"/></svg></a>
+        </div>
+      </li>
+      <li class="dl-row" data-os="windows">
+        <div class="dl-os"><svg class="dl-icon" aria-hidden="true"><use href="#i-windows"/></svg><h3 class="dl-name">Windows</h3><span class="dl-you">Your system</span></div>
+        <p class="dl-req">Windows 11 x64 with an NVIDIA GPU. One setup command, then one command to start.</p>
+        <div class="dl-actions">
+          <a class="pill dark" href="https://github.com/Bip-Hack/bip/releases/download/v1.0.0/BIP-1.0.0-Windows.zip" aria-label="Download BIP for Windows, zip">Download .zip</a>
+          <a class="dl-guide" href="https://github.com/Bip-Hack/bip/blob/integration/docs/WINDOWS.md" target="_blank" rel="noopener" aria-label="Windows setup guide (opens in a new tab)">Setup guide<svg class="ext" aria-hidden="true"><use href="#i-ext"/></svg></a>
+        </div>
+      </li>
+      <li class="dl-row" data-os="linux">
+        <div class="dl-os"><svg class="dl-icon" aria-hidden="true"><use href="#i-linux"/></svg><h3 class="dl-name">Linux</h3><span class="dl-you">Your system</span></div>
+        <p class="dl-req">First-class on Ubuntu 24.04, X11 or Wayland. Uses an NVIDIA GPU when there is one, the CPU otherwise.</p>
+        <div class="dl-actions">
+          <a class="pill dark" href="https://github.com/Bip-Hack/bip/releases/download/v1.0.0/BIP-1.0.0-Linux.tar.gz" aria-label="Download BIP for Linux, tar.gz">Download .tar.gz</a>
+          <a class="dl-guide" href="https://github.com/Bip-Hack/bip/blob/integration/docs/LINUX.md" target="_blank" rel="noopener" aria-label="Linux setup guide (opens in a new tab)">Setup guide<svg class="ext" aria-hidden="true"><use href="#i-ext"/></svg></a>
+        </div>
+      </li>
+    </ul>
+    <p class="pricing-fine">Every download is the full source at <a href="https://github.com/Bip-Hack/bip/releases/tag/v1.0.0" target="_blank" rel="noopener">release 1.0.0</a>, with an INSTALL.txt inside.</p>
+  </section>
+
   <section class="faq" id="faq" aria-labelledby="faq-title">
     <h2 id="faq-title" class="rows-title"><span class="strong">Questions and answers.</span></h2>
     <dl class="faq-list">
       <div class="faq-item"><dt>What is BIP?</dt><dd>BIP is a voice agent for the Mac. Say “Hey BIP” or hold a key, speak, and it acts on your apps through macOS Accessibility. It lives in the notch and runs a small model distilled on Distil Labs, locally on Apple silicon.</dd></div>
       <div class="faq-item"><dt>Does anything leave my Mac?</dt><dd>Not in the core loop. Speech to text, the action model and the firewall all run on the Mac, and BIP keeps working with Wi-Fi off. Online research is optional and off by default; when it is on, outbound queries pass a PII scrubber first.</dd></div>
       <div class="faq-item"><dt>Which Macs does it run on?</dt><dd>Apple silicon Macs, M1 and newer. 16 GB of RAM is recommended: everything loaded at once takes about 7 GB.</dd></div>
+      <div class="faq-item"><dt>Does it run on Windows or Linux?</dt><dd>Yes. The Windows 11 and Linux builds run the same engine, the same Distil-trained 2B model and the same firewall; only the platform layer changes. Windows reads the screen through UI Automation and needs an NVIDIA GPU. Linux uses AT-SPI, is first-class on Ubuntu 24.04 and falls back to the CPU without an NVIDIA GPU. The notch is Mac only; elsewhere BIP lives in a small panel.</dd></div>
       <div class="faq-item"><dt>What can BIP control?</dt><dd>35 apps by name plus any installed app, 30 web services in your own browser profile and 28 System Settings panes. Dark mode, Wi-Fi, Bluetooth, volume and timers fit in one sentence: “dark mode, volume twenty-five, five minute timer”.</dd></div>
       <div class="faq-item"><dt>How was the model trained?</dt><dd>On Distil Labs: 27 jobs and 10 student models over five iterations, $7.10 in total. Gemini 4 Neon wrote the training set as the teacher. The shipped Qwen3.5-2B student scores 85.9% against the teacher's 83.9% on 192 held-out rows, and answers 23x faster.</dd></div>
       <div class="faq-item"><dt>Can it do something I didn't ask for?</dt><dd>Normal actions show what BIP is about to press and wait for you. Payments, deletes, sends and anything that looks like a prompt injection freeze red behind a confirmation, and a spoken “yes” can't skip it. The model can only emit calls from 21 typed tools; there is no shell.</dd></div>
@@ -229,9 +264,9 @@
   <div class="foot-inner">
     <div class="foot-brand">
       <a class="brand" href="#top" aria-label="BIP home"><img src="assets/bip-mark.svg" alt="" width="28" height="28"><span class="wordmark">BIP</span></a>
-      <p class="foot-line">A voice agent for Apple silicon Macs that never sends your screen anywhere.</p>
+      <p class="foot-line">A voice agent for Apple silicon Macs, Windows and Linux that never sends your screen anywhere.</p>
       <div class="foot-cta">
-        <a class="pill light" href="https://github.com/Bip-Hack/bip#quickstart"><svg class="pill-icon apple" aria-hidden="true"><use href="#i-apple"/></svg>Download for Mac</a>
+        <a class="pill light" data-dl href="https://github.com/Bip-Hack/bip/releases/download/v1.0.0/BIP-1.0.0-macOS.zip"><svg class="pill-icon apple" aria-hidden="true"><use href="#i-apple"/></svg><span data-dl-label>Download for Mac</span></a>
         <a class="pill dark" href="https://github.com/Bip-Hack/bip" target="_blank" rel="noopener"><svg class="pill-icon" aria-hidden="true"><use href="#i-github"/></svg>View on GitHub</a>
       </div>
     </div>
@@ -244,6 +279,7 @@
           <li><a href="#speed">Speed</a></li>
           <li><a href="#safety">Safety</a></li>
           <li><a href="#loop">How it works</a></li>
+          <li><a href="#download">Download</a></li>
           <li><a href="#faq">FAQ</a></li>
         </ul>
       </div>
@@ -268,7 +304,7 @@
     </nav>
     <div class="foot-base">
       <span>© 2026 BIP · Built at Big Berlin Hack</span>
-      <span class="foot-meta"><span>Version 1.0.4</span><span>Distil Labs · Going Offline</span></span>
+      <span class="foot-meta"><span>Version 1.0.0</span><span>Distil Labs · Going Offline</span></span>
     </div>
   </div>
 </footer>
