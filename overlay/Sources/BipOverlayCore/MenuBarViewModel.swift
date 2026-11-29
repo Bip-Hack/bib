@@ -39,6 +39,13 @@ public enum BipMascotCatalog {
             menuDisplayName: "Placeholder",
             isSwitchable: false
         ),
+        // Opt-in only (`BIP_MASCOT=loaf`): the team's Loaf cat with live eyes; not in the style cycle.
+        MascotCatalogDescriptor(
+            id: "loaf",
+            displayName: "Loaf (team cat)",
+            menuDisplayName: "Loaf",
+            isSwitchable: false
+        ),
     ]
 
     public static var switchableIDs: [String] {

@@ -47,7 +47,8 @@ public struct LaunchConfig: Sendable, Equatable {
     }
 
     /// Parses command-line flags. Environment switches (`BIP_OVERLAY_MASCOT=0`, `BIP_OVERLAY_BUBBLES=0`,
-    /// `BIP_OVERLAY_MENUBAR=0`, `BIP_OVERLAY_MASCOT_ID=<id>`, `BIP_OVERLAY_HUD=1`) change the companion UI
+    /// `BIP_OVERLAY_MENUBAR=0`, `BIP_OVERLAY_MASCOT_ID=<id>` or its short alias `BIP_MASCOT=<id>`, e.g. `loaf`,
+    /// `BIP_OVERLAY_HUD=1`) change the companion UI
     /// without touching the launcher script; an explicit flag wins over the environment.
     public static func parse(arguments: [String], environment: [String: String] = [:]) -> LaunchConfig {
         var socketPath = UISocketClient.defaultSocketPath
@@ -58,7 +59,8 @@ public struct LaunchConfig: Sendable, Equatable {
         var menuBarEnabled = envFlag(environment["BIP_OVERLAY_MENUBAR"]) ?? true
         var mascotEnabled = envFlag(environment["BIP_OVERLAY_MASCOT"]) ?? true
         var speechBubblesEnabled = envFlag(environment["BIP_OVERLAY_BUBBLES"]) ?? true
-        var mascotRendererID = environment["BIP_OVERLAY_MASCOT_ID"].flatMap { $0.isEmpty ? nil : $0 }
+        var mascotRendererID = (environment["BIP_OVERLAY_MASCOT_ID"].flatMap { $0.isEmpty ? nil : $0 })
+            ?? (environment["BIP_MASCOT"].flatMap { $0.isEmpty ? nil : $0 })
         var hudPillEnabled = envFlag(environment["BIP_OVERLAY_HUD"]) ?? false
         var snapshotDirectory: String?
 
@@ -165,7 +167,7 @@ public struct LaunchConfig: Sendable, Equatable {
 
         Environment:
           BIP_OVERLAY_MASCOT=0 | BIP_OVERLAY_BUBBLES=0 | BIP_OVERLAY_MENUBAR=0 | BIP_OVERLAY_HUD=1
-          BIP_OVERLAY_MASCOT_ID=<id>
+          BIP_OVERLAY_MASCOT_ID=<id> | BIP_MASCOT=<id> (dot, switchback, loaf)
         """
     }
 }

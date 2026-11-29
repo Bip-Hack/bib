@@ -321,6 +321,12 @@ final class MenuBarViewModelTests: XCTestCase {
         XCTAssertEqual(fromEnv.mascotRendererID, "comet")
         XCTAssertEqual(LaunchConfig.parse(arguments: ["BipOverlay", "--mascot=pixel"], environment: env).mascotRendererID, "pixel")
         XCTAssertTrue(LaunchConfig.parse(arguments: ["BipOverlay"], environment: ["BIP_OVERLAY_MASCOT": "maybe"]).mascotEnabled)
+        // `BIP_MASCOT` is the short alias; the long name and an explicit flag still win; unset keeps the default.
+        XCTAssertEqual(LaunchConfig.parse(arguments: ["BipOverlay"], environment: ["BIP_MASCOT": "loaf"]).mascotRendererID, "loaf")
+        XCTAssertEqual(LaunchConfig.parse(arguments: ["BipOverlay"], environment: ["BIP_MASCOT": "loaf", "BIP_OVERLAY_MASCOT_ID": "dot"]).mascotRendererID, "dot")
+        XCTAssertEqual(LaunchConfig.parse(arguments: ["BipOverlay", "--mascot", "switchback"], environment: ["BIP_MASCOT": "loaf"]).mascotRendererID, "switchback")
+        XCTAssertNil(LaunchConfig.parse(arguments: ["BipOverlay"], environment: ["BIP_MASCOT": ""]).mascotRendererID)
+        XCTAssertNil(LaunchConfig.parse(arguments: ["BipOverlay"], environment: [:]).mascotRendererID)
 
         for flag in ["--no-mascot", "--no-bubbles", "--no-menu-bar", "--mascot <id>", "--hud-pill", "--snapshot <dir>"] {
             XCTAssertTrue(LaunchConfig.usageText.contains(flag), "usage must document \(flag)")
@@ -379,11 +385,15 @@ final class MenuBarViewModelTests: XCTestCase {
         XCTAssertEqual(BipMascotCatalog.resolve(nil), dot)
         XCTAssertEqual(BipMascotCatalog.resolve("nonexistent"), dot)
         XCTAssertEqual(BipMascotCatalog.resolve("placeholder").id, "placeholder")
+        XCTAssertEqual(BipMascotCatalog.resolve(" LOAF ").id, "loaf")
+        XCTAssertEqual(BipMascotCatalog.defaultID, "dot")
+        XCTAssertFalse(BipMascotCatalog.switchableIDs.contains("loaf"), "loaf is opt-in only, never in the style cycle")
 
         // Cycling alternates cleanly between dot and switchback.
         XCTAssertEqual(BipMascotCatalog.nextSwitchableID(after: "dot"), "switchback")
         XCTAssertEqual(BipMascotCatalog.nextSwitchableID(after: "switchback"), "dot")
         XCTAssertEqual(BipMascotCatalog.nextSwitchableID(after: "placeholder"), "dot")
+        XCTAssertEqual(BipMascotCatalog.nextSwitchableID(after: "loaf"), "dot")
     }
 
     func testMascotStyleInitialIDPrefersCLIOverUserDefaultsAndFallsBackToDot() throws {
