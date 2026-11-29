@@ -426,6 +426,7 @@ public struct BibSettings: Codable, Equatable, Sendable {
     public var hotkeyBehavior: BibHotkeyBehavior = .auto
     public var launchAtLogin: Bool = false
     public var placement: BibPlacement = .notch
+    public var screenEdgeGlowEnabled: Bool = true
 
     // Voice
     public var language: BibLanguage = .en
@@ -479,6 +480,7 @@ public struct BibSettings: Codable, Equatable, Sendable {
         hotkeyBehavior = value(.hotkeyBehavior, defaults.hotkeyBehavior)
         launchAtLogin = value(.launchAtLogin, defaults.launchAtLogin)
         placement = value(.placement, defaults.placement)
+        screenEdgeGlowEnabled = value(.screenEdgeGlowEnabled, defaults.screenEdgeGlowEnabled)
         language = value(.language, defaults.language)
         micDeviceUID = value(.micDeviceUID, defaults.micDeviceUID)
         speakReplies = value(.speakReplies, defaults.speakReplies)

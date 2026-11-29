@@ -165,48 +165,62 @@ struct BibGlassPanelView: View {
     // MARK: - Panel shell
 
     private var isAttached: Bool { presentation.isAttachedToNotch }
-    private var hidesEyes: Bool { presentation.isAttachedToNotch || presentation.notchCarriesEyes }
+    private var hidesEyes: Bool { presentation.notchCarriesEyes }
+
+    private var adaptiveGlassParams: BipAdaptiveGlassParameters {
+        BipAdaptiveGlassParameters.resolve(
+            backdropLuminance: state.backdropLuminance,
+            isWeldedToBezel: isAttached,
+            reduceTransparency: reduceTransparency
+        )
+    }
 
     @ViewBuilder
     private func panelBody(radius: CGFloat) -> some View {
-        let shape = BipPanelShape(cornerRadius: radius, ear: isAttached ? 12 : 0)
+        let shape = BipPanelShape(cornerRadius: radius, ear: 0, flatTop: isAttached)
         ZStack {
-            BibGlassBackground(reduceTransparency: reduceTransparency)
+            BipNotchToGlassBackground(
+                edge: .top,
+                isWeldedToBezel: isAttached,
+                solidNotchFraction: isAttached ? 0.08 : 0.0,
+                backdropLuminance: state.backdropLuminance,
+                backdropTint: state.backdropTint,
+                reduceTransparency: reduceTransparency,
+                blurInsets: EdgeInsets(top: isAttached ? 16 : 0, leading: 0, bottom: 0, trailing: 0),
+                cornerRadius: radius
+            )
 
             if phase.showsWaveform && !isBarMode {
                 // Kept clear of the rounded corners and faded at both ends, so the glow never
                 // runs into (and gets cut by) the corner curve.
-                // Live test: hugging the bottom edge, the glow was cut flat by the panel's edge.
-                // It now floats between the speaker and keyboard buttons and fades out top and
-                // bottom, so nothing touches an edge.
                 BibEdgeWaveformView(phase: phase, reduceMotion: reduceMotion)
-                    .frame(height: 44)
+                    .frame(height: 48)
                     .mask(
                         LinearGradient(
                             stops: [
                                 .init(color: .clear, location: 0),
-                                .init(color: .black, location: 0.2),
-                                .init(color: .black, location: 0.86),
+                                .init(color: .black, location: 0.18),
+                                .init(color: .black, location: 0.88),
                                 .init(color: .clear, location: 1)
                             ],
                             startPoint: .top,
                             endPoint: .bottom
                         )
                     )
-                    .padding(.horizontal, max(radius * 0.7, 64))
+                    .padding(.horizontal, max(radius * 0.7, 60))
                     .mask(
                         LinearGradient(
                             stops: [
                                 .init(color: .clear, location: 0),
-                                .init(color: .black, location: 0.18),
-                                .init(color: .black, location: 0.82),
+                                .init(color: .black, location: 0.16),
+                                .init(color: .black, location: 0.84),
                                 .init(color: .clear, location: 1)
                             ],
                             startPoint: .leading,
                             endPoint: .trailing
                         )
                     )
-                    .padding(.bottom, 14)
+                    .padding(.bottom, 12)
                     .frame(maxHeight: .infinity, alignment: .bottom)
                     .transition(.opacity)
             }
@@ -220,11 +234,18 @@ struct BibGlassPanelView: View {
             }
         }
         .clipShape(shape)
-        // The flared top corners sit outside the frame; fill them with the same black.
-        .background(shape.fill(BipInk.ink0))
-        .overlay(BibGlassRim(shape: shape, isDanger: isDangerApproval, fadesTop: isAttached))
+        .overlay(
+            BipIridescentRim(
+                shape: shape,
+                weldedEdge: isAttached ? .top : nil,
+                isFlowing: phase.showsWaveform || session.isStreamingBibTurn,
+                isDanger: isDangerApproval,
+                lineWidth: 1.25,
+                innerGlowWidth: 6.5
+            )
+        )
         .compositingGroup()
-        .shadow(color: .black.opacity(0.30), radius: 24, y: 12)
+        .shadow(color: .black.opacity(0.32), radius: 26, y: 12)
         .shadow(color: .black.opacity(0.18), radius: 3, y: 1)
         .animation(reduceMotion ? BibPanelMotion.reduced : .easeInOut(duration: 0.35), value: phase.showsWaveform)
     }
@@ -380,14 +401,12 @@ struct BibGlassPanelView: View {
             .help(session.isExpanded ? "Shrink" : "Expand")
         }
         .overlay(alignment: .top) {
-            // Keep BIP's eyes dead-center in the panel even when the right-side Clear pill appears.
-            if !hidesEyes {
-                Button(action: actions.tapMic) {
-                    BibPanelAvatar(mood: eyeMood, size: 36, reduceMotion: reduceMotion)
-                }
-                .buttonStyle(.plain)
-                .help(state.isVoiceListening ? "Stop listening" : "Talk to BIP")
+            // Keep BIP's Loaf avatar dead-center at the crown of the glass panel.
+            Button(action: actions.tapMic) {
+                BibPanelAvatar(mood: eyeMood, size: 38, reduceMotion: reduceMotion)
             }
+            .buttonStyle(.plain)
+            .help(state.isVoiceListening ? "Stop listening" : "Talk to BIP")
         }
         .padding(.horizontal, metrics.controlInset)
         .padding(.top, metrics.controlInset)
@@ -451,7 +470,8 @@ struct BibGlassPanelView: View {
                 text: turn.text,
                 reveal: turn.reveal,
                 isError: turn.isError,
-                fontSize: session.isExpanded ? 17.5 : 16.5
+                fontSize: session.isExpanded ? 17.5 : 16.5,
+                textShadowOpacity: adaptiveGlassParams.textShadowOpacity
             )
             .padding(.top, previous?.role == .user ? 34 : 14)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -482,8 +502,8 @@ struct BibGlassPanelView: View {
         }()
         let iconName = isOnline ? "cloud.fill" : (isOfflineFallback ? "wifi.slash" : "lock.fill")
         // BIP language: local answers stay quiet, online ones read brighter, an offline fallback is amber.
-        let tintColor: Color = isOnline ? BipInk.bone : (isOfflineFallback ? BipInk.think : BipInk.mute)
-        let bgColor: Color = isOfflineFallback ? BipInk.think.opacity(0.10) : BipInk.ink2
+        let tintColor: Color = isOnline ? Color.white.opacity(0.95) : (isOfflineFallback ? BipInk.think : Color.white.opacity(0.82))
+        let bgColor: Color = isOfflineFallback ? BipInk.think.opacity(0.16) : Color.black.opacity(0.30)
 
         return HStack(spacing: 6) {
             Image(systemName: iconName)
@@ -494,7 +514,7 @@ struct BibGlassPanelView: View {
             if let latency = state.latencyMs {
                 Text(verbatim: BibAnswerText.latencyLabel(milliseconds: latency))
                     .font(.system(size: 11.5, weight: .medium, design: .monospaced))
-                    .foregroundStyle(BipInk.faint)
+                    .foregroundStyle(Color.white.opacity(0.56))
             }
         }
         .foregroundStyle(tintColor)
@@ -503,7 +523,7 @@ struct BibGlassPanelView: View {
         .background(
             Capsule(style: .continuous)
                 .fill(bgColor)
-                .overlay(Capsule(style: .continuous).strokeBorder(BipInk.line, lineWidth: 0.5))
+                .overlay(Capsule(style: .continuous).strokeBorder(Color.white.opacity(0.15), lineWidth: 0.6))
         )
     }
 
@@ -577,8 +597,8 @@ struct BibGlassPanelView: View {
                 .frame(height: metrics.controlDiameter)
                 .background(
                     Capsule(style: .continuous)
-                        .fill(BipInk.ink2)
-                        .overlay(Capsule(style: .continuous).strokeBorder(BipInk.line, lineWidth: 0.5))
+                        .fill(Color.black.opacity(0.30))
+                        .overlay(Capsule(style: .continuous).strokeBorder(Color.white.opacity(0.15), lineWidth: 0.6))
                 )
                 .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .trailing)))
             } else {
@@ -673,6 +693,8 @@ struct BipPanelShape: InsettableShape {
     var cornerRadius: CGFloat
     /// Concave flare at the top corners; 0 means an ordinary rounded rectangle.
     var ear: CGFloat = 0
+    /// True when aligned flush under the top notch bridge (sharp top corners, rounded bottom).
+    var flatTop: Bool = false
     var insetAmount: CGFloat = 0
 
     var animatableData: AnimatablePair<CGFloat, CGFloat> {
@@ -686,6 +708,15 @@ struct BipPanelShape: InsettableShape {
     func path(in rect: CGRect) -> Path {
         let r = rect.insetBy(dx: insetAmount, dy: insetAmount)
         let corner = max(0, min(cornerRadius, r.width / 2, r.height / 2))
+        if flatTop && ear <= 0.5 {
+            return UnevenRoundedRectangle(
+                topLeadingRadius: 0,
+                bottomLeadingRadius: corner,
+                bottomTrailingRadius: corner,
+                topTrailingRadius: 0,
+                style: .continuous
+            ).path(in: r)
+        }
         guard ear > 0.5 else {
             return RoundedRectangle(cornerRadius: corner, style: .continuous).path(in: r)
         }
@@ -744,13 +775,18 @@ struct BibGlassMaterialView: NSViewRepresentable {
     func updateNSView(_ nsView: NSVisualEffectView, context: Context) {}
 }
 
-/// BIP's one material: liquid black, the same black as the notch. No frost, no gradients;
-/// light comes only from BIP's eyes.
+/// Frosted dark glass background for standalone settings and floating glass surfaces.
 struct BibGlassBackground: View {
     var reduceTransparency: Bool = false
 
     var body: some View {
-        BipInk.ink0
+        BipNotchToGlassBackground(
+            edge: .top,
+            isWeldedToBezel: false,
+            solidNotchFraction: 0,
+            backdropLuminance: 0.25,
+            reduceTransparency: reduceTransparency
+        )
     }
 }
 
@@ -830,14 +866,14 @@ private struct BibGlassCircleBody<Label: View>: View {
 
     private var glyphColor: Color {
         if isActive { return theme.accent }
-        if isDimmed { return BipInk.mute }
-        return BipInk.bone.opacity(isHovered ? 1 : 0.82)
+        if isDimmed { return Color.white.opacity(0.55) }
+        return Color.white.opacity(isHovered ? 0.98 : 0.88)
     }
 
     private var fillColor: Color {
-        if isActive { return theme.accent.opacity(0.14) }
-        if isPressed { return BipInk.ink3 }
-        return isHovered ? BipInk.ink3 : BipInk.ink2
+        if isActive { return theme.accent.opacity(0.20) }
+        if isPressed { return Color.white.opacity(0.22) }
+        return Color.white.opacity(isHovered ? 0.16 : 0.11)
     }
 }
 
@@ -891,28 +927,98 @@ private struct BibCapsuleLook: ViewModifier {
 
 // MARK: - Avatar
 
-/// BIP's lidded eyes at the top of the panel. The panel is the same black as the notch, so
-/// only the eyes show; while listening they follow the live microphone level.
+/// BIP's Loaf avatar at the crown of the glass panel, cradled in a soft Apple-Intelligence-style
+/// iridescent aura orb that swells gently with the live microphone level while listening.
 struct BibPanelAvatar: View {
     let mood: BipMood
     let size: CGFloat
     let reduceMotion: Bool
 
+    @Environment(\.bipEyeTheme) private var theme
+    @Environment(\.bipSnapshotTime) private var snapshotTime
+
     var body: some View {
-        BipEyes(
-            mood: mood,
-            eyeHeight: size * 0.46,
-            levelProvider: mood == .listening ? { BibAudioLevelMeter.shared.level() } : nil,
-            isLive: !reduceMotion
-        )
-        .frame(width: size * 1.8, height: size)
+        ZStack {
+            if mood == .danger {
+                Circle()
+                    .fill(
+                        RadialGradient(
+                            colors: [BipInk.danger.opacity(0.45), .clear],
+                            center: .center,
+                            startRadius: 2,
+                            endRadius: size * 0.85
+                        )
+                    )
+                    .frame(width: size * 1.65, height: size * 1.65)
+            } else if !reduceMotion && snapshotTime == nil && mood.isActive {
+                TimelineView(.animation(minimumInterval: 1.0 / 60.0)) { timeline in
+                    let t = timeline.date.timeIntervalSinceReferenceDate
+                    let mic = mood == .listening ? BibAudioLevelMeter.shared.level() : 0.15
+                    iridescentOrb(time: t, boost: mic)
+                }
+            } else {
+                iridescentOrb(time: snapshotTime ?? 1.4, boost: mood == .listening ? 0.35 : 0.08)
+            }
+
+            if mood == .listening && !reduceMotion && snapshotTime == nil {
+                TimelineView(.animation(minimumInterval: 1.0 / 60.0)) { _ in
+                    let mic = BibAudioLevelMeter.shared.level()
+                    loafBuddy
+                        .scaleEffect(1.0 + mic * 0.11)
+                }
+            } else {
+                loafBuddy
+            }
+        }
+        .frame(width: size * 1.25, height: size)
         .contentShape(Rectangle())
+    }
+
+    private func iridescentOrb(time: Double, boost: Double) -> some View {
+        let spin = Angle.degrees((time * 42.0).truncatingRemainder(dividingBy: 360.0))
+        let scale = 1.0 + boost * 0.22
+        return ZStack {
+            Circle()
+                .fill(
+                    AngularGradient(
+                        gradient: Gradient(stops: BipIridescentPalette.stops(theme: theme, intensity: 0.85)),
+                        center: .center,
+                        angle: spin
+                    )
+                )
+                .frame(width: size * 1.18 * scale, height: size * 1.18 * scale)
+                .blur(radius: size * 0.26)
+                .opacity(0.42 + boost * 0.28)
+
+            Circle()
+                .strokeBorder(
+                    AngularGradient(
+                        gradient: Gradient(stops: BipIridescentPalette.stops(theme: theme, intensity: 0.9)),
+                        center: .center,
+                        angle: spin
+                    ),
+                    lineWidth: 1.1
+                )
+                .frame(width: size * 1.04 * scale, height: size * 1.04 * scale)
+                .opacity(0.48 + boost * 0.25)
+        }
+    }
+
+    private var loafBuddy: some View {
+        PlovGhostBuddyView(
+            size: size,
+            tracksGlobalCursor: false,
+            animateContinuously: !reduceMotion,
+            moodOverride: mood,
+            levelProvider: mood == .listening ? { BibAudioLevelMeter.shared.level() } : nil
+        )
+        .clipShape(Circle())
     }
 }
 
 // MARK: - Conversation pieces
 
-/// The question as a dark rounded bubble with a small tail at the bottom right.
+/// The question as a dark smoked-glass bubble with a small tail at the bottom right.
 struct BibUserBubble: View {
     let text: String
     let isLive: Bool
@@ -921,10 +1027,10 @@ struct BibUserBubble: View {
         Group {
             if isLive {
                 Text("Listening…")
-                    .foregroundStyle(BipInk.mute)
+                    .foregroundStyle(Color.white.opacity(0.58))
             } else {
                 Text(text)
-                    .foregroundStyle(BipInk.bone)
+                    .foregroundStyle(Color.white.opacity(0.96))
             }
         }
         .font(.system(size: 15, weight: .medium))
@@ -935,7 +1041,11 @@ struct BibUserBubble: View {
         .padding(.vertical, 10)
         .background(
             BibBubbleShape()
-                .fill(BipInk.ink2)
+                .fill(Color.black.opacity(0.38))
+                .overlay(
+                    BibBubbleShape()
+                        .stroke(Color.white.opacity(0.14), lineWidth: 0.6)
+                )
         )
         .contentTransition(.opacity)
         .animation(.easeOut(duration: 0.16), value: text)
@@ -971,6 +1081,7 @@ struct BibRevealingText: View {
     let reveal: BibTextReveal
     let isError: Bool
     let fontSize: CGFloat
+    var textShadowOpacity: Double = 0.28
 
     @State private var settledCompletion: TimeInterval = -.infinity
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -1044,6 +1155,7 @@ struct BibRevealingText: View {
                     .font(.system(size: fontSize, weight: .regular))
                     .kerning(-0.2)
                     .lineSpacing(fontSize * 0.13)
+                    .shadow(color: .black.opacity(textShadowOpacity), radius: 3, y: 1)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -1051,7 +1163,7 @@ struct BibRevealingText: View {
     }
 
     private var textColor: Color {
-        isError ? Color(bipHex: 0xFF8A93) : BipInk.bone
+        isError ? Color(bipHex: 0xFF8A93) : Color.white.opacity(0.97)
     }
 
     private func attributed(_ paragraph: Paragraph, at now: TimeInterval) -> AttributedString {
@@ -1167,46 +1279,48 @@ struct BibEdgeWaveformView: View {
         fill.addLine(to: CGPoint(x: 0, y: size.height))
         fill.closeSubpath()
 
-        // One light: the crest glows in BIP's eye color only.
+        // Iridescent prism gradient harmonized with BIP's eye theme.
         let tint = Gradient(colors: [
-            theme.glow.opacity(0.0),
+            Color(red: 0.42, green: 0.88, blue: 1.00).opacity(0.0),
+            Color(red: 0.42, green: 0.88, blue: 1.00),
+            Color(red: 0.56, green: 0.58, blue: 1.00),
+            Color(red: 0.88, green: 0.56, blue: 1.00),
             theme.glow,
-            theme.core,
-            theme.glow,
-            theme.glow.opacity(0.0)
+            Color(red: 0.50, green: 0.96, blue: 0.88),
+            Color(red: 0.42, green: 0.88, blue: 1.00).opacity(0.0)
         ])
-        let shift = CGFloat((time * 0.06).truncatingRemainder(dividingBy: 1.0)) * size.width
+        let shift = CGFloat((time * 0.12).truncatingRemainder(dividingBy: 1.0)) * size.width * 0.35
 
         canvas.blendMode = .plusLighter
 
-        // Light wash rising from the bottom edge.
+        // Prism light wash rising softly from the bottom edge.
         canvas.fill(
             fill,
             with: .linearGradient(
-                Gradient(colors: [theme.glow.opacity(0.22), theme.glow.opacity(0.0)]),
+                Gradient(colors: [Color(red: 0.62, green: 0.82, blue: 1.00).opacity(0.28), theme.glow.opacity(0.0)]),
                 startPoint: CGPoint(x: 0, y: size.height),
                 endPoint: CGPoint(x: 0, y: size.height - maxRise)
             )
         )
 
-        // Wide soft glow along the crest.
+        // Wide soft iridescent glow along the crest.
         var glow = canvas
         glow.addFilter(.blur(radius: 9))
         glow.stroke(
             crest,
-            with: .linearGradient(tint, startPoint: CGPoint(x: -shift * 0.2, y: 0), endPoint: CGPoint(x: size.width - shift * 0.2, y: 0)),
-            style: StrokeStyle(lineWidth: 6, lineCap: .round, lineJoin: .round)
+            with: .linearGradient(tint, startPoint: CGPoint(x: -shift, y: 0), endPoint: CGPoint(x: size.width + shift, y: 0)),
+            style: StrokeStyle(lineWidth: 6.5, lineCap: .round, lineJoin: .round)
         )
 
-        // Crisp bright crest line.
+        // Crisp bright pearl crest line.
         canvas.stroke(
             crest,
             with: .linearGradient(
-                Gradient(colors: [theme.core.opacity(0), theme.core.opacity(0.9), theme.core.opacity(0)]),
+                Gradient(colors: [.white.opacity(0), .white.opacity(0.94), .white.opacity(0)]),
                 startPoint: .zero,
                 endPoint: CGPoint(x: size.width, y: 0)
             ),
-            style: StrokeStyle(lineWidth: 1.4, lineCap: .round, lineJoin: .round)
+            style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round)
         )
     }
 }

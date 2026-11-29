@@ -55,6 +55,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     private var dockInNotchItem: NSMenuItem?
     private var floatingWindowItem: NSMenuItem?
     private var simulateNotchItem: NSMenuItem?
+    private var screenEdgeGlowItem: NSMenuItem?
     private var notchEdgeItems: [NotchEdge: NSMenuItem] = [:]
     private var demoBeamItem: NSMenuItem?
     private var nextTeachStepItem: NSMenuItem?
@@ -377,6 +378,15 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         menu.addItem(simulateNotch)
         simulateNotchItem = simulateNotch
 
+        let edgeGlow = NSMenuItem(
+            title: "Screen-Edge Glow",
+            action: #selector(handleToggleScreenEdgeGlow),
+            keyEquivalent: ""
+        )
+        edgeGlow.target = self
+        menu.addItem(edgeGlow)
+        screenEdgeGlowItem = edgeGlow
+
         menu.addItem(.separator())
 
         let demoBeam = NSMenuItem(
@@ -560,6 +570,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
 
         simulateNotchItem?.state = state.simulateNotch ? .on : .off
         simulateNotchItem?.isHidden = state.hasHardwareNotch
+        screenEdgeGlowItem?.state = state.isScreenEdgeGlowEnabled ? .on : .off
 
         demoBeamItem?.title = state.isDemoPreviewActive
             ? "Next Demo Beam State (\(state.beamMode.label))"
@@ -1185,6 +1196,10 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     @objc private func handleSelectNotchDock() { onSelectDockMode(.notch) }
     @objc private func handleSelectFloatingWindow() { onSelectDockMode(.floating) }
     @objc private func handleToggleSimulateNotch() { onToggleSimulateNotch() }
+    @objc private func handleToggleScreenEdgeGlow() {
+        state.isScreenEdgeGlowEnabled.toggle()
+        state.onScreenEdgeGlowPreferenceDidChange?(state.isScreenEdgeGlowEnabled)
+    }
     @objc private func handleToggleNotchExpand() { onToggleNotchExpand() }
     @objc private func handleSelectNotchEdge(_ sender: NSMenuItem) {
         guard let raw = sender.representedObject as? String, let edge = NotchEdge(rawValue: raw) else { return }

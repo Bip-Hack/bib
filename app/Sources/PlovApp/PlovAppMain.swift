@@ -44,6 +44,7 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
     private var engineClient: PlovEngineClient?
     private var globalClickThroughMonitor: Any?
     private var notchProofRunner: NotchProofRunner?
+    private var liveVerifyRunner: BipLiveVerifyRunner?
     private var openSettingsObserver: NSObjectProtocol?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -53,6 +54,7 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
         // Apply persisted user preferences cleanly at launch.
         state.isVoiceEnabled = settingsStore.settings.speakReplies
         state.isSpicyMode = settingsStore.settings.spicyMode
+        state.isScreenEdgeGlowEnabled = settingsStore.settings.screenEdgeGlowEnabled
         switch settingsStore.settings.placement {
         case .notch:
             state.dockMode = .notch
@@ -279,6 +281,12 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
         settingsStore.onSpicyModeChanged = { [weak self] spicy in
             self?.state.applyPersonaAndTierStatus(spicyMode: spicy)
         }
+        settingsStore.onScreenEdgeGlowChanged = { [weak self] enabled in
+            self?.state.isScreenEdgeGlowEnabled = enabled
+        }
+        state.onScreenEdgeGlowPreferenceDidChange = { [weak settingsStore] enabled in
+            settingsStore?.absorbExternalScreenEdgeGlowState(enabled: enabled)
+        }
         settingsStore.onHandoffStatusChanged = { [weak self] handoff, isOnline in
             self?.state.cloudHandoffStatus = handoff
             self?.state.networkIsOnline = isOnline
@@ -457,6 +465,16 @@ final class PlovAppDelegate: NSObject, NSApplicationDelegate {
            ) {
             notchProofRunner = runner
             runner.start()
+        }
+
+        if let verifyRunner = BipLiveVerifyRunner(
+               state: state,
+               notchController: notchController,
+               glassPanelController: glassPanelController,
+               environment: ProcessInfo.processInfo.environment
+           ) {
+            liveVerifyRunner = verifyRunner
+            verifyRunner.start()
         }
 
         // `BIB_OPEN_SETTINGS=general|voice|models|personality|safety|privacyPartners|history|info`

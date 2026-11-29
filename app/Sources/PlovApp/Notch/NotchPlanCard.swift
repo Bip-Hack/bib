@@ -12,6 +12,7 @@ struct NotchPlanCard: View {
     let actions: BibNotchActions
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.notchRendersSettled) private var rendersSettled
     @Environment(\.bipEyeTheme) private var theme
     @State private var revealed = false
@@ -24,16 +25,24 @@ struct NotchPlanCard: View {
     var body: some View {
         let shape = NotchCardShape(direction: direction, cornerRadius: 20)
         ZStack {
-            shape.fill(Color.black)
-            shape.stroke(
-                LinearGradient(
-                    colors: plan.isSerious
-                        ? [BipInk.danger.opacity(0.9), BipInk.danger.opacity(0.5)]
-                        : [.white.opacity(0.15), .white.opacity(0.05)],
-                    startPoint: .top,
-                    endPoint: .bottom
-                ),
-                lineWidth: plan.isSerious ? 1 : 0.75
+            BipNotchToGlassBackground(
+                edge: .top,
+                isWeldedToBezel: false,
+                solidNotchFraction: 0,
+                backdropLuminance: 0.26,
+                reduceTransparency: reduceTransparency,
+                blurInsets: shape.contentInsets,
+                cornerRadius: 20
+            )
+            .clipShape(shape)
+
+            BipIridescentRim(
+                shape: shape,
+                weldedEdge: nil,
+                isFlowing: !plan.isSerious,
+                isDanger: plan.isSerious,
+                lineWidth: plan.isSerious ? 1.3 : 1.0,
+                innerGlowWidth: 5.0
             )
             content
                 .padding(.horizontal, 16)

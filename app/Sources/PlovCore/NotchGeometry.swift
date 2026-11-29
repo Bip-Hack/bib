@@ -292,7 +292,7 @@ public enum NotchLayout {
         if edge.isVertical {
             return NotchPlacement.panelSize(edge: edge, length: 460, depth: 440)
         }
-        return NotchPlacement.panelSize(edge: edge, length: 560, depth: 400)
+        return NotchPlacement.panelSize(edge: edge, length: 680, depth: 400)
     }
 
     public static func bodySize(

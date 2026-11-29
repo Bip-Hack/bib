@@ -44,6 +44,13 @@ struct BipNotchSettingsCard: View {
                 }
             }
             BipHairline()
+            BipSettingsRow(title: "Edge glow", detail: nil) {
+                BipToggle(isOn: state.isScreenEdgeGlowEnabled, label: "Screen-edge glow") {
+                    state.isScreenEdgeGlowEnabled.toggle()
+                    state.onScreenEdgeGlowPreferenceDidChange?(state.isScreenEdgeGlowEnabled)
+                }
+            }
+            BipHairline()
             BipSettingsRow(title: "Eye color", detail: state.eyeTheme.displayName) {
                 BipThemePicker(selection: state.eyeTheme) { theme in
                     state.eyeTheme = theme
