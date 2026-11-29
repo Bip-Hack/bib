@@ -330,15 +330,12 @@ bib/
 
 ---
 
-## Team & Credits
+## Team & Licenses
 
 Built at **Big Berlin Hack 2026** by Alan Yuldashev, Andrii Boiko, Batu, and Youssef.
 
-- **Notch architecture** adapted from [codenotch](https://github.com/vinzdg/codenotch) (MIT).
-- **Local Whisper dictation subsystem** adapted from [Handy](https://github.com/cjpais/Handy) (MIT) and [whisper.cpp](https://github.com/ggml-org/whisper.cpp) (MIT).
-- **Menu bar companion shell & overlay pattern** modeled on [clicky](https://github.com/farzaa/clicky) (MIT) and [bot-avatars / border-beam](https://github.com/Jakubantalik/Libraries.dev) (MIT).
 - **Base models & offline voice:** Qwen (Apache-2.0, fine-tuned with Distil Labs), Gradium Phonon (Apache-2.0), and Whisper `ggml-large-v3-turbo` (MIT).
-- Full license texts for every third-party project are preserved in [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
+- **Third-party notices:** All open-source MIT attributions, upstream links, and full license texts are listed in [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
 
 ## License
 

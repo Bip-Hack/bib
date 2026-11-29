@@ -93,7 +93,7 @@ export function Install() {
         </a>
         <div className="colophon">
           <span>BIP. Built for Big Berlin Hack 2026, Distil Labs “Going Offline” track.</span>
-          <span>MIT licensed. Inspired by Clicky and codenotch (both MIT).</span>
+          <span>MIT licensed. See THIRD_PARTY_NOTICES.md for open-source attributions.</span>
         </div>
       </footer>
     </>

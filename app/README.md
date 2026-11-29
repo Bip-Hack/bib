@@ -1,14 +1,14 @@
 # `app/` — Bib macOS Desktop Shell (Swift 6 + AppKit + SwiftUI)
 
-Clean, zero-Xcode-conflict Swift Package (`macOS 14+`, Swift 6) inspired by [farzaa/clicky](https://github.com/farzaa/clicky) (MIT) and [libraries.dev/beam](https://libraries.dev/beam) (MIT).
+Clean, zero-Xcode-conflict Swift Package (`macOS 14+`, Swift 6). See [`THIRD_PARTY_NOTICES.md`](../THIRD_PARTY_NOTICES.md) for MIT third-party attributions.
 
 It runs as a lightweight menu-bar (`LSUIElement` / `.accessory`) desktop shell with six integrated native surfaces:
 
-0. **Bib's Hardware Notch & Any-Edge Dock (default home, `Notch/`)** — a black notch welded to the MacBook camera cutout or any edge of any display, adapted from [vinzdg/codenotch](https://github.com/vinzdg/codenotch) (MIT). Folds invisibly when idle, peeks on hover, shows the live voice stage (listening waveform, thinking, speaking, Clear pill), and docks the plan-preview approval card (`The plan` / `You'll get` / `Do it · Adjust · No`).
+0. **Bib's Hardware Notch & Any-Edge Dock (default home, `Notch/`)** — a black notch welded to the MacBook camera cutout or any edge of any display. Folds invisibly when idle, peeks on hover, shows the live voice stage (listening waveform, thinking, speaking, Clear pill), and docks the plan-preview approval card (`The plan` / `You'll get` / `Do it · Adjust · No`).
 1. **Translucent Glass Panel (`BibGlassPanelController.swift`, `BibGlassPanelView.swift`)** — morphs directly out of the notch seam for typed/spoken answers, follow-ups, inline approvals, and crimson 2FA safety holds.
 2. **Native Control Room (`ControlRoom/`)** — replaces the browser HUD with a native SwiftUI workspace for live conversation, Base-vs-Bib compare scoreboard, Teach Mode step tracking, 6-digit 2FA keypad, eye-color themes (`Porcelain`, `Ice`, `Ember`), and embedded ClickHouse `chDB` stats.
 3. **Native Settings + Optional Cloud Brain (`BibSettingsView.swift`, `BibKeychainStore.swift`)** — compact dark frosted-glass Settings window with macOS Keychain-backed optional Cloud Brain (OFF by default; automatic Wi-Fi offline fallback & resume), Offline-Only Mode, Browser Mode controls, and local model inventory.
-4. **Local Whisper Dictation (`DictationController.swift`, `DictationWhisperEngine.swift`, `ReliablePasteController.swift`)** — adapted from [cjpais/Handy](https://github.com/cjpais/Handy) (MIT) and [ggml-org/whisper.cpp](https://github.com/ggml-org/whisper.cpp) (MIT). Supervised warm `whisper-server` on Metal (`ggml-large-v3-turbo`), smoothed pre-roll/hangover VAD, zero LLM calls unless a Bib wake phrase is spoken, and clipboard-preserving paste.
+4. **Local Whisper Dictation (`DictationController.swift`, `DictationWhisperEngine.swift`, `ReliablePasteController.swift`)** — supervised warm `whisper-server` on Metal (`ggml-large-v3-turbo`), smoothed pre-roll/hangover VAD, zero LLM calls unless a Bib wake phrase is spoken, and clipboard-preserving paste.
 5. **Per-`NSScreen` Click-Through `OverlayWindow` (`.screenSaver`, `ignoresMouseEvents = true`)** — renders 60 fps shader-free `TimelineView + AngularGradient` Border Beams, glowing target `AXFrame` highlights, Teach Mode arrows/rings/spotlights, Spatial Lasso ink, Base-vs-Bib compare markers, and interactive vector drawings (`DrawingOverlayView.swift`). (`BuddyPanel.swift` remains available via `PLOV_DOCK_MODE=floating`.)
 
 ---

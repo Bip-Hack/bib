@@ -5,10 +5,10 @@
 ## Project Overview
 
 Plov is a **macOS Desktop-first, 100% offline AI cursor buddy** built for Big Berlin Hack 2026.
-It adapts the clean menu bar companion pattern of [HeyClicky](https://github.com/farzaa/clicky) (MIT) and replaces cloud dependencies with a local Apple Silicon pipeline:
+It runs as a menu bar companion powered by a local Apple Silicon pipeline (see `THIRD_PARTY_NOTICES.md` for MIT attributions):
 
-- **macOS App (`app/`)**: SwiftPM (`Package.swift`, macOS 14+) menu bar-only (`LSUIElement=true`) SwiftUI + AppKit app. Draggable floating `BuddyPanel` (`NSPanel` + transparent `WKWebView` hosting `buddy-ui/?mode=overlay`) and per-`NSScreen` click-through `OverlayWindow` rendering 60fps `BorderBeam` + `AXFrame` highlights.
-- **Buddy UI (`buddy-ui/`)**: React + Vite + TypeScript UI using `bot-avatars` (with live Outfit Studio) and `border-beam` (state-coded Ocean/Amber/Crimson/Emerald), supporting both `:5173` full preview and `?mode=overlay`.
+- **macOS App (`app/`)**: SwiftPM (`Package.swift`, macOS 14+) menu bar-only (`LSUIElement=true`) SwiftUI + AppKit app. Hardware notch dock, translucent glass panel, native Control Room, Settings + Keychain Cloud Brain, local Whisper dictation, draggable floating `BuddyPanel`, and per-`NSScreen` click-through `OverlayWindow` rendering 60fps `BorderBeam` + `AXFrame` highlights.
+- **Buddy UI (`buddy-ui/`)**: React + Vite + TypeScript web panel and overlay supporting both `:5173` full preview and `?mode=overlay`.
 - **Local Engine (`engine/` + `start-sample.sh`)**: Persistent Python 3.12 daemon (`127.0.0.1:8765`) + compiled Swift `ax_helper.swift` (`plov-ax`) hosting local Metal `llama-server` (`:8080`, strict JSON schema), open `skills/*.json` plugin loader, embedded `chDB`, hybrid Gradium Voice, and Vonage Verify v2 2FA gating.
 - **Distil Pipeline (`distil/`)**: Distil Labs fine-tuning (`visual_task: false`, `task: question-answering`, `output_is_json: true`), PEFT LoRA -> GGUF / merged GGUF conversion, and reproducible held-out evals comparing Base vs. Distilled models.
 - **Web (`web/`)**: Demo showcase page.
@@ -23,7 +23,7 @@ Phase 2 / stretch only: iPhone `MultipeerConnectivity` remote. Keep Desktop rock
 2. **Batched Accessibility Capture**: Always use batched `AXUIElementCopyMultipleAttributeValues` with bounded BFS node budgets (e.g., 150 nodes). Never do unbatched recursive AX DFS across large Chrome/Electron trees.
 3. **Strict Compact JSON Actions**: Every local SLM decision call uses `enable_thinking: false` and `--json-schema` / OpenAI-compatible `response_format` JSON schema enforcement (only the lazy 8B planner for Teach Mode and multi-step plans thinks first, with a bounded per-request `thinking_budget_tokens`). Keep MVP schemas tight (5–6 fields, ~45 tokens -> ~400 ms full valid JSON) and parse with standard `JSONDecoder` - avoid fragile partial-JSON SSE hacks.
 4. **Dual-Mode Base-vs-Distil Client**: `PlovSLMClient` must support **both** `llama-server` `POST /lora-adapters` (`scale: 0.0` vs `1.0`) AND a 2-port fallback (`:8080` Base / `:8081` Distil) in case `Qwen3.5-0.8B` requires a merged GGUF.
-5. **Border Beam Restraint (`libraries.dev/beam`)**: Smoke-compile `BorderBeamKit` in Xcode / signed `xcodebuild` early and keep a 25-line `TimelineView + AngularGradient` fallback ready. Cap at **max 2 simultaneous beams** (active window + target `AXFrame`, zero idle full-5K shader) so Metal GPU stays clear for `llama-server`.
+5. **Border Beam Restraint**: Keep the shader-free `TimelineView + AngularGradient` implementation and cap at **max 2 simultaneous beams** (active window + target `AXFrame`, zero idle full-5K shader) so Metal GPU stays clear for `llama-server`.
 6. **Persistent `chDB` Process**: Never spawn a fresh Python subprocess per `chDB` query (`import chdb` takes ~5s). Keep `chDB` (and persistent `stockfish 19` UCI + `python-chess`) inside the single `engine/` Python 3.12 daemon so queries execute in ~2-5 ms.
 7. **Hybrid Gradium Voice**: Use Gradium Realtime Voice API when online (satisfies partner challenge requirement) and fall back seamlessly to local Gradium Phonon (`ptts`, `gradium/phonon-31m-en`, Apache 2.0) when offline.
 8. **Parallel Distil Student Safety Net**: Always train a standard dense `Qwen3-0.6B` or `Qwen3-1.7B` alongside `Qwen3.5-0.8B` so GGUF/LoRA conversion has a zero-risk fallback.
@@ -43,7 +43,7 @@ Phase 2 / stretch only: iPhone `MultipeerConnectivity` remote. Keep Desktop rock
 
 ## Code Style & Conventions
 
-### General Clarity (HeyClicky Style)
+### General Clarity
 - Optimize for clarity over cleverness. Anyone joining mid-hackathon should understand a file in 30 seconds.
 - Use descriptive, explicit variable and method names. Avoid single-letter names outside trivial loop counters.
 - Keep comments focused on **why** (especially AppKit bridging, TCC quirks, and offline fallbacks), not narrating obvious syntax.
