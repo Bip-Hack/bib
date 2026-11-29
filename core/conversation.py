@@ -544,7 +544,7 @@ def dedupe_repeated_sentence(text: str) -> str:
 JOKES: tuple[str, ...] = (
     "Why did the Mac go to therapy? Too many unresolved windows.",
     "My cursor and I broke up. It kept pointing at other things.",
-    "I'm a fluffy blue ball. My only natural enemy is the vacuum cleaner.",
+    "I live in your notch. My only natural enemy is a full-screen video.",
     "Why do hackers love dark mode? Light attracts bugs.",
     "I asked the Wi-Fi for commitment. It said it needed more space.",
     "A hackathon is a sleepover where the snacks are energy drinks and the ghost stories are bugs.",
@@ -553,7 +553,7 @@ JOKES: tuple[str, ...] = (
     "There are ten kinds of people. Those who get binary and those who don't.",
     "My favorite workout? Dragging windows between two monitors.",
     "Why was the computer cold? It left its windows open.",
-    "I'm round, blue and fluffy. Basically a cloud with ambition.",
+    "I'm two eyes and a lot of opinions. Basically a cloud that stayed home.",
     "The Mac fan just turned on. Even it thinks this demo is hot.",
     "I don't have bugs. I have surprise features.",
     "Undo is my favorite time machine. It works on everything except my jokes.",
@@ -563,40 +563,40 @@ JOKES: tuple[str, ...] = (
     "I tried to roll away from work. Turns out the Dock is very sticky.",
     "Why did the screenshot win an award? It really captured the moment.",
     "A tab walked into a bar. Forty more tabs opened behind it.",
-    "Being a fluffy ball is great. Every bad day, I just bounce back.",
+    "Living in a notch is great. Every bad day, I just blink it away.",
     "Why did the developer go broke? He spent all his cache.",
-    "The cloud is just someone else's computer. I'm just someone else's fluff.",
+    "The cloud is just someone else's computer. I'm just your computer, being cute.",
     "I asked Spotlight for the meaning of life. It found forty-two files.",
     "Why did the Wi-Fi and the router split up? Strong signal, zero connection.",
-    "Judges love me. I'm small, blue, and I never crash during demos. Mostly.",
+    "Judges love me. I'm small, offline, and I never crash during demos. Mostly.",
     "My cardio is spinning the beach ball. Fifteen seconds, every day.",
     "Why did the keyboard sleep so well? It had two shifts off.",
-    "I put my fluff on airplane mode. Now I'm a cloud.",
+    "I put myself on airplane mode. Still here. Still judging your tabs.",
 )
 SMALL_TALK: tuple[tuple[str, str, tuple[str, str, str]], ...] = (
     # (key, regex over the normalized utterance, three playful variants <= 15 words)
     ("how_are_you", r"how\s+(?:are|r)\s+(?:you|u|ya)(?:\s+doing)?(?:\s+today)?|how(?:'s|\s+is)\s+it\s+going|how\s+do\s+you\s+feel",
-     ("Fluffy and fully charged. You?", "Rolling along nicely, thanks for asking!", "Better now that you're talking to me.")),
+     ("Living my best life in your notch. Free rent, great view. You?", "Honestly? Great. No Wi-Fi, no drama. How about you?", "Two eyes, zero bugs, one favorite human. Pretty good day!")),
     ("whats_up", r"what(?:'s|\s+is)\s+up|sup|wassup|what's\s+new",
      ("Just hovering here, waiting for your next idea.", "The cursor, mostly. What can I do?", "Not much, just keeping your windows in line.")),
     ("are_you_ok", r"are\s+you\s+(?:ok|okay|alright|all\s+right|fine|there|alive)",
-     ("Totally fine. A little fluffy, but fine.", "All systems bouncy!", "I'm great. Just counting your open tabs.")),
+     ("Totally fine. Just blinking professionally.", "All systems blinky!", "I'm great. Just counting your open tabs.")),
     ("like_me", r"do\s+you\s+(?:like|love)\s+me|you\s+like\s+me",
      ("Like you? You're my favorite human on this Mac.", "Obviously. You're the one who talks to me.", "More than I like closing windows. And I love that.")),
     ("who_are_you", r"who\s+are\s+you|what\s+are\s+you",
-     ("I'm Bip, a fluffy blue helper living on your Mac.", "Bip! Small, blue, offline, and here to help.", "Your Mac's fluffiest assistant. Call me Bip.")),
+     ("I'm Bip. Two eyes in your notch, a tiny brain on your Mac, zero cloud.", "Bip! I run your Mac by voice, and I never phone home.", "Bip. Your Mac's tiny sidekick. I click so you don't have to.")),
     ("name", r"what(?:'s|\s+is)\s+your\s+name|do\s+you\s+have\s+a\s+name",
-     ("I'm Bip. Short, round, easy to remember.", "Bip. Like a beep, but fluffier.", "The name's Bip. Bip the helper.")),
+     ("I'm Bip. Short name, big eyes.", "Bip. Like a beep, but with opinions.", "The name's Bip. Notch resident, part-time comedian.")),
     ("good_job", r"good\s+(?:job|work|boy|girl|bip)|well\s+done|nice\s+(?:job|work|one)|great\s+(?:job|work)|you(?:'re|\s+are)\s+(?:great|awesome|amazing|the\s+best)",
-     ("Thanks! I'll be insufferable for at least a minute.", "Teamwork! You talk, I click.", "Aw, my fluff is blushing.")),
+     ("Thanks! I'll be insufferable for at least a minute.", "Teamwork! You talk, I click.", "Stop it, my eyes are glowing.")),
     ("funny", r"you(?:'re|\s+are)\s+(?:so\s+|really\s+|very\s+)?funny|that(?:'s|\s+was)\s+(?:so\s+)?funny|lol|haha+",
      ("I try! My jokes run offline, so zero lag.", "Thanks, I've been practicing on the Trash.", "Comedy is all timing. And decent Wi-Fi.")),
     ("love_you", r"i\s+love\s+you|love\s+you(?:\s+bip)?",
-     ("Aww, I love you too. In a strictly fluffy way.", "Careful, I might start purring.", "Right back at you, human.")),
+     ("Aww, I love you too. In a strictly offline way.", "Careful, I might start purring.", "Right back at you, human.")),
     ("stupid", r"you(?:'re|\s+are)\s+(?:so\s+|really\s+)?(?:stupid|dumb|an?\s+idiot|useless)",
-     ("Fair. My brain is mostly fluff. Wink.", "Hey, I'm a ball with a to-do list. Be gentle. Wink.", "True, but I'm the cute kind of stupid. Wink.")),
+     ("Fair. My brain is two billion parameters of vibes. Wink.", "Hey, I'm two eyes with a to-do list. Be gentle. Wink.", "True, but I'm the cute kind of stupid. Wink.")),
     ("suck", r"you\s+suck|you(?:'re|\s+are)\s+(?:bad|terrible|the\s+worst)",
-     ("Ouch! I'll roll into a corner and improve.", "Noted. Filing that under feedback, gently.", "Harsh! Tell me what to fix and I'll try.")),
+     ("Ouch! I'll sulk in the notch and improve.", "Noted. Filing that under feedback, gently.", "Harsh! Tell me what to fix and I'll try.")),
 )
 _JOKE_RE = re.compile(
     r"(?:(?:can|could|would)\s+you\s+)?(?:tell|make|say|give)\s+(?:me\s+|us\s+)?(?:a\s+|another\s+|one\s+more\s+|some\s+)?"
@@ -626,7 +626,8 @@ class SmallTalk:
 
     @staticmethod
     def _key(utterance: str) -> str:
-        s = _normalize(utterance)
+        s = re.sub(r"[?!.,;:]+", " ", _normalize(utterance))  # "How are you?" / "Who are you, Bip?"
+        s = re.sub(r"\s+", " ", s).strip()
         s = re.sub(r"^(?:(?:hey|hi|so|um|uh|ok|okay|well|bip|and)\s+)+", "", s).strip()
         return re.sub(r"\s+(?:please|bip|now|again)$", "", s).strip()
 

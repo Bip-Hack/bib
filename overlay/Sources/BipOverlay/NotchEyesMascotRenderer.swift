@@ -2,8 +2,8 @@ import BipOverlayCore
 import SwiftUI
 
 /// The team's latest look (Bip-Hack/bib notch UI): a black notch with only BIP's live eyes, no body.
-/// The eyes are the ported `BipEyesCanvas`; the notch is drawn here (flat top, rounded bottom, like
-/// the MacBook's hardware notch). The mascot panel stays draggable as before.
+/// The eyes are the ported `BipEyesCanvas` and the outline is the team's own `NotchShape` (both copied from
+/// Bip-Hack/bib). The mascot panel stays draggable as before.
 ///
 /// State map: idle half-lidded and drifting toward the pointer; listening wide open with a soft
 /// cyan rim that swells with the mic level; thinking narrowed and sliding; acting locked on the AI
@@ -40,7 +40,7 @@ struct NotchEyesMascotRenderer: BipMascotRenderer {
             ? Color(red: 1.0, green: 0.23, blue: 0.29)
             : Color(red: 0.35, green: 0.85, blue: 1.0)
         let rim = max(red, listen * (0.55 + 0.45 * min(1, (context.audioLevel) * 3)))
-        let shape = NotchPillShape(bottomRadius: height * 0.48, topRadius: height * 0.14)
+        let shape = NotchShape(edge: .top, flareRadius: height * 0.22, cornerRadius: height * 0.42)
 
         return ZStack(alignment: .topLeading) {
             shape
@@ -71,28 +71,5 @@ struct NotchEyesMascotRenderer: BipMascotRenderer {
         }
         .frame(width: size, height: size, alignment: .topLeading)
         .allowsHitTesting(false)
-    }
-}
-
-/// Hardware-notch outline: small outward flare at the top corners, large rounded bottom corners.
-struct NotchPillShape: Shape {
-    var bottomRadius: CGFloat
-    var topRadius: CGFloat
-
-    func path(in rect: CGRect) -> Path {
-        let br = min(bottomRadius, rect.height / 2, rect.width / 2)
-        let tr = min(topRadius, rect.height / 3)
-        var p = Path()
-        p.move(to: CGPoint(x: rect.minX, y: rect.minY))
-        p.addLine(to: CGPoint(x: rect.maxX, y: rect.minY))
-        p.addQuadCurve(to: CGPoint(x: rect.maxX - tr, y: rect.minY + tr), control: CGPoint(x: rect.maxX - tr, y: rect.minY))
-        p.addLine(to: CGPoint(x: rect.maxX - tr, y: rect.maxY - br))
-        p.addQuadCurve(to: CGPoint(x: rect.maxX - tr - br, y: rect.maxY), control: CGPoint(x: rect.maxX - tr, y: rect.maxY))
-        p.addLine(to: CGPoint(x: rect.minX + tr + br, y: rect.maxY))
-        p.addQuadCurve(to: CGPoint(x: rect.minX + tr, y: rect.maxY - br), control: CGPoint(x: rect.minX + tr, y: rect.maxY))
-        p.addLine(to: CGPoint(x: rect.minX + tr, y: rect.minY + tr))
-        p.addQuadCurve(to: CGPoint(x: rect.minX, y: rect.minY), control: CGPoint(x: rect.minX + tr, y: rect.minY))
-        p.closeSubpath()
-        return p
     }
 }
