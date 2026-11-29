@@ -453,7 +453,7 @@ _APP_ALIASES = {
     "chrome": "Google Chrome", "google chrome": "Google Chrome", "the browser": "Google Chrome",
     "browser": "Google Chrome", "vs code": "Visual Studio Code", "vscode": "Visual Studio Code",
     "text edit": "TextEdit", "textedit": "TextEdit", "calculator": "Calculator", "notes": "Notes",
-    "finder": "Finder", "preview": "Preview", "slack": "Slack", "telegram": "Telegram", "safari": "Safari",
+    "finder": "Finder", "files": "Finder", "file manager": "Finder", "file browser": "Finder", "preview": "Preview", "slack": "Slack", "telegram": "Telegram", "safari": "Safari",
     "spotify": "Spotify", "mail": "Mail", "music": "Music", "terminal": "Terminal", "calendar": "Calendar",
     "reminders": "Reminders", "messages": "Messages", "keynote": "Keynote", "photo booth": "Photo Booth",
 }
@@ -479,6 +479,23 @@ _NOT_FILE_WORDS = frozenset(
      "trash", "folder", "finder", "tab", "window", "browser", "inbox", "email", "mail", "messages", "calendar",
      "notes", "last", "camera", "screenshot", "wallpaper", "settings", "deck", "presentation", "it", "that", "this"}
 )
+_FOLDER_WORDS = frozenset(
+    {"downloads", "download", "documents", "docs", "desktop", "applications", "apps", "home", "trash", "bin", "recents",
+     "recent", "pictures", "music", "movies", "videos", "icloud", "library", "airdrop", "computer", "network"}
+)
+
+
+def _is_folder_target(raw: str) -> bool:
+    """'downloads', 'my home folder', 'the trash', 'icloud drive', 'the documents folder': Finder places, not apps."""
+    t = re.sub(r"^(?:(?:the|my|our)\s+)+", "", _normalize(raw))
+    t = re.sub(r"\s+(?:please|now|again)$", "", t).strip()
+    if not t:
+        return False
+    if re.search(r"\b(?:folder|directory|dir|drive)\b", t):
+        return True
+    return t.split()[0] in _FOLDER_WORDS
+
+
 _ORDINALS = {"first": 0, "1st": 0, "one": 0, "second": 1, "2nd": 1, "two": 1, "third": 2, "3rd": 2, "three": 2}
 
 
@@ -793,11 +810,17 @@ def parse_segment(segment: str, mem: WorkingMemory, ctx: ParseContext) -> Action
         s,
     )
     if m and not re.match(r"(?:the\s+)?(?:top|bottom|next|previous|last|first)\b", m.group(1)):
-        # G59: an app switch never reaches the model (it clicked e1 in Telegram); unknown names say so briefly.
+        # G59: a known app switch never reaches the model. v1.0.1: a target that is not an app (a folder such as
+        # "downloads" / "my home folder", or an unknown name) is never failed here; it goes to the legacy path,
+        # where desktop_control's open_folder route owns Finder navigation (G4/G5/G20).
+        if _is_folder_target(m.group(1)):
+            return None
         app = _resolve_app_name(m.group(1), ctx) or ctx.fuzzy_app(m.group(1))
-        return Action("open_app", {"app": app}) if app else Action("app_unknown", {"name": m.group(1)})
+        return Action("open_app", {"app": app}) if app else None
     m = re.fullmatch(r"(?:open|launch|start|show)\s+(.+)", s)
     if m:
+        if _is_folder_target(m.group(1)):
+            return None
         app = _resolve_app_name(m.group(1), ctx)
         if app:
             return Action("open_app", {"app": app})

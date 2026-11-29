@@ -972,9 +972,10 @@ def test_g59_app_switch_never_reaches_the_model(text: str) -> None:
     lane, model, _traces, spoken = make_lane(mac)
     out = run(say(lane, text))
     assert out is not None and out["segments"][0]["kind"] == "open_app" and model.texts == []
-    out = run(say(lane, "switch back to zorblax"))
-    assert out is not None and out["segments"][0]["kind"] == "app_unknown" and model.texts == []
-    assert spoken == ["I don't see zorblax."]
+    # v1.0.1: an unknown target is never failed in the lane; the legacy path gets it.
+    lane.begin_turn("switch back to zorblax")
+    assert run(lane.handle("switch back to zorblax")) is None
+    assert spoken == []
 
 
 def test_g60_lane_turn_broadcasts_latency(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1088,3 +1089,27 @@ def test_window_ref_is_the_new_id_not_the_front_id() -> None:
     run(mac.raise_window("Google Chrome", str(mac.original_id)))
     assert lane.mem.burst[-1].ref == new_id
     assert lane.mem.burst[-1].ref != str(mac.original_id)
+
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["go to downloads", "go to applications", "go to my home folder", "open my documents", "show me the trash",
+     "go to icloud drive", "switch to the desktop folder", "open recents"],
+)
+def test_v101_folder_navigation_goes_to_the_legacy_finder_route(text: str) -> None:
+    """47175 final L03/N13/N15: folders reached the lane as app_unknown ("I don't see downloads."), no action."""
+    mac = FakeMac()
+    lane, model, _traces, spoken = make_lane(mac)
+    lane.begin_turn(text)
+    assert run(lane.handle(text)) is None, text
+    assert spoken == [] and model.texts == [] and not [c for c in mac.calls if c[0] == "find_files"]
+
+
+@pytest.mark.parametrize("text", ["open my files", "open finder", "open the file manager"])
+def test_v101_my_files_opens_finder(text: str) -> None:
+    mac = FakeMac()
+    lane, _model, _traces, spoken = make_lane(mac)
+    out = run(say(lane, text))
+    assert out is not None and out["segments"][0]["kind"] == "open_app" and mac.front == "Finder"
+    assert spoken == [] and not [c for c in mac.calls if c[0] == "find_files"]
