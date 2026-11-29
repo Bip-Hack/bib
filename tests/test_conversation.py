@@ -811,3 +811,52 @@ def test_test_daemons_never_touch_the_real_desktop_picture(monkeypatch: pytest.M
     fx.live = True  # even a "live" flag cannot act while pytest runs
     assert run(fx.set_wallpaper("/tmp/x.png"))["ok"] is False
     assert built == []
+
+
+def test_g54_volume_steps_never_unmute_and_trace_mute_state() -> None:
+    mac = FakeMac(volume=30)
+    mac.muted = True
+    lane, _model, traces, spoken = make_lane(mac)
+    for text in ("a bit louder", "louder", "too loud", "volume to 30", "put it back"):
+        run(say(lane, text))
+        assert mac.muted is True, text
+    assert not [a for n, a in mac.calls if n == "set_volume" and a.get("muted") is False]
+    seg_ctx = [t["segments"][0]["context"] for t in traces if t.get("segments")]
+    assert all(c.get("muted_before") is True and c.get("muted_after") is True for c in seg_ctx if "muted_before" in c)
+    run(say(lane, "unmute"))
+    assert mac.muted is False and spoken == []
+
+
+def test_segment_trace_carries_front_app_and_window_ids() -> None:
+    mac = FakeMac()
+    lane, _model, traces, _spoken = make_lane(mac)
+    run(say(lane, "open a window one more"))
+    segs = traces[-1]["segments"]
+    assert segs[0]["context"]["front_before"] == "Google Chrome"
+    assert segs[0]["context"]["windows_before"] == 1 and segs[0]["context"]["windows_after"] == 2
+    assert segs[1]["context"]["front_window_after"] == str(mac.windows[0][0])
+
+
+def test_go_back_to_app_runs_in_the_lane_not_the_model() -> None:
+    mac = FakeMac()
+    lane, model, *_ = make_lane(mac)
+    for text in ("go back to slack", "switch to telegram", "back to slack"):
+        lane.begin_turn(text)
+        out = run(lane.handle(text))
+        assert out is not None and out["segments"][0]["kind"] == "open_app", text
+    assert mac.front == "Slack" and model.texts == []
+    lane.begin_turn("open slack")
+    assert run(lane.handle("open slack")) is None  # plain "open X" keeps the legacy route (G1, Spotify)
+
+
+@pytest.mark.parametrize(
+    ("text", "keys"),
+    [("zoom in", "cmd+="), ("zoom out", "cmd+-"), ("full screen", "ctrl+cmd+f"), ("make it full screen", "ctrl+cmd+f")],
+)
+def test_g58_zoom_and_full_screen_are_not_window_maximize(text: str, keys: str) -> None:
+    mac = FakeMac()
+    lane, *_ = make_lane(mac)
+    out = run(say(lane, text))
+    assert out is not None and out["segments"][0]["kind"] == "keys"
+    assert [a["keys"] for n, a in mac.calls if n == "press_keys"] == [keys]
+    assert not [c for c in mac.calls if c[0] == "arrange_window"]

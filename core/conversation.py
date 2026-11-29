@@ -453,9 +453,10 @@ _KEY_GRAMMAR: tuple[tuple[str, str, str], ...] = (
     (r"go\s+back|back|(?:go\s+to\s+(?:the\s+)?)?previous\s+page|page\s+back", "cmd+[", "browser"),
     (r"go\s+forward|forward|(?:go\s+to\s+(?:the\s+)?)?next\s+page|page\s+forward", "cmd+]", "browser"),
     (r"(?:reload|refresh)(?:\s+(?:it|the\s+page|this\s+page|the\s+tab|this))?", "cmd+r", "browser"),
-    (r"zoom\s+in(?:\s+(?:on\s+)?(?:the\s+page|it))?|make\s+(?:the\s+)?(?:text|page|font)\s+bigger", "cmd+=", "browser"),
-    (r"zoom\s+out(?:\s+(?:of\s+)?(?:the\s+page|it))?|make\s+(?:the\s+)?(?:text|page|font)\s+smaller", "cmd+-", "browser"),
-    (r"(?:reset\s+(?:the\s+)?zoom|actual\s+size)", "cmd+0", "browser"),
+    (r"zoom\s+in(?:\s+(?:on\s+)?(?:the\s+page|it|this))?|make\s+(?:the\s+)?(?:text|page|font)\s+bigger", "cmd+=", "front"),
+    (r"zoom\s+out(?:\s+(?:of\s+)?(?:the\s+page|it|this))?|make\s+(?:the\s+)?(?:text|page|font)\s+smaller", "cmd+-", "front"),
+    (r"(?:reset\s+(?:the\s+)?zoom|actual\s+size)", "cmd+0", "front"),
+    (r"(?:make\s+(?:it|this|that)\s+|go\s+|enter\s+|toggle\s+)?full\s*screen(?:\s+mode)?|(?:exit|leave)\s+full\s*screen", "ctrl+cmd+f", "front"),
     (r"minimi[sz]e(?:\s+(?:it|that|this|the\s+window|this\s+window))?", "cmd+m", "front"),
     (r"hide(?:\s+(?:it|that|this|the\s+app|this\s+app))?", "cmd+h", "front"),
 )
@@ -680,12 +681,12 @@ def parse_segment(segment: str, mem: WorkingMemory, ctx: ParseContext) -> Action
 
     # --- bigger / smaller
     if re.fullmatch(
-        rf"(?:make|get)\s+(?:{_PRON}|the\s+window|this\s+window|the\s+preview|preview)\s+(?:bigger|larger|huge|full\s+size|full\s*screen|fill\s+the\s+screen|as\s+big\s+as\s+possible)|"
-        rf"(?:maximi[sz]e|zoom|enlarge|expand|blow\s+up)(?:\s+(?:{_PRON}|the\s+window|this\s+window|in))?|bigger|fill\s+the\s+screen",
+        rf"(?:make|get)\s+(?:{_PRON}|the\s+window|this\s+window|the\s+preview|preview)\s+(?:bigger|larger|huge|full\s+size|fill\s+the\s+screen|as\s+big\s+as\s+possible)|"
+        rf"(?:maximi[sz]e|enlarge|expand|blow\s+up)(?:\s+(?:{_PRON}|the\s+window|this\s+window))?|zoom\s+(?:the|this)\s+window|bigger|fill\s+the\s+screen",
         s,
     ):
         return Action("window_bigger")
-    if re.fullmatch(rf"(?:make|get)\s+(?:{_PRON}|the\s+window|this\s+window)\s+(?:smaller|small|normal\s+size)|smaller|shrink(?:\s+{_PRON})?|zoom\s+out", s):
+    if re.fullmatch(rf"(?:make|get)\s+(?:{_PRON}|the\s+window|this\s+window)\s+(?:smaller|small|normal\s+size)|smaller|shrink(?:\s+{_PRON})?", s):
         return Action("window_smaller")
 
     # --- side by side / swap
@@ -823,6 +824,7 @@ class SegmentResult:
     speech_reason: str = "none"
     verified: bool | None = None
     resolved_text: str = ""
+    context: dict[str, Any] = field(default_factory=dict)
 
     def to_trace(self) -> dict[str, Any]:
         return {
@@ -837,6 +839,7 @@ class SegmentResult:
             "line": self.line,
             "speech_reason": self.speech_reason,
             **({"resolved_text": self.resolved_text} if self.resolved_text else {}),
+            **({"context": self.context} if self.context else {}),
         }
 
 
@@ -849,6 +852,7 @@ class ChainExecutor:
         self.default_browser = default_browser
         self.abort = asyncio.Event()
         self._tools: list[dict[str, Any]] = []
+        self.seg_ctx: dict[str, Any] = {}  # per-segment ground truth for the trace (front app, window ids, mute)
 
     # ---- helpers
     def _check_abort(self) -> None:
@@ -899,6 +903,8 @@ class ChainExecutor:
     async def _chord_with_count_effect(self, app: str, keys: str, *, field_name: str, delta: int, cap: float) -> BrowserState | None:
         before = await self.fx.browser_state(app)
         await self._tool("press_keys", {"keys": keys})
+        if before is not None:
+            self.seg_ctx.update({"app": app, "windows_before": before.windows, "front_window_before": before.front_id})
         if before is None or getattr(before, field_name) < 0:
             return None  # no ground truth for this field (tabs via CGWindowList): unverified, silent, go on
         target = getattr(before, field_name) + delta
@@ -909,6 +915,9 @@ class ChainExecutor:
 
         ok = await wait_for(_done, cap)
         after = await self.fx.browser_state(app)
+        if after is not None:
+            self.seg_ctx.update({"app": app, "windows_before": before.windows, "windows_after": after.windows,
+                                 "front_window_before": before.front_id, "front_window_after": after.front_id})
         if not ok:
             raise ActionFailed("That didn't work.")
         return after
@@ -1131,8 +1140,7 @@ class ChainExecutor:
         if k == "volume_step":
             cur = await self.fx.volume()
             base = cur[0] if cur is not None else (mem.volume_level if mem.volume_level is not None else 50)
-            if cur is not None and cur[1] and int(a.get("delta", 0)) > 0:
-                await self._tool("set_volume", {"muted": False})
+            # G54 (Andrii's rule): a level step NEVER unmutes; only the words "unmute" / "sound on" do.
             level = max(0, min(100, int(round((base + int(a.get("delta", 10))) / 5.0) * 5)))
             if mem.volume_anchor is None:
                 mem.volume_anchor = base
@@ -1265,6 +1273,7 @@ class ChainExecutor:
     async def _set_volume(self, level: int, cur: tuple[int, bool] | None) -> None:
         if cur is not None:
             self.mem.volume_prev = cur[0]
+            self.seg_ctx["muted_before"] = cur[1]
         await self._tool("set_volume", {"level": int(level)})
 
         async def _at_level() -> bool:
@@ -1272,6 +1281,10 @@ class ChainExecutor:
             return v is None or abs(v[0] - int(level)) <= 1
 
         await wait_for(_at_level, CAP_FRAME)
+        after = await self.fx.volume()
+        if after is not None:
+            self.seg_ctx["muted_after"] = after[1]
+            self.seg_ctx["volume_after"] = after[0]
         self.mem.volume_level = int(level)
         self.mem.last_reversible = "volume"
 
@@ -1380,6 +1393,7 @@ class ConversationLane:
         fallback: Callable[[str], Awaitable[dict[str, Any]]] | None = None,
         speak: Callable[[str], Awaitable[float]] | None = None,
         record_trace: Callable[[str, Mapping[str, Any]], None] | None = None,
+        context_fn: Callable[[], dict[str, Any]] | None = None,
         resolve_app: Callable[[str], str | None] | None = None,
         voice_mode: str | None = None,
         clock: Callable[[], float] = time.monotonic,
@@ -1388,6 +1402,7 @@ class ConversationLane:
     ) -> None:
         self.mem = WorkingMemory(clock=clock)
         self._on_start = on_start
+        self._context_fn = context_fn
         self.executor = ChainExecutor(effects, self.mem)
         self.fx = effects
         self._fallback = fallback
@@ -1499,6 +1514,12 @@ class ConversationLane:
     def abort(self) -> None:
         self.executor.abort.set()
 
+    async def _front(self) -> str:
+        try:
+            return await self.fx.front_app()
+        except Exception:  # noqa: BLE001
+            return ""
+
     # ---- running
     async def handle(self, utterance: str, *, stt_ms: float = 0.0, force: bool = False) -> dict[str, Any] | None:
         """Run `utterance` if the lane owns it; None hands the whole utterance to the existing turn path."""
@@ -1524,7 +1545,13 @@ class ConversationLane:
         if not force and len(planned) > 1 and n_parsed == 1:
             return None  # "open spotify and play daft punk", "open slack and type hello": the existing compounds
         live = bool(getattr(self.fx, "live", True))
-        if not force and len(planned) == 1 and self._legacy_owns(planned[0].action, self.mem if live else None):
+        if (
+            not force
+            and len(planned) == 1
+            and self._legacy_owns(planned[0].action, self.mem if live else None)
+            and not (planned[0].action is not None and planned[0].action.kind == "open_app"
+                     and not re.match(r"(?:open|launch|start)\b", _normalize(planned[0].text)))
+        ):
             self.pending_observe = planned[0].action
             return None
         return await self.run_plan(utterance, planned, stt_ms=stt_ms)
@@ -1560,6 +1587,7 @@ class ConversationLane:
                     results.append(await self._run_model_segment(seg.text, st))
                     continue
                 self.executor._tools = []
+                self.executor.seg_ctx = {"front_before": await self._front()}
                 res = SegmentResult(text=seg.text, kind=action.kind, args=dict(action.args) | ({"count": action.count} if action.count > 1 else {}), route="grammar")
                 try:
                     res.verified = await self.executor.run(action)
@@ -1580,6 +1608,7 @@ class ConversationLane:
                     self._log(f"[conversation] segment '{seg.text}' error: {exc}")
                 res.tools = list(self.executor._tools)
                 res.ms = (time.perf_counter() - st) * 1000.0
+                res.context = dict(self.executor.seg_ctx) | {"front_after": await self._front()}
                 results.append(res)
                 if not res.ok and res.kind != "aborted":
                     # Later segments may depend on this one ("open it" after a failed screenshot): stop here.
@@ -1660,6 +1689,12 @@ class ConversationLane:
         }
         return out
 
+    def _safe_context(self) -> dict[str, Any]:
+        try:
+            return dict(self._context_fn()) if self._context_fn is not None else {}
+        except Exception:  # noqa: BLE001
+            return {}
+
     async def speak_result(self, out: dict[str, Any]) -> None:
         line = str(out.get("speak", "") or "")
         if line and self._speak is not None:
@@ -1675,6 +1710,7 @@ class ConversationLane:
                     "turn_id": out["turn_id"],
                     "utterance_raw": self.turn_utterance,
                     "conversation_lane": True,
+                    **({"context": self._safe_context()} if self._context_fn is not None else {}),
                     "segments": out["segments"],
                     "speech_reason": out["speech_reason"],
                     "spoken_ack": line,
@@ -1992,17 +2028,51 @@ class DaemonEffects:
         intent = detect_desktop_intent("take a screenshot", episodic=d.episodic, front_app="", active_url="")
         if intent is None:
             return ""
-        res = await execute_desktop_intent(
-            intent,
-            episodic=d.episodic,
-            execute_tool_fn=self.tool,
-            front_app=d._context.front_app,
-            window_title=d._context.window_title,
-            active_url=d._context.active_url,
-            window_frame=d._context.window_rect,
-            **d._desktop_control_opts,
-        )
-        return str(res.get("path", "") or "") if res.get("ok") else ""
+        try:
+            res = await execute_desktop_intent(
+                intent,
+                episodic=d.episodic,
+                execute_tool_fn=self.tool,
+                front_app=d._context.front_app,
+                window_title=d._context.window_title,
+                active_url=d._context.active_url,
+                window_frame=d._context.window_rect,
+                **d._desktop_control_opts,
+            )
+        except Exception as exc:  # noqa: BLE001 - fall back below
+            res = {"ok": False, "detail": f"{type(exc).__name__}: {exc}"}
+        path = str(res.get("path", "") or "") if res.get("ok") else ""
+        if path:
+            return path
+        d._log(f"[conversation] desktop_control screenshot failed ({res.get('detail', '')}); direct screencapture")
+        return await asyncio.to_thread(self._screencapture_direct)
+
+    def _screencapture_direct(self) -> str:
+        """Fallback: the same `/usr/sbin/screencapture -x` the legacy route runs, into ~/Desktop."""
+        import datetime
+
+        if not self.live or _under_test():
+            return ""
+        desk = pathlib.Path.home() / "Desktop"
+        stamp = datetime.datetime.now().strftime("%Y-%m-%d at %H.%M.%S")
+        out = desk / f"Screenshot {stamp}.png"
+        n = 2
+        while out.exists():
+            out = desk / f"Screenshot {stamp} ({n}).png"
+            n += 1
+        try:
+            proc = subprocess.run(["/usr/sbin/screencapture", "-x", str(out)], capture_output=True, timeout=6.0, check=False)
+        except (OSError, subprocess.SubprocessError) as exc:
+            self.d._log(f"[conversation] screencapture failed: {exc}")
+            return ""
+        if proc.returncode != 0 or not out.is_file():
+            self.d._log(f"[conversation] screencapture rc={proc.returncode}")
+            return ""
+        try:
+            self.d.episodic.record_created_file(str(out), kind="screenshot")
+        except Exception as exc:  # noqa: BLE001
+            self.d._log(f"[conversation] episodic record failed: {exc}")
+        return str(out)
 
     async def file_exists(self, path: str) -> bool:
         return pathlib.Path(path).is_file()
@@ -2127,6 +2197,7 @@ def install(daemon: Any) -> ConversationLane:
         resolve_app=_resolve_app,
         log=getattr(daemon, "_log", None),
         on_start=lambda: daemon._emit_status("acting"),
+        context_fn=getattr(daemon, "_build_trace_context", None),
     )
 
     def _latest_screenshot() -> str:
