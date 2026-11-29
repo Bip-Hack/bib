@@ -1523,6 +1523,8 @@ public struct ClickFingerprint: Equatable, Sendable {
     public var focusedElement: String?
     public var elementValue: String?
     public var elementEnabled: Bool?
+    /// Selected rows (AXSelectedRows) of the nearest AXTable/AXOutline ancestor: count and element hashes.
+    public var selectedRows: String?
 
     public init(
         appWindowCount: Int? = nil,
@@ -1530,7 +1532,8 @@ public struct ClickFingerprint: Equatable, Sendable {
         focusedWindowChildCount: Int? = nil,
         focusedElement: String? = nil,
         elementValue: String? = nil,
-        elementEnabled: Bool? = nil
+        elementEnabled: Bool? = nil,
+        selectedRows: String? = nil
     ) {
         self.appWindowCount = appWindowCount
         self.focusedWindowTitle = focusedWindowTitle
@@ -1538,6 +1541,7 @@ public struct ClickFingerprint: Equatable, Sendable {
         self.focusedElement = focusedElement
         self.elementValue = elementValue
         self.elementEnabled = elementEnabled
+        self.selectedRows = selectedRows
     }
 
     /// True when nothing at all could be read, so a comparison says nothing.
@@ -1546,9 +1550,17 @@ public struct ClickFingerprint: Equatable, Sendable {
 
 public enum AXPressNoOpPolicy {
     /// Roles where AXPress may report success without doing anything (live case: Photo Booth "take photo").
+    /// Rows, cells, texts, images and groups too: a sidebar row (Slack "Threads", Finder, Settings) may
+    /// accept AXPress and do nothing. Any other role qualifies when it lists AXPress among its actions.
     public static let verifiedRoles: Set<String> = [
         "AXButton", "AXMenuButton", "AXCheckBox", "AXRadioButton", "AXLink",
+        "AXRow", "AXCell", "AXStaticText", "AXImage", "AXGroup", "AXOutlineRow",
     ]
+
+    /// True when a successful AXPress on this element is checked for a no-op.
+    public static func verifies(role: String, hasPressAction: Bool) -> Bool {
+        verifiedRoles.contains(role) || hasPressAction
+    }
 
     /// Apps where a pointer click after a successful AXPress must never happen. Starts empty.
     public static let pointerFallbackDenylist: Set<String> = []
@@ -1565,14 +1577,64 @@ public enum AXPressNoOpPolicy {
         role: String,
         bundleId: String?,
         pointHitsTargetApp: Bool = true,
+        hasPressAction: Bool = false,
         denylist: Set<String> = pointerFallbackDenylist
     ) -> Bool {
-        guard verifiedRoles.contains(role) else { return false }
+        guard verifies(role: role, hasPressAction: hasPressAction) else { return false }
         if let bundleId, denylist.contains(bundleId) { return false }
         if elementVanished { return false }
         if before.isEmpty { return false }
         guard pointHitsTargetApp else { return false }
         return before == after
+    }
+}
+
+// MARK: - Chromium / Electron Click Routing (Pure, Unit-Tested)
+
+/// Chromium's AXPress on div-based rows (Slack's sidebar, Chrome pages) reports success and does nothing,
+/// so Electron / CEF apps and anything inside an AXWebArea get ONE real pointer click as the primary action.
+public enum ChromiumClickPolicy {
+    /// Max ancestors walked to find an AXWebArea or the nearest AXTable/AXOutline.
+    public static let maxAncestorDepth = 40
+
+    /// True when the app bundle's Contents/Frameworks holds Electron or the Chromium Embedded Framework.
+    public static func isChromiumBundle(frameworks: [String]) -> Bool {
+        frameworks.contains { name in
+            name == "Electron Framework.framework" || name.contains("Chromium Embedded")
+        }
+    }
+
+    /// True when the element itself or one of its ancestors (nearest first) is an AXWebArea.
+    public static func isInsideWebArea(role: String, ancestorRoles: [String]) -> Bool {
+        role == "AXWebArea" || ancestorRoles.prefix(maxAncestorDepth).contains("AXWebArea")
+    }
+
+    /// Pointer click first (instead of AXPress) only for Chromium targets with a visible point on the
+    /// target app; otherwise the AXPress path runs (with its own no-op fallback).
+    public static func pointerIsPrimary(
+        isChromiumApp: Bool,
+        insideWebArea: Bool,
+        hasVisibleRect: Bool,
+        pointHitsTargetApp: Bool
+    ) -> Bool {
+        (isChromiumApp || insideWebArea) && hasVisibleRect && pointHitsTargetApp
+    }
+
+    private static let cacheLock = NSLock()
+    nonisolated(unsafe) private static var cache: [String: Bool] = [:]
+
+    /// Cached per bundle path: does this app ship Electron / CEF?
+    public static func isChromiumApp(bundleURL: URL?) -> Bool {
+        guard let bundleURL else { return false }
+        let key = bundleURL.path
+        cacheLock.lock()
+        if let hit = cache[key] { cacheLock.unlock(); return hit }
+        cacheLock.unlock()
+        let fw = bundleURL.appendingPathComponent("Contents/Frameworks").path
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: fw)) ?? []
+        let result = isChromiumBundle(frameworks: names)
+        cacheLock.lock(); cache[key] = result; cacheLock.unlock()
+        return result
     }
 }
 
@@ -3587,14 +3649,29 @@ public final class MacActions: @unchecked Sendable {
                 }
             }
 
+            // Chromium / Electron targets: ONE real pointer click is the primary action (AXPress is a no-op there).
+            let ancestry = readClickAncestry(el)
+            var pid: pid_t = 0
+            _ = AXUIElementGetPid(el, &pid)
+            let app = pid > 0 ? NSRunningApplication(processIdentifier: pid) : nil
+            let chromiumApp = ChromiumClickPolicy.isChromiumApp(bundleURL: app?.bundleURL)
+            let inWebArea = ChromiumClickPolicy.isInsideWebArea(role: stored.role, ancestorRoles: ancestry.roles)
+            if chromiumApp || inWebArea,
+               let pointerResult = chromiumPointerClick(
+                   el, pid: pid, rect: fallbackRect, detail: finalDetail,
+                   regrounded: regrounded, start: start
+               ) {
+                return pointerResult
+            }
+
             // Try AX-native focus-free AXPress FIRST (works without stealing focus or fighting mouse movement).
-            let verifyNoOp = AXPressNoOpPolicy.verifiedRoles.contains(stored.role)
-            let before = verifyNoOp ? readClickFingerprint(el) : ClickFingerprint()
+            let verifyNoOp = AXPressNoOpPolicy.verifies(role: stored.role, hasPressAction: Self.hasPressAction(el))
+            let before = verifyNoOp ? readClickFingerprint(el, table: ancestry.table) : ClickFingerprint()
             let pressErr = AXUIElementPerformAction(el, kAXPressAction as CFString)
             if pressErr == .success {
                 if verifyNoOp,
                    let pointerResult = pointerFallbackIfNoOp(
-                       el, stored: stored, before: before, rect: fallbackRect,
+                       el, stored: stored, before: before, table: ancestry.table, rect: fallbackRect,
                        detail: finalDetail, regrounded: regrounded, start: start
                    ) {
                     return pointerResult
@@ -3663,7 +3740,7 @@ public final class MacActions: @unchecked Sendable {
     }
 
     /// Reads the cheap no-op fingerprint for `el` and its app; every AX call runs under the per-element timeout.
-    private func readClickFingerprint(_ el: AXUIElement) -> ClickFingerprint {
+    private func readClickFingerprint(_ el: AXUIElement, table: AXUIElement? = nil) -> ClickFingerprint {
         var pid: pid_t = 0
         guard AXUIElementGetPid(el, &pid) == .success, pid > 0 else { return ClickFingerprint() }
         let app = AXUIElementCreateApplication(pid)
@@ -3706,7 +3783,91 @@ public final class MacActions: @unchecked Sendable {
         if let enabled = attr(el, kAXEnabledAttribute), CFGetTypeID(enabled) == CFBooleanGetTypeID() {
             fp.elementEnabled = CFBooleanGetValue((enabled as! CFBoolean))
         }
+        if let table {
+            AXUIElementSetMessagingTimeout(table, AXReader.perElementTimeout)
+            if let rows = attr(table, kAXSelectedRowsAttribute) as? [AXUIElement] {
+                fp.selectedRows = "\(rows.count)|" + rows.prefix(16).map { String(CFHash($0)) }.joined(separator: ",")
+            }
+        }
         return fp
+    }
+
+    /// Ancestor roles (nearest first, capped) and the nearest AXTable/AXOutline, under the per-element timeout.
+    private func readClickAncestry(_ el: AXUIElement) -> (roles: [String], table: AXUIElement?) {
+        var roles: [String] = []
+        var table: AXUIElement?
+        var current = el
+        for _ in 0..<ChromiumClickPolicy.maxAncestorDepth {
+            var ref: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(current, kAXParentAttribute as CFString, &ref) == .success,
+                  let ref, CFGetTypeID(ref) == AXUIElementGetTypeID() else { break }
+            let parent = ref as! AXUIElement
+            AXUIElementSetMessagingTimeout(parent, AXReader.perElementTimeout)
+            var roleRef: CFTypeRef?
+            let role = AXUIElementCopyAttributeValue(parent, kAXRoleAttribute as CFString, &roleRef) == .success
+                ? (roleRef as? String ?? "") : ""
+            if role == "AXApplication" { break }
+            roles.append(role)
+            if table == nil, role == "AXTable" || role == "AXOutline" { table = parent }
+            if role == "AXWebArea" { break }
+            current = parent
+        }
+        return (roles, table)
+    }
+
+    private static func hasPressAction(_ el: AXUIElement) -> Bool {
+        var names: CFArray?
+        guard AXUIElementCopyActionNames(el, &names) == .success, let list = names as? [String] else { return false }
+        return list.contains(kAXPressAction as String)
+    }
+
+    /// True when the topmost AX element at `point` belongs to `pid` (no other window covers it).
+    private func pointHits(pid: pid_t, at point: CGPoint) -> Bool {
+        guard pid > 0 else { return false }
+        let systemWide = AXUIElementCreateSystemWide()
+        AXUIElementSetMessagingTimeout(systemWide, AXReader.perElementTimeout)
+        var hit: AXUIElement?
+        var hitPid: pid_t = 0
+        guard AXUIElementCopyElementAtPosition(systemWide, Float(point.x), Float(point.y), &hit) == .success,
+              let hit, AXUIElementGetPid(hit, &hitPid) == .success else { return false }
+        return hitPid == pid
+    }
+
+    /// Chromium / Electron primary click: exactly one pointer click at the visible centre, or nil (the
+    /// AXPress path runs) when the element has no visible point on its own app.
+    private func chromiumPointerClick(
+        _ el: AXUIElement,
+        pid: pid_t,
+        rect: RectDTO,
+        detail: String,
+        regrounded: Bool,
+        start: CFAbsoluteTime
+    ) -> ToolExecutionResult? {
+        var liveRect = rect
+        if case .valid(let frame) = probeElementFrame(el) { liveRect = RectDTO(cgRect: frame) }
+        var visible = liveRect.w > 0 && liveRect.h > 0
+        var hits = visible && pointHits(pid: pid, at: liveRect.center)
+        if !hits {
+            _ = AXUIElementPerformAction(el, "AXScrollToVisible" as CFString)
+            if case .valid(let frame) = probeElementFrame(el) { liveRect = RectDTO(cgRect: frame) }
+            visible = liveRect.w > 0 && liveRect.h > 0
+            hits = visible && pointHits(pid: pid, at: liveRect.center)
+        }
+        guard ChromiumClickPolicy.pointerIsPrimary(
+            isChromiumApp: true, insideWebArea: true, hasVisibleRect: visible, pointHitsTargetApp: hits
+        ) else { return nil }
+        performSyntheticClick(at: liveRect.center)
+        return ToolExecutionResult(
+            ok: true,
+            tool: "click",
+            ms: elapsedMs(since: start),
+            detail: detail,
+            targetRect: liveRect,
+            data: [
+                "method": .string("cgevent_click_chromium"),
+                "regrounded": .bool(regrounded),
+            ]
+        )
     }
 
     /// After a successful AXPress on a button-like role: if the UI did not change at all, sends exactly one
@@ -3715,18 +3876,20 @@ public final class MacActions: @unchecked Sendable {
         _ el: AXUIElement,
         stored: StoredAXElement,
         before: ClickFingerprint,
+        table: AXUIElement?,
         rect: RectDTO,
         detail: String,
         regrounded: Bool,
         start: CFAbsoluteTime
     ) -> ToolExecutionResult? {
+        let pressable = Self.hasPressAction(el)
         var pid: pid_t = 0
         _ = AXUIElementGetPid(el, &pid)
         let bundleId = pid > 0 ? NSRunningApplication(processIdentifier: pid)?.bundleIdentifier : nil
         // Cheap pre-checks so the settle wait is spent only where a fallback is possible.
         guard AXPressNoOpPolicy.shouldPointerFallback(
             before: before, after: before, elementVanished: false,
-            role: stored.role, bundleId: bundleId
+            role: stored.role, bundleId: bundleId, hasPressAction: pressable
         ) else { return nil }
 
         var elapsed: UInt32 = 0
@@ -3745,7 +3908,7 @@ public final class MacActions: @unchecked Sendable {
                 break
             }
             if vanished { break }
-            after = readClickFingerprint(el)
+            after = readClickFingerprint(el, table: table)
             if after != before { break }
         }
 
@@ -3753,18 +3916,11 @@ public final class MacActions: @unchecked Sendable {
         let center = liveRect.center
         var hitsTarget = false
         if !vanished, after == before {
-            let systemWide = AXUIElementCreateSystemWide()
-            AXUIElementSetMessagingTimeout(systemWide, AXReader.perElementTimeout)
-            var hit: AXUIElement?
-            var hitPid: pid_t = 0
-            if AXUIElementCopyElementAtPosition(systemWide, Float(center.x), Float(center.y), &hit) == .success,
-               let hit, AXUIElementGetPid(hit, &hitPid) == .success {
-                hitsTarget = hitPid == pid
-            }
+            hitsTarget = pointHits(pid: pid, at: center)
         }
         guard AXPressNoOpPolicy.shouldPointerFallback(
             before: before, after: after, elementVanished: vanished,
-            role: stored.role, bundleId: bundleId, pointHitsTargetApp: hitsTarget
+            role: stored.role, bundleId: bundleId, pointHitsTargetApp: hitsTarget, hasPressAction: pressable
         ) else { return nil }
 
         fputs("click: AXPress on \(stored.role) '\(stored.label)' changed nothing; one pointer click at \(center)\n", stderr)
