@@ -122,8 +122,9 @@ def match_email_showcase(utterance: str) -> bool:
 
 
 def gmail_profile(env: Mapping[str, str] | None = None) -> str:
-    """The Chrome profile directory for Gmail: BIP_GMAIL_PROFILE, default "Profile 1", never "Default"."""
-    raw = str((env if env is not None else os.environ).get("BIP_GMAIL_PROFILE", "") or "").strip()
+    """Gmail's Chrome profile: BIP_GMAIL_PROFILE, then BIP_CHROME_PROFILE, default "Profile 1", never "Default"."""
+    e = env if env is not None else os.environ
+    raw = str(e.get("BIP_GMAIL_PROFILE", "") or e.get("BIP_CHROME_PROFILE", "") or "").strip()
     if not raw or raw.lower() in FORBIDDEN_PROFILES or "/" in raw or "\x00" in raw or raw.startswith("-"):
         return DEFAULT_GMAIL_PROFILE
     return raw
@@ -131,6 +132,7 @@ def gmail_profile(env: Mapping[str, str] | None = None) -> str:
 
 def chrome_open_argv(profile: str | None = None) -> list[str]:
     prof = gmail_profile({"BIP_GMAIL_PROFILE": profile}) if profile is not None else gmail_profile()
+    # the same launcher shape as core.chrome_profile.open_argv, minus the absolute path (_run_open adds it)
     if prof.lower() in FORBIDDEN_PROFILES:  # belt and braces: gmail_profile never returns it
         raise ValueError("refusing the Default Chrome profile")
     return ["open", "-na", "Google Chrome", "--args", f"--profile-directory={prof}", GMAIL_INBOX_URL]

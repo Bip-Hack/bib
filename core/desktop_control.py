@@ -48,6 +48,7 @@ from typing import Any, Protocol
 
 import httpx
 
+from core import chrome_profile as _chrome_profile
 from core.security import (
     detect_prompt_injection,
     strip_invisible_and_control,
@@ -549,6 +550,7 @@ _ALLOWED_OSASCRIPT_SOURCES: frozenset[str] = frozenset(
         _FRONT_WINDOW_AS,
         *_CHROME_CLICK_YT_BY_INDEX.values(),
         *_CHROME_CLICK_GOOGLE_BY_INDEX.values(),
+        _chrome_profile.ACTIVATE_PID_AS,
     }
 )
 
@@ -811,6 +813,8 @@ def _run_cmd(
         raise ValueError(f"Subprocess binary must be an absolute path: {argv!r}")
     if argv[0] not in _ALLOWED_STATIC_BINARIES:
         raise ValueError(f"Subprocess binary not in static allowlist: {argv[0]!r}")
+    if _chrome_profile.is_open_a_chrome(argv):
+        return _run_chrome_open(argv, runner=runner, timeout=timeout)
     if runner is not None:
         return _invoke_runner(runner, argv, timeout)
     try:
@@ -852,6 +856,8 @@ def _run_cmd(
                 timeout=timeout,
                 check=False,
             )
+        elif binary == "/usr/bin/open" and _chrome_profile.is_profile_open_argv(argv):
+            proc = subprocess.run(list(argv), capture_output=True, text=True, timeout=timeout, check=False)
         elif binary == "/usr/bin/open" and len(argv) == 3 and argv[1] == "--":
             proc = subprocess.run(
                 ["/usr/bin/open", "--", argv[2]],
@@ -918,6 +924,23 @@ def _run_cmd(
         return (124, "", f"Command timed out: {argv[0]}")
     except OSError as exc:
         return (1, "", str(exc))
+
+
+def _run_chrome_open(
+    argv: tuple[str, ...],
+    *,
+    runner: CommandRunner | None,
+    timeout: float,
+) -> SubprocessResult:
+    """`open -a "Google Chrome" [-- url]`: the MAIN Chrome by pid, or the personal-profile launcher (never Default,
+    never a --user-data-dir Chrome). A running main Chrome with a window gets no extra window."""
+    step = _chrome_profile.plan_chrome_open(argv, _chrome_profile.read_ps())
+    rc, out, err = _run_cmd(step, runner=runner, timeout=timeout)
+    if step[0] != "/usr/bin/osascript":
+        return rc, out, err
+    if rc == 0 and out.strip() not in {"", "0"}:
+        return 0, "Activated Google Chrome", ""
+    return _run_cmd(_chrome_profile.open_argv(None), runner=runner, timeout=timeout)
 
 
 def _run_clipboard_cmd(
@@ -997,6 +1020,9 @@ def _run_static_osascript(
 ) -> SubprocessResult:
     if script not in _ALLOWED_OSASCRIPT_SOURCES:
         raise ValueError("Refused non-allowlisted AppleScript source")
+    if _chrome_profile.CHROME_TELL in script and _chrome_profile.has_multiple_chromes(_chrome_profile.read_ps()):
+        # Main + temp Chromes: an Apple Event by name may land in the wrong one; no action beats a wrong one.
+        return (1, "", "More than one Chrome is running")
     if args:
         for arg in args:
             if "\x00" in arg or "\n" in arg or "\r" in arg:

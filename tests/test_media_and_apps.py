@@ -410,7 +410,7 @@ async def test_reopen_app_window_canonicalizes_and_runs_static_open_argv() -> No
     assert res1["ok"] is True
     assert res1["app"] == "Google Chrome"
     assert res1["detail"] == "reopened:Google Chrome"
-    assert res1["argv"] == ["/usr/bin/open", "-a", "Google Chrome"]
+    assert res1["argv"] == ["/usr/bin/open", "-na", "Google Chrome", "--args", "--profile-directory=Profile 1"]
 
     res2 = await reopen_regular_app("Notes", runner=fake_runner)
     assert res2["ok"] is True
@@ -421,7 +421,7 @@ async def test_reopen_app_window_canonicalizes_and_runs_static_open_argv() -> No
     assert res3["app"] == "Arc"
 
     assert seen == [
-        ("/usr/bin/open", "-a", "Google Chrome"),
+        ("/usr/bin/open", "-na", "Google Chrome", "--args", "--profile-directory=Profile 1"),
         ("/usr/bin/open", "-a", "Notes"),
         ("/usr/bin/open", "-a", "Arc"),
     ]

@@ -27,6 +27,8 @@ import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from typing import Any
 
+from core import chrome_profile as _chrome_profile
+
 # ---------------------------------------------------------------------------
 # Type Aliases
 # ---------------------------------------------------------------------------
@@ -311,6 +313,25 @@ async def run_static_subprocess(
                 script,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
+            )
+        elif _chrome_profile.is_profile_open_argv(cmd) and len(cmd) == 5:
+            proc = await asyncio.create_subprocess_exec(
+                "/usr/bin/open", "-na", _chrome_profile.APP_NAME, "--args", cmd[4],
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+            )
+        elif _chrome_profile.is_profile_open_argv(cmd):
+            proc = await asyncio.create_subprocess_exec(
+                "/usr/bin/open", "-na", _chrome_profile.APP_NAME, "--args", cmd[4], cmd[5],
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+            )
+        elif (
+            len(cmd) == 5
+            and cmd[:4] == ("/usr/bin/osascript", "-e", _chrome_profile.ACTIVATE_PID_AS, "--")
+            and cmd[4].isdigit()
+        ):
+            proc = await asyncio.create_subprocess_exec(
+                "/usr/bin/osascript", "-e", _chrome_profile.ACTIVATE_PID_AS, "--", cmd[4],
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
             )
         elif len(cmd) == 3 and cmd[0] == "/usr/bin/open" and cmd[1] == "-a":
             app_arg = str(cmd[2]).strip()
@@ -813,7 +834,15 @@ async def reopen_app_window(
     canonical_app = canonicalize_app_name(app_name, preferred_apps=preferred_apps)
     argv: tuple[str, ...] = ("/usr/bin/open", "-a", canonical_app)
     exec_runner: SubprocessRunner = runner or run_static_subprocess
-    rc, _out, err = await _invoke_runner(exec_runner, argv, max(0.05, float(timeout)))
+    if _chrome_profile.is_open_a_chrome(argv):
+        # The user's Chrome: the main pid (never a --user-data-dir Chrome), or the personal-profile launcher.
+        argv = _chrome_profile.plan_chrome_open(argv, _chrome_profile.read_ps())
+        rc, out, err = await _invoke_runner(exec_runner, argv, max(0.05, float(timeout)))
+        if argv[0] == "/usr/bin/osascript" and (rc != 0 or str(out).strip() in {"", "0"}):
+            argv = _chrome_profile.open_argv(None)
+            rc, _out, err = await _invoke_runner(exec_runner, argv, max(0.05, float(timeout)))
+    else:
+        rc, _out, err = await _invoke_runner(exec_runner, argv, max(0.05, float(timeout)))
     if rc == 0:
         return {
             "ok": True,

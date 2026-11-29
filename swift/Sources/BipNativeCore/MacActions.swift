@@ -2033,10 +2033,86 @@ public final class MacActions: @unchecked Sendable {
         return points
     }
 
+    // MARK: - The user's Chrome (personal profile, main process; never Default, never a --user-data-dir Chrome)
+
+    private func chromePsOutput() -> String {
+        (try? SafeProcessRunner.run(executablePath: "/bin/ps", arguments: ["-axo", "pid=,command="], timeoutSec: 2.0))?.stdout ?? ""
+    }
+
+    private func launchProfileChrome(url: String?) -> Bool {
+        let res = try? SafeProcessRunner.run(
+            executablePath: "/usr/bin/open", arguments: ChromeProfile.openArguments(url: url), timeoutSec: 5.0
+        )
+        return res?.exitCode == 0
+    }
+
+    private func defaultBrowserIsChrome(for url: URL) -> Bool {
+        guard let appURL = NSWorkspace.shared.urlForApplication(toOpen: url) else { return false }
+        return Bundle(url: appURL)?.bundleIdentifier == ChromeProfile.bundleId
+    }
+
+    /// "open chrome": activate the MAIN Chrome by pid (never by bundle id: LaunchServices may pick a T3 temp
+    /// instance); no window -> a new one in the personal profile; not running -> launch it with the profile.
+    private func openMainChrome(start: CFAbsoluteTime) -> ToolExecutionResult {
+        let profile = ChromeProfile.profileDirectory()
+        if let pid = ChromeProfile.mainPid(psOutput: chromePsOutput()),
+           let running = NSRunningApplication(processIdentifier: pid) {
+            if running.isHidden { running.unhide() }
+            running.activate(options: [.activateAllWindows])
+            let appEl = AXUIElementCreateApplication(pid)
+            AXUIElementSetMessagingTimeout(appEl, AXReader.perElementTimeout)
+            var win = firstVisibleWindow(for: appEl)
+            var opened = false
+            if win == nil {
+                opened = launchProfileChrome(url: nil)
+                win = waitForVisibleWindow(for: appEl, maxWaitMs: 800, pollIntervalMs: 40)
+            }
+            if let win { raiseWindow(win) }
+            return ToolExecutionResult(
+                ok: true, tool: "open_app", ms: elapsedMs(since: start),
+                detail: opened ? "Opened a Google Chrome window (\(profile))" : "Activated Google Chrome (window brought forward)",
+                data: ["app": .string(ChromeProfile.appName), "pid": .int(Int(pid)), "profile": .string(profile),
+                       "window_brought_forward": .bool(win != nil)]
+            )
+        }
+        let ok = launchProfileChrome(url: nil)
+        return ToolExecutionResult(
+            ok: ok, tool: "open_app", ms: elapsedMs(since: start),
+            detail: ok ? "Opened Google Chrome (\(profile))" : "Failed to open Google Chrome",
+            data: ["app": .string(ChromeProfile.appName), "profile": .string(profile), "launching": .bool(true)],
+            error: ok ? nil : "chrome_launch_failed"
+        )
+    }
+
+    /// Window chords in Chrome go to the MAIN Chrome: a temp (--user-data-dir) Chrome in front -> the main pid
+    /// first, or a profile launch when there is none. Returns a result when the chord must not be posted.
+    private func ensureMainChromeFront(chord: String, start: CFAbsoluteTime) -> ToolExecutionResult? {
+        guard ChromeProfile.isWindowChord(chord),
+              let front = NSWorkspace.shared.frontmostApplication,
+              front.bundleIdentifier == ChromeProfile.bundleId else { return nil }
+        let ps = chromePsOutput()
+        if ChromeProfile.isMainChrome(pid: front.processIdentifier, psOutput: ps) { return nil }
+        if let pid = ChromeProfile.mainPid(psOutput: ps), let main = NSRunningApplication(processIdentifier: pid) {
+            main.activate(options: [.activateAllWindows])
+            for _ in 0..<20 where NSWorkspace.shared.frontmostApplication?.processIdentifier != pid { usleep(20_000) }
+            return nil
+        }
+        let c = chord.lowercased()
+        if c.hasSuffix("+w") {
+            return fail("press_keys", start, "Not the user's Chrome")
+        }
+        let ok = launchProfileChrome(url: nil)
+        return ToolExecutionResult(ok: ok, tool: "press_keys", ms: elapsedMs(since: start),
+                                   detail: ok ? "Opened Google Chrome (\(ChromeProfile.profileDirectory()))" : chord)
+    }
+
     // MARK: - 1. open_app & 2. quit_app
 
     private func openApp(app: String, start: CFAbsoluteTime) -> ToolExecutionResult {
         let resolvedName = AppAliasMap.resolve(app)
+        if resolvedName == ChromeProfile.appName || resolvedName.lowercased() == ChromeProfile.bundleId.lowercased() {
+            return openMainChrome(start: start)
+        }
 
         // 1. Prefer an exact running app match (strictly prefers .regular over background helpers)
         if let running = findRunningApp(named: resolvedName, allowFuzzy: false) {
@@ -3375,7 +3451,9 @@ public final class MacActions: @unchecked Sendable {
                 error: "invalid_url_scheme"
             )
         }
-        let opened = NSWorkspace.shared.open(url)
+        let opened = defaultBrowserIsChrome(for: url)
+            ? launchProfileChrome(url: url.absoluteString)
+            : NSWorkspace.shared.open(url)
         return ToolExecutionResult(
             ok: opened,
             tool: "open_url",
@@ -3390,7 +3468,9 @@ public final class MacActions: @unchecked Sendable {
         guard let url = WebSearchTemplates.buildURL(site: site, query: query) else {
             return fail("web_search", start, "Unsupported site or empty query: \(site)")
         }
-        let opened = NSWorkspace.shared.open(url)
+        let opened = defaultBrowserIsChrome(for: url)
+            ? launchProfileChrome(url: url.absoluteString)
+            : NSWorkspace.shared.open(url)
         return ToolExecutionResult(
             ok: opened,
             tool: "web_search",
@@ -4729,6 +4809,9 @@ public final class MacActions: @unchecked Sendable {
     private func pressKeys(chord: String, start: CFAbsoluteTime) -> ToolExecutionResult {
         guard let parsed = KeyChordParser.parse(chord) else {
             return fail("press_keys", start, "Invalid key chord: \(chord)")
+        }
+        if let handled = ensureMainChromeFront(chord: chord, start: start) {
+            return handled
         }
         postKeyChord(parsed)
         return ToolExecutionResult(

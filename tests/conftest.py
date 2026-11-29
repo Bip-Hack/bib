@@ -18,3 +18,11 @@ def _legacy_suites_talkative_voice(request: pytest.FixtureRequest, monkeypatch: 
         return
     monkeypatch.setenv("BIP_VOICE_MODE", "talkative")
     monkeypatch.setenv("BIP_SPEECH_SHAPING", "off")  # they assert the raw persona/ack lines of the old gate
+
+
+@pytest.fixture(autouse=True)
+def _no_real_chrome_processes(monkeypatch: pytest.MonkeyPatch) -> None:
+    """core.chrome_profile reads `ps` to find the main Chrome; tests never see this Mac's own Chromes."""
+    from core import chrome_profile
+
+    monkeypatch.setattr(chrome_profile, "read_ps", lambda: "")
