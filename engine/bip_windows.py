@@ -57,6 +57,12 @@ MAX_ROUNDS = 3
 # Tools that only answer: when the model picks one of these, the engine's own brain answers instead.
 _ANSWER_ONLY = {"web_answer", "escalate"}
 _APP_CHANGING = {"open_app", "open_url", "web_search", "open_file", "quit_app"}
+# open_file opens documents only: anything Windows would run (PATHEXT) or that runs script/installer
+# code is refused, so a prompt injection cannot launch Downloads\setup.exe or a .lnk through it.
+_NEVER_OPEN_SUFFIXES = {e.lower() for e in os.environ.get("PATHEXT", "").split(";") if e} | {
+    ".exe", ".com", ".bat", ".cmd", ".lnk", ".url", ".hta", ".js", ".jse", ".vbs", ".vbe", ".wsf", ".wsh",
+    ".ps1", ".psm1", ".msi", ".msp", ".msc", ".scr", ".cpl", ".reg", ".application", ".appref-ms", ".pif",
+}
 
 _WEB_SEARCH = {
     "google": "https://www.google.com/search?q={q}",
@@ -309,7 +315,9 @@ def _execute(tool: str, args: dict[str, Any], element: dict[str, Any] | None, co
         path = _resolve_path(str(args.get("path") or ""))
         if path is None or not path.exists():
             return {"ok": False, "detail": f"Can't find {args.get('path')}"}
-        os.startfile(str(path))  # noqa: S606 - path resolved inside the user's home folder
+        if path.is_file() and path.suffix.lower() in _NEVER_OPEN_SUFFIXES:
+            return {"ok": False, "detail": f"I won't run programs or scripts like {path.name}; open it yourself if you trust it."}
+        os.startfile(str(path))  # noqa: S606 - document or folder inside the user's home folder
         return {"ok": True, "detail": f"Opened {path.name}"}
     if tool in {"create_event", "create_reminder"}:
         return _open_ics(tool, args)

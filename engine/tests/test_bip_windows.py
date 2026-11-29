@@ -93,3 +93,22 @@ def test_hallucinated_ref_is_denied(monkeypatch: pytest.MonkeyPatch) -> None:
     harness = _harness(monkeypatch, [{"name": "click", "arguments": {"ref": "e9"}}], executed)
     result = asyncio.run(harness.exchange([{"type": "text_command", "text": "click the thing"}], 10))
     assert executed == [] and result.steps[0].status == "denied"
+
+
+def test_open_file_refuses_programs_and_scripts(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """A prompt injection must not turn open_file into 'run the setup.exe in Downloads'."""
+    opened: list[str] = []
+    monkeypatch.setattr(bip_windows.Path, "home", staticmethod(lambda: tmp_path))
+    monkeypatch.setattr(bip_windows.os, "startfile", lambda path: opened.append(path))
+    (tmp_path / "Downloads").mkdir()
+    for name in ("setup.exe", "invoice.pdf.lnk", "run.ps1", "update.BAT", "report.pdf"):
+        (tmp_path / "Downloads" / name).write_bytes(b"x")
+
+    for name in ("setup.exe", "invoice.pdf.lnk", "run.ps1", "update.BAT"):
+        result = bip_windows.execute_windows_tool("open_file", {"path": f"Downloads/{name}"})
+        assert result["ok"] is False, name
+    assert opened == []
+
+    assert bip_windows.execute_windows_tool("open_file", {"path": "Downloads/report.pdf"})["ok"] is True
+    assert bip_windows.execute_windows_tool("open_file", {"path": "Downloads"})["ok"] is True
+    assert len(opened) == 2
