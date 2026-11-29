@@ -27,6 +27,7 @@ struct BipScreenEdgeGlowView: View {
     let notchLocalRect: CGRect?
     let panelLocalRect: CGRect?
     let edge: NotchEdge
+    var isFloatingFreely: Bool = false
     let theme: BipEyeTheme
     let voiceLevel: VoiceInputLevel
 
@@ -49,6 +50,7 @@ struct BipScreenEdgeGlowView: View {
                     notchLocalRect: notchLocalRect,
                     panelLocalRect: panelLocalRect,
                     edge: edge,
+                    isFloatingFreely: isFloatingFreely,
                     theme: theme,
                     reduceMotion: reduceMotion,
                     voiceLevel: voiceLevel
@@ -112,6 +114,7 @@ private struct BipMetalEdgeGlowRepresentable: NSViewRepresentable {
     let notchLocalRect: CGRect?
     let panelLocalRect: CGRect?
     let edge: NotchEdge
+    let isFloatingFreely: Bool
     let theme: BipEyeTheme
     let reduceMotion: Bool
     let voiceLevel: VoiceInputLevel
@@ -145,6 +148,7 @@ private struct BipMetalEdgeGlowRepresentable: NSViewRepresentable {
                 notchLocalRect: notchLocalRect,
                 panelLocalRect: panelLocalRect,
                 edge: edge,
+                isFloatingFreely: isFloatingFreely,
                 theme: theme,
                 reduceMotion: reduceMotion
             )
@@ -367,6 +371,7 @@ private final class BipMetalEdgeGlowNSView: NSView {
         var notchLocalRect: CGRect?
         var panelLocalRect: CGRect?
         var edge: NotchEdge
+        var isFloatingFreely: Bool
         var theme: BipEyeTheme
         var reduceMotion: Bool
     }
@@ -527,7 +532,8 @@ private final class BipMetalEdgeGlowNSView: NSView {
             notchLocalRect: inputs.notchLocalRect,
             panelLocalRect: inputs.panelLocalRect,
             edge: inputs.edge,
-            prefersPanelTarget: prefersPanel
+            prefersPanelTarget: prefersPanel,
+            isFloatingFreely: inputs.isFloatingFreely
         )
         let (ring, radius) = geometry.interpolatedRect(
             screenSize: inputs.screenSize,

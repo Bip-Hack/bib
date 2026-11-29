@@ -137,6 +137,7 @@ struct OverlayCanvasView: View {
                     notchLocalRect: localNotchRect,
                     panelLocalRect: localPanelRect,
                     edge: state.dockMode == .notch ? state.notchEdge : .top,
+                    isFloatingFreely: state.dockMode == .notch && state.isNotchFloating,
                     theme: state.eyeTheme,
                     voiceLevel: state.voiceInputLevel
                 )

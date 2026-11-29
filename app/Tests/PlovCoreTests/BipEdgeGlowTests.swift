@@ -232,6 +232,31 @@ struct BipEdgeGlowTests {
 
         let solid = BipAdaptiveGlassParameters.resolve(backdropLuminance: 0.5, isWeldedToBezel: true, reduceTransparency: true)
         #expect(solid.bottomScrimOpacity >= 0.90)
+
+        // Continuous weldAmount (0 -> 1) smoothly interpolates floating glass into pure #000000 notch black.
+        let freeGlass = BipAdaptiveGlassParameters.resolve(backdropLuminance: 0.35, isWeldedToBezel: false, weldAmount: 0.0)
+        let halfWeld = BipAdaptiveGlassParameters.resolve(backdropLuminance: 0.35, isWeldedToBezel: false, weldAmount: 0.5)
+        let fullWeld = BipAdaptiveGlassParameters.resolve(backdropLuminance: 0.35, isWeldedToBezel: true, weldAmount: 1.0)
+        #expect(freeGlass.bezelBlackOpacity < halfWeld.bezelBlackOpacity)
+        #expect(halfWeld.bezelBlackOpacity < fullWeld.bezelBlackOpacity)
+        #expect(fullWeld.bezelBlackOpacity == 1.0)
+    }
+
+    @Test("Floating buddy glow geometry anchors bloom at BIP's free screen position")
+    func floatingBuddyGlowAnchor() {
+        let screen = CGSize(width: 1728, height: 1117)
+        let floatingRect = CGRect(x: 1240, y: 680, width: 64, height: 46)
+        let geom = BipGlowGeometry.resolve(
+            screenSize: screen,
+            notchLocalRect: floatingRect,
+            panelLocalRect: nil,
+            edge: .top,
+            prefersPanelTarget: false,
+            isFloatingFreely: true
+        )
+        #expect(geom.originRect == floatingRect)
+        #expect(abs(geom.normalizedAnchor.x - (floatingRect.midX / screen.width)) < 0.001)
+        #expect(abs(geom.normalizedAnchor.y - (floatingRect.midY / screen.height)) < 0.001)
     }
 
     @Test("Settings screenEdgeGlowEnabled defaults to true and decodes older payloads cleanly")

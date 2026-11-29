@@ -21,15 +21,23 @@ struct NotchShape: Shape {
     var cornerRadius: CGFloat = NotchLayout.cornerRadius
     /// Depth pushed past the bezel so no wallpaper hairline shows along it.
     var bezelHidden: CGFloat = 1
+    /// Convex corner on the bezel side when peeled away into a free-floating squircle/pill (`0` while welded).
+    var bezelCornerRadius: CGFloat = 0
 
-    /// Interpolated by the spring, so the flare and corner morph with the fold
-    /// rather than being rebuilt on the frame it starts.
-    var animatableData: AnimatablePair<CGFloat, AnimatablePair<CGFloat, CGFloat>> {
-        get { AnimatablePair(flareRadius, AnimatablePair(cornerRadius, bezelHidden)) }
+    /// Interpolated by the spring, so the flare and corners morph continuously
+    /// between the welded notch and the free-floating buddy.
+    var animatableData: AnimatablePair<AnimatablePair<CGFloat, CGFloat>, AnimatablePair<CGFloat, CGFloat>> {
+        get {
+            AnimatablePair(
+                AnimatablePair(flareRadius, cornerRadius),
+                AnimatablePair(bezelHidden, bezelCornerRadius)
+            )
+        }
         set {
-            flareRadius = newValue.first
-            cornerRadius = newValue.second.first
-            bezelHidden = newValue.second.second
+            flareRadius = newValue.first.first
+            cornerRadius = newValue.first.second
+            bezelHidden = newValue.second.first
+            bezelCornerRadius = newValue.second.second
         }
     }
 
@@ -63,22 +71,68 @@ struct NotchShape: Shape {
     private func canonicalPath(in rect: CGRect) -> Path {
         // The corner is claimed first, out of half the depth, and the flare takes
         // what is left: clamping the other way round squares the corners as soon
-        // as the flare is as deep as a folded tab.
-        let corner = max(0, min(cornerRadius, rect.width / 2, rect.height / 4))
+        // as the flare is as deep as a folded tab. When `flareRadius == 0` (floating
+        // pebble), the full half-length is available for continuous pill/squircle corners.
+        let maxLengthCorner = flareRadius > 0.01
+            ? max(rect.height / 4, rect.height / 2 - flareRadius)
+            : rect.height / 2
+        let corner = max(0, min(cornerRadius, rect.width / 2, maxLengthCorner))
         let hidden = max(0, min(bezelHidden, rect.width - corner))
         let flareDepth = max(0, min(flareRadius, rect.width - corner - hidden))
         let flareLength = max(0, min(flareRadius, rect.height / 2 - corner))
         let bodyTop = rect.minY + flareLength
         let bodyBottom = rect.maxY - flareLength
         let far = rect.minX
+        let rightX = rect.maxX - hidden
+        let hasFlare = flareLength > 0.01 && flareDepth > 0.01
+        let bezelCorner = hasFlare
+            ? 0
+            : max(0, min(bezelCornerRadius, max(0, rightX - far - corner), (bodyBottom - bodyTop) / 2))
 
         var path = Path()
+        if bezelCorner > 0.01 {
+            path.move(to: CGPoint(x: rightX, y: bodyTop + bezelCorner))
+            turn(
+                &path,
+                to: CGPoint(x: rightX - bezelCorner, y: bodyTop),
+                leaving: CGVector(dx: 0, dy: -1),
+                arriving: CGVector(dx: -1, dy: 0),
+                radius: bezelCorner
+            )
+            path.addLine(to: CGPoint(x: far + corner, y: bodyTop))
+            turn(
+                &path,
+                to: CGPoint(x: far, y: bodyTop + corner),
+                leaving: CGVector(dx: -1, dy: 0),
+                arriving: CGVector(dx: 0, dy: 1),
+                radius: corner
+            )
+            path.addLine(to: CGPoint(x: far, y: bodyBottom - corner))
+            turn(
+                &path,
+                to: CGPoint(x: far + corner, y: bodyBottom),
+                leaving: CGVector(dx: 0, dy: 1),
+                arriving: CGVector(dx: 1, dy: 0),
+                radius: corner
+            )
+            path.addLine(to: CGPoint(x: rightX - bezelCorner, y: bodyBottom))
+            turn(
+                &path,
+                to: CGPoint(x: rightX, y: bodyBottom - bezelCorner),
+                leaving: CGVector(dx: 1, dy: 0),
+                arriving: CGVector(dx: 0, dy: -1),
+                radius: bezelCorner
+            )
+            path.closeSubpath()
+            return path
+        }
+
         path.move(to: CGPoint(x: rect.maxX, y: rect.minY))
-        if hidden > 0 { path.addLine(to: CGPoint(x: rect.maxX - hidden, y: rect.minY)) }
-        if flareLength > 0.01 && flareDepth > 0.01 {
+        if hidden > 0 { path.addLine(to: CGPoint(x: rightX, y: rect.minY)) }
+        if hasFlare {
             fluidTurn(
                 &path,
-                to: CGPoint(x: rect.maxX - hidden - flareDepth, y: bodyTop),
+                to: CGPoint(x: rightX - flareDepth, y: bodyTop),
                 leaving: CGVector(dx: 0, dy: 1),
                 arriving: CGVector(dx: -1, dy: 0),
                 ramp: 0.5
@@ -90,11 +144,11 @@ struct NotchShape: Shape {
         path.addLine(to: CGPoint(x: far, y: bodyBottom - corner))
         turn(&path, to: CGPoint(x: far + corner, y: bodyBottom),
              leaving: CGVector(dx: 0, dy: 1), arriving: CGVector(dx: 1, dy: 0), radius: corner)
-        path.addLine(to: CGPoint(x: rect.maxX - hidden - flareDepth, y: bodyBottom))
-        if flareLength > 0.01 && flareDepth > 0.01 {
+        path.addLine(to: CGPoint(x: rightX - flareDepth, y: bodyBottom))
+        if hasFlare {
             fluidTurn(
                 &path,
-                to: CGPoint(x: rect.maxX - hidden, y: rect.maxY),
+                to: CGPoint(x: rightX, y: rect.maxY),
                 leaving: CGVector(dx: 1, dy: 0),
                 arriving: CGVector(dx: 0, dy: 1),
                 ramp: 0.5

@@ -22,6 +22,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     private let onResetCompareScoreboard: @MainActor () -> Void
     private let onToggleBuddy: @MainActor () -> Void
     private let onSelectDockMode: @MainActor (NotchDockMode) -> Void
+    private let onFloatBuddyOutsideNotch: @MainActor () -> Void
     private let onToggleSimulateNotch: @MainActor () -> Void
     private let onToggleNotchExpand: @MainActor () -> Void
     private let onSelectNotchEdge: @MainActor (NotchEdge) -> Void
@@ -53,6 +54,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     private var toggleBuddyItem: NSMenuItem?
     private var toggleNotchExpandItem: NSMenuItem?
     private var dockInNotchItem: NSMenuItem?
+    private var floatBuddyOutsideNotchItem: NSMenuItem?
     private var floatingWindowItem: NSMenuItem?
     private var simulateNotchItem: NSMenuItem?
     private var screenEdgeGlowItem: NSMenuItem?
@@ -89,6 +91,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         onResetCompareScoreboard: @escaping @MainActor () -> Void = {},
         onToggleBuddy: @escaping @MainActor () -> Void,
         onSelectDockMode: @escaping @MainActor (NotchDockMode) -> Void,
+        onFloatBuddyOutsideNotch: @escaping @MainActor () -> Void = {},
         onToggleSimulateNotch: @escaping @MainActor () -> Void,
         onToggleNotchExpand: @escaping @MainActor () -> Void,
         onSelectNotchEdge: @escaping @MainActor (NotchEdge) -> Void = { _ in },
@@ -123,6 +126,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         self.onResetCompareScoreboard = onResetCompareScoreboard
         self.onToggleBuddy = onToggleBuddy
         self.onSelectDockMode = onSelectDockMode
+        self.onFloatBuddyOutsideNotch = onFloatBuddyOutsideNotch
         self.onToggleSimulateNotch = onToggleSimulateNotch
         self.onToggleNotchExpand = onToggleNotchExpand
         self.onSelectNotchEdge = onSelectNotchEdge
@@ -344,6 +348,15 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         menu.addItem(dockInNotch)
         dockInNotchItem = dockInNotch
 
+        let floatOutside = NSMenuItem(
+            title: "Float Buddy Outside Notch",
+            action: #selector(handleFloatBuddyOutsideNotch),
+            keyEquivalent: ""
+        )
+        floatOutside.target = self
+        menu.addItem(floatOutside)
+        floatBuddyOutsideNotchItem = floatOutside
+
         let edgeMenu = NSMenu()
         for edge in NotchEdge.allCases {
             let item = NSMenuItem(
@@ -560,12 +573,13 @@ final class MenuBarController: NSObject, NSMenuDelegate {
             ? "Fold BIP's Notch"
             : "Open BIP's Notch"
 
-        dockInNotchItem?.title = state.hasHardwareNotch ? "Dock in Notch" : "Dock on Screen Edge"
-        dockInNotchItem?.state = state.dockMode == .notch ? .on : .off
+        dockInNotchItem?.title = state.hasHardwareNotch ? "Dock in Notch" : "Dock in Top Notch"
+        dockInNotchItem?.state = (state.dockMode == .notch && !state.isNotchFloating) ? .on : .off
+        floatBuddyOutsideNotchItem?.state = (state.dockMode == .notch && state.isNotchFloating) ? .on : .off
         floatingWindowItem?.state = state.dockMode == .floating ? .on : .off
         let activeEdge = currentNotchEdge()
         for (edge, item) in notchEdgeItems {
-            item.state = (state.dockMode == .notch && edge == activeEdge) ? .on : .off
+            item.state = (state.dockMode == .notch && !state.isNotchFloating && edge == activeEdge) ? .on : .off
         }
 
         simulateNotchItem?.state = state.simulateNotch ? .on : .off
@@ -1194,6 +1208,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     @objc private func handleResetCompareScoreboard() { onResetCompareScoreboard() }
     @objc private func handleToggleBuddy() { onToggleBuddy() }
     @objc private func handleSelectNotchDock() { onSelectDockMode(.notch) }
+    @objc private func handleFloatBuddyOutsideNotch() { onFloatBuddyOutsideNotch() }
     @objc private func handleSelectFloatingWindow() { onSelectDockMode(.floating) }
     @objc private func handleToggleSimulateNotch() { onToggleSimulateNotch() }
     @objc private func handleToggleScreenEdgeGlow() {

@@ -431,3 +431,242 @@ struct NotchDockStateMachineTests {
         #expect(machine.shouldIgnoreMouseEvents(cursorInInteractiveRect: cursorInside) == expectedIgnoresMouseEvents)
     }
 }
+
+@Suite("Free-floating buddy & magnetic notch morph")
+struct FreeFloatingNotchMorphTests {
+    private let visibleMacBook = CGRect(x: 0, y: 64, width: 1728, height: 1021)
+    private let visibleStudio = CGRect(x: 0, y: 56, width: 1920, height: 996)
+    private let cutout = HardwareCutout(width: 190, height: 32)
+
+    @Test("Pulling out of the notch stretches against surface tension and breaks free cleanly", arguments: [
+        true, false
+    ])
+    func pullOutSurfaceTensionAndBreakaway(hasCutout: Bool) {
+        let activeCutout: HardwareCutout? = hasCutout ? cutout : nil
+        let screen = hasCutout ? macBook16 : macStudio
+        let visible = hasCutout ? visibleMacBook : visibleStudio
+        let home = NotchMagneticField.notchHomeCenter(screenFrame: screen, cutout: activeCutout)
+
+        var k = BipNotchDragKinematics(initialCenter: home, isDocked: true, edge: .top, alongOffset: 0)
+        k.beginDrag(
+            pointer: home,
+            liveCenter: home,
+            liveDockBlend: 1,
+            currentlyDocked: true,
+            edge: .top,
+            alongOffset: 0
+        )
+
+        // Small downward pull (24 pt): still tethered with surface tension & vertical stretch.
+        k.updateDrag(
+            pointer: CGPoint(x: home.x, y: home.y - 24),
+            screenFrame: screen,
+            visibleFrame: visible,
+            cutout: activeCutout
+        )
+        #expect(k.isTethered)
+        #expect(k.targetCenter.y > home.y - 24 && k.targetCenter.y < home.y)
+        #expect(k.targetDockBlend > 0.65 && k.targetDockBlend < 1.0)
+        #expect(k.targetDeformation > 0)
+
+        // Pull past breakaway threshold (180 pt down): pops free into open desktop space.
+        let freePointer = CGPoint(x: home.x + 240, y: home.y - 260)
+        k.updateDrag(
+            pointer: freePointer,
+            screenFrame: screen,
+            visibleFrame: visible,
+            cutout: activeCutout
+        )
+        #expect(!k.isTethered)
+        #expect(!k.isCapturedInPocket)
+        #expect(k.targetDockBlend == 0)
+
+        let docks = k.endDrag(
+            releaseVelocity: .zero,
+            screenFrame: screen,
+            visibleFrame: visible,
+            cutout: activeCutout
+        )
+        #expect(!docks)
+
+        var settled = false
+        for _ in 0..<180 {
+            if k.step(dt: 1.0 / 60.0) {
+                settled = true
+                break
+            }
+        }
+        #expect(settled)
+        #expect(k.dockBlend == 0)
+        #expect(hypot(k.shownCenter.x - freePointer.x, k.shownCenter.y - freePointer.y) < 1.0)
+    }
+
+    @Test("Dragging near hardware notch or non-notch pseudo-notch magnetically pulls in with hysteresis", arguments: [
+        true, false
+    ])
+    func magneticPullInAndHysteresis(hasCutout: Bool) {
+        let activeCutout: HardwareCutout? = hasCutout ? cutout : nil
+        let screen = hasCutout ? macBook16 : macStudio
+        let visible = hasCutout ? visibleMacBook : visibleStudio
+        let home = NotchMagneticField.notchHomeCenter(screenFrame: screen, cutout: activeCutout)
+        let start = CGPoint(x: screen.midX - 300, y: screen.midY)
+
+        var k = BipNotchDragKinematics(initialCenter: start, isDocked: false)
+        k.beginDrag(
+            pointer: start,
+            liveCenter: start,
+            liveDockBlend: 0,
+            currentlyDocked: false,
+            edge: .top,
+            alongOffset: 0
+        )
+
+        // Outer magnetic zone (~95 pt below notch): feels pull toward home, not yet snapped.
+        let outerPoint = CGPoint(x: home.x + 40, y: home.y - 95)
+        k.updateDrag(pointer: outerPoint, screenFrame: screen, visibleFrame: visible, cutout: activeCutout)
+        #expect(!k.isCapturedInPocket)
+        #expect(k.magneticProximity > 0.1)
+        #expect(k.targetCenter.y > outerPoint.y)
+        #expect(k.targetDockBlend > 0.02 && k.targetDockBlend < 0.5)
+
+        // Inner snap zone (34 pt below notch): magnetically captured into pocket.
+        let innerPoint = CGPoint(x: home.x + 18, y: home.y - 34)
+        k.updateDrag(pointer: innerPoint, screenFrame: screen, visibleFrame: visible, cutout: activeCutout)
+        #expect(k.isCapturedInPocket)
+        #expect(k.targetDockBlend > 0.85)
+        #expect(hypot(k.targetCenter.x - home.x, k.targetCenter.y - home.y) < 8)
+
+        // Hysteresis band (~76 pt below, between snapIn 0.56 and snapOut 0.68): stays captured without chatter!
+        let hysteresisPoint = CGPoint(x: home.x, y: home.y - 78)
+        k.updateDrag(pointer: hysteresisPoint, screenFrame: screen, visibleFrame: visible, cutout: activeCutout)
+        #expect(k.isCapturedInPocket)
+
+        // Release commits smoothly into the notch (`dockBlend -> 1`).
+        let docks = k.endDrag(
+            releaseVelocity: .zero,
+            screenFrame: screen,
+            visibleFrame: visible,
+            cutout: activeCutout
+        )
+        #expect(docks)
+        for _ in 0..<180 {
+            if k.step(dt: 1.0 / 60.0) { break }
+        }
+        #expect(k.dockBlend == 1)
+        #expect(hypot(k.shownCenter.x - home.x, k.shownCenter.y - home.y) < 0.5)
+    }
+
+    @Test("Upward flick toward the notch projects momentum into magnetic capture")
+    func upwardFlickProjectsIntoNotch() {
+        let home = NotchMagneticField.notchHomeCenter(screenFrame: macBook16, cutout: cutout)
+        let releasePos = CGPoint(x: home.x + 30, y: home.y - 160)
+        var k = BipNotchDragKinematics(initialCenter: releasePos, isDocked: false)
+        k.beginDrag(
+            pointer: releasePos,
+            liveCenter: releasePos,
+            liveDockBlend: 0,
+            currentlyDocked: false,
+            edge: .top,
+            alongOffset: 0
+        )
+        let docks = k.endDrag(
+            releaseVelocity: CGPoint(x: -180, y: 1250),
+            screenFrame: macBook16,
+            visibleFrame: visibleMacBook,
+            cutout: cutout
+        )
+        #expect(docks)
+        for _ in 0..<180 {
+            if k.step(dt: 1.0 / 60.0) { break }
+        }
+        #expect(k.dockBlend == 1)
+        #expect(hypot(k.shownCenter.x - home.x, k.shownCenter.y - home.y) < 0.5)
+    }
+
+    @Test("Normalized floating position persists accurately and clamps safely across displays")
+    func floatingPositionPersistenceAndClamping() {
+        let chosen = CGPoint(x: 1412, y: 318)
+        let norm = NotchLayout.normalizedFloatingPosition(center: chosen, screenFrame: macBook16)
+        let restored = NotchLayout.floatingCenter(
+            fromNormalized: norm,
+            screenFrame: macBook16,
+            visibleFrame: visibleMacBook
+        )
+        #expect(hypot(restored.x - chosen.x, restored.y - chosen.y) < 0.01)
+
+        // Extreme off-screen coordinates clamp inside visibleFrame (above Dock, below menu bar).
+        let extreme = NotchLayout.clampedFloatingCenter(
+            CGPoint(x: -500, y: -200),
+            screenFrame: macBook16,
+            visibleFrame: visibleMacBook
+        )
+        #expect(visibleMacBook.contains(extreme))
+        #expect(extreme.y >= visibleMacBook.minY + 37)
+    }
+
+    @Test("Morph metrics keep eyes continuous inside body bounds and clear of the camera cutout")
+    func continuousEyesAndCutoutClearance() {
+        var previousEye: CGPoint?
+        for step in 0...20 {
+            let blend = CGFloat(step) / 20.0
+            let metrics = BipFloatingMorphMetrics.resolve(
+                edge: .top,
+                presentation: .folded,
+                cutout: cutout,
+                dockBlend: blend
+            )
+            #expect(metrics.eyeCenter.x > 8 && metrics.eyeCenter.x < metrics.bodyWidth - 8)
+            #expect(metrics.eyeCenter.y > 6 && metrics.eyeCenter.y < metrics.bodyHeight - 6)
+            if let prev = previousEye {
+                // Smooth monotonic trajectory with no abrupt jump between adjacent frames.
+                #expect(hypot(metrics.eyeCenter.x - prev.x, metrics.eyeCenter.y - prev.y) < 16)
+            }
+            if blend >= 0.85 {
+                let cutoutLeftEdge = metrics.bodyWidth / 2 - cutout.width / 2
+                #expect(metrics.eyeCenter.x + metrics.eyeSize * 0.55 <= cutoutLeftEdge)
+            }
+            previousEye = metrics.eyeCenter
+        }
+    }
+
+    @Test("Mid-flight grab interrupts settle spring without jumping and respects Reduce Motion")
+    func interruptibilityAndReduceMotion() {
+        let home = NotchMagneticField.notchHomeCenter(screenFrame: macStudio, cutout: nil)
+        let start = CGPoint(x: 620, y: 480)
+        var k = BipNotchDragKinematics(initialCenter: start, isDocked: false)
+        k.animateTransition(toDocked: true, destination: home)
+
+        // Advance part-way (~8 frames into flight), then grab mid-air!
+        for _ in 0..<8 {
+            _ = k.step(dt: 1.0 / 60.0)
+        }
+        let midFlightPos = k.shownCenter
+        let midFlightBlend = k.dockBlend
+        #expect(midFlightBlend > 0.05 && midFlightBlend < 0.95)
+
+        let grabPoint = CGPoint(x: midFlightPos.x + 6, y: midFlightPos.y - 4)
+        k.beginDrag(
+            pointer: grabPoint,
+            liveCenter: midFlightPos,
+            liveDockBlend: midFlightBlend,
+            currentlyDocked: false,
+            edge: .top,
+            alongOffset: 0
+        )
+        // Zero positional or morph jump on grab!
+        #expect(k.shownCenter == midFlightPos)
+        #expect(k.dockBlend == midFlightBlend)
+
+        // Under Reduce Motion, squash/stretch is strictly 1x1 and tracking has zero overshoot.
+        k.updateDrag(
+            pointer: CGPoint(x: 500, y: 420),
+            screenFrame: macStudio,
+            visibleFrame: visibleStudio,
+            cutout: nil,
+            reduceMotion: true
+        )
+        _ = k.step(dt: 1.0 / 60.0, reduceMotion: true)
+        #expect(k.squashScale(reduceMotion: true) == CGSize(width: 1, height: 1))
+        #expect(hypot(k.shownCenter.x - 494, k.shownCenter.y - 424) < 1.0)
+    }
+}
