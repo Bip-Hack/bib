@@ -19,6 +19,11 @@ from typing import Any, Iterator
 
 import httpx
 
+try:
+    from .speech_lines import join_spoken_list, say
+except ImportError:
+    from speech_lines import join_spoken_list, say
+
 # Import chdb once at module load to amortize startup cost inside the persistent engine.
 try:
     from chdb import session as _chdb_session  # type: ignore[import-not-found]
@@ -869,8 +874,8 @@ class TelemetryStore:
             "recent_actions": stats["recent_actions"],
         }
 
-    def answer_memory_question(self, prompt: str) -> str | None:
-        """Answer direct user questions about Bib's own local ClickHouse chDB memory."""
+    def answer_memory_question(self, prompt: str, *, spicy: bool = True) -> str | None:
+        """Answer direct user questions about Bib's own local ClickHouse chDB memory, ready to speak."""
         cleaned = (prompt or "").strip().lower()
         if not cleaned:
             return None
@@ -905,39 +910,28 @@ class TelemetryStore:
         recent = mem["recent_actions"]
 
         if total == 0:
-            return (
-                f"Local ClickHouse {mem['engine']} memory is live and ready — "
-                "no actions logged yet today (0 bytes sent to cloud)."
-            )
+            return say("memory_empty", spicy=spicy)
 
+        saved = mem["saved_summary"]
         if asks_apps and not asks_time_saved and not asks_recent:
-            app_bits = ", ".join(
-                f"{a['app_name']} ({a['actions']}×)" for a in top_apps[:3]
-            )
-            return (
-                f"From local {mem['engine']}: you ask BIP for help most in {app_bits}. "
-                f"{mem['saved_summary']} across {today} actions."
-            )
+            apps = join_spoken_list([str(a["app_name"]) for a in top_apps[:3]])
+            return say("memory_top_apps", spicy=spicy, apps=apps, saved=saved)
 
         if asks_recent and not asks_time_saved:
-            snippets = "; ".join(
-                f"{r['app_name']}: {str(r['prompt'] or r['action'])[:38]}"
-                for r in recent[:3]
+            items = join_spoken_list(
+                [
+                    f"{str(r['prompt'] or r['action']).strip().rstrip('.?!')[:38]} in {r['app_name']}"
+                    for r in recent[:3]
+                ]
             )
-            return (
-                f"Recent BIP actions ({mem['engine']}): {snippets}. "
-                f"{mem['saved_summary']} ({mem['p50_ms']:.0f} ms p50)."
-            )
+            return say("memory_recent", spicy=spicy, items=items, saved=saved)
 
-        top_app_note = (
-            f" Top app: {top_apps[0]['app_name']} ({top_apps[0]['actions']} actions)."
-            if top_apps
-            else ""
-        )
-        return (
-            f"{mem['saved_summary']} across {today} actions ({total} total in {mem['engine']}, "
-            f"{mem['p50_ms']:.0f} ms p50, {mem['bytes_sent_cloud']} B cloud).{top_app_note}"
-        )
+        actions = f"{today} action" if today == 1 else f"{today} actions"
+        top_app = str(top_apps[0]["app_name"]) if top_apps else "your desktop"
+        reply = say("memory_summary", spicy=spicy, saved=saved, actions=actions, top_app=top_app)
+        if int(mem.get("bytes_sent_cloud") or 0) == 0:
+            reply += " Nothing left your Mac."
+        return reply
 
     def list_security_events(self, limit: int = 100) -> list[dict[str, Any]]:
         bounded = max(1, min(int(limit), 500))

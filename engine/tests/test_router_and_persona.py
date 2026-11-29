@@ -517,7 +517,7 @@ def test_safety_flow_drops_all_jokes_sarcasm_and_profanity(
             assert body["requires_confirmation"] is True
             assert body["beam"] == "alert"
             assert body["persona_mode"] == "safety"
-            assert body["speech"].startswith("Safety hold: confirm before")
+            assert body["speech"].startswith("Safety hold.")
             for banned in ("damn", "hell", "crap", "shit", "haha", "lol", "genius"):
                 assert banned not in body["speech"].lower()
     finally:
@@ -550,9 +550,10 @@ def test_zero_trademarked_terms_in_prompts_and_persona_code() -> None:
         spicy_prompt,
         clean_prompt,
         persona.get_bib_system_prompt(spicy_mode=True, safety_override=True),
-        *persona._SPICY_ESCALATION_FILLERS.values(),
-        *persona._CLEAN_ESCALATION_FILLERS.values(),
-        persona._SAFETY_ESCALATION_FILLER,
+        *(line for pool in persona._SPICY_ESCALATION_FILLERS.values() for line in pool),
+        *(line for pool in persona._CLEAN_ESCALATION_FILLERS.values() for line in pool),
+        *persona._SAFETY_ESCALATION_FILLERS,
+        (ENGINE_DIR / "speech_lines.py").read_text(encoding="utf-8"),
         (ENGINE_DIR / "persona.py").read_text(encoding="utf-8"),
         (ENGINE_DIR / "router.py").read_text(encoding="utf-8"),
     ]

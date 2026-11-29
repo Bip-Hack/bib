@@ -13,7 +13,7 @@
 [![Python 3.12](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)](engine/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
-[Why BIP Wins](#why-bip-stands-out) · [Benchmarks](#benchmark-results) · [Demo Readiness (70/70)](#demo-readiness-7070) · [Features](#shipped-features) · [Architecture](#architecture) · [Partners](#partners) · [Quickstart](#quickstart)
+[Why BIP Wins](#why-bip-stands-out) · [Benchmarks](#benchmark-results) · [Demo Readiness (70/70)](#demo-readiness-7070) · [Features](#shipped-features) · [Architecture](#architecture) · [Partners](#partners) · [Quickstart](#quickstart) · [Voice](docs/VOICE.md)
 
 <img src="assets/readme/hero-notch.png" alt="BIP welded into the MacBook hardware notch with glowing eyes, live voice waveform, and its translucent glass answer panel showing an on-device 298 ms response." width="880">
 
@@ -224,6 +224,7 @@ flowchart TD
 ```
 
 Deep component walkthrough, every endpoint, WebSocket frame, and environment variable: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
+How BIP's voice is designed (rotating lines, text normalizer, streaming chunker, Gradium Realtime / Phonon chain): [`docs/VOICE.md`](docs/VOICE.md).
 
 ---
 

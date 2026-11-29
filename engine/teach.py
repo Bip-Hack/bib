@@ -16,6 +16,11 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field, model_validator
 
+try:
+    from .speech_lines import say
+except ImportError:
+    from speech_lines import say
+
 AnnotationKind = Literal["arrow", "circle", "ring", "highlight", "spotlight", "step_badge"]
 StepStatus = Literal["upcoming", "active", "completed"]
 AnnotationColor = Literal["ocean", "amber", "crimson", "emerald"]
@@ -570,12 +575,50 @@ def build_annotations_for_steps(
     return annotations
 
 
+_GOAL_PREFIX_RE = re.compile(
+    r"^(?:please\s+)?(?:(?:can|could|would)\s+you\s+)?"
+    r"(?:(?:show|teach|tell)\s+me\s+|walk\s+me\s+through\s+|help\s+me\s+)?"
+    r"(?:how\s+(?:do|can|would|should)\s+i\s+|how\s+to\s+|to\s+)?",
+    re.IGNORECASE,
+)
+_GOAL_VERBS = frozenset(
+    "add archive attach bookmark change clear close connect convert copy create crop delete disable "
+    "download duplicate edit empty enable export filter find format forward get hide insert install "
+    "log make merge move mute open paste pause pin play print record rename reply resize restore save "
+    "schedule search select send set share show sign sort split start stop switch take turn unmute "
+    "update upload use zoom".split()
+)
+
+
+def _lower_first(text: str) -> str:
+    """'Click File' -> 'click File'; leaves acronyms like 'AXButton' alone."""
+    if len(text) > 1 and text[0].isupper() and text[1].islower():
+        return text[0].lower() + text[1:]
+    return text
+
+
+def spoken_goal(goal_summary: str) -> str | None:
+    """Turn a goal or raw prompt into a speakable verb phrase, or None if it would sound odd."""
+    goal = (goal_summary or "").strip().rstrip("?.! ")
+    match = _GOAL_PREFIX_RE.match(goal)
+    had_prefix = bool(match and match.group(0).strip())
+    phrase = goal[match.end():].strip() if match else goal
+    if not phrase or len(phrase) > 60:
+        return None
+    first_word = phrase.split()[0].lower()
+    if not had_prefix and first_word not in _GOAL_VERBS:
+        return None
+    return _lower_first(phrase)
+
+
 def build_step_narration_sentences(
     steps: list[TeachStep],
     goal_summary: str = "",
     tip: str = "",
+    *,
+    spicy: bool = True,
 ) -> list[str]:
-    """Generate crisp, natural spoken narration beats (one sentence per step) for voice-synced drawing.
+    """One short spoken beat per step for voice-synced drawing, rotated so lines do not repeat.
 
     An optional planner `tip` (next screen or shortcut) is appended as a final spoken beat so the
     guide does not stop dead at the edge of what is visible right now.
@@ -585,21 +628,29 @@ def build_step_narration_sentences(
     total = len(steps)
     sentences: list[str] = []
     for idx, step in enumerate(steps):
-        title = step.title.strip().rstrip(".")
+        title = _lower_first(step.title.strip().rstrip("."))
         if total == 1:
-            sentences.append(f"Right here: {title}.")
+            key = "teach_single"
         elif idx == 0:
-            sentences.append(f"First, {title}.")
+            key = "teach_first"
         elif idx == total - 1:
-            sentences.append(f"Finally, {title}.")
+            key = "teach_last"
         else:
-            sentences.append(f"Next, {title}.")
+            key = "teach_middle"
+        sentences.append(say(key, spicy=spicy, title=title))
     cleaned_tip = re.sub(r"\s+", " ", tip or "").strip()
     if cleaned_tip:
         if cleaned_tip[-1] not in ".!?":
             cleaned_tip += "."
         sentences.append(cleaned_tip[:160])
     return sentences
+
+
+def teach_complete_speech(goal_summary: str, *, spicy: bool = True) -> str:
+    goal = spoken_goal(goal_summary)
+    if goal:
+        return say("teach_complete", spicy=spicy, goal=goal)
+    return say("teach_complete_nogoal", spicy=spicy)
 
 
 def serialize_teach_prompt(
@@ -673,13 +724,14 @@ class TeachSession(BaseModel):
         narration_beat: int | None = None,
         revealed_beat_count: int | None = None,
         narration_sentence: str | None = None,
+        spicy: bool = True,
     ) -> dict[str, Any]:
         self.sync_statuses()
         current = self.active_step
         target_rect = current.rect.to_short_rect() if current is not None else None
         target_label = current.target_label if current is not None else ""
         if self.is_completed:
-            speech = f"Guide complete: {self.goal_summary}."
+            speech = teach_complete_speech(self.goal_summary, spicy=spicy)
             beam = "done"
         elif narration_sentence:
             speech = narration_sentence
@@ -688,7 +740,7 @@ class TeachSession(BaseModel):
             speech = f"Step {current.step} of {len(self.steps)}: {current.title}."
             beam = "active"
         else:
-            speech = "No visible controls matched that walkthrough."
+            speech = say("teach_no_match", spicy=spicy)
             beam = "idle"
 
         resolved_beat = (
