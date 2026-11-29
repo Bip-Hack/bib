@@ -888,7 +888,7 @@ def test_open_named_file_single_hit_opens_and_ordinal_choice() -> None:
     run(say(lane, "open my invoice"))
     assert mac.preview_file.endswith("invoice.pdf") and spoken == []
     mac.spotlight = ["/Users/qa/a/notes-old.txt", "/Users/qa/a/notes-new.txt"]
-    run(say(lane, "open the meeting"))
+    run(say(lane, "open my meeting"))
     assert spoken[-1] == "I couldn't find your meeting."
     mac.spotlight = ["/Users/qa/Desktop/bip-qa/plan-a.pdf", "/Users/qa/Desktop/bip-qa/plan-b.pdf"]
     run(say(lane, "open my plan"))
