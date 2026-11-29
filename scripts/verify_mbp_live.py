@@ -634,8 +634,13 @@ async def verify_gradium_online_ws(voice_id: str, *, skip_online: bool) -> dict[
     }
 
 
+_ALLOWED_BIP_CLI_FLAGS: frozenset[str] = frozenset({"--health", "--snapshot"})
+
+
 def _run_open_bip_cli(bip_app: pathlib.Path, cli_flag: str) -> dict[str, Any]:
-    """Run signed Bip.app CLI via LaunchServices (`open -W -g -n -a`) so TCC grants inherit cleanly."""
+    """Run signed Bip.app CLI via LaunchServices (`/usr/bin/open -W -g -n -a`) so TCC grants inherit cleanly."""
+    if cli_flag not in _ALLOWED_BIP_CLI_FLAGS:
+        raise ValueError(f"Refused non-allowlisted Bip CLI flag: {cli_flag!r}")
     safe_app = _resolve_contained_path(bip_app, _app_allowed_roots())
     tmp_root = pathlib.Path(tempfile.gettempdir()).resolve()
     tmp_root_str = os.path.realpath(str(tmp_root))
@@ -648,7 +653,7 @@ def _run_open_bip_cli(bip_app: pathlib.Path, cli_flag: str) -> dict[str, Any]:
     try:
         proc = subprocess.run(
             [
-                "open",
+                "/usr/bin/open",
                 "-W",
                 "-g",
                 "-n",
@@ -663,6 +668,7 @@ def _run_open_bip_cli(bip_app: pathlib.Path, cli_flag: str) -> dict[str, Any]:
             text=True,
             timeout=15,
             check=False,
+            shell=False,
         )
         raw = safe_tmp.read_text(encoding="utf-8", errors="replace").strip()
         if proc.returncode != 0 or not raw:
@@ -686,11 +692,12 @@ async def verify_bip_app_live(bip_app: pathlib.Path) -> dict[str, Any]:
 
     # 1. Verify strict code signature
     cs = subprocess.run(
-        ["codesign", "--verify", "--deep", "--strict", str(safe_app)],
+        ["/usr/bin/codesign", "--verify", "--deep", "--strict", str(safe_app)],
         capture_output=True,
         text=True,
         timeout=10,
         check=False,
+        shell=False,
     )
     codesign_ok = cs.returncode == 0
 
@@ -720,11 +727,12 @@ async def verify_bip_app_live(bip_app: pathlib.Path) -> dict[str, Any]:
 
     try:
         subprocess.run(
-            ["open", "-g", "-n", "-a", str(safe_app), "--args", "--socket", str(tmp_sock)],
+            ["/usr/bin/open", "-g", "-n", "-a", str(safe_app), "--args", "--socket", str(tmp_sock)],
             capture_output=True,
             text=True,
             timeout=10,
             check=True,
+            shell=False,
         )
         deadline = time.monotonic() + 5.0
         while not tmp_sock.exists() and time.monotonic() < deadline:

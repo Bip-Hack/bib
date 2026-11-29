@@ -23,6 +23,8 @@ final class OverlayViewModel {
     private(set) var presentation = CompanionPresentation()
     /// Plain display data for the native menu under the menu bar item.
     private(set) var menuPresentation: MenuBarPresentation
+    /// Active mascot renderer ID (`"dot"` or `"switchback"`), observed live by `MascotDockView`.
+    private(set) var mascotRendererID: String
     private(set) var now: Date = Date()
 
     /// Bottom-center HUD pill of the first overlay build; off unless launched with `--hud-pill`.
@@ -37,15 +39,21 @@ final class OverlayViewModel {
 
     @ObservationIgnored private var lastConfirmVisible = false
     @ObservationIgnored private let config: LaunchConfig
+    @ObservationIgnored private let userDefaults: UserDefaults
     @ObservationIgnored private var socketClient: UISocketClient?
     @ObservationIgnored private var streamTask: Task<Void, Never>?
     @ObservationIgnored private var previewTask: Task<Void, Never>?
     @ObservationIgnored private var tickTask: Task<Void, Never>?
 
-    init(config: LaunchConfig, screen: ScreenGeometry) {
+    init(config: LaunchConfig, screen: ScreenGeometry, userDefaults: UserDefaults = .standard) {
         let startedAt = Date()
         self.config = config
+        self.userDefaults = userDefaults
         self.hudPillEnabled = config.hudPillEnabled
+        let resolvedMascotID = BipMascotCatalog.initialID(
+            launchConfigID: config.mascotRendererID,
+            defaults: userDefaults
+        )
         let engine = ChoreographyEngine(
             screen: screen,
             lightsOutEnabled: config.lightsOutOnStart,
@@ -54,11 +62,13 @@ final class OverlayViewModel {
         )
         let menu = MenuBarViewModel(
             mascotEnabled: config.mascotEnabled,
-            speechBubblesEnabled: config.speechBubblesEnabled
+            speechBubblesEnabled: config.speechBubblesEnabled,
+            mascotRendererID: resolvedMascotID
         )
         self.engine = engine
         self.mascot = MascotStateMachine(now: startedAt)
         self.menu = menu
+        self.mascotRendererID = resolvedMascotID
         self.menuPresentation = menu.presentation(engine: engine, mood: .idle)
         refreshPresentation()
     }
@@ -119,6 +129,26 @@ final class OverlayViewModel {
         guard menu.speechBubblesEnabled != enabled else { return }
         menu.speechBubblesEnabled = enabled
         refreshPresentation()
+    }
+
+    func setMascotRendererID(_ id: String) {
+        let resolved = BipMascotCatalog.resolve(id).id
+        guard mascotRendererID != resolved || menu.mascotRendererID != resolved else { return }
+        mascotRendererID = resolved
+        menu.mascotRendererID = resolved
+        userDefaults.set(resolved, forKey: BipMascotCatalog.userDefaultsKey)
+        refreshPresentation()
+    }
+
+    /// Cycles through the switchable mascots (`Blue Dot` <-> `Switchback`), updates the live dock,
+    /// and persists the selection to `UserDefaults`.
+    @discardableResult
+    func cycleMascotStyle() -> String {
+        let next = menu.cycleMascotStyle()
+        mascotRendererID = next
+        userDefaults.set(next, forKey: BipMascotCatalog.userDefaultsKey)
+        refreshPresentation()
+        return next
     }
 
     /// `⌥B` / "Listen Now": asks the core over `ui.sock` to start listening and shows the listening

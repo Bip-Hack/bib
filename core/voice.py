@@ -131,13 +131,16 @@ SILENT_MIC_WARNING_TEXT = (
 
 def _default_allowed_roots(extra_roots: Sequence[pathlib.Path] = ()) -> tuple[pathlib.Path, ...]:
     """Explicit allowlisted filesystem roots for Bip voice assets, models, and temp files."""
+    tmp_dir = tempfile.gettempdir()
     roots: list[pathlib.Path] = [
         REPO_ROOT,
         DEFAULT_VOICE_PACK_DIR,
         DEFAULT_MODELS_DIR,
         DEFAULT_PTTS_VOICES_DIR,
         pathlib.Path.cwd(),
-        pathlib.Path(tempfile.gettempdir()),
+        pathlib.Path(tmp_dir).resolve(),
+        pathlib.Path(os.path.realpath(tmp_dir)),
+        pathlib.Path("/private/tmp"),
         pathlib.Path.home() / "Library" / "Caches" / "Bip",
         pathlib.Path.home() / "Projects",
     ]
@@ -2319,8 +2322,22 @@ class VoiceOut:
                 _unlink_temp_wav(temp_wav)
                 return 0.0
 
+        try:
+            safe_wav = _resolve_contained_path(wav_path, _default_allowed_roots())
+            safe_wav_str = os.path.realpath(str(safe_wav))
+        except ValueError:
+            _unlink_temp_wav(temp_wav)
+            raise
+        if (
+            not safe_wav_str.startswith("/")
+            or safe_wav.suffix.lower() != ".wav"
+            or not safe_wav.is_file()
+        ):
+            _unlink_temp_wav(temp_wav)
+            raise ValueError(f"Refused unsafe WAV path for afplay: {wav_path!r}")
+
         proc = subprocess.Popen(
-            [AFPLAY_PATH, wav_path],
+            ["/usr/bin/afplay", safe_wav_str],
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,

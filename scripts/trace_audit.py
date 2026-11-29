@@ -22,6 +22,7 @@ import os
 import pathlib
 import re
 import sys
+import tempfile
 from collections.abc import Mapping, Sequence
 from typing import Any
 
@@ -57,12 +58,7 @@ _MENU_NOT_FOUND_RE = re.compile(r"top-level menu not found", re.IGNORECASE)
 _APP_NOT_FOUND_RE = re.compile(r"application not found", re.IGNORECASE)
 _TIMEOUT_HINT_RE = re.compile(r"(?:timeout|timed out|\brc=124\b|\bexit(?:\s+code)?\s*124\b)", re.IGNORECASE)
 _AUTOMATION_HINT_RE = re.compile(r"(?:spotify|osascript|applescript|automation)", re.IGNORECASE)
-_TMP_PATH_PREFIXES: tuple[str, ...] = (
-    "/tmp/",
-    "/private/tmp/",
-    "/var/folders/",
-    "/private/var/folders/",
-)
+_TMP_PATH_PREFIX_RE = re.compile(r"^/(?:private/)?(?:tmp|var/folders)/")
 
 # Phrases that are clear VAD mid-sentence cutoffs or pure filler/prefixes without an action.
 _INCOMPLETE_UTTERANCE_EXACT: frozenset[str] = frozenset(
@@ -180,19 +176,60 @@ _STEP_EXPLAINED_CODES: frozenset[str] = frozenset(
 )
 
 
-def validate_trace_path(raw_path: str | pathlib.Path) -> pathlib.Path:
-    """Validate and resolve a trace log path safely without shell expansion."""
+def _default_allowed_roots() -> tuple[pathlib.Path, ...]:
+    """Allowlisted canonical roots for Bip trace log files."""
+    home = pathlib.Path.home()
+    tmp_dir = tempfile.gettempdir()
+    return (
+        REPO_ROOT,
+        pathlib.Path.cwd(),
+        pathlib.Path(tmp_dir).resolve(),
+        pathlib.Path(os.path.realpath(tmp_dir)),
+        pathlib.Path("/private/tmp"),
+        home / "Library" / "Caches" / "Bip",
+        home / "Library" / "Logs" / "Bip",
+        home / "Projects",
+    )
+
+
+def validate_trace_path(
+    raw_path: str | pathlib.Path,
+    allowed_roots: Sequence[pathlib.Path] | None = None,
+) -> pathlib.Path:
+    """Validate and resolve a trace log path safely with strict root containment."""
     text = os.fspath(raw_path)
     if not isinstance(text, str) or not text.strip():
         raise ValueError("Trace path must be a non-empty file path.")
     if "\x00" in text:
         raise ValueError("Trace path contains an invalid NUL byte.")
 
-    candidate = pathlib.Path(text).expanduser()
+    raw_candidate = pathlib.Path(text)
+    if ".." in raw_candidate.parts:
+        raise ValueError(f"Path traversal ('..') not allowed in trace path: {text}")
+
+    candidate = raw_candidate.expanduser()
     try:
         resolved = candidate.resolve(strict=False)
     except (OSError, RuntimeError) as exc:
         raise ValueError(f"Unable to resolve trace path: {text}") from exc
+
+    resolved_str = os.path.realpath(str(resolved))
+    roots = allowed_roots if allowed_roots is not None else _default_allowed_roots()
+    contained = False
+    for root in roots:
+        try:
+            root_res = root.expanduser().resolve()
+            root_str = os.path.realpath(str(root_res))
+            if (
+                resolved.is_relative_to(root_res)
+                and os.path.commonpath([root_str, resolved_str]) == root_str
+            ):
+                contained = True
+                break
+        except (OSError, ValueError):
+            continue
+    if not contained:
+        raise ValueError(f"Trace path outside allowed roots: {resolved}")
 
     if not resolved.exists():
         raise FileNotFoundError(f"Trace file not found: {resolved}")
@@ -288,7 +325,7 @@ def _looks_like_tmp_path(value: Any) -> bool:
     text = value.strip()
     if not text:
         return False
-    if any(text.startswith(prefix) for prefix in _TMP_PATH_PREFIXES):
+    if _TMP_PATH_PREFIX_RE.match(text):
         return True
     lowered = text.lower()
     return "/pytest-" in lowered or "pytest-of-" in lowered
@@ -304,11 +341,16 @@ def is_tmp_session(session_start: Mapping[str, Any] | None) -> bool:
     return False
 
 
-def load_trace_events(path: pathlib.Path) -> tuple[list[dict[str, Any]], int]:
-    """Read a JSONL trace file line by line, skipping blank or malformed lines safely."""
+def load_trace_events(
+    path: str | pathlib.Path,
+    *,
+    allowed_roots: Sequence[pathlib.Path] | None = None,
+) -> tuple[list[dict[str, Any]], int]:
+    """Read a JSONL trace file line by line after validating containment."""
+    resolved = validate_trace_path(path, allowed_roots=allowed_roots)
     events: list[dict[str, Any]] = []
     parse_errors = 0
-    with path.open("r", encoding="utf-8", errors="replace") as fh:
+    with resolved.open("r", encoding="utf-8", errors="replace") as fh:
         for raw_line in fh:
             line = raw_line.strip()
             if not line:

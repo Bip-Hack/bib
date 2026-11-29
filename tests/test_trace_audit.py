@@ -131,6 +131,12 @@ def test_validate_trace_path_errors(tmp_path: pathlib.Path) -> None:
         trace_audit.validate_trace_path("")
     with pytest.raises(ValueError):
         trace_audit.validate_trace_path("bad\x00path.jsonl")
+    with pytest.raises(ValueError):
+        trace_audit.validate_trace_path("../etc/passwd")
+    with pytest.raises(ValueError):
+        trace_audit.validate_trace_path("/etc/hosts")
+    with pytest.raises(ValueError):
+        trace_audit.load_trace_events("/etc/hosts")
     with pytest.raises(FileNotFoundError):
         trace_audit.validate_trace_path(tmp_path / "does_not_exist.jsonl")
     with pytest.raises(ValueError):

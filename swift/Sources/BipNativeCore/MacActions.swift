@@ -681,6 +681,238 @@ public enum UnicodeTypingPlanner {
     }
 }
 
+// MARK: - ControlCenter DND Fallback Helper (Pure, Unit-Tested)
+
+public struct ControlCenterMenuBarItem: Equatable, Sendable {
+    public let identifier: String
+    public let title: String
+    public let description: String
+    public let value: String
+    public let frame: CGRect
+
+    public init(
+        identifier: String = "",
+        title: String = "",
+        description: String = "",
+        value: String = "",
+        frame: CGRect = .zero
+    ) {
+        self.identifier = identifier
+        self.title = title
+        self.description = description
+        self.value = value
+        self.frame = frame
+    }
+}
+
+public enum ControlCenterDNDAction: Equatable, Sendable {
+    case alreadyInDesiredState(active: Bool)
+    case toggle(targetActive: Bool)
+
+    public var targetActive: Bool {
+        switch self {
+        case .alreadyInDesiredState(let active):
+            return active
+        case .toggle(let targetActive):
+            return targetActive
+        }
+    }
+
+    public var detail: String {
+        switch self {
+        case .alreadyInDesiredState(let active):
+            return active ? "dnd -> on (already active)" : "dnd -> off (already inactive)"
+        case .toggle(let targetActive):
+            return targetActive ? "dnd -> on (control_center_option_click)" : "dnd -> off (control_center_option_click)"
+        }
+    }
+}
+
+public enum ControlCenterDNDHelper {
+    /// Returns true if the menu bar item represents the Focus / Do Not Disturb menu bar extra.
+    public static func isFocusMenuBarItem(_ item: ControlCenterMenuBarItem) -> Bool {
+        let fields = [item.identifier, item.title, item.description, item.value]
+        for raw in fields {
+            let lower = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if lower.isEmpty { continue }
+            if lower.contains("do not disturb") || lower.contains("donotdisturb") {
+                return true
+            }
+            let tokens = lower.split { !$0.isLetter && !$0.isNumber }
+            if tokens.contains("focus") || tokens.contains("dnd") {
+                return true
+            }
+        }
+        return false
+    }
+
+    /// Returns true when a Focus / DND menu bar extra is already present in ControlCenter's menu bar.
+    public static func isFocusActive(in items: [ControlCenterMenuBarItem]) -> Bool {
+        items.contains { isFocusMenuBarItem($0) }
+    }
+
+    /// Plans the ControlCenter DND state transition for `requestedState` (`"on"`, `"off"`, or `"toggle"`).
+    public static func planAction(
+        requestedState: String,
+        isFocusActive: Bool
+    ) -> ControlCenterDNDAction {
+        let normalized = requestedState.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        switch normalized {
+        case "on":
+            return isFocusActive ? .alreadyInDesiredState(active: true) : .toggle(targetActive: true)
+        case "off":
+            return isFocusActive ? .toggle(targetActive: false) : .alreadyInDesiredState(active: false)
+        default:
+            return .toggle(targetActive: !isFocusActive)
+        }
+    }
+
+    /// Locates the Clock / date-time menu bar extra in ControlCenter's menu bar children.
+    ///
+    /// Priority:
+    /// 1. Identifier matching `"Clock"` (case-insensitive, e.g. `"Clock"`, `"com.apple.menuextra.clock"`),
+    ///    preferring an item on the primary display (`0 <= x < primaryScreenWidth`).
+    /// 2. Description, title, or value containing `"Clock"` or a time/date string with `":"` (excluding Focus items),
+    ///    preferring an item on the primary display.
+    /// 3. Fallback: rightmost non-Focus menu bar item on the primary screen with `x > primaryScreenWidth * 0.75`.
+    public static func findClockMenuBarItemIndex(
+        in items: [ControlCenterMenuBarItem],
+        primaryScreenWidth: CGFloat
+    ) -> Int? {
+        guard !items.isEmpty else { return nil }
+
+        func isOnPrimaryScreen(_ item: ControlCenterMenuBarItem) -> Bool {
+            guard primaryScreenWidth > 0 else { return true }
+            guard item.frame.width > 0 && item.frame.height > 0 else { return false }
+            return item.frame.origin.x >= 0 && item.frame.origin.x < primaryScreenWidth
+        }
+
+        // Tier 1: Identifier matches "Clock"
+        var tier1Matches: [Int] = []
+        for (idx, item) in items.enumerated() {
+            if isFocusMenuBarItem(item) { continue }
+            let idLower = item.identifier.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if idLower == "clock" || idLower.contains("clock") {
+                tier1Matches.append(idx)
+            }
+        }
+        if let primaryMatch = tier1Matches.first(where: { isOnPrimaryScreen(items[$0]) }) {
+            return primaryMatch
+        }
+        if let firstMatch = tier1Matches.first {
+            return firstMatch
+        }
+
+        // Tier 2a: Description / title / value contains "clock" or a time token (`\d:\d`)
+        // Tier 2b: Description / title / value contains ":" (broader date/time fallback)
+        var tier2TimeMatches: [Int] = []
+        var tier2ColonMatches: [Int] = []
+        for (idx, item) in items.enumerated() {
+            if isFocusMenuBarItem(item) { continue }
+            let fields = [item.description, item.title, item.value]
+            let matchesClockOrTime = fields.contains { raw in
+                let lower = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                return lower.contains("clock") || containsTimeColon(lower)
+            }
+            if matchesClockOrTime {
+                tier2TimeMatches.append(idx)
+                continue
+            }
+            if fields.contains(where: { $0.contains(":") }) {
+                tier2ColonMatches.append(idx)
+            }
+        }
+
+        if let primaryMatch = tier2TimeMatches.first(where: { isOnPrimaryScreen(items[$0]) }) {
+            return primaryMatch
+        }
+        if let firstMatch = tier2TimeMatches.first {
+            return firstMatch
+        }
+        if let primaryMatch = tier2ColonMatches.first(where: { isOnPrimaryScreen(items[$0]) }) {
+            return primaryMatch
+        }
+        if let firstMatch = tier2ColonMatches.first {
+            return firstMatch
+        }
+
+        // Tier 3: Rightmost non-Focus menu bar item on the primary screen with x > primaryScreenWidth * 0.75
+        guard primaryScreenWidth > 0 else { return nil }
+        let thresholdX = primaryScreenWidth * 0.75
+        var bestIdx: Int?
+        var bestX: CGFloat = -CGFloat.greatestFiniteMagnitude
+
+        for (idx, item) in items.enumerated() {
+            if isFocusMenuBarItem(item) { continue }
+            let x = item.frame.origin.x
+            guard item.frame.width > 0,
+                  item.frame.height > 0,
+                  x > thresholdX,
+                  x < primaryScreenWidth else {
+                continue
+            }
+            if x > bestX {
+                bestX = x
+                bestIdx = idx
+            }
+        }
+        return bestIdx
+    }
+
+    /// Computes the click center (`AXPosition + AXSize / 2`) for a menu bar item.
+    public static func clickCenter(for item: ControlCenterMenuBarItem) -> CGPoint? {
+        guard item.frame.width > 0, item.frame.height > 0 else {
+            return nil
+        }
+        return CGPoint(
+            x: item.frame.origin.x + item.frame.size.width / 2.0,
+            y: item.frame.origin.y + item.frame.size.height / 2.0
+        )
+    }
+
+    private static func containsTimeColon(_ text: String) -> Bool {
+        let chars = Array(text)
+        guard chars.count >= 3 else { return false }
+        for i in 1..<(chars.count - 1) {
+            if chars[i] == ":", chars[i - 1].isNumber, chars[i + 1].isNumber {
+                return true
+            }
+        }
+        return false
+    }
+}
+
+// MARK: - Target Stability Checker (Pure, Unit-Tested)
+
+public enum TargetStabilityChecker {
+    public static let defaultTolerance: CGFloat = 2.0
+
+    /// Returns `true` when `rect` has finite origin/size and strictly positive width & height.
+    public static func isValidNonZeroRect(_ rect: CGRect) -> Bool {
+        guard !rect.isNull, !rect.isInfinite else { return false }
+        let x = rect.origin.x
+        let y = rect.origin.y
+        let w = rect.size.width
+        let h = rect.size.height
+        return x.isFinite && y.isFinite && w.isFinite && h.isFinite && w > 0 && h > 0
+    }
+
+    /// Returns `true` when both rectangles are finite non-zero and `x`, `y`, `width`, `height`
+    /// changed by at most `tolerance` points (default `2.0pt`) between consecutive readings.
+    public static func isStable(
+        previous: CGRect,
+        current: CGRect,
+        tolerance: CGFloat = defaultTolerance
+    ) -> Bool {
+        guard tolerance.isFinite, tolerance >= 0 else { return false }
+        guard isValidNonZeroRect(previous), isValidNonZeroRect(current) else { return false }
+        return abs(current.origin.x - previous.origin.x) <= tolerance
+            && abs(current.origin.y - previous.origin.y) <= tolerance
+            && abs(current.size.width - previous.size.width) <= tolerance
+            && abs(current.size.height - previous.size.height) <= tolerance
+    }
+}
+
 // MARK: - In-Memory Countdown Timer Manager
 
 public final class TimerManager: @unchecked Sendable {
@@ -1715,37 +1947,52 @@ public final class MacActions: @unchecked Sendable {
             }
 
         case "dnd":
+            let normalizedState = state.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             let targetOn: Bool
             dndLock.lock()
-            if state == "on" {
+            if normalizedState == "on" {
                 targetOn = true
-            } else if state == "off" {
+            } else if normalizedState == "off" {
                 targetOn = false
             } else {
                 targetOn = !lastDNDState
             }
-            lastDNDState = targetOn
             dndLock.unlock()
 
             let shortcutName = targetOn ? "Focus DND On" : "Focus DND Off"
+            var shortcutFailure = "Shortcut '\(shortcutName)' unavailable"
             do {
                 let res = try SafeProcessRunner.run(
                     executablePath: "/usr/bin/shortcuts",
                     arguments: ["run", shortcutName],
-                    timeoutSec: 6.0
+                    timeoutSec: 2.5
                 )
-                guard res.exitCode == 0 else {
-                    return fail("system_toggle", start, "Shortcut '\(shortcutName)' failed: \(res.stderr.trimmingCharacters(in: .whitespacesAndNewlines))")
+                if res.exitCode == 0 {
+                    dndLock.lock()
+                    lastDNDState = targetOn
+                    dndLock.unlock()
+                    return ToolExecutionResult(
+                        ok: true,
+                        tool: "system_toggle",
+                        ms: elapsedMs(since: start),
+                        detail: "dnd -> \(targetOn ? "on" : "off")",
+                        data: [
+                            "method": .string("shortcut"),
+                            "state": .string(targetOn ? "on" : "off"),
+                        ]
+                    )
                 }
-                return ToolExecutionResult(
-                    ok: true,
-                    tool: "system_toggle",
-                    ms: elapsedMs(since: start),
-                    detail: "dnd -> \(targetOn ? "on" : "off")"
-                )
+                let stderrText = res.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+                shortcutFailure = "Shortcut '\(shortcutName)' failed: \(stderrText.isEmpty ? "exit \(res.exitCode)" : stderrText)"
             } catch {
-                return fail("system_toggle", start, error.localizedDescription)
+                shortcutFailure = "Shortcut '\(shortcutName)' failed: \(error.localizedDescription)"
             }
+
+            return toggleDNDViaControlCenter(
+                requestedState: normalizedState,
+                shortcutFailure: shortcutFailure,
+                start: start
+            )
 
         case "wifi":
             guard let iface = CWWiFiClient.shared().interface() else {
@@ -1821,6 +2068,190 @@ public final class MacActions: @unchecked Sendable {
 
         default:
             return fail("system_toggle", start, "Unsupported setting: \(setting)")
+        }
+    }
+
+    private func toggleDNDViaControlCenter(
+        requestedState: String,
+        shortcutFailure: String,
+        start: CFAbsoluteTime
+    ) -> ToolExecutionResult {
+        guard let controlCenter = NSRunningApplication.runningApplications(
+            withBundleIdentifier: "com.apple.controlcenter"
+        ).first else {
+            return fail(
+                "system_toggle",
+                start,
+                "\(shortcutFailure); ControlCenter fallback failed: ControlCenter not running"
+            )
+        }
+
+        let items = readControlCenterMenuBarItems(for: controlCenter)
+        guard !items.isEmpty else {
+            return fail(
+                "system_toggle",
+                start,
+                "\(shortcutFailure); ControlCenter fallback failed: unable to read ControlCenter menu bar items"
+            )
+        }
+
+        let focusActive = ControlCenterDNDHelper.isFocusActive(in: items)
+        let action = ControlCenterDNDHelper.planAction(
+            requestedState: requestedState,
+            isFocusActive: focusActive
+        )
+
+        switch action {
+        case .alreadyInDesiredState(let active):
+            dndLock.lock()
+            lastDNDState = active
+            dndLock.unlock()
+            return ToolExecutionResult(
+                ok: true,
+                tool: "system_toggle",
+                ms: elapsedMs(since: start),
+                detail: action.detail,
+                data: [
+                    "method": .string("control_center_noop"),
+                    "state": .string(active ? "on" : "off"),
+                    "already_in_state": .bool(true),
+                ]
+            )
+
+        case .toggle(let targetActive):
+            let primaryWidth = NSScreen.screens.first?.frame.width ?? 0
+            guard let clockIndex = ControlCenterDNDHelper.findClockMenuBarItemIndex(
+                in: items,
+                primaryScreenWidth: primaryWidth
+            ),
+            let clickPoint = ControlCenterDNDHelper.clickCenter(for: items[clockIndex]) else {
+                return fail(
+                    "system_toggle",
+                    start,
+                    "\(shortcutFailure); ControlCenter fallback failed: Clock menu bar extra not found"
+                )
+            }
+
+            performOptionClick(at: clickPoint)
+            dndLock.lock()
+            lastDNDState = targetActive
+            dndLock.unlock()
+
+            return ToolExecutionResult(
+                ok: true,
+                tool: "system_toggle",
+                ms: elapsedMs(since: start),
+                detail: action.detail,
+                targetRect: RectDTO(cgRect: items[clockIndex].frame),
+                data: [
+                    "method": .string("control_center_option_click"),
+                    "state": .string(targetActive ? "on" : "off"),
+                ]
+            )
+        }
+    }
+
+    private func readControlCenterMenuBarItems(for app: NSRunningApplication) -> [ControlCenterMenuBarItem] {
+        let appEl = AXUIElementCreateApplication(app.processIdentifier)
+        AXUIElementSetMessagingTimeout(appEl, AXReader.perElementTimeout)
+
+        var collectedElements: [AXUIElement] = []
+        for barAttr in [kAXExtrasMenuBarAttribute, kAXMenuBarAttribute] {
+            var barRef: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(appEl, barAttr as CFString, &barRef) == .success,
+                  let barObj = barRef,
+                  CFGetTypeID(barObj) == AXUIElementGetTypeID() else {
+                continue
+            }
+            let barEl = barObj as! AXUIElement
+            AXUIElementSetMessagingTimeout(barEl, AXReader.perElementTimeout)
+
+            var childrenRef: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(barEl, kAXChildrenAttribute as CFString, &childrenRef) == .success,
+                  let children = childrenRef as? [AXUIElement] else {
+                continue
+            }
+            for child in children where !collectedElements.contains(where: { CFEqual($0, child) }) {
+                collectedElements.append(child)
+            }
+        }
+
+        var items: [ControlCenterMenuBarItem] = []
+        items.reserveCapacity(collectedElements.count)
+        for child in collectedElements {
+            AXUIElementSetMessagingTimeout(child, AXReader.perElementTimeout)
+            let identifier = axStringAttribute(child, kAXIdentifierAttribute)
+            let title = axStringAttribute(child, kAXTitleAttribute)
+            let description = axStringAttribute(child, kAXDescriptionAttribute)
+            let value = axStringAttribute(child, kAXValueAttribute)
+            let frame = windowFrame(child) ?? .zero
+            items.append(ControlCenterMenuBarItem(
+                identifier: identifier,
+                title: title,
+                description: description,
+                value: value,
+                frame: frame
+            ))
+        }
+        return items
+    }
+
+    private func axStringAttribute(_ element: AXUIElement, _ attribute: String) -> String {
+        var ref: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(element, attribute as CFString, &ref) == .success,
+              let obj = ref else {
+            return ""
+        }
+        if let s = obj as? String {
+            return s
+        }
+        if let num = obj as? NSNumber {
+            return num.stringValue
+        }
+        return ""
+    }
+
+    private func performOptionClick(at point: CGPoint) {
+        let savedCursor = CGEvent(source: nil)?.location
+
+        CGWarpMouseCursorPosition(point)
+        CGAssociateMouseAndMouseCursorPosition(1)
+        if let move = CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: point, mouseButton: .left) {
+            move.flags = .maskAlternate
+            move.post(tap: .cghidEventTap)
+        }
+        usleep(10_000)
+
+        let optKey = CGKeyCode(kVK_Option)
+        if let optDown = CGEvent(keyboardEventSource: nil, virtualKey: optKey, keyDown: true) {
+            optDown.flags = .maskAlternate
+            optDown.post(tap: .cghidEventTap)
+        }
+        usleep(10_000)
+
+        if let down = CGEvent(mouseEventSource: nil, mouseType: .leftMouseDown, mouseCursorPosition: point, mouseButton: .left) {
+            down.flags = .maskAlternate
+            down.post(tap: .cghidEventTap)
+        }
+        usleep(28_000)
+        if let up = CGEvent(mouseEventSource: nil, mouseType: .leftMouseUp, mouseCursorPosition: point, mouseButton: .left) {
+            up.flags = .maskAlternate
+            up.post(tap: .cghidEventTap)
+        }
+        usleep(10_000)
+
+        if let optUp = CGEvent(keyboardEventSource: nil, virtualKey: optKey, keyDown: false) {
+            optUp.flags = []
+            optUp.post(tap: .cghidEventTap)
+        }
+        usleep(10_000)
+
+        if let savedCursor {
+            CGWarpMouseCursorPosition(savedCursor)
+            CGAssociateMouseAndMouseCursorPosition(1)
+            if let restoreMove = CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: savedCursor, mouseButton: .left) {
+                restoreMove.post(tap: .cghidEventTap)
+            }
         }
     }
 
@@ -2140,17 +2571,253 @@ public final class MacActions: @unchecked Sendable {
         )
     }
 
-    // MARK: - 15. click(ref) — AX-native focus-free AXPress first, CGEvent fallback
+    // MARK: - Auto-Wait Stability & Stale-Ref Self-Healing Helpers
 
-    private func click(ref: String, snapshotId: String?, start: CFAbsoluteTime) -> ToolExecutionResult {
-        guard let stored = axReader.snapshotStore.lookup(ref: ref, snapshotId: snapshotId) else {
-            return fail("click", start, "Unknown element ref '\(ref)' in snapshot")
+    private enum ElementFrameProbe {
+        case valid(CGRect)
+        case missingOrZero
+        case stale(AXError)
+    }
+
+    private enum StabilityWaitResult {
+        case ready(CGRect)
+        case timedOut(CGRect?)
+        case stale(AXError)
+    }
+
+    /// Returns `true` for AX errors indicating a detached, invalidated, or gone UI element.
+    public static func isStaleAXError(_ error: AXError) -> Bool {
+        error == .invalidUIElement || error == .cannotComplete || error == .noValue
+    }
+
+    /// Waits for `el` to become enabled and spatially stable (`<= 2.0pt` delta across two consecutive readings).
+    ///
+    /// - Fast path: if already enabled with a valid non-zero frame, performs a single quick stability check
+    ///   (`<= pollIntervalMs`, default `40ms`) and returns immediately when static.
+    /// - Loading/animating path: polls up to `maxWaitMs` (default `1200ms`) until enabled and frame stabilizes.
+    /// - Stale path: returns `nil` immediately on `.invalidUIElement` / `.cannotComplete` / `.noValue`.
+    public func waitForStableElement(
+        _ el: AXUIElement,
+        maxWaitMs: Int = 1200,
+        pollIntervalMs: Int = 40
+    ) -> CGRect? {
+        switch waitForStableElementDetailed(el, maxWaitMs: maxWaitMs, pollIntervalMs: pollIntervalMs) {
+        case .ready(let rect):
+            return rect
+        case .timedOut(let lastRect):
+            return lastRect
+        case .stale:
+            return nil
+        }
+    }
+
+    private func waitForStableElementDetailed(
+        _ el: AXUIElement,
+        maxWaitMs: Int = 1200,
+        pollIntervalMs: Int = 40
+    ) -> StabilityWaitResult {
+        AXUIElementSetMessagingTimeout(el, AXReader.perElementTimeout)
+        let clampedPollMs = max(10, min(pollIntervalMs, 200))
+        let pollUs = UInt32(clampedPollMs * 1000)
+        let deadline = CFAbsoluteTimeGetCurrent() + (Double(max(0, maxWaitMs)) / 1000.0)
+
+        let firstProbe = probeElementFrame(el)
+        if case .stale(let err) = firstProbe {
+            return .stale(err)
         }
 
+        var previousRect: CGRect? = nil
+        if case .valid(let rect) = firstProbe, isElementEnabled(el) {
+            // Fast path: element is already enabled and visible — verify stability with a single <=40ms check.
+            let remainingSec = deadline - CFAbsoluteTimeGetCurrent()
+            if remainingSec <= 0 {
+                return .ready(rect)
+            }
+            let waitUs = min(pollUs, UInt32(max(1_000, remainingSec * 1_000_000.0)))
+            usleep(waitUs)
+
+            let secondProbe = probeElementFrame(el)
+            switch secondProbe {
+            case .stale(let err):
+                return .stale(err)
+            case .valid(let nextRect):
+                if isElementEnabled(el) {
+                    if TargetStabilityChecker.isStable(previous: rect, current: nextRect) {
+                        return .ready(nextRect)
+                    }
+                    previousRect = nextRect
+                } else {
+                    previousRect = nil
+                }
+            case .missingOrZero:
+                previousRect = nil
+            }
+        }
+
+        // Loading / animating path: poll until AXEnabled != false and consecutive frames stabilize within 2.0pt.
+        while CFAbsoluteTimeGetCurrent() < deadline {
+            let remainingSec = deadline - CFAbsoluteTimeGetCurrent()
+            if remainingSec <= 0 { break }
+            let waitUs = min(pollUs, UInt32(max(1_000, remainingSec * 1_000_000.0)))
+            usleep(waitUs)
+
+            let probe = probeElementFrame(el)
+            switch probe {
+            case .stale(let err):
+                return .stale(err)
+            case .valid(let currRect):
+                if isElementEnabled(el) {
+                    if let prev = previousRect,
+                       TargetStabilityChecker.isStable(previous: prev, current: currRect) {
+                        return .ready(currRect)
+                    }
+                    previousRect = currRect
+                } else {
+                    previousRect = nil
+                }
+            case .missingOrZero:
+                previousRect = nil
+            }
+        }
+
+        return .timedOut(previousRect)
+    }
+
+    private func isElementEnabled(_ element: AXUIElement) -> Bool {
+        var enabledRef: CFTypeRef?
+        let err = AXUIElementCopyAttributeValue(element, kAXEnabledAttribute as CFString, &enabledRef)
+        guard err == .success, let obj = enabledRef else {
+            // Treat missing/unsupported AXEnabled as enabled (`AXEnabled != false`).
+            return true
+        }
+        if let b = obj as? Bool { return b }
+        if let num = obj as? NSNumber, CFGetTypeID(num) == CFBooleanGetTypeID() {
+            return num.boolValue
+        }
+        return true
+    }
+
+    private func probeElementFrame(_ element: AXUIElement) -> ElementFrameProbe {
+        var frameRef: CFTypeRef?
+        let frameErr = AXUIElementCopyAttributeValue(element, "AXFrame" as CFString, &frameRef)
+        if frameErr == .success,
+           let obj = frameRef,
+           CFGetTypeID(obj) == AXValueGetTypeID() {
+            let axVal = obj as! AXValue
+            if AXValueGetType(axVal) == .cgRect {
+                var rect = CGRect.zero
+                if AXValueGetValue(axVal, .cgRect, &rect) {
+                    return TargetStabilityChecker.isValidNonZeroRect(rect) ? .valid(rect) : .missingOrZero
+                }
+            }
+        } else if frameErr == .invalidUIElement || frameErr == .cannotComplete {
+            return .stale(frameErr)
+        }
+
+        var posRef: CFTypeRef?
+        let posErr = AXUIElementCopyAttributeValue(element, kAXPositionAttribute as CFString, &posRef)
+        if posErr == .invalidUIElement || posErr == .cannotComplete {
+            return .stale(posErr)
+        }
+
+        var sizeRef: CFTypeRef?
+        let sizeErr = AXUIElementCopyAttributeValue(element, kAXSizeAttribute as CFString, &sizeRef)
+        if sizeErr == .invalidUIElement || sizeErr == .cannotComplete {
+            return .stale(sizeErr)
+        }
+
+        if posErr == .success,
+           sizeErr == .success,
+           let pObj = posRef, CFGetTypeID(pObj) == AXValueGetTypeID(),
+           let sObj = sizeRef, CFGetTypeID(sObj) == AXValueGetTypeID() {
+            let pVal = pObj as! AXValue
+            let sVal = sObj as! AXValue
+            var pt = CGPoint.zero
+            var sz = CGSize.zero
+            if AXValueGetType(pVal) == .cgPoint,
+               AXValueGetType(sVal) == .cgSize,
+               AXValueGetValue(pVal, .cgPoint, &pt),
+               AXValueGetValue(sVal, .cgSize, &sz) {
+                let rect = CGRect(origin: pt, size: sz)
+                return TargetStabilityChecker.isValidNonZeroRect(rect) ? .valid(rect) : .missingOrZero
+            }
+        }
+
+        // Confirm element liveness via kAXRoleAttribute so detached elements fail fast as `.stale`.
+        var roleRef: CFTypeRef?
+        let roleErr = AXUIElementCopyAttributeValue(element, kAXRoleAttribute as CFString, &roleRef)
+        if Self.isStaleAXError(roleErr) {
+            return .stale(roleErr)
+        }
+
+        return .missingOrZero
+    }
+
+    private func regroundElement(role: String, label: String, domId: String?) -> StoredAXElement? {
+        let freshSnap = axReader.captureSnapshot()
+        let freshElements = axReader.snapshotStore.allElements(for: freshSnap.snapshotId)
+        return ElementRegrounder.findMatch(
+            role: role,
+            label: label,
+            domId: domId,
+            in: freshElements
+        )
+    }
+
+    private func staleRefFailure(
+        _ tool: String,
+        ref: String,
+        start: CFAbsoluteTime
+    ) -> ToolExecutionResult {
+        fail(tool, start, "STALE_REF: Element \(ref) no longer present in active window")
+    }
+
+    // MARK: - 15. click(ref) — Auto-Wait Stable Target + AXPress first + STALE_REF 1-shot Self-Healing
+
+    private func click(ref: String, snapshotId: String?, start: CFAbsoluteTime) -> ToolExecutionResult {
+        if let stored = axReader.snapshotStore.lookup(ref: ref, snapshotId: snapshotId) {
+            return performClick(on: stored, originalRef: ref, regrounded: false, start: start)
+        }
+
+        // Expired snapshotId: attempt automatic 1-shot re-grounding from retained element metadata.
+        if let sid = snapshotId,
+           let evicted = axReader.snapshotStore.lookupExpired(ref: ref, snapshotId: sid),
+           let fresh = regroundElement(role: evicted.role, label: evicted.label, domId: evicted.domId) {
+            return performClick(on: fresh, originalRef: ref, regrounded: true, start: start)
+        }
+
+        return staleRefFailure("click", ref: ref, start: start)
+    }
+
+    private func performClick(
+        on stored: StoredAXElement,
+        originalRef: String,
+        regrounded: Bool,
+        start: CFAbsoluteTime
+    ) -> ToolExecutionResult {
         var fallbackRect = stored.rect
+        let baseDetail = stored.label.isEmpty ? originalRef : stored.label
+        let finalDetail = regrounded ? "\(baseDetail) (regrounded)" : baseDetail
 
         if let el = stored.elementBox?.element {
             AXUIElementSetMessagingTimeout(el, AXReader.perElementTimeout)
+
+            switch waitForStableElementDetailed(el) {
+            case .stale:
+                if !regrounded,
+                   let fresh = regroundElement(role: stored.role, label: stored.label, domId: stored.domId) {
+                    return performClick(on: fresh, originalRef: originalRef, regrounded: true, start: start)
+                }
+                return staleRefFailure("click", ref: originalRef, start: start)
+
+            case .ready(let stableRect):
+                fallbackRect = RectDTO(cgRect: stableRect)
+
+            case .timedOut(let lastRect):
+                if let lastRect {
+                    fallbackRect = RectDTO(cgRect: lastRect)
+                }
+            }
 
             // Try AX-native focus-free AXPress FIRST (works without stealing focus or fighting mouse movement).
             let pressErr = AXUIElementPerformAction(el, kAXPressAction as CFString)
@@ -2159,16 +2826,38 @@ public final class MacActions: @unchecked Sendable {
                     ok: true,
                     tool: "click",
                     ms: elapsedMs(since: start),
-                    detail: stored.label.isEmpty ? ref : stored.label,
-                    targetRect: stored.rect,
-                    data: ["method": .string("ax_press")]
+                    detail: finalDetail,
+                    targetRect: fallbackRect,
+                    data: [
+                        "method": .string("ax_press"),
+                        "regrounded": .bool(regrounded),
+                    ]
                 )
             }
 
-            // AXPress failed or unsupported: scroll element into view and refresh rect before CGEvent fallback.
+            if Self.isStaleAXError(pressErr) {
+                if !regrounded,
+                   let fresh = regroundElement(role: stored.role, label: stored.label, domId: stored.domId) {
+                    return performClick(on: fresh, originalRef: originalRef, regrounded: true, start: start)
+                }
+                return staleRefFailure("click", ref: originalRef, start: start)
+            }
+
+            // AXPress unsupported: scroll element into view and refresh rect before CGEvent fallback.
             _ = AXUIElementPerformAction(el, "AXScrollToVisible" as CFString)
-            if let liveFrame = windowFrame(el), liveFrame.width > 0 && liveFrame.height > 0 {
+            switch probeElementFrame(el) {
+            case .stale:
+                if !regrounded,
+                   let fresh = regroundElement(role: stored.role, label: stored.label, domId: stored.domId) {
+                    return performClick(on: fresh, originalRef: originalRef, regrounded: true, start: start)
+                }
+                return staleRefFailure("click", ref: originalRef, start: start)
+
+            case .valid(let liveFrame):
                 fallbackRect = RectDTO(cgRect: liveFrame)
+
+            case .missingOrZero:
+                break
             }
 
             guard fallbackRect.w > 0 && fallbackRect.h > 0 else {
@@ -2176,7 +2865,7 @@ public final class MacActions: @unchecked Sendable {
             }
         } else {
             guard fallbackRect.w > 0 && fallbackRect.h > 0 else {
-                return fail("click", start, "OCR element '\(ref)' has empty rect")
+                return fail("click", start, "OCR element '\(originalRef)' has empty rect")
             }
         }
 
@@ -2187,9 +2876,12 @@ public final class MacActions: @unchecked Sendable {
             ok: true,
             tool: "click",
             ms: elapsedMs(since: start),
-            detail: stored.label.isEmpty ? ref : stored.label,
+            detail: finalDetail,
             targetRect: fallbackRect,
-            data: ["method": .string(stored.elementBox == nil ? "cgevent_click_ocr" : "cgevent_click")]
+            data: [
+                "method": .string(stored.elementBox == nil ? "cgevent_click_ocr" : "cgevent_click"),
+                "regrounded": .bool(regrounded),
+            ]
         )
     }
 
@@ -2239,7 +2931,7 @@ public final class MacActions: @unchecked Sendable {
         }
     }
 
-    // MARK: - 16. type_text(ref, text, submit)
+    // MARK: - 16. type_text(ref, text, submit) — Auto-Wait Stable Target + STALE_REF 1-shot Self-Healing
 
     private func typeText(
         ref: String,
@@ -2249,10 +2941,56 @@ public final class MacActions: @unchecked Sendable {
         allowSecure: Bool,
         start: CFAbsoluteTime
     ) -> ToolExecutionResult {
-        guard let stored = axReader.snapshotStore.lookup(ref: ref, snapshotId: snapshotId) else {
-            return fail("type_text", start, "Unknown element ref '\(ref)' in snapshot")
+        if let stored = axReader.snapshotStore.lookup(ref: ref, snapshotId: snapshotId) {
+            return performTypeText(
+                on: stored,
+                originalRef: ref,
+                text: text,
+                submit: submit,
+                allowSecure: allowSecure,
+                regrounded: false,
+                start: start
+            )
         }
 
+        // Expired snapshotId: attempt automatic 1-shot re-grounding while preserving secure-field guard.
+        if let sid = snapshotId,
+           let evicted = axReader.snapshotStore.lookupExpired(ref: ref, snapshotId: sid) {
+            if evicted.isSecure && !allowSecure {
+                return ToolExecutionResult(
+                    ok: false,
+                    tool: "type_text",
+                    status: "denied",
+                    ms: elapsedMs(since: start),
+                    detail: "Blocked typing into AXSecureTextField without explicit confirmation",
+                    error: "secure_text_field_blocked"
+                )
+            }
+            if let fresh = regroundElement(role: evicted.role, label: evicted.label, domId: evicted.domId) {
+                return performTypeText(
+                    on: fresh,
+                    originalRef: ref,
+                    text: text,
+                    submit: submit,
+                    allowSecure: allowSecure,
+                    regrounded: true,
+                    start: start
+                )
+            }
+        }
+
+        return staleRefFailure("type_text", ref: ref, start: start)
+    }
+
+    private func performTypeText(
+        on stored: StoredAXElement,
+        originalRef: String,
+        text: String,
+        submit: Bool,
+        allowSecure: Bool,
+        regrounded: Bool,
+        start: CFAbsoluteTime
+    ) -> ToolExecutionResult {
         if stored.isSecure && !allowSecure {
             return ToolExecutionResult(
                 ok: false,
@@ -2265,30 +3003,105 @@ public final class MacActions: @unchecked Sendable {
             )
         }
 
+        var targetRect = stored.rect
+
         if let el = stored.elementBox?.element {
             AXUIElementSetMessagingTimeout(el, AXReader.perElementTimeout)
+
+            switch waitForStableElementDetailed(el) {
+            case .stale:
+                if !regrounded,
+                   let fresh = regroundElement(role: stored.role, label: stored.label, domId: stored.domId) {
+                    return performTypeText(
+                        on: fresh,
+                        originalRef: originalRef,
+                        text: text,
+                        submit: submit,
+                        allowSecure: allowSecure,
+                        regrounded: true,
+                        start: start
+                    )
+                }
+                return staleRefFailure("type_text", ref: originalRef, start: start)
+
+            case .ready(let stableRect):
+                targetRect = RectDTO(cgRect: stableRect)
+
+            case .timedOut(let lastRect):
+                if let lastRect {
+                    targetRect = RectDTO(cgRect: lastRect)
+                }
+            }
+
             _ = AXUIElementPerformAction(el, "AXScrollToVisible" as CFString)
 
             // Focus element via AXFocused or synthetic click
             let focusErr = AXUIElementSetAttributeValue(el, kAXFocusedAttribute as CFString, kCFBooleanTrue)
-            if focusErr != .success && stored.rect.w > 0 && stored.rect.h > 0 {
-                performSyntheticClick(at: stored.rect.center)
-                usleep(25_000)
+            if Self.isStaleAXError(focusErr) {
+                if !regrounded,
+                   let fresh = regroundElement(role: stored.role, label: stored.label, domId: stored.domId) {
+                    return performTypeText(
+                        on: fresh,
+                        originalRef: originalRef,
+                        text: text,
+                        submit: submit,
+                        allowSecure: allowSecure,
+                        regrounded: true,
+                        start: start
+                    )
+                }
+                return staleRefFailure("type_text", ref: originalRef, start: start)
             }
-        } else if stored.rect.w > 0 && stored.rect.h > 0 {
-            performSyntheticClick(at: stored.rect.center)
+
+            if focusErr != .success {
+                switch probeElementFrame(el) {
+                case .stale:
+                    if !regrounded,
+                       let fresh = regroundElement(role: stored.role, label: stored.label, domId: stored.domId) {
+                        return performTypeText(
+                            on: fresh,
+                            originalRef: originalRef,
+                            text: text,
+                            submit: submit,
+                            allowSecure: allowSecure,
+                            regrounded: true,
+                            start: start
+                        )
+                    }
+                    return staleRefFailure("type_text", ref: originalRef, start: start)
+
+                case .valid(let liveFrame):
+                    targetRect = RectDTO(cgRect: liveFrame)
+
+                case .missingOrZero:
+                    break
+                }
+
+                if targetRect.w > 0 && targetRect.h > 0 {
+                    performSyntheticClick(at: targetRect.center)
+                    usleep(25_000)
+                }
+            }
+        } else if targetRect.w > 0 && targetRect.h > 0 {
+            performSyntheticClick(at: targetRect.center)
             usleep(25_000)
         }
 
         let method = typeIntoFocusedElement(text, submit: submit)
+        let targetName = stored.label.isEmpty ? originalRef : stored.label
+        let detail = "Typed \(text.count) chars into \(targetName)\(submit ? " + Return" : "")\(regrounded ? " (regrounded)" : "")"
 
         return ToolExecutionResult(
             ok: true,
             tool: "type_text",
             ms: elapsedMs(since: start),
-            detail: "Typed \(text.count) chars into \(stored.label.isEmpty ? ref : stored.label)\(submit ? " + Return" : "")",
-            targetRect: stored.rect,
-            data: ["method": .string(method), "chars": .int(text.count)]
+            detail: detail,
+            targetRect: targetRect,
+            data: [
+                "method": .string(method),
+                "chars": .int(text.count),
+                "regrounded": .bool(regrounded),
+            ]
         )
     }
 

@@ -77,7 +77,7 @@ else
   echo "[2/5] Skipping BipOverlay build (--skip-overlay)"
 fi
 
-STAGING_DIR="$(mktemp -d /tmp/bip_app_staging.XXXXXX)"
+STAGING_DIR="$(mktemp -d "${TMPDIR:-/tmp}/bip_app_staging.XXXXXX")"
 cleanup_staging() {
   rm -rf "${STAGING_DIR}"
 }

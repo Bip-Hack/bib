@@ -34,7 +34,8 @@ from core.tools_schema import TOOL_NAMES
 def test_builtin_recipes_only_use_frozen_bip_tools() -> None:
     builtins = default_builtin_recipes()
     assert {r.name for r in builtins} == BUILTIN_RECIPE_NAMES
-    assert len(builtins) == 6
+    assert len(builtins) == 7
+    assert "stage-showtime" in BUILTIN_RECIPE_NAMES
     for recipe in builtins:
         assert recipe.builtin is True
         assert recipe.triggers
@@ -127,6 +128,72 @@ def test_recipe_roundtrip_and_tuple_step_coercion() -> None:
     }
     alias_recipe = Recipe.from_dict(alias_payload)
     assert alias_recipe.steps == (RecipeStep("open_app", {"app": "Notes"}),)
+
+
+# ---------------------------------------------------------------------------
+# Built-in Recipe 0: stage-showtime (BIG BERLIN HACK Stage Command #1)
+# ---------------------------------------------------------------------------
+
+
+def test_stage_showtime_exact_quote_and_variants(tmp_path: pathlib.Path) -> None:
+    reg = RecipeRegistry(recipes_dir=tmp_path)
+    expected_calls = [
+        {"tool": "system_toggle", "args": {"setting": "dnd", "state": "on"}},
+        {"tool": "open_app", "args": {"app": "Keynote"}},
+        {"tool": "arrange_window", "args": {"app": "Keynote", "layout": "left_half"}},
+        {"tool": "open_app", "args": {"app": "Notes"}},
+        {"tool": "arrange_window", "args": {"app": "Notes", "layout": "right_half"}},
+        {"tool": "start_timer", "args": {"duration_sec": 270, "label": "Pitch"}},
+    ]
+
+    stage_quote = (
+        "I'm on in five. Turn on Do Not Disturb, open the deck, "
+        "put Keynote on the left and Notes on the right, "
+        "and start a four-and-a-half minute timer"
+    )
+    for phrase in [
+        stage_quote,
+        f"Hey Bip, {stage_quote}.",
+        "I'm on in five",
+        "I'm on in 5",
+        "I’m on in five, turn on DND and open the deck",
+        "I am on in five minutes, set up stage",
+        "stage mode",
+        "start stage mode",
+        "turn on stage mode",
+        "enter stage mode",
+        "stage showtime",
+        "showtime",
+        "do not disturb, open the deck, keynote left, notes right, 4:30 timer",
+        "turn on do not disturb, open the deck, put keynote on the left and notes on the right, and start a four-and-a-half minute timer",
+        "dnd, keynote left, notes right, 4:30 timer",
+        "open the deck, put keynote on the left and notes on the right, start a 4.5 minute timer",
+    ]:
+        m = reg.match(phrase)
+        assert m is not None, f"expected stage-showtime match for {phrase!r}"
+        assert m.recipe_name == "stage-showtime"
+        assert m.as_tool_calls() == expected_calls
+        assert m.elapsed_ms < 1.0
+        for step in m.steps:
+            assert step.tool in TOOL_NAMES
+            assert validate_tool_call(step.tool, step.args).ok is True
+
+    # Must NOT false-trigger on partial or reverse commands.
+    for phrase in [
+        "turn off stage mode",
+        "exit stage mode",
+        "leave stage mode",
+        "stop stage mode",
+        "put keynote on the left and notes on the right",
+        "open keynote and notes",
+        "turn on do not disturb",
+        "turn off do not disturb",
+        "turn off do not disturb, open the deck, keynote left, notes right, 4:30 timer",
+        "open the deck",
+        "set a timer for four-and-a-half minutes",
+        "I'm on in ten",
+    ]:
+        assert reg.match(phrase) is None, f"should not hijack {phrase!r}"
 
 
 # ---------------------------------------------------------------------------
@@ -242,6 +309,9 @@ def test_gmail_compose_does_not_hijack_non_emails_or_apple_mail(tmp_path: pathli
 
 def test_gmail_inbox_matches_and_respects_apple_mail_boundaries(tmp_path: pathlib.Path) -> None:
     reg = RecipeRegistry(recipes_dir=tmp_path)
+    inbox_calls = [
+        {"tool": "open_url", "args": {"url": "https://mail.google.com/mail/u/0/#inbox"}}
+    ]
 
     for phrase in [
         "open gmail",
@@ -253,17 +323,39 @@ def test_gmail_inbox_matches_and_respects_apple_mail_boundaries(tmp_path: pathli
         m = reg.match(phrase)
         assert m is not None, f"expected match for {phrase!r}"
         assert m.recipe_name == "gmail-inbox"
-        assert m.as_tool_calls() == [
-            {"tool": "open_url", "args": {"url": "https://mail.google.com/mail/u/0/#inbox"}}
-        ]
+        assert m.as_tool_calls() == inbox_calls
+        assert m.variables == {}
 
-    # Must NEVER hijack Apple Mail.
+    # Read / check last email variants carry follow_up="read_last_email" for the agent loop.
+    for phrase in [
+        "open gmail and read my last mail",
+        "open gmail and check my last email",
+        "open gmail and read my last email",
+        "open gmail and read the latest email",
+        "open gmail, read my last mail",
+        "Hey Bip, open gmail and read my last mail please",
+        "open gmail in chrome and summarize my latest email",
+        "read my last email in gmail",
+        "read my last gmail",
+        "open my email and read my last mail",
+    ]:
+        m = reg.match(phrase)
+        assert m is not None, f"expected gmail-inbox read follow-up match for {phrase!r}"
+        assert m.recipe_name == "gmail-inbox"
+        assert m.as_tool_calls() == inbox_calls
+        assert m.variables == {"follow_up": "read_last_email"}
+
+    # Must NEVER hijack Apple Mail or destructive/search commands.
     for phrase in [
         "open mail",
+        "open mail and read my last mail",
         "open apple mail",
+        "open apple mail and read my last email",
         "check apple mail",
         "open my email in apple mail",
         "check email in mail app",
+        "open gmail and delete my last email",
+        "reply to my last email in gmail",
         "search gmail for invoice",
         "quit gmail",
     ]:
@@ -273,7 +365,16 @@ def test_gmail_inbox_matches_and_respects_apple_mail_boundaries(tmp_path: pathli
     # while explicit "open gmail" or "open my email in chrome" still works.
     apple_mail_prefs = {"email": "Apple Mail"}
     assert reg.match("open my email", preferences=apple_mail_prefs) is None
+    assert reg.match("open my email and read my last mail", preferences=apple_mail_prefs) is None
     assert reg.match("open gmail", preferences=apple_mail_prefs) is not None
+    m_pref_read = reg.match("open gmail and read my last mail", preferences=apple_mail_prefs)
+    assert m_pref_read is not None
+    assert m_pref_read.variables == {"follow_up": "read_last_email"}
+    m_chrome_read = reg.match(
+        "open my email in chrome and check my last email", preferences=apple_mail_prefs
+    )
+    assert m_chrome_read is not None
+    assert m_chrome_read.variables == {"follow_up": "read_last_email"}
     assert reg.match("open my email in chrome", preferences=apple_mail_prefs) is not None
 
 
@@ -291,9 +392,18 @@ def test_spotify_play_guarantees_both_steps_and_stays_conservative(tmp_path: pat
 
     for phrase in [
         "open spotify and play",
+        "open spotify and play music",
+        "open spotify and play lo-fi",
+        "open spotify and play jazz",
+        "open spotify and play something chill",
         "open spotify and play chill lofi beats",
+        "open spotify, play lo-fi",
         "play music on spotify",
+        "play something chill on spotify",
+        "play lo-fi on spotify",
+        "put on something chill on spotify",
         "start spotify",
+        "resume spotify",
         "Hey Bip, play some music on Spotify please",
     ]:
         m = reg.match(phrase)
@@ -303,11 +413,18 @@ def test_spotify_play_guarantees_both_steps_and_stays_conservative(tmp_path: pat
 
     for phrase in [
         "open spotify",
+        "launch spotify",
         "pause spotify",
         "stop spotify",
         "quit spotify",
         "next song on spotify",
+        "play next song on spotify",
+        "play previous track on spotify",
+        "open spotify and pause",
+        "open spotify and search for jazz",
         "play music on apple music",
+        "play lo-fi on apple music",
+        "open apple music and play jazz",
         "play music",
     ]:
         assert reg.match(phrase) is None, f"should not hijack {phrase!r}"
@@ -432,7 +549,7 @@ def test_meeting_prep_matches_and_stays_conservative(tmp_path: pathlib.Path) -> 
 
 def test_registry_save_reload_match_and_delete(tmp_path: pathlib.Path) -> None:
     reg = RecipeRegistry(recipes_dir=tmp_path)
-    assert len(reg.list_recipes()) == 6
+    assert len(reg.list_recipes()) == 7
     assert reg.list_recipes(include_builtins=False) == []
 
     custom = Recipe(
@@ -453,7 +570,7 @@ def test_registry_save_reload_match_and_delete(tmp_path: pathlib.Path) -> None:
     reg2 = RecipeRegistry(recipes_dir=tmp_path)
     assert reg2.load_errors == []
     assert reg2.get_recipe("repo-quick-open") is not None
-    assert len(reg2.list_recipes()) == 7
+    assert len(reg2.list_recipes()) == 8
 
     m = reg2.match("open repo anthropic bip")
     assert m is not None
@@ -643,9 +760,12 @@ def test_sub_millisecond_matching_speed(tmp_path: pathlib.Path) -> None:
         )
 
     samples = [
+        "I'm on in five. Turn on Do Not Disturb, open the deck, put Keynote on the left and Notes on the right, and start a four-and-a-half minute timer",
         "email alice@example.com about Berlin pitch saying see you at 2pm",
         "open gmail",
-        "open spotify and play jazz",
+        "open gmail and read my last mail",
+        "open spotify and play lo-fi",
+        "play something chill on spotify",
         "focus mode",
         "coding setup",
         "prep for meeting",
@@ -669,5 +789,5 @@ def test_sub_millisecond_matching_speed(tmp_path: pathlib.Path) -> None:
     latencies_ms.sort()
     mean_ms = sum(latencies_ms) / len(latencies_ms)
     p99_ms = latencies_ms[int(len(latencies_ms) * 0.99)]
-    assert mean_ms < 0.5, f"Mean match latency too high: {mean_ms:.3f} ms"
-    assert p99_ms < 1.0, f"p99 match latency exceeded 1 ms: {p99_ms:.3f} ms"
+    assert mean_ms < 0.1, f"Mean match latency too high: {mean_ms:.3f} ms"
+    assert p99_ms < 0.5, f"p99 match latency exceeded 0.5 ms: {p99_ms:.3f} ms"

@@ -1,5 +1,83 @@
 import Foundation
 
+// MARK: - Mascot Style Catalog (pure metadata shared with the menu bar and tests)
+
+public struct MascotCatalogDescriptor: Sendable, Equatable, Identifiable {
+    public let id: String
+    public let displayName: String
+    public let menuDisplayName: String
+    public let isSwitchable: Bool
+
+    public init(id: String, displayName: String, menuDisplayName: String, isSwitchable: Bool) {
+        self.id = id
+        self.displayName = displayName
+        self.menuDisplayName = menuDisplayName
+        self.isSwitchable = isSwitchable
+    }
+}
+
+public enum BipMascotCatalog {
+    public static let defaultID = "dot"
+    public static let userDefaultsKey = "BipMascotRendererID"
+
+    public static let descriptors: [MascotCatalogDescriptor] = [
+        MascotCatalogDescriptor(
+            id: "dot",
+            displayName: "Bip (blue dot)",
+            menuDisplayName: "Blue Dot",
+            isSwitchable: true
+        ),
+        MascotCatalogDescriptor(
+            id: "switchback",
+            displayName: "Switchback",
+            menuDisplayName: "Switchback",
+            isSwitchable: true
+        ),
+        MascotCatalogDescriptor(
+            id: "placeholder",
+            displayName: "Bip (placeholder)",
+            menuDisplayName: "Placeholder",
+            isSwitchable: false
+        ),
+    ]
+
+    public static var switchableIDs: [String] {
+        descriptors.filter(\.isSwitchable).map(\.id)
+    }
+
+    public static func resolve(_ id: String?) -> MascotCatalogDescriptor {
+        let wanted = id?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return descriptors.first { $0.id == wanted }
+            ?? descriptors.first { $0.id == defaultID }
+            ?? descriptors[0]
+    }
+
+    public static func nextSwitchableID(after currentID: String) -> String {
+        let cycle = switchableIDs
+        guard !cycle.isEmpty else { return defaultID }
+        let normalized = currentID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard let index = cycle.firstIndex(of: normalized) else {
+            return cycle[0]
+        }
+        return cycle[(index + 1) % cycle.count]
+    }
+
+    /// Resolves the initial mascot renderer ID: explicit CLI/env `--mascot` wins, otherwise persisted
+    /// `UserDefaults` (`"BipMascotRendererID"`), falling back to `defaultID` (`"dot"`).
+    public static func initialID(
+        launchConfigID: String?,
+        defaults: UserDefaults = .standard
+    ) -> String {
+        if let forced = launchConfigID?.trimmingCharacters(in: .whitespacesAndNewlines), !forced.isEmpty {
+            return resolve(forced).id
+        }
+        if let saved = defaults.string(forKey: userDefaultsKey), !saved.isEmpty {
+            return resolve(saved).id
+        }
+        return defaultID
+    }
+}
+
 // MARK: - Static Stack Facts Shown in the Menu
 
 public struct BipStackInfo: Sendable, Equatable {
@@ -64,6 +142,8 @@ public struct MenuBarPresentation: Sendable, Equatable {
     // Companion switches
     public let mascotEnabled: Bool
     public let speechBubblesEnabled: Bool
+    public let mascotStyleID: String
+    public let mascotStyleName: String
 
     // Feed (newest first, at most four)
     public let recentActions: [RecentAction]
@@ -128,6 +208,7 @@ public struct MenuBarViewModel: Sendable, Equatable {
     public var isActive: Bool
     public var mascotEnabled: Bool
     public var speechBubblesEnabled: Bool
+    public var mascotRendererID: String
 
     // Live telemetry folded from `ui.sock`
     public private(set) var recentActions: [RecentAction]
@@ -146,11 +227,13 @@ public struct MenuBarViewModel: Sendable, Equatable {
         isActive: Bool = true,
         mascotEnabled: Bool = true,
         speechBubblesEnabled: Bool = true,
+        mascotRendererID: String = BipMascotCatalog.defaultID,
         stack: BipStackInfo = BipStackInfo()
     ) {
         self.isActive = isActive
         self.mascotEnabled = mascotEnabled
         self.speechBubblesEnabled = speechBubblesEnabled
+        self.mascotRendererID = BipMascotCatalog.resolve(mascotRendererID).id
         self.recentActions = []
         self.sessionBytesUploaded = 0
         self.latestModel = nil
@@ -158,6 +241,13 @@ public struct MenuBarViewModel: Sendable, Equatable {
         self.latestTotalMs = nil
         self.stack = stack
         self.actionSequence = 0
+    }
+
+    @discardableResult
+    public mutating func cycleMascotStyle() -> String {
+        let next = BipMascotCatalog.nextSwitchableID(after: mascotRendererID)
+        mascotRendererID = next
+        return next
     }
 
     // MARK: Event Folding
@@ -335,6 +425,7 @@ public struct MenuBarViewModel: Sendable, Equatable {
         if let modelMs { latencyParts.append("Model \(modelMs) ms") }
         if let turnMs { latencyParts.append("Turn \(turnMs) ms") }
 
+        let style = BipMascotCatalog.resolve(mascotRendererID)
         return MenuBarPresentation(
             title: "Bip",
             stateText: stateText(engine: engine, mood: mood),
@@ -350,6 +441,8 @@ public struct MenuBarViewModel: Sendable, Equatable {
             voiceID: stack.voiceID,
             mascotEnabled: mascotEnabled,
             speechBubblesEnabled: speechBubblesEnabled,
+            mascotStyleID: style.id,
+            mascotStyleName: style.menuDisplayName,
             recentActions: recentActions
         )
     }

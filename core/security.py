@@ -395,11 +395,13 @@ def detect_pii(text: str) -> list[str]:
 def default_safe_path_roots() -> tuple[pathlib.Path, ...]:
     """Return canonical allowed root directories for Bip local file reads/writes."""
     repo_root = pathlib.Path(__file__).resolve().parent.parent
+    tmp_dir = tempfile.gettempdir()
     return (
         repo_root,
         pathlib.Path.cwd(),
-        pathlib.Path(tempfile.gettempdir()),
-        pathlib.Path("/tmp"),
+        pathlib.Path(tmp_dir).resolve(),
+        pathlib.Path(os.path.realpath(tmp_dir)),
+        pathlib.Path("/private/tmp"),
         pathlib.Path.home() / "Library" / "Caches" / "Bip",
         pathlib.Path.home() / "Documents" / "BipDemo",
         pathlib.Path.home() / "bip_distil_work",

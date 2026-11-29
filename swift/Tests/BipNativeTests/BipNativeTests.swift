@@ -1170,6 +1170,481 @@ final class BipNativeTests: XCTestCase {
         XCTAssertEqual(missingTypeRaw.tool, "type_raw")
     }
 
+    // MARK: - 3e. ControlCenter DND Fallback Helper
+
+    func testControlCenterDNDHelperFindsClockAndFocusItems() {
+        let primaryWidth: CGFloat = 1512
+
+        // 1. Typical macOS ControlCenter menu bar with Focus inactive
+        let itemsWithoutFocus = [
+            ControlCenterMenuBarItem(
+                identifier: "com.apple.menuextra.wifi",
+                description: "Wi-Fi",
+                frame: CGRect(x: 1210, y: 0, width: 28, height: 24)
+            ),
+            ControlCenterMenuBarItem(
+                identifier: "BentoBox-0",
+                description: "Control Center",
+                frame: CGRect(x: 1320, y: 0, width: 32, height: 24)
+            ),
+            ControlCenterMenuBarItem(
+                identifier: "Clock",
+                title: "Sun Nov 29 10:15",
+                description: "Clock",
+                frame: CGRect(x: 1360, y: 0, width: 140, height: 24)
+            ),
+        ]
+        XCTAssertFalse(ControlCenterDNDHelper.isFocusActive(in: itemsWithoutFocus))
+        XCTAssertEqual(
+            ControlCenterDNDHelper.findClockMenuBarItemIndex(in: itemsWithoutFocus, primaryScreenWidth: primaryWidth),
+            2
+        )
+        XCTAssertEqual(
+            ControlCenterDNDHelper.clickCenter(for: itemsWithoutFocus[2]),
+            CGPoint(x: 1430, y: 12)
+        )
+
+        // 2. Focus / Do Not Disturb active (must NOT be mistaken for Clock even if description contains ":")
+        let itemsWithFocus = [
+            ControlCenterMenuBarItem(
+                identifier: "com.apple.menuextra.focus",
+                description: "Focus: Do Not Disturb",
+                frame: CGRect(x: 1280, y: 0, width: 30, height: 24)
+            ),
+            ControlCenterMenuBarItem(
+                identifier: "BentoBox-0",
+                description: "Control Center",
+                frame: CGRect(x: 1320, y: 0, width: 32, height: 24)
+            ),
+            ControlCenterMenuBarItem(
+                identifier: "",
+                title: "",
+                description: "Sun Nov 29  10:15 AM",
+                frame: CGRect(x: 1360, y: 0, width: 140, height: 24)
+            ),
+        ]
+        XCTAssertTrue(ControlCenterDNDHelper.isFocusActive(in: itemsWithFocus))
+        XCTAssertTrue(ControlCenterDNDHelper.isFocusMenuBarItem(itemsWithFocus[0]))
+        XCTAssertFalse(ControlCenterDNDHelper.isFocusMenuBarItem(itemsWithFocus[1]))
+        XCTAssertFalse(ControlCenterDNDHelper.isFocusMenuBarItem(itemsWithFocus[2]))
+        XCTAssertEqual(
+            ControlCenterDNDHelper.findClockMenuBarItemIndex(in: itemsWithFocus, primaryScreenWidth: primaryWidth),
+            2
+        )
+
+        // 3. Multi-display: prefers primary screen Clock over secondary display Clock
+        let multiDisplayItems = [
+            ControlCenterMenuBarItem(
+                identifier: "com.apple.menuextra.clock",
+                description: "Sun Nov 29 10:15",
+                frame: CGRect(x: 2800, y: 0, width: 140, height: 24)
+            ),
+            ControlCenterMenuBarItem(
+                identifier: "com.apple.menuextra.clock",
+                description: "Sun Nov 29 10:15",
+                frame: CGRect(x: 1360, y: 0, width: 140, height: 24)
+            ),
+        ]
+        XCTAssertEqual(
+            ControlCenterDNDHelper.findClockMenuBarItemIndex(in: multiDisplayItems, primaryScreenWidth: primaryWidth),
+            1
+        )
+
+        // 4. Rightmost primary-screen fallback (x > primaryWidth * 0.75) when identifier/description are opaque
+        let opaqueItems = [
+            ControlCenterMenuBarItem(identifier: "item-left", frame: CGRect(x: 900, y: 0, width: 30, height: 24)),
+            ControlCenterMenuBarItem(identifier: "item-mid", frame: CGRect(x: 1200, y: 0, width: 30, height: 24)),
+            ControlCenterMenuBarItem(identifier: "item-right", frame: CGRect(x: 1380, y: 0, width: 120, height: 24)),
+            ControlCenterMenuBarItem(identifier: "item-secondary", frame: CGRect(x: 2900, y: 0, width: 120, height: 24)),
+        ]
+        XCTAssertEqual(
+            ControlCenterDNDHelper.findClockMenuBarItemIndex(in: opaqueItems, primaryScreenWidth: primaryWidth),
+            2
+        )
+
+        // 5. No match when only left-side items exist without clock metadata, and clickCenter rejects zero frame
+        let leftOnlyItems = [
+            ControlCenterMenuBarItem(identifier: "item-left", frame: CGRect(x: 400, y: 0, width: 40, height: 24)),
+        ]
+        XCTAssertNil(
+            ControlCenterDNDHelper.findClockMenuBarItemIndex(in: leftOnlyItems, primaryScreenWidth: primaryWidth)
+        )
+        XCTAssertNil(ControlCenterDNDHelper.clickCenter(for: ControlCenterMenuBarItem(identifier: "Clock", frame: .zero)))
+    }
+
+    func testControlCenterDNDHelperIdempotencyAndTransitions() {
+        // Already ON -> idempotent no-op (never toggles DND off by accident)
+        let onWhenActive = ControlCenterDNDHelper.planAction(requestedState: "on", isFocusActive: true)
+        XCTAssertEqual(onWhenActive, .alreadyInDesiredState(active: true))
+        XCTAssertEqual(onWhenActive.detail, "dnd -> on (already active)")
+        XCTAssertTrue(onWhenActive.targetActive)
+
+        // Turning ON from inactive -> Option+Click toggle
+        let onWhenInactive = ControlCenterDNDHelper.planAction(requestedState: "ON", isFocusActive: false)
+        XCTAssertEqual(onWhenInactive, .toggle(targetActive: true))
+        XCTAssertEqual(onWhenInactive.detail, "dnd -> on (control_center_option_click)")
+        XCTAssertTrue(onWhenInactive.targetActive)
+
+        // Already OFF -> idempotent no-op
+        let offWhenInactive = ControlCenterDNDHelper.planAction(requestedState: "off", isFocusActive: false)
+        XCTAssertEqual(offWhenInactive, .alreadyInDesiredState(active: false))
+        XCTAssertEqual(offWhenInactive.detail, "dnd -> off (already inactive)")
+        XCTAssertFalse(offWhenInactive.targetActive)
+
+        // Turning OFF from active -> Option+Click toggle
+        let offWhenActive = ControlCenterDNDHelper.planAction(requestedState: "off", isFocusActive: true)
+        XCTAssertEqual(offWhenActive, .toggle(targetActive: false))
+        XCTAssertEqual(offWhenActive.detail, "dnd -> off (control_center_option_click)")
+        XCTAssertFalse(offWhenActive.targetActive)
+
+        // Toggle transitions cleanly in both directions
+        let toggleFromOff = ControlCenterDNDHelper.planAction(requestedState: "toggle", isFocusActive: false)
+        XCTAssertEqual(toggleFromOff, .toggle(targetActive: true))
+        XCTAssertEqual(toggleFromOff.detail, "dnd -> on (control_center_option_click)")
+
+        let toggleFromOn = ControlCenterDNDHelper.planAction(requestedState: "toggle", isFocusActive: true)
+        XCTAssertEqual(toggleFromOn, .toggle(targetActive: false))
+        XCTAssertEqual(toggleFromOn.detail, "dnd -> off (control_center_option_click)")
+    }
+
+    // MARK: - 3f. Agent-Desktop Reliability Patterns (Skeleton AX, Auto-Wait Stability, STALE_REF Regrounder)
+
+    func testTargetStabilityChecker() {
+        let base = CGRect(x: 100, y: 200, width: 120, height: 36)
+
+        // Identical and within <= 2.0pt tolerance across x, y, w, h
+        XCTAssertTrue(TargetStabilityChecker.isStable(previous: base, current: base))
+        XCTAssertTrue(TargetStabilityChecker.isStable(
+            previous: base,
+            current: CGRect(x: 102, y: 198, width: 122, height: 34)
+        ))
+
+        // Moving > 2.0pt on any single axis must be rejected
+        XCTAssertFalse(TargetStabilityChecker.isStable(
+            previous: base,
+            current: CGRect(x: 102.1, y: 200, width: 120, height: 36)
+        ))
+        XCTAssertFalse(TargetStabilityChecker.isStable(
+            previous: base,
+            current: CGRect(x: 100, y: 202.5, width: 120, height: 36)
+        ))
+        XCTAssertFalse(TargetStabilityChecker.isStable(
+            previous: base,
+            current: CGRect(x: 100, y: 200, width: 123.0, height: 36)
+        ))
+        XCTAssertFalse(TargetStabilityChecker.isStable(
+            previous: base,
+            current: CGRect(x: 100, y: 200, width: 120, height: 33.5)
+        ))
+
+        // Zero-size, negative-size, NaN, Infinity, and null rects must be rejected
+        XCTAssertFalse(TargetStabilityChecker.isStable(previous: .zero, current: .zero))
+        XCTAssertFalse(TargetStabilityChecker.isStable(
+            previous: CGRect(x: 10, y: 20, width: 0, height: 30),
+            current: CGRect(x: 10, y: 20, width: 0, height: 30)
+        ))
+        XCTAssertFalse(TargetStabilityChecker.isStable(
+            previous: CGRect(x: 10, y: 20, width: 50, height: -5),
+            current: CGRect(x: 10, y: 20, width: 50, height: -5)
+        ))
+        XCTAssertFalse(TargetStabilityChecker.isStable(
+            previous: CGRect(x: CGFloat.nan, y: 20, width: 50, height: 30),
+            current: base
+        ))
+        XCTAssertFalse(TargetStabilityChecker.isStable(
+            previous: base,
+            current: CGRect(x: 100, y: CGFloat.infinity, width: 120, height: 36)
+        ))
+        XCTAssertFalse(TargetStabilityChecker.isStable(previous: .null, current: base))
+
+        // Custom tolerance respected
+        XCTAssertTrue(TargetStabilityChecker.isStable(
+            previous: base,
+            current: CGRect(x: 104, y: 200, width: 120, height: 36),
+            tolerance: 5.0
+        ))
+        XCTAssertFalse(TargetStabilityChecker.isStable(
+            previous: base,
+            current: CGRect(x: 101, y: 200, width: 120, height: 36),
+            tolerance: 0.5
+        ))
+    }
+
+    func testElementRegrounderPriorityAndFallback() {
+        let rect = RectDTO(x: 10, y: 20, w: 100, h: 32)
+        let elements: [AXElementDTO] = [
+            AXElementDTO(
+                ref: "e1",
+                role: "AXLink",
+                compactRole: "link",
+                label: "submit",
+                value: nil,
+                focused: false,
+                enabled: true,
+                isSecure: false,
+                targetRect: rect,
+                score: 30,
+                domId: "other-id"
+            ),
+            AXElementDTO(
+                ref: "e2",
+                role: "AXButton",
+                compactRole: "button",
+                label: "Submit",
+                value: nil,
+                focused: false,
+                enabled: true,
+                isSecure: false,
+                targetRect: rect,
+                score: 40,
+                domId: "secondary-submit"
+            ),
+            AXElementDTO(
+                ref: "e3",
+                role: "AXButton",
+                compactRole: "button",
+                label: "Send Now",
+                value: nil,
+                focused: false,
+                enabled: true,
+                isSecure: false,
+                targetRect: rect,
+                score: 35,
+                domId: "checkout-submit-btn"
+            ),
+            AXElementDTO(
+                ref: "e4",
+                role: "AXStaticText",
+                compactRole: "text",
+                label: "Confirm Order",
+                value: nil,
+                focused: false,
+                enabled: true,
+                isSecure: false,
+                targetRect: rect,
+                score: 15
+            ),
+        ]
+
+        // 1. Exact domId beats exact (role, label) even when label changed
+        let byDom = ElementRegrounder.findMatch(
+            role: "AXButton",
+            label: "Submit",
+            domId: "checkout-submit-btn",
+            in: elements
+        )
+        XCTAssertEqual(byDom?.ref, "e3")
+
+        // 2. Exact (role, label) beats case-insensitive label match
+        let byExactRoleLabel = ElementRegrounder.findMatch(
+            role: "AXButton",
+            label: "Submit",
+            domId: "stale-nonexistent-dom-id",
+            in: elements
+        )
+        XCTAssertEqual(byExactRoleLabel?.ref, "e2")
+
+        // 3. Case-insensitive label match works when role changed or casing differs
+        let byCaseInsensitive = ElementRegrounder.findMatch(
+            role: "AXButton",
+            label: "confirm order",
+            domId: nil,
+            in: elements
+        )
+        XCTAssertEqual(byCaseInsensitive?.ref, "e4")
+
+        // 4. Returns nil when element is absent or original label is empty without domId
+        XCTAssertNil(ElementRegrounder.findMatch(
+            role: "AXButton",
+            label: "Nonexistent Button",
+            domId: nil,
+            in: elements
+        ))
+        XCTAssertNil(ElementRegrounder.findMatch(
+            role: "AXButton",
+            label: "   ",
+            domId: nil,
+            in: elements
+        ))
+    }
+
+    func testAXElementDTOChildCountBackwardCompatibilityAndCollapsibleWrappers() throws {
+        let rect = RectDTO(x: 10, y: 20, w: 300, h: 44)
+
+        // 1. childCount == nil is omitted from JSON
+        let dtoNil = AXElementDTO(
+            ref: "e1",
+            role: "AXButton",
+            compactRole: "button",
+            label: "Play",
+            value: nil,
+            focused: false,
+            enabled: true,
+            isSecure: false,
+            targetRect: rect,
+            score: 42.0
+        )
+        XCTAssertNil(dtoNil.childCount)
+        let nilData = try JSONEncoder().encode(dtoNil)
+        let nilJSON = try JSONSerialization.jsonObject(with: nilData) as? [String: Any]
+        XCTAssertNil(nilJSON?["child_count"], "child_count must be omitted when nil")
+        XCTAssertEqual(try JSONDecoder().decode(AXElementDTO.self, from: nilData), dtoNil)
+
+        // 2. childCount == 0 is also omitted from JSON
+        let dtoZero = AXElementDTO(
+            ref: "e2",
+            role: "AXTabGroup",
+            compactRole: "tabgroup",
+            label: "Tabs",
+            value: nil,
+            focused: false,
+            enabled: true,
+            isSecure: false,
+            targetRect: rect,
+            score: 30.0,
+            childCount: 0
+        )
+        let zeroData = try JSONEncoder().encode(dtoZero)
+        let zeroJSON = try JSONSerialization.jsonObject(with: zeroData) as? [String: Any]
+        XCTAssertNil(zeroJSON?["child_count"], "child_count must be omitted when 0")
+        XCTAssertNil(try JSONDecoder().decode(AXElementDTO.self, from: zeroData).childCount)
+
+        // 3. childCount > 0 serializes as "child_count" and round-trips cleanly
+        let dtoPositive = AXElementDTO(
+            ref: "e3",
+            role: "AXTabGroup",
+            compactRole: "tabgroup",
+            label: "Open Tabs",
+            value: nil,
+            focused: false,
+            enabled: true,
+            isSecure: false,
+            targetRect: rect,
+            score: 50.0,
+            childCount: 6
+        )
+        let posData = try JSONEncoder().encode(dtoPositive)
+        let posJSON = try JSONSerialization.jsonObject(with: posData) as? [String: Any]
+        XCTAssertEqual(posJSON?["child_count"] as? Int, 6)
+        XCTAssertEqual(try JSONDecoder().decode(AXElementDTO.self, from: posData), dtoPositive)
+
+        // 4. Legacy JSON without "child_count" decodes cleanly (backward compatible)
+        let legacyJSON = """
+        {
+            "ref": "e1",
+            "role": "AXButton",
+            "compact_role": "button",
+            "label": "Save",
+            "focused": false,
+            "enabled": true,
+            "is_secure": false,
+            "target_rect": {"x": 10, "y": 20, "w": 80, "h": 30},
+            "score": 45.0
+        }
+        """.data(using: .utf8)!
+        let decodedLegacy = try JSONDecoder().decode(AXElementDTO.self, from: legacyJSON)
+        XCTAssertEqual(decodedLegacy.label, "Save")
+        XCTAssertNil(decodedLegacy.childCount)
+
+        // 5. AXPruner propagates childCount from RawAXNode to AXElementDTO
+        let tabGroupNode = RawAXNode(
+            id: 1,
+            role: "AXTabGroup",
+            label: "Browser Tabs",
+            rect: rect,
+            childCount: 5
+        )
+        let pruned = AXPruner.prune(nodes: [tabGroupNode])
+        XCTAssertEqual(pruned.items.first?.dto.childCount, 5)
+
+        // 6. Collapsible wrapper detection collapses empty unnamed AXGroup/AXGenericElement/AXUnknown
+        XCTAssertTrue(AXReader.isCollapsibleWrapperContainer(
+            role: "AXGroup", label: "", value: nil, domId: nil, focused: false, actions: []
+        ))
+        XCTAssertTrue(AXReader.isCollapsibleWrapperContainer(
+            role: "AXGenericElement", label: "  ", value: "", domId: nil, focused: false, actions: []
+        ))
+        XCTAssertTrue(AXReader.isCollapsibleWrapperContainer(
+            role: "AXUnknown", label: "", value: nil, domId: nil, focused: false, actions: []
+        ))
+        // Preserves named, domId-tagged, pressable, focused, or non-wrapper controls
+        XCTAssertFalse(AXReader.isCollapsibleWrapperContainer(
+            role: "AXGroup", label: "Sidebar", value: nil, domId: nil, focused: false, actions: []
+        ))
+        XCTAssertFalse(AXReader.isCollapsibleWrapperContainer(
+            role: "AXGroup", label: "", value: nil, domId: "main-nav", focused: false, actions: []
+        ))
+        XCTAssertFalse(AXReader.isCollapsibleWrapperContainer(
+            role: "AXGroup", label: "", value: nil, domId: nil, focused: false, actions: ["AXPress"]
+        ))
+        XCTAssertFalse(AXReader.isCollapsibleWrapperContainer(
+            role: "AXGroup", label: "", value: nil, domId: nil, focused: true, actions: []
+        ))
+        XCTAssertFalse(AXReader.isCollapsibleWrapperContainer(
+            role: "AXButton", label: "", value: nil, domId: nil, focused: false, actions: []
+        ))
+    }
+
+    func testStaleRefErrorPrefixAndSnapshotEvictionMetadata() async {
+        XCTAssertTrue(MacActions.isStaleAXError(.invalidUIElement))
+        XCTAssertTrue(MacActions.isStaleAXError(.cannotComplete))
+        XCTAssertTrue(MacActions.isStaleAXError(.noValue))
+        XCTAssertFalse(MacActions.isStaleAXError(.success))
+        XCTAssertFalse(MacActions.isStaleAXError(.actionUnsupported))
+
+        // SnapshotStore preserves evicted element descriptors when snapshotId expires
+        let store = SnapshotStore(maxSnapshots: 1)
+        let el1 = StoredAXElement(
+            ref: "e1",
+            elementBox: nil,
+            rect: RectDTO(x: 10, y: 10, w: 80, h: 30),
+            role: "AXButton",
+            label: "Continue",
+            isSecure: false,
+            domId: "btn-continue"
+        )
+        let el2 = StoredAXElement(
+            ref: "e1",
+            elementBox: nil,
+            rect: RectDTO(x: 20, y: 20, w: 80, h: 30),
+            role: "AXButton",
+            label: "Other",
+            isSecure: false
+        )
+        store.save(snapshotId: "snap_old", elements: [el1])
+        store.save(snapshotId: "snap_new", elements: [el2])
+
+        XCTAssertNil(store.lookup(ref: "e1", snapshotId: "snap_old"))
+        let evicted = store.lookupExpired(ref: "e1", snapshotId: "snap_old")
+        XCTAssertEqual(evicted?.role, "AXButton")
+        XCTAssertEqual(evicted?.label, "Continue")
+        XCTAssertEqual(evicted?.domId, "btn-continue")
+
+        // Unknown ref returns explicit STALE_REF error prefix for both click and type_text
+        let axReader = AXReader(snapshotStore: store)
+        let timerMgr = TimerManager(playSoundOnComplete: false) { _ in }
+        defer { timerMgr.cancelAll() }
+        let actions = MacActions(axReader: axReader, timerManager: timerMgr)
+
+        let staleClick = await actions.execute(
+            tool: "click",
+            args: ["ref": .string("e99")],
+            snapshotId: "snap_unknown"
+        )
+        XCTAssertFalse(staleClick.ok)
+        XCTAssertEqual(staleClick.error, "STALE_REF: Element e99 no longer present in active window")
+        XCTAssertEqual(staleClick.detail, "STALE_REF: Element e99 no longer present in active window")
+
+        let staleType = await actions.execute(
+            tool: "type_text",
+            args: ["ref": .string("e42"), "text": .string("hello")],
+            snapshotId: "snap_unknown"
+        )
+        XCTAssertFalse(staleType.ok)
+        XCTAssertEqual(staleType.error, "STALE_REF: Element e42 no longer present in active window")
+        XCTAssertEqual(staleType.detail, "STALE_REF: Element e42 no longer present in active window")
+    }
+
     // MARK: - 4. TimerManager, PowerGuard, NetworkMonitor & UDS NDJSON RPC Server
 
     func testPowerGuardAndTimerManager() {

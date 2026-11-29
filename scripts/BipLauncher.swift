@@ -274,24 +274,69 @@ private func acquireSingleInstanceLock(lockPath: String, logger: LauncherLogger)
     return fd
 }
 
+private func validateSafeOwnedPath(_ rawPath: String, homeDir: URL, requireDirectory: Bool) -> URL? {
+    let trimmed = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty, !trimmed.contains("\0") else {
+        return nil
+    }
+    let expanded = (trimmed as NSString).expandingTildeInPath
+    if (trimmed as NSString).pathComponents.contains("..") || (expanded as NSString).pathComponents.contains("..") {
+        return nil
+    }
+    let resolved = URL(fileURLWithPath: expanded).standardizedFileURL.resolvingSymlinksInPath()
+    let canonicalHome = homeDir.standardizedFileURL.resolvingSymlinksInPath().path
+    guard resolved.path == canonicalHome || resolved.path.hasPrefix(canonicalHome + "/") else {
+        return nil
+    }
+    var st = stat()
+    guard stat(resolved.path, &st) == 0, st.st_uid == getuid() else {
+        return nil
+    }
+    if requireDirectory && (st.st_mode & S_IFMT) != S_IFDIR {
+        return nil
+    }
+    return resolved
+}
+
+private func isSafeIdentifier(_ raw: String) -> Bool {
+    guard !raw.isEmpty, raw.count <= 64 else { return false }
+    let scalars = Array(raw.unicodeScalars)
+    guard let first = scalars.first,
+          (first >= "A" && first <= "Z") || (first >= "a" && first <= "z") || (first >= "0" && first <= "9") else {
+        return false
+    }
+    for s in scalars {
+        let ok = (s >= "A" && s <= "Z")
+            || (s >= "a" && s <= "z")
+            || (s >= "0" && s <= "9")
+            || s == "." || s == "_" || s == "-"
+        if !ok { return false }
+    }
+    return true
+}
+
 private func locateBipRoot(executableURL: URL, homeDir: URL, env: [String: String]) -> URL? {
     let fm = FileManager.default
     var candidates: [URL] = []
 
     if let envRoot = env["BIP_ROOT"]?.trimmingCharacters(in: .whitespacesAndNewlines), !envRoot.isEmpty {
-        candidates.append(URL(fileURLWithPath: (envRoot as NSString).expandingTildeInPath))
+        if let safeEnvRoot = validateSafeOwnedPath(envRoot, homeDir: homeDir, requireDirectory: true) {
+            candidates.append(safeEnvRoot)
+        }
     }
 
     let contentsDir = executableURL.deletingLastPathComponent().deletingLastPathComponent()
     let rootTxtURL = contentsDir.appendingPathComponent("Resources/bip_root.txt")
     if let rawTxt = try? String(contentsOf: rootTxtURL, encoding: .utf8) {
         let trimmed = rawTxt.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmed.isEmpty {
-            candidates.append(URL(fileURLWithPath: (trimmed as NSString).expandingTildeInPath))
+        if !trimmed.isEmpty, let safeTxtRoot = validateSafeOwnedPath(trimmed, homeDir: homeDir, requireDirectory: true) {
+            candidates.append(safeTxtRoot)
         }
     }
 
-    candidates.append(homeDir.appendingPathComponent("Projects/bip"))
+    if let defaultRoot = validateSafeOwnedPath(homeDir.appendingPathComponent("Projects/bip").path, homeDir: homeDir, requireDirectory: true) {
+        candidates.append(defaultRoot)
+    }
 
     for cand in candidates {
         let pyPath = cand.appendingPathComponent(".venv/bin/python").path
@@ -303,12 +348,12 @@ private func locateBipRoot(executableURL: URL, homeDir: URL, env: [String: Strin
     return nil
 }
 
-private func discoverBestDistilModel(bipRoot: URL, env: [String: String]) -> String? {
+private func discoverBestDistilModel(bipRoot: URL, homeDir: URL, env: [String: String]) -> String? {
     let fm = FileManager.default
     if let override = env["BIP_MODEL_PATH"]?.trimmingCharacters(in: .whitespacesAndNewlines), !override.isEmpty {
-        let expanded = (override as NSString).expandingTildeInPath
-        if fm.fileExists(atPath: expanded) {
-            return expanded
+        if let safeModel = validateSafeOwnedPath(override, homeDir: homeDir, requireDirectory: false),
+           fm.fileExists(atPath: safeModel.path) {
+            return safeModel.path
         }
     }
 
@@ -414,7 +459,7 @@ guard let bipRoot = locateBipRoot(executableURL: executableURL, homeDir: homeDir
 }
 logger.log("Resolved Bip repo root: \(bipRoot.path)")
 
-let modelPath = discoverBestDistilModel(bipRoot: bipRoot, env: baseEnv)
+let modelPath = discoverBestDistilModel(bipRoot: bipRoot, homeDir: homeDir, env: baseEnv)
 if let modelPath {
     logger.log("Selected Hero MLX model: \(modelPath)")
 } else {
@@ -434,9 +479,8 @@ childEnv["TRANSFORMERS_OFFLINE"] = "1"
 childEnv["PYTHONUNBUFFERED"] = "1"
 childEnv["BIP_NATIVE_SOCK"] = nativeSockPath
 childEnv["BIP_NATIVE_SOCKET"] = nativeSockPath
-let voiceId = (baseEnv["BIP_VOICE_ID"]?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
-    ? baseEnv["BIP_VOICE_ID"]!
-    : "CUBXfiuKCI89YAL4"
+let rawVoiceId = baseEnv["BIP_VOICE_ID"]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+let voiceId = isSafeIdentifier(rawVoiceId) ? rawVoiceId : "CUBXfiuKCI89YAL4"
 childEnv["BIP_VOICE_ID"] = voiceId
 let voiceEmbPath = bipRoot.appendingPathComponent("models/voices/\(voiceId).safetensors").path
 if (baseEnv["BIP_PTTS_VOICE_PATH"]?.isEmpty ?? true) && fm.fileExists(atPath: voiceEmbPath) {

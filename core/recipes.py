@@ -14,6 +14,7 @@ Key components:
    builder with strict email and scheme validation (blocks `javascript:`,
    control characters, and invalid addresses).
 3. Built-in deterministic macOS recipes:
+   - `stage-showtime`
    - `gmail-compose`
    - `gmail-inbox`
    - `spotify-play`
@@ -76,6 +77,7 @@ MAX_BODY_LEN = 4000
 
 BUILTIN_RECIPE_NAMES: frozenset[str] = frozenset(
     {
+        "stage-showtime",
         "gmail-compose",
         "gmail-inbox",
         "spotify-play",
@@ -173,6 +175,22 @@ _APPLE_MAIL_MENTION_RE = re.compile(
     re.IGNORECASE,
 )
 
+# 0. stage-showtime: Stage Pitch Command #1 (DND + Keynote left + Notes right + 4:30 Pitch timer).
+_STAGE_ON_IN_FIVE_RE = re.compile(
+    r"^i(?:['’]m|\s+am)\s+on\s+in\s+(?:five|5)\b",
+    re.IGNORECASE,
+)
+_STAGE_MODE_RE = re.compile(
+    r"^(?:(?:start|enable|activate|enter|turn\s+on|begin|launch|go\s+to)\s+(?:my\s+|the\s+)?)?"
+    r"(?:stage\s+(?:mode|showtime|setup|prep)|showtime(?:\s+mode)?)$",
+    re.IGNORECASE,
+)
+_STAGE_DND_WORD_RE = re.compile(r"\bdnd\b", re.IGNORECASE)
+_STAGE_DND_OFF_RE = re.compile(
+    r"\b(?:turn\s+off|disable|deactivate|stop|exit|leave)\s+(?:do\s+not\s+disturb|dnd)\b",
+    re.IGNORECASE,
+)
+
 # 1. gmail-compose: requires an explicit email address with '@' to avoid hijacking
 #    natural commands like "email Mom about dinner" (no address).
 _GMAIL_COMPOSE_RE = re.compile(
@@ -190,25 +208,50 @@ _GMAIL_COMPOSE_RE = re.compile(
     re.IGNORECASE,
 )
 
-# 2. gmail-inbox: explicit Gmail or generic email inbox (guarded against Apple Mail).
+# 2. gmail-inbox: explicit Gmail or generic email inbox (guarded against Apple Mail),
+#    optionally signaling a read-last-email follow-up for the multi-step agent loop.
+_GMAIL_READ_LAST_CLAUSE = (
+    r"(?:[\s,]+and|\s*,)\s+"
+    r"(?:read|check|show(?:\s+me)?|open|summarize|tell\s+me(?:\s+about)?)\s+"
+    r"(?:my\s+|the\s+)?(?:last|latest|newest|most\s+recent|recent|top|first|unread)\s+"
+    r"(?:e-?mail|mail|message|gmail)"
+)
 _GMAIL_EXPLICIT_INBOX_RE = re.compile(
     r"^(?:(?:open|check|launch|show(?:\s+me)?|go\s+to|pull\s+up|bring\s+up)\s+(?:my\s+)?gmail(?:\s+inbox)?|"
     r"gmail\s+inbox)"
-    r"(?:\s+(?:in|on)\s+(?:google\s+)?chrome)?$",
+    r"(?:\s+(?:in|on)\s+(?:google\s+)?chrome)?"
+    r"(?P<read_last>" + _GMAIL_READ_LAST_CLAUSE + r")?$",
+    re.IGNORECASE,
+)
+_GMAIL_DIRECT_READ_LAST_RE = re.compile(
+    r"^(?:read|check|show(?:\s+me)?|summarize)\s+"
+    r"(?:my\s+|the\s+)?(?:last|latest|newest|most\s+recent|recent|top|first|unread)\s+"
+    r"(?:gmail(?:\s+(?:e-?mail|mail|message))?|"
+    r"(?:e-?mail|mail|message)\s+(?:in|on)\s+gmail)$",
     re.IGNORECASE,
 )
 _EMAIL_INBOX_RE = re.compile(
     r"^(?:open|check|show(?:\s+me)?|go\s+to)\s+(?:my\s+)?e-?mail(?:\s+inbox)?"
-    r"(?:\s+(?:in|on)\s+(?P<target>google\s+chrome|chrome|gmail|browser))?$",
+    r"(?:\s+(?:in|on)\s+(?P<target>google\s+chrome|chrome|gmail|browser))?"
+    r"(?P<read_last>" + _GMAIL_READ_LAST_CLAUSE + r")?$",
     re.IGNORECASE,
 )
 
 # 3. spotify-play: guarantees both open_app("Spotify") + media_control("play").
+_SPOTIFY_NON_PLAY_RE = re.compile(
+    r"\b(?:pause|stop|skip|next|previous|quit|close|mute|apple\s+music)\b",
+    re.IGNORECASE,
+)
 _SPOTIFY_PLAY_PATTERNS: tuple[re.Pattern[str], ...] = (
-    re.compile(r"^(?:open|launch)\s+spotify\s+and\s+play(?:\s+.{1,120})?$", re.IGNORECASE),
     re.compile(
-        r"^play(?:\s+(?:some\s+)?(?:music|songs?|tracks?|tunes?|something|"
-        r"(?:a|my)\s+playlist|[a-z0-9][a-z0-9\s'&-]{0,40}))?\s+(?:on|in)\s+spotify$",
+        r"^(?:open|launch|start)\s+spotify(?:[\s,]+and|\s*,)\s+"
+        r"(?:play|start\s+playing|put\s+on|resume)(?:\s+.{1,120})?$",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"^(?:play|start\s+playing|put\s+on)"
+        r"(?:\s+[a-z0-9][a-z0-9\s'&.,/-]{0,60})?"
+        r"\s+(?:on|in)\s+spotify$",
         re.IGNORECASE,
     ),
     re.compile(
@@ -695,16 +738,25 @@ def _render_args_template(
     return rendered
 
 
+MAX_TRIGGER_PLACEHOLDERS = 4
+
+
 def _compile_custom_trigger(trigger: str) -> tuple[str, re.Pattern[str]]:
     """Compile a custom trigger phrase (with optional `{var}` slots) into a linear regex."""
     norm = _TRAILING_PUNCT_RE.sub("", _sanitize_inline(trigger, max_len=160)).strip()
     if not norm:
         raise ValueError("Trigger cannot be empty")
 
+    placeholders = list(_PLACEHOLDER_RE.finditer(norm))
+    if len(placeholders) > MAX_TRIGGER_PLACEHOLDERS:
+        raise ValueError(
+            f"Custom trigger exceeds maximum placeholder slots ({MAX_TRIGGER_PLACEHOLDERS})"
+        )
+
     pieces: list[str] = ["^"]
     seen_vars: set[str] = set()
     pos = 0
-    for match in _PLACEHOLDER_RE.finditer(norm):
+    for match in placeholders:
         literal = norm[pos : match.start()]
         if literal:
             pieces.append(re.escape(literal))
@@ -762,8 +814,30 @@ def _render_spoken_ack(template: str, variables: Mapping[str, str]) -> str:
 
 
 def default_builtin_recipes() -> tuple[Recipe, ...]:
-    """Return Bip's 6 built-in deterministic macOS computer-use recipes."""
+    """Return Bip's 7 built-in deterministic macOS computer-use recipes."""
     return (
+        Recipe(
+            name="stage-showtime",
+            description=(
+                "Stage pitch setup: enable Do Not Disturb, tile Keynote left and Notes right, "
+                "and start a 4:30 Pitch timer."
+            ),
+            triggers=(
+                "i'm on in five",
+                "stage mode",
+                "do not disturb, open the deck, keynote left, notes right, 4:30 timer",
+            ),
+            steps=(
+                RecipeStep("system_toggle", {"setting": "dnd", "state": "on"}),
+                RecipeStep("open_app", {"app": "Keynote"}),
+                RecipeStep("arrange_window", {"app": "Keynote", "layout": "left_half"}),
+                RecipeStep("open_app", {"app": "Notes"}),
+                RecipeStep("arrange_window", {"app": "Notes", "layout": "right_half"}),
+                RecipeStep("start_timer", {"duration_sec": 270, "label": "Pitch"}),
+            ),
+            spoken_ack="Stage mode ready: Do Not Disturb on, Keynote and Notes tiled, 4:30 pitch timer started.",
+            builtin=True,
+        ),
         Recipe(
             name="gmail-compose",
             description="Open a pre-filled Gmail compose window with RFC 3986 encoded recipient, subject, and body.",
@@ -783,6 +857,7 @@ def default_builtin_recipes() -> tuple[Recipe, ...]:
                 "open gmail",
                 "check my gmail",
                 "open my email",
+                "open gmail and read my last mail",
             ),
             steps=(
                 RecipeStep("open_url", {"url": "https://mail.google.com/mail/u/0/#inbox"}),
@@ -795,7 +870,9 @@ def default_builtin_recipes() -> tuple[Recipe, ...]:
             description="Launch Spotify and start media playback in two guaranteed steps.",
             triggers=(
                 "open spotify and play",
+                "open spotify and play lo-fi",
                 "play music on spotify",
+                "play something chill on spotify",
                 "start spotify",
             ),
             steps=(
@@ -860,6 +937,33 @@ def default_builtin_recipes() -> tuple[Recipe, ...]:
 # ---------------------------------------------------------------------------
 
 
+def _match_stage_showtime(
+    _clean: str,
+    low: str,
+    _preferences: Mapping[str, str] | None,
+    _default_editor: str,
+) -> tuple[str, dict[str, str]] | None:
+    if "on in " in low and _STAGE_ON_IN_FIVE_RE.match(low):
+        return ("stage-showtime", {})
+    if ("stage" in low or "showtime" in low) and _STAGE_MODE_RE.match(low):
+        return ("stage-showtime", {})
+    if "keynote" in low and "notes" in low:
+        if _STAGE_DND_OFF_RE.search(low):
+            return None
+        has_dnd = "do not disturb" in low or bool(_STAGE_DND_WORD_RE.search(low))
+        has_deck = "deck" in low or "slides" in low or "presentation" in low
+        has_timer = (
+            "timer" in low
+            or "4:30" in low
+            or "four-and-a-half" in low
+            or "four and a half" in low
+            or "4.5" in low
+        )
+        if (has_dnd and (has_deck or has_timer)) or (has_deck and has_timer):
+            return ("stage-showtime", {})
+    return None
+
+
 def _match_gmail_compose(
     clean: str,
     low: str,
@@ -909,14 +1013,21 @@ def _match_gmail_inbox(
         return None
     if _APPLE_MAIL_MENTION_RE.search(low):
         return None
-    if _GMAIL_EXPLICIT_INBOX_RE.match(low):
+    m_gmail = _GMAIL_EXPLICIT_INBOX_RE.match(low)
+    if m_gmail is not None:
+        if m_gmail.group("read_last"):
+            return ("open gmail and read last email", {"follow_up": "read_last_email"})
         return ("open gmail", {})
+    if "gmail" in low and _GMAIL_DIRECT_READ_LAST_RE.match(low):
+        return ("open gmail and read last email", {"follow_up": "read_last_email"})
     m = _EMAIL_INBOX_RE.match(low)
     if m is None:
         return None
     explicit_target = (m.group("target") or "").strip().lower()
     if not explicit_target and _prefers_non_gmail_mail_client(preferences):
         return None
+    if m.group("read_last"):
+        return ("open my email and read last email", {"follow_up": "read_last_email"})
     return ("open my email", {})
 
 
@@ -927,6 +1038,8 @@ def _match_spotify_play(
     _default_editor: str,
 ) -> tuple[str, dict[str, str]] | None:
     if "spotify" not in low:
+        return None
+    if _SPOTIFY_NON_PLAY_RE.search(low):
         return None
     for pat in _SPOTIFY_PLAY_PATTERNS:
         if pat.match(low):
@@ -983,6 +1096,7 @@ _BuiltinMatcher = Callable[
 ]
 
 _BUILTIN_MATCHERS: tuple[tuple[str, _BuiltinMatcher], ...] = (
+    ("stage-showtime", _match_stage_showtime),
     ("gmail-compose", _match_gmail_compose),
     ("gmail-inbox", _match_gmail_inbox),
     ("spotify-play", _match_spotify_play),

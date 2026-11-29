@@ -50,6 +50,9 @@ final class MenuBarController: NSObject {
             guard let viewModel else { return }
             viewModel.setSpeechBubblesEnabled(!viewModel.menu.speechBubblesEnabled)
         }
+        content.mascotStyle.onClick = { [weak viewModel] in
+            _ = viewModel?.cycleMascotStyle()
+        }
         content.listen.onClick = actions.listenNow
         content.askBip.onClick = actions.askBip
         content.dashboard.onClick = actions.openDashboard

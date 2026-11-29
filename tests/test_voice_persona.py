@@ -1424,6 +1424,42 @@ class TestVoiceOutBargeInAndNonBlocking:
         assert sd_stop_calls == []
         assert sd_output_calls == []
 
+    def test_spawn_afplay_rejects_unsafe_paths_and_non_wav(
+        self, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        popen_called = False
+
+        def fail_popen(*args: Any, **kwargs: Any) -> Any:
+            nonlocal popen_called
+            popen_called = True
+            raise AssertionError("Popen must never be called for unsafe WAV paths")
+
+        monkeypatch.setattr(voice_mod.subprocess, "Popen", fail_popen)
+        voice = VoiceOut(
+            voice_id=DEFAULT_GRADIUM_VOICE_ID,
+            voice_pack_dir=tmp_path / "empty_pack",
+            ptts_voices_dir=tmp_path / "empty_voices",
+            play_audio=True,
+        )
+        not_wav = tmp_path / "notes.txt"
+        not_wav.write_text("not audio", encoding="utf-8")
+        missing_wav = tmp_path / "missing.wav"
+
+        for bad_path in (
+            "../evil.wav",
+            "-v.wav",
+            "/etc/passwd",
+            str(not_wav),
+            str(missing_wav),
+        ):
+            with pytest.raises(ValueError):
+                voice._spawn_afplay(
+                    bad_path,
+                    gen=voice._playback_gen,
+                    cancel_event=threading.Event(),
+                )
+        assert popen_called is False
+
     @pytest.mark.asyncio
     async def test_live_audio_controller_ptt_and_wake_barge_in_stop_tts_immediately(
         self, tmp_path: pathlib.Path

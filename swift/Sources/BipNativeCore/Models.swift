@@ -50,6 +50,7 @@ public struct RawAXNode: Equatable, Sendable {
     public let depth: Int
     public let actions: [String]
     public let domId: String?
+    public let childCount: Int?
 
     public init(
         id: Int,
@@ -64,7 +65,8 @@ public struct RawAXNode: Equatable, Sendable {
         rect: RectDTO,
         depth: Int = 0,
         actions: [String] = [],
-        domId: String? = nil
+        domId: String? = nil,
+        childCount: Int? = nil
     ) {
         self.id = id
         self.role = role
@@ -79,6 +81,7 @@ public struct RawAXNode: Equatable, Sendable {
         self.depth = depth
         self.actions = actions
         self.domId = domId
+        self.childCount = (childCount ?? 0) > 0 ? childCount : nil
     }
 }
 
@@ -95,6 +98,7 @@ public struct AXElementDTO: Codable, Equatable, Sendable {
     public let targetRect: RectDTO
     public let score: Double
     public let domId: String?
+    public let childCount: Int?
 
     enum CodingKeys: String, CodingKey {
         case ref
@@ -108,6 +112,7 @@ public struct AXElementDTO: Codable, Equatable, Sendable {
         case targetRect = "target_rect"
         case score
         case domId = "dom_id"
+        case childCount = "child_count"
     }
 
     public init(
@@ -121,7 +126,8 @@ public struct AXElementDTO: Codable, Equatable, Sendable {
         isSecure: Bool,
         targetRect: RectDTO,
         score: Double,
-        domId: String? = nil
+        domId: String? = nil,
+        childCount: Int? = nil
     ) {
         self.ref = ref
         self.role = role
@@ -134,6 +140,42 @@ public struct AXElementDTO: Codable, Equatable, Sendable {
         self.targetRect = targetRect
         self.score = score
         self.domId = domId
+        self.childCount = (childCount ?? 0) > 0 ? childCount : nil
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.ref = try container.decode(String.self, forKey: .ref)
+        self.role = try container.decode(String.self, forKey: .role)
+        self.compactRole = try container.decode(String.self, forKey: .compactRole)
+        self.label = try container.decode(String.self, forKey: .label)
+        self.value = try container.decodeIfPresent(String.self, forKey: .value)
+        self.focused = try container.decode(Bool.self, forKey: .focused)
+        self.enabled = try container.decode(Bool.self, forKey: .enabled)
+        self.isSecure = try container.decode(Bool.self, forKey: .isSecure)
+        self.targetRect = try container.decode(RectDTO.self, forKey: .targetRect)
+        self.score = try container.decode(Double.self, forKey: .score)
+        self.domId = try container.decodeIfPresent(String.self, forKey: .domId)
+        let decodedChildCount = try container.decodeIfPresent(Int.self, forKey: .childCount)
+        self.childCount = (decodedChildCount ?? 0) > 0 ? decodedChildCount : nil
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(ref, forKey: .ref)
+        try container.encode(role, forKey: .role)
+        try container.encode(compactRole, forKey: .compactRole)
+        try container.encode(label, forKey: .label)
+        try container.encodeIfPresent(value, forKey: .value)
+        try container.encode(focused, forKey: .focused)
+        try container.encode(enabled, forKey: .enabled)
+        try container.encode(isSecure, forKey: .isSecure)
+        try container.encode(targetRect, forKey: .targetRect)
+        try container.encode(score, forKey: .score)
+        try container.encodeIfPresent(domId, forKey: .domId)
+        if let count = childCount, count > 0 {
+            try container.encode(count, forKey: .childCount)
+        }
     }
 
     /// Formats a single compact line for the `[screen]` prompt section (no coordinates).

@@ -28,7 +28,10 @@ from core.security import (
     REDACTED_SECURE_FIELD,
     REDACTED_UNTRUSTED_TEXT,
     ScreenElement,
+    detect_pii,
+    detect_prompt_injection,
     sanitize_screen_elements,
+    sanitize_untrusted_text,
     strip_invisible_and_control,
 )
 from core.tools_schema import TOOL_NAMES
@@ -428,7 +431,7 @@ _CLAUSE_ACTION_START_RE = re.compile(
     r"(?:open|launch|start|switch\s+to|focus|go\s+to|navigate\s+to|visit|"
     r"play|pause|resume|stop|skip|next|previous|"
     r"write|type|enter|dictate|create|make|add|draft|note|jot|compose|reply|send|"
-    r"read|summarize|tell\s+me|check|show\s+me|what(?:'s|\s+is)|look\s+at|"
+    r"read|summarize|tell\s+me|check|show\s+me|what(?:'s|\s+is)|who|look\s+at|"
     r"click|tap|press|hit|select|choose|pick|submit|"
     r"search|find|look\s+up|google|youtube|"
     r"scroll|swipe|page\s+(?:up|down)|"
@@ -449,8 +452,9 @@ _CLAUSE_INTENT_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
         "read_screen",
         re.compile(
-            r"\b(?:read|summarize|check|tell\s+me|what(?:'s|\s+is))\b.*\b(?:screen|mail|email|inbox|message|messages|note|page|window|tab|it|that)\b"
-            r"|\bread\s+(?:my\s+|the\s+)?(?:last|latest|newest|top|first|unread)\b",
+            r"\b(?:read|summarize|check|tell\s+me|what(?:'s|\s+is))\b.*\b(?:screen|mail|e-?mail|e-?mails|inbox|message|messages|note|page|window|tab|it|that)\b"
+            r"|\bread\s+(?:my\s+|the\s+)?(?:last|latest|newest|top|first|unread)\b"
+            r"|\bwho\s+(?:just\s+)?(?:e-?mailed|mailed|sent\s+(?:me\s+)?(?:an?\s+|the\s+|my\s+)?(?:last\s+|latest\s+)?(?:e-?mail|mail|message))\b",
             re.I,
         ),
     ),
@@ -843,14 +847,39 @@ def format_loop_context(
 # Requirement 3: Local Screen Reader / Summarizer (< 1 ms, 100% Offline)
 # ---------------------------------------------------------------------------
 
+_WAKE_PREFIX_RE = re.compile(r"^(?:(?:hey|hi|ok|okay)\s+)?bip[\s,:!-]+", re.I)
+
 _APP_QUESTION_RE = re.compile(
-    r"^(?:hey\s+bip[,\s]+)?(?:what|which)\s+(?:app|application|program|window)\s+(?:is\s+(?:open|active|focused|in\s+front|running)|am\s+i\s+(?:in|using|on))\b"
+    r"^(?:what|which)\s+(?:app|application|program|window)\s+(?:is\s+(?:open|active|focused|in\s+front|running)|am\s+i\s+(?:in|using|on))\b"
     r"|^(?:where\s+am\s+i)\??$",
     re.I,
 )
 
+_INVOICE_DUE_QUESTION_RE = re.compile(
+    r"(?:"
+    r"\bwhen\s+(?:is|are)\s+(?:(?:this|the|my|that)\s+)?(?:invoice|bill|rechnung|payment|receipt|it)\s+due\b"
+    r"|\bwhen\s+is\s+(?:the\s+|this\s+|my\s+)?(?:(?:invoice|bill|payment)\s+)?due\s+date\b"
+    r"|\bwhen\s+is\s+this\s+due\b"
+    r"|\b(?:what(?:'s|\s+is)|tell\s+me|check)\s+(?:(?:the|this|my)\s+)?(?:(?:invoice|bill|payment)\s+)?due\s+date\b"
+    r"|\bdue\s+date\s+(?:of|for|on)\s+(?:this|the|my)\s+(?:invoice|bill|receipt|document)\b"
+    r"|\bwann\s+ist\s+(?:die|diese|meine)\s+rechnung\s+f[äa]llig\b"
+    r"|\b(?:(?:was|wann)\s+ist\s+das\s+f[äa]lligkeitsdatum|bis\s+wann\s+(?:ist\s+(?:die|diese)\s+rechnung\s+zahlbar|muss\s+ich\s+(?:das\s+)?(?:bezahlen|zahlen)))\b"
+    r")",
+    re.I,
+)
+
+_INVOICE_AMOUNT_QUESTION_RE = re.compile(
+    r"(?:"
+    r"\bhow\s+much\s+(?:is|does)\s+(?:this|the|my|that)\s+(?:invoice|bill|receipt|total|payment)(?:\s+(?:cost|for|due))?\b"
+    r"|\bhow\s+much\s+(?:is\s+due|do\s+i\s+owe)\b"
+    r"|\b(?:what(?:'s|\s+is)|tell\s+me|check)\s+(?:the\s+)?(?:(?:invoice|bill|receipt)\s+)?(?:grand\s+total|total(?:\s+(?:amount|due|cost|price))?|amount\s+due|balance\s+due|sum(?:\s+due)?)(?:\s+(?:on|of|for)\s+(?:this|the|my)\s+(?:invoice|bill|receipt|screen|page))?\b"
+    r"|\b(?:wie\s+hoch\s+ist\s+(?:die|diese)\s+rechnung|was\s+ist\s+der\s+(?:gesamtbetrag|endbetrag|rechnungsbetrag)|wie\s+viel\s+(?:kostet|muss\s+ich\s+zahlen))\b"
+    r")",
+    re.I,
+)
+
 _SCREEN_READ_QUESTION_RE = re.compile(
-    r"^(?:hey\s+bip[,\s]+)?(?:"
+    r"^(?:"
     r"what(?:'s|\s+is|\s+are)\s+(?:currently\s+)?on\s+(?:my\s+|the\s+)?screen\b"
     r"|what\s+(?:do|can)\s+you\s+see(?:\s+on\s+(?:my\s+|the\s+)?screen)?\b"
     r"|read\s+(?:me\s+)?(?:my\s+|the\s+)?screen\b"
@@ -862,16 +891,210 @@ _SCREEN_READ_QUESTION_RE = re.compile(
 )
 
 _EMAIL_READ_QUESTION_RE = re.compile(
-    r"^(?:hey\s+bip[,\s]+)?(?:"
+    r"^(?:"
     r"(?:read|check|summarize|tell\s+me)\s+(?:me\s+)?(?:my\s+|the\s+)?(?:last|latest|newest|top|first|recent|unread)\s+(?:e-?mail|mail|message)\b"
+    r"|(?:read|check)\s+(?:my\s+)?(?:inbox|e-?mails?|mail)\b"
     r"|what(?:'s|\s+is)\s+(?:my\s+|the\s+)?(?:last|latest|newest|top|first|unread)\s+(?:e-?mail|mail|message)\b"
+    r"|what(?:'s|\s+is)\s+in\s+my\s+inbox\b"
     r"|what\s+does\s+(?:my\s+|the\s+)?(?:last|latest|top)?\s*(?:e-?mail|mail|message)\s+say\b"
+    r"|who\s+(?:just\s+)?(?:e-?mailed|mailed|messaged)\s+me\b"
+    r"|who\s+sent\s+(?:me\s+)?(?:the\s+|my\s+)?(?:last|latest|newest|recent|an?)\s+(?:e-?mail|mail|message)\b"
     r")",
     re.I,
 )
 
 _NAV_PREFIX_RE = re.compile(
     r"^(?:please\s+)?(?:open|launch|go\s+to|switch\s+to|visit|navigate\s+to)\s+.+?\s+(?:and|then)\s+",
+    re.I,
+)
+
+_SENSITIVE_PII_LABELS: frozenset[str] = frozenset({"iban", "ssn", "credit_card"})
+_IBAN_WORD_RE = re.compile(r"\biban\b", re.I)
+
+_DUE_KEYWORD_RE = re.compile(
+    r"\b(?:payment\s+due|due\s+date|due(?:\s+(?:by|on))?|payable\s+(?:by|on|before)|pay\s+by|"
+    r"f[äa]llig(?:keitsdatum)?(?:\s+am)?|zahlbar\s+bis|zahlungsziel)\b",
+    re.I,
+)
+_NON_DUE_DATE_LABEL_RE = re.compile(
+    r"\b(?:invoice\s+date|issue(?:d)?\s+date|date\s+issued|rechnungsdatum|ausstellungsdatum|"
+    r"created|modified|departure|arrival|date\s+of\s+birth)\b",
+    re.I,
+)
+_INVOICE_DOC_CUE_RE = re.compile(
+    r"\b(?:invoice|rechnung|bill|receipt|amount\s+due|balance\s+due|total|gesamt(?:betrag|summe)?|"
+    r"endbetrag|summe|vat|mwst|ust|zahlbar|f[äa]llig|payable)\b",
+    re.I,
+)
+
+_MONTHS_EN_DE = (
+    r"(?:Jan(?:uary|uar)?|Feb(?:ruary|ruar)?|Mar(?:ch)?|M[äa]rz|Apr(?:il)?|May|Mai|"
+    r"Jun(?:e|i)?|Jul(?:y|i)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Okt(?:ober)?|"
+    r"Nov(?:ember)?|Dec(?:ember)?|Dez(?:ember)?)"
+)
+_WEEKDAYS_EN_DE = (
+    r"(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday|"
+    r"Montag|Dienstag|Mittwoch|Donnerstag|Freitag|Samstag|Sonntag)"
+)
+_DATE_VALUE_RE = re.compile(
+    rf"(?:"
+    rf"\b{_WEEKDAYS_EN_DE},?\s+{_MONTHS_EN_DE}\.?\s+\d{{1,2}}(?:st|nd|rd|th)?(?:,?\s+20\d{{2}})?\b"
+    rf"|\b{_WEEKDAYS_EN_DE},?\s+\d{{1,2}}\.?\s+{_MONTHS_EN_DE}\.?(?:\s+20\d{{2}})?\b"
+    rf"|\b20\d{{2}}[-/]\d{{1,2}}[-/]\d{{1,2}}\b"
+    rf"|\b\d{{1,2}}\.\d{{1,2}}\.(?:20\d{{2}}|\d{{2}})\b"
+    rf"|\b\d{{1,2}}/\d{{1,2}}/(?:20\d{{2}}|\d{{2}})\b"
+    rf"|\b{_MONTHS_EN_DE}\.?\s+\d{{1,2}}(?:st|nd|rd|th)?(?:,?\s+20\d{{2}})?\b"
+    rf"|\b\d{{1,2}}\.?\s+{_MONTHS_EN_DE}\.?(?:\s+20\d{{2}})?\b"
+    rf"|\b{_WEEKDAYS_EN_DE}\b"
+    rf")",
+    re.I,
+)
+_RELATIVE_DUE_RE = re.compile(
+    r"\b(?:within\s+\d+\s+days?|net\s+\d+|upon\s+receipt|immediately|sofort|in\s+\d+\s+tagen)\b",
+    re.I,
+)
+
+_TOTAL_KEYWORD_RE = re.compile(
+    r"(?<!sub)(?<!sub-)(?<!sub\s)\b(?:grand\s+total|total(?:\s+(?:amount|due|settled|payable|price))?|"
+    r"amount\s+due|balance\s+due|gesamt(?:betrag|summe)?|endbetrag|(?<!zwischen)summe|"
+    r"rechnungsbetrag|zu\s+zahlen(?:der\s+betrag)?)\b",
+    re.I,
+)
+_AMOUNT_VALUE_RE = re.compile(
+    r"(?:"
+    r"(?:[€$£]|(?:EUR|USD|GBP|CHF)\b)\s*\d+(?:[.,]\d{3})*(?:[.,]\d{1,2})?"
+    r"|\b\d+(?:[.,]\d{3})*(?:[.,]\d{1,2})?\s*(?:[€$£]|(?:EUR|USD|GBP|CHF)\b)"
+    r")",
+    re.I,
+)
+_PLAIN_DECIMAL_RE = re.compile(r"\b\d{1,3}(?:[.,]\d{3})*[.,]\d{2}\b")
+_CURRENCY_UNIT_RE = re.compile(r"([€$£]|\b(?:EUR|USD|GBP|CHF)\b)")
+
+_EMAIL_APPS: frozenset[str] = frozenset(
+    {
+        "mail",
+        "apple mail",
+        "gmail",
+        "spark",
+        "outlook",
+        "microsoft outlook",
+        "thunderbird",
+        "mimestream",
+        "airmail",
+        "superhuman",
+        "canary mail",
+        "edison mail",
+        "hey",
+    }
+)
+_BROWSER_APPS: frozenset[str] = frozenset(
+    {
+        "google chrome",
+        "chrome",
+        "safari",
+        "arc",
+        "firefox",
+        "brave browser",
+        "brave",
+        "microsoft edge",
+        "edge",
+        "chromium",
+        "opera",
+        "vivaldi",
+        "orion",
+    }
+)
+_EMAIL_WINDOW_CUE_RE = re.compile(
+    r"\b(?:gmail|inbox|mail|e-?mail|outlook|proton\s*mail|fastmail|webmail|roundcube|posteingang)\b",
+    re.I,
+)
+_EMAIL_CHROME_TITLES: frozenset[str] = frozenset(
+    {
+        "compose",
+        "inbox",
+        "starred",
+        "snoozed",
+        "sent",
+        "drafts",
+        "more",
+        "less",
+        "search mail",
+        "search in mail",
+        "show search options",
+        "back",
+        "reload",
+        "refresh",
+        "settings",
+        "quick settings",
+        "apps",
+        "google apps",
+        "account",
+        "google account",
+        "menu",
+        "main menu",
+        "close",
+        "minimize",
+        "primary",
+        "social",
+        "promotions",
+        "updates",
+        "forums",
+        "categories",
+        "spam",
+        "trash",
+        "bin",
+        "all mail",
+        "scheduled",
+        "important",
+        "chats",
+        "labels",
+        "support",
+        "select",
+        "select all",
+        "archive",
+        "delete",
+        "mark as unread",
+        "mark as read",
+        "report spam",
+        "move to",
+        "newer",
+        "older",
+        "reply",
+        "reply all",
+        "forward",
+        "gmail",
+        "mail",
+        "calendar",
+        "keep",
+        "tasks",
+        "contacts",
+        "meet",
+        "new meeting",
+        "join a meeting",
+        "get add-ons",
+        "hide side panel",
+        "show side panel",
+        "not starred",
+        "not important",
+        "sign out",
+        "active",
+        "status",
+        "print all",
+        "in new window",
+    }
+)
+_EMAIL_CHROME_PATTERN_RE = re.compile(
+    r"^(?:"
+    r"(?:inbox|starred|snoozed|sent|drafts|spam|trash|bin|all\s+mail|important|scheduled|"
+    r"social|promotions|updates|forums|primary|posteingang|gesendet|entw[üu]rfe)"
+    r"(?:\s*[\(\[]?\d[\d,]*[\)\]]?)?"
+    r"|\d+\s*[-–—]\s*\d+\s+of\s+[\d,]+"
+    r"|google\s+account\b.*"
+    r"|search\s+(?:in\s+)?mail\b.*"
+    r"|select\s+(?:all|none|read|unread|starred|unstarred)\b.*"
+    r"|\d{1,2}:\d{2}(?:\s*[ap]\.?m\.?)?"
+    r"|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\.?\s+\d{1,2}"
+    r")$",
     re.I,
 )
 
@@ -933,6 +1156,224 @@ _CONTENT_ROLES: frozenset[str] = frozenset(
 )
 
 
+def _is_safe_readable_text(text: str) -> bool:
+    """Return False for redacted, injected, or high-sensitivity PII (IBAN/SSN/card) lines."""
+    cleaned = text.strip()
+    if not cleaned:
+        return False
+    if cleaned in {REDACTED_UNTRUSTED_TEXT, REDACTED_SECURE_FIELD}:
+        return False
+    if REDACTED_UNTRUSTED_TEXT in cleaned or REDACTED_SECURE_FIELD in cleaned:
+        return False
+    if detect_prompt_injection(cleaned):
+        return False
+    if _IBAN_WORD_RE.search(cleaned):
+        return False
+    if _SENSITIVE_PII_LABELS.intersection(detect_pii(cleaned)):
+        return False
+    return True
+
+
+def _safe_screen_lines(elements: Sequence[ScreenElement], window_title: str) -> list[str]:
+    """Collect sanitized, non-redacted, non-IBAN text lines in on-screen order."""
+    lines: list[str] = []
+    for el in elements:
+        if el.is_secure_field:
+            continue
+        title = el.title.strip()
+        if not _is_safe_readable_text(title):
+            continue
+        lines.append(title)
+    if window_title and _is_safe_readable_text(window_title):
+        lines.append(window_title)
+    return lines
+
+
+def _extract_invoice_due_answer(
+    elements: Sequence[ScreenElement],
+    window_title: str,
+) -> str | None:
+    """Extract a due date from sanitized invoice/document elements in <1 ms."""
+    lines = _safe_screen_lines(elements, window_title)
+    if not lines:
+        return None
+
+    # Pass 1: Line contains both a due-date cue and an explicit date (prefer date after cue).
+    for line in lines:
+        m_kw = _DUE_KEYWORD_RE.search(line)
+        if not m_kw:
+            continue
+        after_kw = line[m_kw.end() :]
+        m_date = _DATE_VALUE_RE.search(after_kw) or _DATE_VALUE_RE.search(line)
+        if m_date:
+            due_val = m_date.group(0).strip(" .,:;")
+            return f"According to the invoice on screen, it's due on {due_val}."
+
+    # Pass 2: Adjacent element pair (e.g., label "Due Date" followed by value "December 5, 2026").
+    elem_lines = [
+        el.title.strip()
+        for el in elements
+        if not el.is_secure_field and _is_safe_readable_text(el.title)
+    ]
+    for idx, line in enumerate(elem_lines):
+        if not _DUE_KEYWORD_RE.search(line):
+            continue
+        for nxt in elem_lines[idx + 1 : idx + 3]:
+            m_date = _DATE_VALUE_RE.search(nxt)
+            if m_date:
+                due_val = m_date.group(0).strip(" .,:;")
+                return f"According to the invoice on screen, it's due on {due_val}."
+            m_rel = _RELATIVE_DUE_RE.search(nxt)
+            if m_rel:
+                rel_val = m_rel.group(0).strip(" .,:;")
+                return f"According to the invoice on screen, it's due {rel_val}."
+
+    # Pass 3: Same line contains a due-date cue and a relative due phrase (e.g., "Due within 14 days").
+    for line in lines:
+        if not _DUE_KEYWORD_RE.search(line):
+            continue
+        m_rel = _RELATIVE_DUE_RE.search(line)
+        if m_rel:
+            rel_val = m_rel.group(0).strip(" .,:;")
+            return f"According to the invoice on screen, it's due {rel_val}."
+
+    # Pass 4: Fallback on clearly invoice-like screens with an unlabeled date (never issue/birth dates).
+    has_invoice_cue = any(_INVOICE_DOC_CUE_RE.search(line) for line in lines)
+    if has_invoice_cue:
+        for line in lines:
+            if _NON_DUE_DATE_LABEL_RE.search(line):
+                continue
+            m_date = _DATE_VALUE_RE.search(line)
+            if m_date:
+                due_val = m_date.group(0).strip(" .,:;")
+                return f"According to the invoice on screen, it's due on {due_val}."
+
+    return None
+
+
+def _extract_invoice_amount_answer(
+    elements: Sequence[ScreenElement],
+    window_title: str,
+) -> str | None:
+    """Extract a total / amount due from sanitized invoice/document elements in <1 ms."""
+    lines = _safe_screen_lines(elements, window_title)
+    if not lines:
+        return None
+
+    # Pass 1: Line contains a non-subtotal total keyword and a currency amount (prefer after keyword).
+    for line in lines:
+        m_kw = _TOTAL_KEYWORD_RE.search(line)
+        if not m_kw:
+            continue
+        after_kw = line[m_kw.end() :]
+        m_amt = _AMOUNT_VALUE_RE.search(after_kw) or _AMOUNT_VALUE_RE.search(line)
+        if m_amt:
+            amount = " ".join(m_amt.group(0).split())
+            return f"The total shown on screen is {amount}."
+
+    # Pass 2: Adjacent element pair (e.g., cell "Total Settled (incl. VAT)" -> cell "532.00 EUR").
+    elem_lines = [
+        el.title.strip()
+        for el in elements
+        if not el.is_secure_field and _is_safe_readable_text(el.title)
+    ]
+    for idx, line in enumerate(elem_lines):
+        if not _TOTAL_KEYWORD_RE.search(line):
+            continue
+        label_unit_m = _CURRENCY_UNIT_RE.search(line)
+        for nxt in elem_lines[idx + 1 : idx + 3]:
+            m_amt = _AMOUNT_VALUE_RE.search(nxt)
+            if m_amt:
+                amount = " ".join(m_amt.group(0).split())
+                return f"The total shown on screen is {amount}."
+            m_dec = _PLAIN_DECIMAL_RE.search(nxt)
+            if m_dec:
+                dec = m_dec.group(0)
+                if label_unit_m:
+                    unit = label_unit_m.group(1)
+                    formatted = f"{unit}{dec}" if unit in {"€", "$", "£"} else f"{dec} {unit}"
+                else:
+                    formatted = dec
+                return f"The total shown on screen is {formatted}."
+
+    # Pass 3: Fallback to the last currency amount shown on an invoice/document screen.
+    has_invoice_cue = any(_INVOICE_DOC_CUE_RE.search(line) for line in lines)
+    all_amounts: list[str] = []
+    for line in lines:
+        for m_amt in _AMOUNT_VALUE_RE.finditer(line):
+            all_amounts.append(" ".join(m_amt.group(0).split()))
+    if all_amounts and (has_invoice_cue or len(all_amounts) == 1):
+        return f"The total shown on screen is {all_amounts[-1]}."
+
+    return None
+
+
+def _is_email_chrome_label(title: str) -> bool:
+    """Return True if a label is generic browser or Gmail/Mail navigation chrome."""
+    low = title.strip().lower()
+    if low in _EMAIL_CHROME_TITLES or low in _BOILERPLATE_CHROME_TITLES:
+        return True
+    return bool(_EMAIL_CHROME_PATTERN_RE.match(low))
+
+
+def _is_email_context(
+    front_app: str,
+    window_title: str,
+    elements: Sequence[ScreenElement],
+) -> bool:
+    """Return True when the active window is Mail, Gmail, or a browser displaying email."""
+    app_low = front_app.strip().lower()
+    if app_low in _EMAIL_APPS:
+        return True
+    if window_title and _EMAIL_WINDOW_CUE_RE.search(window_title):
+        return True
+    if app_low in _BROWSER_APPS:
+        chrome_hits = 0
+        for el in elements:
+            if el.is_secure_field:
+                continue
+            low = el.title.strip().lower()
+            if low in {"compose", "search mail", "search in mail", "inbox", "starred", "snoozed", "drafts"}:
+                chrome_hits += 1
+                if chrome_hits >= 2 or low in {"compose", "search mail", "search in mail"}:
+                    return True
+    return False
+
+
+def _extract_email_rows(elements: Sequence[ScreenElement]) -> list[str]:
+    """Extract top substantive email subject/sender rows in on-screen order."""
+    content_rows: list[str] = []
+    fallback_rows: list[str] = []
+    seen_lower: set[str] = set()
+
+    for el in elements:
+        if el.is_secure_field:
+            continue
+        title = el.title.strip()
+        if not _is_safe_readable_text(title):
+            continue
+        if len(title) < 6 or not any(ch.isalpha() for ch in title):
+            continue
+        if _is_email_chrome_label(title):
+            continue
+        low = title.lower()
+        if low in seen_lower:
+            continue
+        seen_lower.add(low)
+
+        if el.role.lower() in _CONTENT_ROLES:
+            content_rows.append(title)
+        else:
+            fallback_rows.append(title)
+
+    return content_rows if content_rows else fallback_rows
+
+
+def _clip_email_item(text: str, max_len: int = 90) -> str:
+    clipped = text.strip()[:max_len].rstrip(" .,:;")
+    return clipped
+
+
 def _extract_readable_labels(elements: Sequence[ScreenElement]) -> list[str]:
     """Select meaningful, non-redacted, non-chrome labels prioritized by content value."""
     prioritized: list[tuple[int, str]] = []
@@ -942,11 +1383,7 @@ def _extract_readable_labels(elements: Sequence[ScreenElement]) -> list[str]:
         if el.is_secure_field:
             continue
         title = el.title.strip()
-        if not title:
-            continue
-        if title in {REDACTED_UNTRUSTED_TEXT, REDACTED_SECURE_FIELD}:
-            continue
-        if REDACTED_UNTRUSTED_TEXT in title or REDACTED_SECURE_FIELD in title:
+        if not _is_safe_readable_text(title):
             continue
         low = title.lower()
         if low in _BOILERPLATE_CHROME_TITLES or low in seen_lower:
@@ -988,6 +1425,9 @@ def summarize_screen_for_question(
     cleaned_utt = " ".join(utterance.strip().split())
     if not cleaned_utt:
         return None
+    cleaned_utt = _WAKE_PREFIX_RE.sub("", cleaned_utt).strip()
+    if not cleaned_utt:
+        return None
 
     # Do not short-circuit compound navigation-first requests ("open Gmail and read my last mail")
     # before navigation executes; caller invokes this on the read clause after refresh.
@@ -995,17 +1435,19 @@ def summarize_screen_for_question(
         return None
 
     is_app_q = bool(_APP_QUESTION_RE.search(cleaned_utt))
+    is_invoice_due_q = bool(_INVOICE_DUE_QUESTION_RE.search(cleaned_utt))
+    is_invoice_amt_q = bool(_INVOICE_AMOUNT_QUESTION_RE.search(cleaned_utt))
     is_email_q = bool(_EMAIL_READ_QUESTION_RE.search(cleaned_utt))
     is_screen_q = bool(_SCREEN_READ_QUESTION_RE.search(cleaned_utt))
-    if not (is_app_q or is_email_q or is_screen_q):
+    if not (is_app_q or is_invoice_due_q or is_invoice_amt_q or is_email_q or is_screen_q):
         return None
 
     sanitized, _alerts = sanitize_screen_elements(elements)
     app = strip_invisible_and_control(front_app or "")
     if app.lower() == "unknown":
         app = ""
-    win = strip_invisible_and_control(window_title or "")
-    labels = _extract_readable_labels(sanitized)
+    raw_win, win_alerts = sanitize_untrusted_text(window_title or "")
+    win = "" if win_alerts or raw_win == REDACTED_UNTRUSTED_TEXT else raw_win
 
     # 1. Direct "what app / window is open" query.
     if is_app_q:
@@ -1017,19 +1459,39 @@ def summarize_screen_for_question(
             return f"You have {app} open."
         return f'The active window is "{win[:80]}".'
 
-    # 2. Email / message reading query: requires readable text on screen.
-    if is_email_q:
-        # Prefer substantive lines (e.g. subject/sender/snippet, >= 6 chars).
-        substantive = [lbl for lbl in labels if len(lbl) >= 6]
-        if not substantive:
-            return None
-        top_items = [lbl[:90] for lbl in substantive[:2]]
-        ctx_prefix = f"In {app}" if app else "On screen"
-        if len(top_items) == 1:
-            return f'{ctx_prefix}, the top item shows: "{top_items[0]}".'
-        return f'{ctx_prefix}, the top item shows "{top_items[0]}" and "{top_items[1]}".'
+    # 2. Targeted invoice / document due-date and total/amount Q&A (Stage Command #2, < 1 ms).
+    if is_invoice_due_q:
+        return _extract_invoice_due_answer(sanitized, win)
+    if is_invoice_amt_q:
+        return _extract_invoice_amount_answer(sanitized, win)
 
-    # 3. General "what's on my screen" / "read my screen" query.
+    # 3. Email / Gmail inbox reading query (only when active app/window is Mail / Gmail / email tab).
+    if is_email_q:
+        if not _is_email_context(app, win, sanitized):
+            return None
+        email_rows = _extract_email_rows(sanitized)
+        if not email_rows:
+            return None
+        selected: list[str] = []
+        char_budget = 210
+        for row in email_rows[:3]:
+            clipped = _clip_email_item(row)
+            if not clipped:
+                continue
+            if selected and len(clipped) > char_budget:
+                break
+            selected.append(clipped)
+            char_budget -= len(clipped) + 6
+        if not selected:
+            return None
+        if len(selected) == 1:
+            return f"Your latest email on screen is: {selected[0]}."
+        if len(selected) == 2:
+            return f"Your latest email on screen is: {selected[0]}. Next: {selected[1]}."
+        return f"Your latest email on screen is: {selected[0]}. Next: {selected[1]}; {selected[2]}."
+
+    # 4. General "what's on my screen" / "read my screen" query.
+    labels = _extract_readable_labels(sanitized)
     if not app and not win and not labels:
         return None
 

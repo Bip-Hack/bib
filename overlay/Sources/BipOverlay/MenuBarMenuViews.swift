@@ -438,6 +438,7 @@ final class BipMenuContent {
     let voiceRow = MenuValueRow(title: "Voice")
     let mascot = MenuToggleRow(symbol: "face.smiling", title: "Desktop Mascot")
     let bubbles = MenuToggleRow(symbol: "text.bubble", title: "Speech Bubbles")
+    let mascotStyle = MenuValueRow(title: "Mascot Style")
     let dashboard = MenuCommandRow(title: "Open chDB Dashboard")
     let demo = MenuCommandRow(title: "Run Demo Preview")
     let quit = MenuCommandRow(title: "Quit Bip", shortcut: "⌘Q")
@@ -447,6 +448,12 @@ final class BipMenuContent {
     private let feedRows: [(element: MenuElement, row: MenuValueRow)]
 
     init() {
+        mascotStyle.closesMenuOnClick = false
+        mascotStyle.toolTip = "Click to switch between Blue Dot and Switchback"
+        mascotStyle.setAccessibilityElement(true)
+        mascotStyle.setAccessibilityRole(.button)
+        mascotStyle.setAccessibilityLabel("Mascot Style")
+
         let feedSeparator = MenuElement(nil)
         let feedHeader = MenuElement(MenuSectionHeaderRow(title: "Recent Actions"))
         let rows = (0..<MenuBarViewModel.recentActionLimit).map { _ in MenuValueRow(title: "") }
@@ -466,6 +473,7 @@ final class BipMenuContent {
             MenuElement(nil),
             MenuElement(mascot),
             MenuElement(bubbles),
+            MenuElement(mascotStyle),
             feedSeparator,
             feedHeader,
         ] + rowElements + [
@@ -486,6 +494,8 @@ final class BipMenuContent {
         voiceRow.toolTip = model.voiceID
         mascot.update(isOn: model.mascotEnabled)
         bubbles.update(isOn: model.speechBubblesEnabled)
+        mascotStyle.update(value: model.mascotStyleName)
+        mascotStyle.setAccessibilityValue(model.mascotStyleName)
 
         for element in feedChrome {
             element.isHidden = model.recentActions.isEmpty

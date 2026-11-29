@@ -62,6 +62,12 @@ from core.memory import (
     suggest_recovery,
 )
 from core.mlx_brain import MLXBrain, ParsedToolCall
+from core.pipelines import (
+    PipelineProgress,
+    StrategyEscalator,
+    detect_computer_use_pipeline,
+    execute_pipeline,
+)
 from core.recipes import RecipeRegistry
 from core.online import ConnectivityMonitor, GeminiEscalator, OnlineCircuitBreaker, TavilyService
 from core.security import (
@@ -159,16 +165,19 @@ def _parse_confirmation_intent(text: str) -> bool | None:
 
 
 def _daemon_allowed_roots() -> tuple[pathlib.Path, ...]:
-    """Allowlisted canonical roots for CLI socket and MLX model paths."""
+    """Allowlisted canonical roots for CLI socket, trace log, and MLX model paths."""
     home = pathlib.Path.home()
+    tmp_dir = tempfile.gettempdir()
     return (
         REPO_ROOT,
+        DEFAULT_TRACE_LOG_PATH.parent,
         home / "Library" / "Caches" / "Bip",
+        home / "Library" / "Logs" / "Bip",
         home / "Projects",
         home / ".cache",
         pathlib.Path.cwd(),
-        pathlib.Path(tempfile.gettempdir()),
-        pathlib.Path("/tmp"),
+        pathlib.Path(tmp_dir).resolve(),
+        pathlib.Path(os.path.realpath(tmp_dir)),
         pathlib.Path("/private/tmp"),
     )
 
@@ -283,17 +292,20 @@ SHORT_TERM_TURN_LIMIT = 3
 SHORT_TERM_TURN_TTL_SEC = 90.0
 RECENT_APPS_LIMIT = 5
 
-_SPOTIFY_PGREP_ARGV: tuple[str, ...] = ("pgrep", "-x", "Spotify")
+_SPOTIFY_PGREP_ARGV: tuple[str, ...] = ("/usr/bin/pgrep", "-x", "Spotify")
 _SPOTIFY_OSASCRIPT_COMMANDS: dict[str, tuple[str, ...]] = {
-    "play": ("osascript", "-e", 'tell application "Spotify" to play'),
-    "pause": ("osascript", "-e", 'tell application "Spotify" to pause'),
-    "play_pause": ("osascript", "-e", 'tell application "Spotify" to playpause'),
-    "toggle": ("osascript", "-e", 'tell application "Spotify" to playpause'),
-    "stop": ("osascript", "-e", 'tell application "Spotify" to pause'),
-    "next": ("osascript", "-e", 'tell application "Spotify" to next track'),
-    "previous": ("osascript", "-e", 'tell application "Spotify" to previous track'),
+    "play": ("/usr/bin/osascript", "-e", 'tell application "Spotify" to play'),
+    "pause": ("/usr/bin/osascript", "-e", 'tell application "Spotify" to pause'),
+    "play_pause": ("/usr/bin/osascript", "-e", 'tell application "Spotify" to playpause'),
+    "toggle": ("/usr/bin/osascript", "-e", 'tell application "Spotify" to playpause'),
+    "stop": ("/usr/bin/osascript", "-e", 'tell application "Spotify" to pause'),
+    "next": ("/usr/bin/osascript", "-e", 'tell application "Spotify" to next track'),
+    "previous": ("/usr/bin/osascript", "-e", 'tell application "Spotify" to previous track'),
 }
 _ALLOWED_SPOTIFY_COMMANDS: frozenset[tuple[str, ...]] = frozenset(_SPOTIFY_OSASCRIPT_COMMANDS.values())
+_SPOTIFY_SCRIPT_BY_CMD: dict[tuple[str, ...], str] = {
+    cmd: cmd[2] for cmd in _ALLOWED_SPOTIFY_COMMANDS
+}
 _SPOTIFY_BADGE_LABELS: dict[str, str] = {
     "play": "Spotify: Play",
     "pause": "Spotify: Pause",
@@ -325,14 +337,15 @@ class TurnMemoryEntry:
 
 
 def _is_spotify_running_sync() -> bool:
-    """Bounded 1 s check for a running Spotify process via static argv."""
+    """Bounded 1 s check for a running Spotify process via static literal argv."""
     try:
         res = subprocess.run(
-            list(_SPOTIFY_PGREP_ARGV),
+            ["/usr/bin/pgrep", "-x", "Spotify"],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             timeout=1.0,
             check=False,
+            shell=False,
         )
         return res.returncode == 0
     except Exception:
@@ -340,11 +353,13 @@ def _is_spotify_running_sync() -> bool:
 
 
 async def _is_spotify_running_async() -> bool:
-    """Non-blocking 1 s check for a running Spotify process via static argv."""
+    """Non-blocking 1 s check for a running Spotify process via static literal argv."""
     proc: asyncio.subprocess.Process | None = None
     try:
         proc = await asyncio.create_subprocess_exec(
-            *_SPOTIFY_PGREP_ARGV,
+            "/usr/bin/pgrep",
+            "-x",
+            "Spotify",
             stdout=asyncio.subprocess.DEVNULL,
             stderr=asyncio.subprocess.DEVNULL,
         )
@@ -368,12 +383,15 @@ async def _run_spotify_osascript(
     timeout: float = 3.0,
 ) -> tuple[int, str, str]:
     """Execute one static, allowlisted Spotify AppleScript command (zero interpolation)."""
-    if cmd not in _ALLOWED_SPOTIFY_COMMANDS:
+    script = _SPOTIFY_SCRIPT_BY_CMD.get(cmd)
+    if script is None:
         raise ValueError("Refused non-allowlisted Spotify command")
     proc: asyncio.subprocess.Process | None = None
     try:
         proc = await asyncio.create_subprocess_exec(
-            *cmd,
+            "/usr/bin/osascript",
+            "-e",
+            script,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
@@ -854,7 +872,8 @@ class TraceRecorder:
             raw_path = env_path
         else:
             raw_path = DEFAULT_TRACE_LOG_PATH
-        self.path = pathlib.Path(raw_path).expanduser()
+        safe_path = _validate_daemon_path(raw_path, label="trace_log")
+        self.path = safe_path
         self._lock = threading.Lock()
 
     def record(self, event_type: str, payload: Mapping[str, Any]) -> None:
@@ -868,8 +887,9 @@ class TraceRecorder:
         try:
             line = json.dumps(entry, ensure_ascii=False, default=str) + "\n"
             with self._lock:
-                self.path.parent.mkdir(parents=True, exist_ok=True)
-                with self.path.open("a", encoding="utf-8") as fh:
+                safe_trace = _validate_daemon_path(self.path, label="trace_log")
+                safe_trace.parent.mkdir(parents=True, exist_ok=True)
+                with safe_trace.open("a", encoding="utf-8") as fh:
                     fh.write(line)
         except Exception:
             # Tracing must never interrupt live voice execution.
@@ -913,6 +933,7 @@ class BipDaemon:
         trace_log_path: pathlib.Path | str | None = None,
         memory: AgentMemory | None = None,
         recipes: RecipeRegistry | None = None,
+        enable_pipelines: bool = False,
         non_blocking_tts: bool = False,
         spotify_controller: SpotifyController | None = None,
         max_agent_iterations: int = 3,
@@ -950,6 +971,7 @@ class BipDaemon:
         self.model_label = model_label
         self.memory = memory
         self.recipes = recipes
+        self._enable_pipelines = bool(enable_pipelines)
         self._non_blocking_tts = bool(non_blocking_tts)
         self._max_agent_iterations = max(1, int(max_agent_iterations))
         self._spotify_controller = spotify_controller or SpotifyController(
@@ -963,7 +985,7 @@ class BipDaemon:
             self.trace = TraceRecorder(trace_log_path, enabled=True)
         else:
             env_trace = os.environ.get("BIP_TRACE_LOG", "").strip()
-            self.trace = TraceRecorder(env_trace, enabled=bool(env_trace))
+            self.trace = TraceRecorder(env_trace or None, enabled=bool(env_trace))
 
         self.ipc = _BipIPCServer(socket_path=socket_path, on_command=self.handle_ipc_command)
         self._context = TurnContext()
@@ -1831,6 +1853,24 @@ class BipDaemon:
 
         await self._emit_status("thinking")
 
+        # Fast autonomous computer-use pipelines (Maps directions, Spotify artist search,
+        # Gmail read-last-email, multi-app Invoice -> Reminder) — every step stays guarded
+        # by SecurityFirewall and streams live progress + tool_events to BipOverlay.
+        if self._enable_pipelines:
+            pipeline_spec = detect_computer_use_pipeline(
+                clean_command,
+                preferences=self.memory.preferences if self.memory is not None else None,
+            )
+            if pipeline_spec is not None:
+                return await self._run_computer_use_pipeline(
+                    turn_id=turn_id,
+                    t_start=t_start,
+                    command_text=command_text,
+                    clean_command=clean_command,
+                    stt_ms=stt_ms,
+                    spec=pipeline_spec,
+                )
+
         screen_text = format_screen_block(self._context.screen_elements)
         valid_refs = [el.ref for el in self._context.screen_elements]
         context_line = self._build_context_line(clean_command)
@@ -1871,8 +1911,8 @@ class BipDaemon:
             ]
         elif recipe_match is not None and recipe_match.steps:
             tool_calls = [
-                ParsedToolCall(name=tool_name, arguments=dict(tool_args))
-                for tool_name, tool_args in recipe_match.steps
+                ParsedToolCall(name=rstep.tool, arguments=dict(rstep.args))
+                for rstep in recipe_match.steps
             ]
             recipe_ack = recipe_match.spoken_ack or ""
             self._log(f"[recipe] Matched local workflow '{recipe_match.recipe_name}' ({len(tool_calls)} steps)")
@@ -1922,17 +1962,19 @@ class BipDaemon:
                 step = len(executed_tools) + 1
                 call_args = dict(call.arguments)
 
-                # Pronoun / helper-aware target app resolution for arrange_window ("put it on the screen")
-                if call.name == "arrange_window":
-                    resolved_target = resolve_window_target_app(
-                        clean_command,
-                        call_args,
-                        front_app=self._context.front_app,
-                        recent_apps=self._context.recent_apps,
-                        preferred_apps=self.memory.preferences if self.memory is not None else None,
-                    )
-                    if resolved_target and not str(call_args.get("app", "")).strip():
-                        call_args["app"] = resolved_target
+                # Pronoun / helper-aware target app resolution for arrange_window / quit_app ("put it on screen" / "close it")
+                if call.name in {"arrange_window", "quit_app"}:
+                    raw_app_arg = str(call_args.get("app", "")).strip()
+                    if not raw_app_arg or raw_app_arg.lower() in {"it", "that", "this", "this app", "that app"}:
+                        resolved_target = resolve_window_target_app(
+                            clean_command,
+                            {"app": ""},
+                            front_app=self._context.front_app,
+                            recent_apps=self._context.recent_apps,
+                            preferred_apps=self.memory.preferences if self.memory is not None else None,
+                        )
+                        if resolved_target:
+                            call_args["app"] = resolved_target
 
                 attempted_fingerprints.add(canonical_action_fingerprint(call.name, call_args))
                 executed_tools.append(call.name)
@@ -2429,6 +2471,271 @@ class BipDaemon:
             "tools": executed_tools,
             "bytes_uploaded": bytes_uploaded,
             "redacted_pii_boxes": turn_redacted_pii_boxes,
+            "latency": latency_event,
+        }
+
+    async def _run_computer_use_pipeline(
+        self,
+        *,
+        turn_id: str,
+        t_start: float,
+        command_text: str,
+        clean_command: str,
+        stt_ms: float,
+        spec: Any,
+    ) -> dict[str, Any]:
+        """Run a multi-step Computer Use Pipeline through SecurityFirewall with live IPC progress."""
+        self._log(f"[pipeline] Starting '{spec.name}' ({len(spec.steps)} initial steps)")
+        exec_t0 = time.perf_counter()
+        executed_tools: list[str] = []
+        trace_steps: list[dict[str, Any]] = []
+        ok_calls: list[tuple[str, dict[str, Any]]] = []
+        bytes_uploaded = 0
+        turn_status = "ok"
+        step_counter = [0]
+
+        async def _guarded_exec(tool: str, args: dict[str, Any]) -> dict[str, Any]:
+            nonlocal bytes_uploaded, turn_status
+            step_counter[0] += 1
+            step_num = step_counter[0]
+            call_args = dict(args)
+            executed_tools.append(tool)
+
+            validation, decision = self.firewall.check_tool_call(
+                tool,
+                call_args,
+                active_app=self._context.front_app,
+                window_title=self._context.window_title,
+                screen_elements=self._context.screen_elements,
+                turn_id=turn_id,
+                enforce_snapshot_refs=bool(self._context.screen_elements and tool in {"click", "type_text"}),
+            )
+            effective_rect = decision.target_rect or self._resolve_ref_rect(call_args)
+
+            if not validation.ok or decision.tier == SafetyTier.BLOCKED:
+                turn_status = "denied"
+                trace_steps.append(
+                    {"step": step_num, "tool": tool, "args": call_args, "outcome": "denied", "detail": decision.reason}
+                )
+                await self.ipc.broadcast(
+                    self._build_tool_event(
+                        turn_id=turn_id,
+                        step=step_num,
+                        tool=tool,
+                        args=call_args,
+                        target_rect=effective_rect,
+                        status="denied",
+                        ms=0,
+                        detail=decision.reason,
+                    )
+                )
+                return {"ok": False, "status": "denied", "detail": decision.reason}
+
+            if decision.tier == SafetyTier.CONFIRM_REQUIRED and decision.action_id is not None:
+                self._pending_turn_meta[decision.action_id] = {
+                    "turn_id": turn_id,
+                    "step": step_num,
+                    "tool": tool,
+                    "args": call_args,
+                    "target_rect": effective_rect,
+                    "utterance": clean_command,
+                }
+                await self._emit_status("confirm")
+                await self.ipc.broadcast(
+                    {
+                        "type": "confirm_request",
+                        "action_id": decision.action_id,
+                        "turn_id": turn_id,
+                        "risk": decision.risk or "DESTRUCTIVE",
+                        "tool": tool,
+                        "target_rect": effective_rect,
+                        "summary": decision.summary,
+                        "expires_ms": decision.expires_ms,
+                    }
+                )
+                return {"ok": False, "status": "confirm_required", "detail": decision.summary}
+
+            st0 = time.perf_counter()
+            step_res = await self._execute_tool(turn_id, tool, call_args, step=step_num)
+            if tool == "open_app" and bool(step_res.get("ok", True)):
+                req_app = str(call_args.get("app", "")).strip()
+                det = str(step_res.get("detail", ""))
+                if req_app and is_suspicious_helper_activation(req_app, det):
+                    reopen_res = await reopen_app_window(
+                        req_app,
+                        preferred_apps=self.memory.preferences if self.memory is not None else None,
+                    )
+                    if reopen_res.get("ok"):
+                        step_res = {**step_res, "detail": f"Reopened {req_app} (bypassed helper)"}
+            sms = round((time.perf_counter() - st0) * 1000.0, 2)
+            ok = bool(step_res.get("ok", True))
+            bytes_uploaded += int(step_res.get("bytes_uploaded", 0) or 0)
+            if ok:
+                ok_calls.append((tool, call_args))
+                if tool == "open_app":
+                    opened = str(call_args.get("app", "")).strip()
+                    if opened:
+                        self._record_recent_app(opened)
+                        if self.memory is not None:
+                            self.memory.record_app_use(opened)
+            else:
+                turn_status = "error"
+
+            detail_str = str(step_res.get("detail", ""))
+            trace_steps.append(
+                {
+                    "step": step_num,
+                    "tool": tool,
+                    "args": call_args,
+                    "outcome": "ok" if ok else "error",
+                    "exec_ms": sms,
+                    "detail": detail_str,
+                }
+            )
+            self._log(
+                f"[pipeline] {tool}({json.dumps(call_args, separators=(',', ':'))}) "
+                f"-> {'ok' if ok else 'error'} ({sms:.0f} ms)"
+            )
+            await self.ipc.broadcast(
+                self._build_tool_event(
+                    turn_id=turn_id,
+                    step=step_num,
+                    tool=tool,
+                    args=call_args,
+                    target_rect=step_res.get("target_rect", effective_rect),
+                    status="ok" if ok else "error",
+                    ms=sms,
+                    detail=detail_str,
+                    visual_mode=step_res.get("visual_mode"),
+                    badge_text=step_res.get("badge_text"),
+                )
+            )
+            return step_res
+
+        async def _refresh_screen() -> dict[str, Any]:
+            if self.native_client is not None:
+                await self.refresh_context(timeout=1.2)
+            page_text = ""
+            if self.browser is not None and self.browser.is_connected:
+                try:
+                    page_text = await self.browser.extract_visible_text(max_chars=3500)
+                except Exception:
+                    page_text = ""
+            return {
+                "front_app": self._context.front_app,
+                "window_title": self._context.window_title,
+                "active_url": self._context.active_url,
+                "elements": list(self._context.screen_elements),
+                "page_text": page_text,
+            }
+
+        async def _on_progress(prog: PipelineProgress) -> None:
+            self._log(f"[pipeline] {prog.caption}")
+            await self._emit_status("acting")
+
+        escalator = StrategyEscalator(
+            cdp_attached=bool(self.browser is not None and self.browser.is_connected),
+            offline=self.breaker.offline,
+        )
+        run_res = await execute_pipeline(
+            spec,
+            execute_tool_fn=_guarded_exec,
+            refresh_screen_fn=_refresh_screen,
+            on_progress_fn=_on_progress,
+            escalator=escalator,
+        )
+        if run_res.status in {"ok", "partial", "fallback"} and turn_status == "ok":
+            turn_status = "ok"
+        elif turn_status == "ok":
+            turn_status = "error"
+
+        spoken_ack = run_res.spoken_summary or "Done."
+        await self.ipc.broadcast(
+            {
+                "type": "answer_card",
+                "turn_id": turn_id,
+                "source": "local",
+                "text": spoken_ack,
+                "cached_age_sec": 0,
+                "citations": [],
+            }
+        )
+        if ok_calls:
+            self._record_completed_turn(clean_command, ok_calls)
+        if self.memory is not None:
+            self.memory.record_turn(
+                clean_command,
+                tools=ok_calls,
+                ok=(turn_status == "ok"),
+                error_detail="" if turn_status == "ok" else spoken_ack,
+                apps=[self._context.front_app] if self._context.front_app else (),
+            )
+
+        exec_ms = (time.perf_counter() - exec_t0) * 1000.0
+        tts_ttfb_ms = await self._speak_line(spoken_ack)
+        total_post_release_ms = (time.perf_counter() - t_start) * 1000.0 + stt_ms
+
+        self.telemetry.record_run(
+            AgentRunRecord(
+                turn_id=turn_id,
+                front_app=self._context.front_app,
+                model=self.model_label,
+                offline=self.breaker.offline,
+                tool_count=len(executed_tools),
+                tools=executed_tools,
+                status=turn_status,
+                ax_ms=self._context.ax_ms,
+                prefill_hidden_ms=0.0,
+                stt_ms=stt_ms,
+                llm_ms=0.0,
+                exec_ms=exec_ms,
+                tts_ttfb_ms=tts_ttfb_ms,
+                total_ms=total_post_release_ms,
+                bytes_uploaded=bytes_uploaded,
+            ),
+            auto_flush=True,
+        )
+        latency_event = {
+            "type": "latency",
+            "turn_id": turn_id,
+            "model": self.model_label,
+            "offline": self.breaker.offline,
+            "ax_ms": round(self._context.ax_ms, 2),
+            "prefill_hidden_ms": 0.0,
+            "stt_ms": round(stt_ms, 2),
+            "llm_ms": 0.0,
+            "exec_ms": round(exec_ms, 2),
+            "tts_ttfb_ms": round(tts_ttfb_ms, 2),
+            "total_post_release_ms": round(total_post_release_ms, 2),
+            "redacted_pii_boxes": 0,
+        }
+        await self.ipc.broadcast(latency_event)
+        self.trace.record(
+            "turn",
+            {
+                "turn_id": turn_id,
+                "pipeline": spec.name,
+                "utterance_raw": command_text,
+                "utterance_resolved": clean_command,
+                "stt_ms": round(stt_ms, 2),
+                "steps": trace_steps,
+                "spoken_ack": spoken_ack,
+                "tts_ttfb_ms": round(tts_ttfb_ms, 2),
+                "exec_ms": round(exec_ms, 2),
+                "total_post_release_ms": round(total_post_release_ms, 2),
+                "bytes_uploaded": bytes_uploaded,
+                "status": turn_status,
+            },
+        )
+        if self._state != "confirm":
+            await self._emit_status("wake_armed" if self.wake_engine.enabled else "idle")
+        return {
+            "turn_id": turn_id,
+            "status": turn_status,
+            "pipeline": spec.name,
+            "tools": executed_tools,
+            "bytes_uploaded": bytes_uploaded,
+            "redacted_pii_boxes": 0,
             "latency": latency_event,
         }
 
@@ -3195,11 +3502,20 @@ async def _run_daemon_forever(
     trace_log = os.environ.get("BIP_TRACE_LOG", "").strip() or str(DEFAULT_TRACE_LOG_PATH)
     agent_memory = AgentMemory()
     recipe_registry = RecipeRegistry()
+    browser_ctrl: BrowserController | None = None
+    try:
+        candidate_browser = BrowserController()
+        if await candidate_browser.try_auto_attach(timeout_sec=0.25):
+            browser_ctrl = candidate_browser
+            log_fn("[browser] Auto-attached to local Chrome CDP on 127.0.0.1:9222")
+    except Exception:
+        browser_ctrl = None
     daemon = BipDaemon(
         socket_path=safe_socket,
         telemetry=telemetry,
         entity_resolver=entity_resolver,
         voice_out=None if no_tts else voice_out,
+        browser=browser_ctrl,
         breaker=breaker,
         connectivity_monitor=monitor,
         native_client=native_client,
@@ -3210,7 +3526,9 @@ async def _run_daemon_forever(
         trace_log_path=trace_log,
         memory=agent_memory,
         recipes=recipe_registry,
+        enable_pipelines=True,
         non_blocking_tts=True,
+        max_agent_iterations=6,
     )
     await daemon.start()
     conn_mode = "offline-forced" if force_offline else "auto"

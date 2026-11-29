@@ -226,31 +226,47 @@ private final class AppStackSupervisor: @unchecked Sendable {
         return stopping
     }
 
+    private func validatedUserOwnedDirectory(_ rawPath: String) -> String? {
+        guard !rawPath.isEmpty, !rawPath.contains("\0") else { return nil }
+        let components = rawPath.split(separator: "/")
+        if components.contains("..") { return nil }
+        let expanded = (rawPath as NSString).expandingTildeInPath
+        let homeURL = URL(fileURLWithPath: NSHomeDirectory()).standardizedFileURL.resolvingSymlinksInPath()
+        let resolvedURL = URL(fileURLWithPath: expanded).standardizedFileURL.resolvingSymlinksInPath()
+        let homePrefix = homeURL.path.hasSuffix("/") ? homeURL.path : homeURL.path + "/"
+        guard resolvedURL.path == homeURL.path || resolvedURL.path.hasPrefix(homePrefix) else {
+            return nil
+        }
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: resolvedURL.path, isDirectory: &isDir), isDir.boolValue else {
+            return nil
+        }
+        var st = stat()
+        guard stat(resolvedURL.path, &st) == 0, st.st_uid == getuid() else {
+            return nil
+        }
+        return resolvedURL.path
+    }
+
     private func resolveBipRoot() -> String {
-        let fm = FileManager.default
-        if let envRoot = ProcessInfo.processInfo.environment["BIP_ROOT"], !envRoot.isEmpty {
-            let expanded = (envRoot as NSString).expandingTildeInPath
-            if fm.fileExists(atPath: expanded) {
-                return expanded
-            }
+        if let envRoot = ProcessInfo.processInfo.environment["BIP_ROOT"],
+           let validated = validatedUserOwnedDirectory(envRoot)
+        {
+            return validated
         }
         if let plistRoot = Bundle.main.object(forInfoDictionaryKey: "BipProjectRoot") as? String,
-           !plistRoot.isEmpty
+           let validated = validatedUserOwnedDirectory(plistRoot)
         {
-            let expanded = (plistRoot as NSString).expandingTildeInPath
-            if fm.fileExists(atPath: expanded) {
-                return expanded
-            }
+            return validated
         }
         return (NSHomeDirectory() as NSString).appendingPathComponent("Projects/bip")
     }
 
     private func discoverBestModel(bipRoot: String) -> String? {
-        if let envModel = ProcessInfo.processInfo.environment["BIP_MODEL_PATH"], !envModel.isEmpty {
-            let expanded = (envModel as NSString).expandingTildeInPath
-            if FileManager.default.fileExists(atPath: expanded) {
-                return expanded
-            }
+        if let envModel = ProcessInfo.processInfo.environment["BIP_MODEL_PATH"],
+           let validated = validatedUserOwnedDirectory(envModel)
+        {
+            return validated
         }
         let candidates = [
             "models/distil_iter3_qwen35_2b/mlx/q8-g64",

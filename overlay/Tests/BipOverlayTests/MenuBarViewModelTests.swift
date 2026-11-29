@@ -45,6 +45,8 @@ final class MenuBarViewModelTests: XCTestCase {
 
         XCTAssertTrue(model.mascotEnabled)
         XCTAssertTrue(model.speechBubblesEnabled)
+        XCTAssertEqual(model.mascotStyleID, "dot")
+        XCTAssertEqual(model.mascotStyleName, "Blue Dot")
         XCTAssertTrue(model.recentActions.isEmpty)
     }
 
@@ -353,5 +355,81 @@ final class MenuBarViewModelTests: XCTestCase {
         )
 
         XCTAssertNil(DashboardLocator.resolve(executablePath: executable, currentDirectory: "/tmp", environment: [:]) { _ in false })
+    }
+
+    // MARK: Mascot Style Catalog & Switcher
+
+    func testMascotCatalogResolvesDotAndSwitchbackWithDotAsDefault() {
+        XCTAssertEqual(BipMascotCatalog.defaultID, "dot")
+        XCTAssertEqual(BipMascotCatalog.userDefaultsKey, "BipMascotRendererID")
+        XCTAssertEqual(BipMascotCatalog.switchableIDs, ["dot", "switchback"])
+
+        let dot = BipMascotCatalog.resolve("dot")
+        XCTAssertEqual(dot.id, "dot")
+        XCTAssertEqual(dot.menuDisplayName, "Blue Dot")
+        XCTAssertEqual(dot.displayName, "Bip (blue dot)")
+
+        let switchback = BipMascotCatalog.resolve("switchback")
+        XCTAssertEqual(switchback.id, "switchback")
+        XCTAssertEqual(switchback.menuDisplayName, "Switchback")
+        XCTAssertEqual(switchback.displayName, "Switchback")
+        XCTAssertEqual(BipMascotCatalog.resolve("  SWITCHBACK "), switchback)
+
+        // Unknown or nil IDs fall back to the default Blue Dot mascot.
+        XCTAssertEqual(BipMascotCatalog.resolve(nil), dot)
+        XCTAssertEqual(BipMascotCatalog.resolve("nonexistent"), dot)
+        XCTAssertEqual(BipMascotCatalog.resolve("placeholder").id, "placeholder")
+
+        // Cycling alternates cleanly between dot and switchback.
+        XCTAssertEqual(BipMascotCatalog.nextSwitchableID(after: "dot"), "switchback")
+        XCTAssertEqual(BipMascotCatalog.nextSwitchableID(after: "switchback"), "dot")
+        XCTAssertEqual(BipMascotCatalog.nextSwitchableID(after: "placeholder"), "dot")
+    }
+
+    func testMascotStyleInitialIDPrefersCLIOverUserDefaultsAndFallsBackToDot() throws {
+        let suite = "bip.mascot.test.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        // Default when neither CLI nor UserDefaults is set.
+        XCTAssertEqual(BipMascotCatalog.initialID(launchConfigID: nil, defaults: defaults), "dot")
+
+        // Saved UserDefaults wins when CLI did not force --mascot.
+        defaults.set("switchback", forKey: BipMascotCatalog.userDefaultsKey)
+        XCTAssertEqual(BipMascotCatalog.initialID(launchConfigID: nil, defaults: defaults), "switchback")
+
+        // Explicit CLI --mascot always wins over UserDefaults.
+        XCTAssertEqual(BipMascotCatalog.initialID(launchConfigID: "dot", defaults: defaults), "dot")
+        defaults.set("dot", forKey: BipMascotCatalog.userDefaultsKey)
+        XCTAssertEqual(BipMascotCatalog.initialID(launchConfigID: "switchback", defaults: defaults), "switchback")
+
+        // Corrupt or unknown persisted value falls back to default ("dot").
+        defaults.set("invalid_mascot", forKey: BipMascotCatalog.userDefaultsKey)
+        XCTAssertEqual(BipMascotCatalog.initialID(launchConfigID: nil, defaults: defaults), "dot")
+    }
+
+    func testMenuBarViewModelCyclesMascotStyleAndUpdatesPresentation() {
+        var menu = MenuBarViewModel()
+        let engine = connectedEngine()
+
+        XCTAssertEqual(menu.mascotRendererID, "dot")
+        var presentation = menu.presentation(engine: engine, mood: .idle)
+        XCTAssertEqual(presentation.mascotStyleID, "dot")
+        XCTAssertEqual(presentation.mascotStyleName, "Blue Dot")
+
+        XCTAssertEqual(menu.cycleMascotStyle(), "switchback")
+        XCTAssertEqual(menu.mascotRendererID, "switchback")
+        presentation = menu.presentation(engine: engine, mood: .idle)
+        XCTAssertEqual(presentation.mascotStyleID, "switchback")
+        XCTAssertEqual(presentation.mascotStyleName, "Switchback")
+
+        XCTAssertEqual(menu.cycleMascotStyle(), "dot")
+        presentation = menu.presentation(engine: engine, mood: .idle)
+        XCTAssertEqual(presentation.mascotStyleID, "dot")
+        XCTAssertEqual(presentation.mascotStyleName, "Blue Dot")
+
+        let preset = MenuBarViewModel(mascotRendererID: "switchback").presentation(engine: engine, mood: .idle)
+        XCTAssertEqual(preset.mascotStyleID, "switchback")
+        XCTAssertEqual(preset.mascotStyleName, "Switchback")
     }
 }

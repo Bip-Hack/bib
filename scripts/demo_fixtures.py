@@ -47,7 +47,7 @@ def _resolve_safe_read_path(
             ROOT,
             pathlib.Path.cwd(),
             pathlib.Path(tempfile.gettempdir()),
-            pathlib.Path("/tmp"),
+            pathlib.Path(tempfile.gettempdir()).resolve(),
             pathlib.Path.home() / "Library" / "Caches" / "Bip",
             DEFAULT_OUTPUT_DIR,
         )

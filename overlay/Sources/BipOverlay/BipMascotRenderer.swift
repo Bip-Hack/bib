@@ -110,15 +110,13 @@ struct MascotCatalogEntry: Identifiable {
 }
 
 @MainActor
-enum BipMascotCatalog {
-    /// Drop-in point for the bakeoff winner: add its renderer type here…
+extension BipMascotCatalog {
+    /// Registered SwiftUI renderers in catalog order (`defaultID` stays `DotMascotRenderer.id` = `"dot"`).
     static let entries: [MascotCatalogEntry] = [
         MascotCatalogEntry(DotMascotRenderer.self),
+        MascotCatalogEntry(SwitchbackMascotRenderer.self),
         MascotCatalogEntry(PlaceholderMascotRenderer.self),
     ]
-
-    /// …and name it here.
-    static let defaultID = DotMascotRenderer.id
 
     static func entry(id: String?) -> MascotCatalogEntry {
         let wanted = id?.lowercased()

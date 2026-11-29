@@ -212,7 +212,7 @@ run_preflight_check() {
     fi
 
     local health_tmp
-    health_tmp="$(mktemp /tmp/bip_stage_health.XXXXXX)"
+    health_tmp="$(mktemp "${TMPDIR:-/tmp}/bip_stage_health.XXXXXX")"
     if open -W -g -n -a "${BIP_APP}" --stdout "${health_tmp}" --args --health 2>/dev/null && [[ -s "${health_tmp}" ]]; then
       local tcc_summary
       if tcc_summary="$("${VENV_PY}" -c '

@@ -57,7 +57,7 @@ def _allowed_path_roots() -> tuple[pathlib.Path, ...]:
         ROOT,
         pathlib.Path.cwd(),
         pathlib.Path(tempfile.gettempdir()),
-        pathlib.Path("/tmp"),
+        pathlib.Path(tempfile.gettempdir()).resolve(),
         home / "bip_distil_work",
         home / ".cache" / "huggingface",
         home / "Library" / "Caches" / "Bip",

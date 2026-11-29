@@ -25,6 +25,7 @@ from core.media_and_apps import (
     reopen_app_window,
     reopen_regular_app,
     resolve_window_target_app,
+    run_static_subprocess,
     should_target_spotify,
     validate_app_name,
 )
@@ -677,6 +678,27 @@ def test_detect_dual_window_split_rejects_non_splits_and_invalid_inputs(utteranc
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "bad_argv",
+    [
+        (),
+        ("/bin/sh", "-c", "id"),
+        ("osascript", "-e", 'tell application "Spotify" to play'),
+        ("/usr/bin/osascript", "-e", 'tell application "Terminal" to quit'),
+        ("/usr/bin/open", "-a", "-n"),
+        ("/usr/bin/open", "-a", "../Spotify"),
+        ("/usr/bin/open", "-a", "Spotify; id"),
+        ("/usr/bin/open", "-g", "Spotify"),
+    ],
+)
+async def test_run_static_subprocess_rejects_non_allowlisted_commands(
+    bad_argv: tuple[str, ...],
+) -> None:
+    with pytest.raises(ValueError):
+        await run_static_subprocess(bad_argv)
+
+
 def test_media_and_apps_module_has_zero_bare_asserts_and_zero_shell_invocation() -> None:
     mod_path = pathlib.Path(__file__).resolve().parent.parent / "core" / "media_and_apps.py"
     source = mod_path.read_text(encoding="utf-8")
@@ -685,3 +707,10 @@ def test_media_and_apps_module_has_zero_bare_asserts_and_zero_shell_invocation()
     tree = ast.parse(source, filename=str(mod_path))
     asserts = [node for node in ast.walk(tree) if isinstance(node, ast.Assert)]
     assert asserts == []
+    for node in ast.walk(tree):
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "create_subprocess_exec"
+        ):
+            assert not any(isinstance(arg, ast.Starred) for arg in node.args)

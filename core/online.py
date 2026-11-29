@@ -63,12 +63,20 @@ GEMINI_KEYCHAIN_ITEM = "bbh-gemini-api-key"
 TAVILY_KEYCHAIN_ITEM = "bbh-tavily-api-key"
 GRADIUM_KEYCHAIN_ITEM = "bbh-gradium-api-key"
 
+ALLOWED_KEYCHAIN_ITEMS: frozenset[str] = frozenset(
+    {
+        GEMINI_KEYCHAIN_ITEM,
+        TAVILY_KEYCHAIN_ITEM,
+        GRADIUM_KEYCHAIN_ITEM,
+    }
+)
+
 DEFAULT_CONNECTIVITY_TARGETS: tuple[tuple[str, int], ...] = (
     ("1.1.1.1", 443),
     ("generativelanguage.googleapis.com", 443),
 )
 
-_KEYCHAIN_ITEM_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+_KEYCHAIN_ITEM_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 _KEYCHAIN_CACHE: dict[str, str | None] = {}
 
 
@@ -82,12 +90,13 @@ def resolve_api_key(
     keychain_item: str,
     *,
     use_cache: bool = True,
+    allowed_items: Sequence[str] | frozenset[str] | None = None,
 ) -> str | None:
     """Resolve an API key from environment variables first, then macOS Keychain.
 
     Security guarantees:
-      - Static argv `["/usr/bin/security", "find-generic-password", "-s", item, "-w"]` (no shell).
-      - `keychain_item` validated against `^[A-Za-z0-9._-]+$`.
+      - Static literal argv `["/usr/bin/security", "find-generic-password", "-s", <literal>, "-w"]` (no shell).
+      - `keychain_item` validated against `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$` and `ALLOWED_KEYCHAIN_ITEMS`.
       - Bounded 1.0 s timeout; never prints, logs, or writes the secret value.
       - Caches Keychain lookup result in memory with clean `None` fallback when locked/absent.
     """
@@ -98,6 +107,13 @@ def resolve_api_key(
 
     item = str(keychain_item or "").strip()
     if not item or not _KEYCHAIN_ITEM_RE.fullmatch(item):
+        return None
+    effective_allowed = (
+        ALLOWED_KEYCHAIN_ITEMS
+        if allowed_items is None
+        else (ALLOWED_KEYCHAIN_ITEMS & frozenset(allowed_items))
+    )
+    if item not in effective_allowed:
         return None
 
     if use_cache and item in _KEYCHAIN_CACHE:
@@ -110,13 +126,35 @@ def resolve_api_key(
 
     secret: str | None = None
     try:
-        proc = subprocess.run(
-            ["/usr/bin/security", "find-generic-password", "-s", item, "-w"],
-            capture_output=True,
-            text=True,
-            timeout=1.0,
-            check=False,
-        )
+        if item == GEMINI_KEYCHAIN_ITEM:
+            proc = subprocess.run(
+                ["/usr/bin/security", "find-generic-password", "-s", "bbh-gemini-api-key", "-w"],
+                capture_output=True,
+                text=True,
+                timeout=1.0,
+                check=False,
+                shell=False,
+            )
+        elif item == TAVILY_KEYCHAIN_ITEM:
+            proc = subprocess.run(
+                ["/usr/bin/security", "find-generic-password", "-s", "bbh-tavily-api-key", "-w"],
+                capture_output=True,
+                text=True,
+                timeout=1.0,
+                check=False,
+                shell=False,
+            )
+        elif item == GRADIUM_KEYCHAIN_ITEM:
+            proc = subprocess.run(
+                ["/usr/bin/security", "find-generic-password", "-s", "bbh-gradium-api-key", "-w"],
+                capture_output=True,
+                text=True,
+                timeout=1.0,
+                check=False,
+                shell=False,
+            )
+        else:
+            return None
         if proc.returncode == 0:
             candidate = proc.stdout.strip()
             if candidate:
@@ -165,14 +203,16 @@ def _resolve_safe_read_path(
     if ".." in candidate_raw.parts:
         raise ValueError(f"Path traversal segment '..' rejected: {raw_str}")
     resolved = candidate_raw.expanduser().resolve()
+    tmp_dir = tempfile.gettempdir()
     roots = (
         allowed_roots
         if allowed_roots is not None
         else (
             _REPO_ROOT,
             pathlib.Path.cwd(),
-            pathlib.Path(tempfile.gettempdir()),
-            pathlib.Path("/tmp"),
+            pathlib.Path(tmp_dir).resolve(),
+            pathlib.Path(os.path.realpath(tmp_dir)),
+            pathlib.Path("/private/tmp"),
             pathlib.Path.home() / "Library" / "Caches" / "Bip",
             pathlib.Path.home() / "Documents" / "BipDemo",
         )

@@ -3028,8 +3028,11 @@ class TestWave3HMultiTurnSpotifyMusicWakeAndIPC:
         assert _resolve_spotify_media_verb("previous", "previous song") == "previous"
 
         # 4. Non-allowlisted osascript command is hard-rejected (zero dynamic interpolation)
+        assert _SPOTIFY_OSASCRIPT_COMMANDS["play"][0] == "/usr/bin/osascript"
         with pytest.raises(ValueError):
             await _run_spotify_osascript(("osascript", "-e", 'tell application "Terminal" to quit'))
+        with pytest.raises(ValueError):
+            await _run_spotify_osascript(("/usr/bin/osascript", "-e", 'tell application "Terminal" to quit'))
 
         # 5. Graceful fallback to BipNative when Spotify osascript fails (e.g. Spotify not installed)
         with tempfile.TemporaryDirectory(dir="/tmp", prefix="bip_spfb_") as short_dir:
@@ -3436,9 +3439,12 @@ class TestWave3LAutoConnectivityAndHeyBeep:
         monkeypatch.setenv("TAVILY_API_KEY", "env-override-token")
         assert resolve_api_key(("TAVILY_API_KEY",), TAVILY_KEYCHAIN_ITEM) == "env-override-token"
 
-        # 4. Unsafe Keychain item names are rejected without running subprocess
+        # 4. Unsafe Keychain item names (leading dash, traversal, non-allowlisted) are rejected without running subprocess
         before_bad = len(calls)
         assert resolve_api_key(("GRADIUM_API_KEY",), "../bad;item") is None
+        assert resolve_api_key(("GRADIUM_API_KEY",), "-leading-dash") is None
+        assert resolve_api_key(("GRADIUM_API_KEY",), "unlisted-keychain-item") is None
+        assert resolve_api_key((), TAVILY_KEYCHAIN_ITEM, allowed_items=(GEMINI_KEYCHAIN_ITEM,)) is None
         assert len(calls) == before_bad
 
         # 5. Never prints secret to stdout/stderr
@@ -3859,6 +3865,63 @@ class TestLiveTraceAndMultiStepPolish:
 # ============================================================================
 # 8. Aikido / Secret Hygiene Self-Check
 # ============================================================================
+
+
+def test_trace_recorder_path_containment(tmp_path: pathlib.Path) -> None:
+    from core.daemon import TraceRecorder
+
+    # Valid path inside tmp_path succeeds and appends JSONL cleanly
+    good_log = tmp_path / "live_traces.jsonl"
+    rec = TraceRecorder(good_log, enabled=True)
+    rec.record("turn", {"turn_id": "t_safe", "status": "ok"})
+    assert good_log.is_file()
+    assert "t_safe" in good_log.read_text(encoding="utf-8")
+
+    # Traversal, NUL byte, empty string, and paths outside allowed roots are rejected
+    for bad in ("", "bad\x00log.jsonl", "../outside.jsonl", "/etc/passwd"):
+        with pytest.raises(ValueError):
+            TraceRecorder(bad, enabled=True)
+
+
+def test_daemon_pipelines_e2e() -> None:
+    """Verify BipDaemon runs autonomous computer-use pipelines through SecurityFirewall."""
+    async def _run() -> None:
+        with tempfile.TemporaryDirectory(prefix="bip_pipe_") as td:
+            dpath = pathlib.Path(td)
+            telemetry = TelemetryStore(dpath / "tel.db")
+            executed: list[tuple[str, dict[str, Any]]] = []
+
+            async def executor(tool: str, args: dict[str, Any]) -> dict[str, Any]:
+                executed.append((tool, dict(args)))
+                return {"ok": True, "detail": f"stub:{tool}"}
+
+            daemon = BipDaemon(
+                socket_path=dpath / "ui.sock",
+                telemetry=telemetry,
+                tool_executor=executor,
+                enable_pipelines=True,
+                offline=False,
+            )
+            await daemon.start()
+            try:
+                r_maps = await daemon.run_text_turn("find the way to Paris on Google Maps")
+                assert r_maps["status"] == "ok"
+                assert r_maps["pipeline"] == "maps_directions"
+                assert any(
+                    t == "open_url" and "google.com/maps/dir" in str(a.get("url", ""))
+                    for t, a in executed
+                )
+
+                executed.clear()
+                r_spot = await daemon.run_text_turn("open Spotify and play Daft Punk")
+                assert r_spot["status"] == "ok"
+                assert r_spot["pipeline"] == "spotify_search_play"
+                assert executed[0] == ("open_app", {"app": "Spotify"})
+            finally:
+                await daemon.stop()
+                telemetry.close()
+
+    asyncio.run(_run())
 
 
 def test_aikido_check_secrets_zero_findings() -> None:

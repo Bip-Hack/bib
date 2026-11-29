@@ -25,7 +25,12 @@ enum SnapshotExporter {
     ]
 
     static func export(to directory: String, rendererID: String?) -> Int32 {
-        let directoryURL = URL(fileURLWithPath: (directory as NSString).expandingTildeInPath, isDirectory: true)
+        let trimmed = directory.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty || trimmed.contains("\0") || trimmed.split(separator: "/").contains("..") {
+            FileHandle.standardError.write(Data("snapshot: rejected unsafe directory path '\(directory)'\n".utf8))
+            return 2
+        }
+        let directoryURL = URL(fileURLWithPath: (trimmed as NSString).expandingTildeInPath, isDirectory: true).standardizedFileURL
         do {
             try FileManager.default.createDirectory(at: directoryURL, withIntermediateDirectories: true)
         } catch {
@@ -35,7 +40,10 @@ enum SnapshotExporter {
 
         let screen = ScreenGeometry(size: CGSize(width: 1512, height: 982))
         let layout = MascotDockLayout()
-        let viewModel = OverlayViewModel(config: LaunchConfig(mockMode: true), screen: screen)
+        let viewModel = OverlayViewModel(
+            config: LaunchConfig(mockMode: true, mascotRendererID: rendererID ?? BipMascotCatalog.defaultID),
+            screen: screen
+        )
         viewModel.updateMascotDock(eyeOrigin: layout.mascotCenter(in: screen), safeInsets: .zero)
         let pointerTracker = MascotPointerTracker(screenFrame: CGRect(x: 0, y: 0, width: 1512, height: 982))
 

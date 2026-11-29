@@ -104,7 +104,7 @@ _EXPLICIT_APPLE_MUSIC_RE = re.compile(
 # Constants: App Name Validation, Canonicalization & Helper Detection
 # ---------------------------------------------------------------------------
 
-APP_NAME_RE = re.compile(r"^[A-Za-z0-9 ._+-]{1,64}$")
+APP_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 ._+-]{0,63}$")
 
 APP_ALIASES: dict[str, str] = {
     "chrome": "Google Chrome",
@@ -288,21 +288,43 @@ _NON_APP_STOPWORDS: frozenset[str] = frozenset(
 # ---------------------------------------------------------------------------
 
 
+_SPOTIFY_SCRIPT_BY_CMD: dict[tuple[str, ...], str] = {
+    cmd: cmd[2] for cmd in ALLOWED_SPOTIFY_OSASCRIPT_COMMANDS
+}
+
+
 async def run_static_subprocess(
     argv: Sequence[str],
     timeout: float = DEFAULT_OPEN_TIMEOUT_SEC,
 ) -> SubprocessResult:
-    """Execute a subprocess with explicit argv (no shell) and bounded timeout."""
+    """Execute strictly allowlisted macOS system binaries (literal path, zero shell, no *argv)."""
     cmd = tuple(argv)
     if not cmd:
         raise ValueError("Subprocess argv must be non-empty")
     proc: asyncio.subprocess.Process | None = None
     try:
-        proc = await asyncio.create_subprocess_exec(
-            *cmd,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
+        if cmd in _SPOTIFY_SCRIPT_BY_CMD:
+            script = _SPOTIFY_SCRIPT_BY_CMD[cmd]
+            proc = await asyncio.create_subprocess_exec(
+                "/usr/bin/osascript",
+                "-e",
+                script,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+        elif len(cmd) == 3 and cmd[0] == "/usr/bin/open" and cmd[1] == "-a":
+            app_arg = str(cmd[2]).strip()
+            if ".." in app_arg or not APP_NAME_RE.fullmatch(app_arg):
+                raise ValueError(f"Rejected unsafe app name for /usr/bin/open: {app_arg!r}")
+            proc = await asyncio.create_subprocess_exec(
+                "/usr/bin/open",
+                "-a",
+                app_arg,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+        else:
+            raise ValueError(f"Refused non-allowlisted subprocess command: {cmd[0]!r}")
         out_b, err_b = await asyncio.wait_for(proc.communicate(), timeout=timeout)
         rc = int(proc.returncode if proc.returncode is not None else 1)
         return (
@@ -318,6 +340,8 @@ async def run_static_subprocess(
             except Exception:
                 pass
         return (124, "", "timeout")
+    except ValueError:
+        raise
     except Exception as exc:
         return (1, "", str(exc))
 
@@ -684,7 +708,7 @@ class SpotifyController:
 def validate_app_name(app_name: str) -> str:
     """Strictly validate a macOS application name for safe `/usr/bin/open -a` argv use.
 
-    Enforces `^[A-Za-z0-9 ._+-]{1,64}$`, rejecting empty strings, `..`, `/`, `\\`,
+    Enforces `^[A-Za-z0-9][A-Za-z0-9 ._+-]{0,63}$`, rejecting empty strings, `..`, `/`, `\\`,
     leading `-` flags, and any control or shell metacharacters.
     """
     if not isinstance(app_name, str):

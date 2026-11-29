@@ -24,6 +24,7 @@ public struct StoredAXElement: Sendable {
     public let role: String
     public let label: String
     public let isSecure: Bool
+    public let domId: String?
 
     public init(
         ref: String,
@@ -31,7 +32,8 @@ public struct StoredAXElement: Sendable {
         rect: RectDTO,
         role: String,
         label: String,
-        isSecure: Bool
+        isSecure: Bool,
+        domId: String? = nil
     ) {
         self.ref = ref
         self.elementBox = elementBox
@@ -39,6 +41,156 @@ public struct StoredAXElement: Sendable {
         self.role = role
         self.label = label
         self.isSecure = isSecure
+        self.domId = domId
+    }
+}
+
+/// Lightweight element metadata retained after snapshot eviction so STALE_REF re-grounding can still match.
+public struct EvictedElementDescriptor: Equatable, Sendable {
+    public let ref: String
+    public let role: String
+    public let label: String
+    public let domId: String?
+    public let isSecure: Bool
+
+    public init(
+        ref: String,
+        role: String,
+        label: String,
+        domId: String? = nil,
+        isSecure: Bool = false
+    ) {
+        self.ref = ref
+        self.role = role
+        self.label = label
+        self.domId = domId
+        self.isSecure = isSecure
+    }
+}
+
+// MARK: - Pure Element Re-Grounder for STALE_REF Self-Healing
+
+/// Pure candidate descriptor for `ElementRegrounder` (decoupled from live `AXUIElement` for unit testing).
+public struct RegroundCandidate: Equatable, Sendable {
+    public let ref: String
+    public let role: String
+    public let label: String
+    public let domId: String?
+
+    public init(ref: String, role: String, label: String, domId: String? = nil) {
+        self.ref = ref
+        self.role = role
+        self.label = label
+        self.domId = domId
+    }
+}
+
+public enum ElementRegrounder {
+    /// Finds the best matching candidate index for `(originalRole, originalLabel, originalDomId)`:
+    /// 1. Exact non-empty `domId` match (preferring identical `role` on ties)
+    /// 2. Exact `(role, label)` match (non-empty trimmed label)
+    /// 3. Case-insensitive trimmed `label` match (preferring identical `role` on ties)
+    /// Returns `nil` when absent.
+    public static func findMatchIndex(
+        role originalRole: String,
+        label originalLabel: String,
+        domId originalDomId: String? = nil,
+        in candidates: [RegroundCandidate]
+    ) -> Int? {
+        guard !candidates.isEmpty else { return nil }
+
+        let targetRole = originalRole.trimmingCharacters(in: .whitespacesAndNewlines)
+        let targetLabel = originalLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+        let targetLabelLower = targetLabel.lowercased()
+        let targetDomId = originalDomId?.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        // Priority 1: Exact non-empty domId match (preferring same role)
+        if let dom = targetDomId, !dom.isEmpty {
+            var fallbackDomIdx: Int?
+            for (idx, cand) in candidates.enumerated() {
+                guard let candDom = cand.domId?.trimmingCharacters(in: .whitespacesAndNewlines),
+                      candDom == dom else {
+                    continue
+                }
+                if !targetRole.isEmpty && cand.role.trimmingCharacters(in: .whitespacesAndNewlines) == targetRole {
+                    return idx
+                }
+                if fallbackDomIdx == nil {
+                    fallbackDomIdx = idx
+                }
+            }
+            if let fallbackDomIdx {
+                return fallbackDomIdx
+            }
+        }
+
+        guard !targetLabel.isEmpty else { return nil }
+
+        // Priority 2: Exact (role, label) match
+        if !targetRole.isEmpty {
+            for (idx, cand) in candidates.enumerated() {
+                if cand.role.trimmingCharacters(in: .whitespacesAndNewlines) == targetRole &&
+                   cand.label.trimmingCharacters(in: .whitespacesAndNewlines) == targetLabel {
+                    return idx
+                }
+            }
+        }
+
+        // Priority 3: Case-insensitive label match (preferring same role on ties)
+        var fallbackLabelIdx: Int?
+        for (idx, cand) in candidates.enumerated() {
+            let candLabel = cand.label.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !candLabel.isEmpty, candLabel.lowercased() == targetLabelLower else {
+                continue
+            }
+            if !targetRole.isEmpty && cand.role.trimmingCharacters(in: .whitespacesAndNewlines) == targetRole {
+                return idx
+            }
+            if fallbackLabelIdx == nil {
+                fallbackLabelIdx = idx
+            }
+        }
+        return fallbackLabelIdx
+    }
+
+    public static func findMatch(
+        role originalRole: String,
+        label originalLabel: String,
+        domId originalDomId: String? = nil,
+        in elements: [AXElementDTO]
+    ) -> AXElementDTO? {
+        let candidates = elements.map {
+            RegroundCandidate(ref: $0.ref, role: $0.role, label: $0.label, domId: $0.domId)
+        }
+        guard let idx = findMatchIndex(
+            role: originalRole,
+            label: originalLabel,
+            domId: originalDomId,
+            in: candidates
+        ) else {
+            return nil
+        }
+        return elements[idx]
+    }
+
+    public static func findMatch(
+        role originalRole: String,
+        label originalLabel: String,
+        domId originalDomId: String? = nil,
+        in elements: [StoredAXElement]
+    ) -> StoredAXElement? {
+        let candidates = elements.map {
+            RegroundCandidate(ref: $0.ref, role: $0.role, label: $0.label, domId: $0.domId)
+        }
+        guard let idx = findMatchIndex(
+            role: originalRole,
+            label: originalLabel,
+            domId: originalDomId,
+            in: candidates
+        ) else {
+            return nil
+        }
+        return elements[idx]
     }
 }
 
@@ -545,7 +697,8 @@ public enum AXPruner {
                 isSecure: item.isSecure,
                 targetRect: item.node.rect,
                 score: (item.score * 100).rounded() / 100,
-                domId: item.sanitizedDomId
+                domId: item.sanitizedDomId,
+                childCount: item.node.childCount
             )
             output.append((item.node, dto))
         }
@@ -578,12 +731,17 @@ public enum AXPruner {
 public final class SnapshotStore: @unchecked Sendable {
     private let lock = NSLock()
     private var snapshots: [String: [String: StoredAXElement]] = [:]
+    private var orderedSnapshots: [String: [StoredAXElement]] = [:]
     private var order: [String] = []
+    private var expiredSnapshots: [String: [String: EvictedElementDescriptor]] = [:]
+    private var expiredOrder: [String] = []
     private var latestSnapshotId: String?
     private let maxSnapshots: Int
+    private let maxExpiredSnapshots: Int
 
-    public init(maxSnapshots: Int = 16) {
+    public init(maxSnapshots: Int = 16, maxExpiredSnapshots: Int = 64) {
         self.maxSnapshots = max(1, maxSnapshots)
+        self.maxExpiredSnapshots = max(1, maxExpiredSnapshots)
     }
 
     public func save(snapshotId: String, elements: [StoredAXElement]) {
@@ -595,11 +753,33 @@ public final class SnapshotStore: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         snapshots[snapshotId] = map
-        order.append(snapshotId)
+        orderedSnapshots[snapshotId] = elements
+        if !order.contains(snapshotId) {
+            order.append(snapshotId)
+        }
         latestSnapshotId = snapshotId
         while order.count > maxSnapshots {
-            let evicted = order.removeFirst()
-            snapshots.removeValue(forKey: evicted)
+            let evictedId = order.removeFirst()
+            if let evictedMap = snapshots.removeValue(forKey: evictedId) {
+                var descriptors: [String: EvictedElementDescriptor] = [:]
+                descriptors.reserveCapacity(evictedMap.count)
+                for (ref, el) in evictedMap {
+                    descriptors[ref] = EvictedElementDescriptor(
+                        ref: el.ref,
+                        role: el.role,
+                        label: el.label,
+                        domId: el.domId,
+                        isSecure: el.isSecure
+                    )
+                }
+                expiredSnapshots[evictedId] = descriptors
+                expiredOrder.append(evictedId)
+                while expiredOrder.count > maxExpiredSnapshots {
+                    let dropped = expiredOrder.removeFirst()
+                    expiredSnapshots.removeValue(forKey: dropped)
+                }
+            }
+            orderedSnapshots.removeValue(forKey: evictedId)
         }
     }
 
@@ -609,6 +789,20 @@ public final class SnapshotStore: @unchecked Sendable {
         let targetId = snapshotId ?? latestSnapshotId
         guard let id = targetId, let map = snapshots[id] else { return nil }
         return map[ref]
+    }
+
+    public func lookupExpired(ref: String, snapshotId: String) -> EvictedElementDescriptor? {
+        lock.lock()
+        defer { lock.unlock() }
+        return expiredSnapshots[snapshotId]?[ref]
+    }
+
+    public func allElements(for snapshotId: String? = nil) -> [StoredAXElement] {
+        lock.lock()
+        defer { lock.unlock() }
+        let targetId = snapshotId ?? latestSnapshotId
+        guard let id = targetId, let list = orderedSnapshots[id] else { return [] }
+        return list
     }
 
     public var currentSnapshotId: String? {
@@ -733,6 +927,60 @@ public final class AXReader: @unchecked Sendable {
 
     /// Minimum number of pruned interactive AX elements before triggering offline Vision OCR fallback.
     public static let ocrFallbackMinInteractiveThreshold = 3
+
+    /// Redundant wrapper container roles collapsed during tree traversal when empty/unnamed and non-interactive.
+    public static let collapsibleWrapperRoles: Set<String> = [
+        "AXGroup",
+        "AXGenericElement",
+        "AXUnknown",
+        "",
+    ]
+
+    /// Meaningful container roles whose `childCount` is recorded when `> 0`.
+    public static let meaningfulContainerRoles: Set<String> = [
+        "AXGroup",
+        "AXSplitGroup",
+        "AXScrollArea",
+        "AXList",
+        "AXTable",
+        "AXOutline",
+        "AXTabGroup",
+        "AXToolbar",
+        "AXWebArea",
+        "AXRow",
+        "AXCell",
+        "AXSegmentedControl",
+        "AXGrid",
+        "AXSheet",
+        "AXPopover",
+        "AXWindow",
+    ]
+
+    /// Returns `true` when an AX node is a redundant empty unnamed wrapper container
+    /// (`AXGroup` / `AXGenericElement` / `AXUnknown`) that should pass straight through
+    /// to its children without burning depth budget or element slots.
+    public static func isCollapsibleWrapperContainer(
+        role: String,
+        label: String,
+        value: String?,
+        domId: String?,
+        focused: Bool,
+        actions: [String]
+    ) -> Bool {
+        guard collapsibleWrapperRoles.contains(role) else { return false }
+        guard !focused else { return false }
+        guard label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+        if let value, !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return false
+        }
+        if let domId, !domId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return false
+        }
+        if actions.contains("AXPress") || actions.contains("AXConfirm") {
+            return false
+        }
+        return true
+    }
 
     /// Sensitive apps where automatic Vision OCR fallback is strictly skipped.
     public static let sensitiveAppNames: Set<String> = [
@@ -1107,9 +1355,12 @@ public final class AXReader: @unchecked Sendable {
 
         var cursor = 0
         var nextId = 1
-        while cursor < queue.count && rawNodes.count < maxNodesVisited {
+        var totalVisited = 0
+        let maxTotalVisited = maxNodesVisited * 5
+        while cursor < queue.count && rawNodes.count < maxNodesVisited && totalVisited < maxTotalVisited {
             let (el, depth) = queue[cursor]
             cursor += 1
+            totalVisited += 1
             if depth > maxWalkDepth { continue }
 
             AXUIElementSetMessagingTimeout(el, Self.perElementTimeout)
@@ -1161,9 +1412,33 @@ public final class AXReader: @unchecked Sendable {
 
             // Redact AXSecureTextField values completely
             let safeValue: String? = isSecure ? nil : batch.value
+            let actions = copyActionNames(el)
+
+            // Union AXChildren ∪ AXWindows deduplicated with CFEqual
+            let childElements = readChildrenUnionWindows(el)
+
+            // Skeleton AX noise reduction: collapse empty unnamed AXGroup/AXGenericElement/AXUnknown wrappers
+            // directly into their children without burning depth budget or element slots.
+            if Self.isCollapsibleWrapperContainer(
+                role: role,
+                label: resolvedLabel,
+                value: safeValue,
+                domId: batch.domId,
+                focused: batch.focused,
+                actions: actions
+            ) {
+                for child in childElements {
+                    if dedup.insert(child) {
+                        queue.append((child, depth))
+                    }
+                }
+                continue
+            }
 
             let rect = batch.rect ?? readElementRectFallback(el) ?? RectDTO(x: 0, y: 0, w: 0, h: 0)
-            let actions = copyActionNames(el)
+            let childCount: Int? = (Self.meaningfulContainerRoles.contains(role) && !childElements.isEmpty)
+                ? childElements.count
+                : nil
 
             let nodeId = nextId
             nextId += 1
@@ -1180,13 +1455,12 @@ public final class AXReader: @unchecked Sendable {
                 rect: rect,
                 depth: depth,
                 actions: actions,
-                domId: batch.domId
+                domId: batch.domId,
+                childCount: childCount
             )
             rawNodes.append(rawNode)
             elementById[nodeId] = el
 
-            // Union AXChildren ∪ AXWindows deduplicated with CFEqual
-            let childElements = readChildrenUnionWindows(el)
             for child in childElements {
                 if dedup.insert(child) {
                     queue.append((child, depth + 1))
@@ -1244,7 +1518,8 @@ public final class AXReader: @unchecked Sendable {
                 rect: dto.targetRect,
                 role: dto.role,
                 label: dto.label,
-                isSecure: dto.isSecure
+                isSecure: dto.isSecure,
+                domId: dto.domId
             ))
         }
 

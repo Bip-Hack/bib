@@ -56,7 +56,6 @@ final class OverlayAppDelegate: NSObject, NSApplicationDelegate {
             rootView: MascotDockView(
                 viewModel: vm,
                 layout: mascotLayout,
-                rendererID: config.mascotRendererID,
                 pointerTracker: tracker
             )
         )

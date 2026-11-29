@@ -58,14 +58,16 @@ def _resolve_safe_read_path(
     if ".." in candidate_raw.parts:
         raise ValueError(f"Path traversal segment '..' rejected: {raw_str}")
     resolved = candidate_raw.expanduser().resolve()
+    tmp_dir = tempfile.gettempdir()
     roots = (
         allowed_roots
         if allowed_roots is not None
         else (
             _REPO_ROOT,
             pathlib.Path.cwd(),
-            pathlib.Path(tempfile.gettempdir()),
-            pathlib.Path("/tmp"),
+            pathlib.Path(tmp_dir).resolve(),
+            pathlib.Path(os.path.realpath(tmp_dir)),
+            pathlib.Path("/private/tmp"),
             pathlib.Path.home() / "Library" / "Caches" / "Bip",
             pathlib.Path.home() / "Documents" / "BipDemo",
         )

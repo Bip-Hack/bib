@@ -93,7 +93,7 @@ final class MascotPointerTracker {
 struct MascotDockView: View {
     let viewModel: OverlayViewModel
     let layout: MascotDockLayout
-    let rendererID: String?
+    var rendererID: String? = nil
     let pointerTracker: MascotPointerTracker
 
     var body: some View {
@@ -101,6 +101,7 @@ struct MascotDockView: View {
         let mascot = viewModel.mascot
         let visible = presentation.mascotVisible
         let bubble = presentation.bubblesVisible ? mascot.bubble : nil
+        let activeRendererID = rendererID ?? viewModel.mascotRendererID
         let inset = CGFloat(layout.contentInset)
         let mascotSide = CGFloat(layout.mascotSize)
         let bubbleMaxWidth = CGFloat(layout.effectiveBubbleMaxWidth)
@@ -129,7 +130,7 @@ struct MascotDockView: View {
                 BipMascotView(
                     state: mascot,
                     size: mascotSide,
-                    rendererID: rendererID,
+                    rendererID: activeRendererID,
                     isAnimating: visible,
                     pointerProvider: { [pointerTracker] in pointerTracker.localPointer() }
                 )

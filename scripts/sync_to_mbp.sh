@@ -75,8 +75,8 @@ log_err() {
 validate_safe_host() {
   local h="$1"
   local label="$2"
-  if [[ ! "${h}" =~ ^[A-Za-z0-9._-]+$ ]]; then
-    log_err "Invalid ${label} '${h}': only [A-Za-z0-9._-] characters allowed."
+  if [[ ! "${h}" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$ ]]; then
+    log_err "Invalid ${label} '${h}': must match ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$."
     exit 2
   fi
 }
@@ -453,7 +453,18 @@ sync_remote_model_to_target() {
     if [[ "${DRY_RUN}" -eq 1 ]]; then
       dry_flag="-n -i"
     fi
-    remote_exec "mkdir -p $(printf '%q' "${target_models_dir}/${model_name}") && rsync -az --exclude='merged-hf/' ${dry_flag} -e 'ssh -o ConnectTimeout=5 -o BatchMode=yes' $(printf '%q' "${src_host}:${src_path}/") $(printf '%q' "${target_models_dir}/${model_name}/")"
+    case "${dry_flag}" in
+      "")
+        remote_exec "mkdir -p $(printf '%q' "${target_models_dir}/${model_name}") && rsync -az --exclude='merged-hf/' -e 'ssh -o ConnectTimeout=5 -o BatchMode=yes' $(printf '%q' "${src_host}:${src_path}/") $(printf '%q' "${target_models_dir}/${model_name}/")"
+        ;;
+      "-n -i")
+        remote_exec "mkdir -p $(printf '%q' "${target_models_dir}/${model_name}") && rsync -az --exclude='merged-hf/' -n -i -e 'ssh -o ConnectTimeout=5 -o BatchMode=yes' $(printf '%q' "${src_host}:${src_path}/") $(printf '%q' "${target_models_dir}/${model_name}/")"
+        ;;
+      *)
+        log_err "Refused unexpected rsync dry_flag: ${dry_flag}"
+        exit 2
+        ;;
+    esac
   else
     local stage_dir="${BIP_ROOT}/models/${model_name}"
     log_info "2-hop rsync ${src_host}:${src_path}/ -> local ${stage_dir}/ -> ${TARGET_HOST}:${target_models_dir}/${model_name}/"
