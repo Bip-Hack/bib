@@ -313,18 +313,21 @@ def test_safe_actions_run_without_asking_by_default() -> None:
 def test_typed_command_goes_executor_first_then_speaks(engine: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
     from bip_executor import BipToolStep, BipTurnResult
 
-    async def _opened(_text: str, **_kw: Any) -> Any:
-        return BipTurnResult(ok=True, steps=[BipToolStep(tool="open_app", args={"app": "Calculator"}, status="ok", detail="", ms=84.0)])
+    async def _ran_tool(_text: str, **_kw: Any) -> Any:
+        return BipTurnResult(
+            ok=True,
+            steps=[BipToolStep(tool="take_screenshot", args={}, status="ok", detail="", ms=84.0)],
+        )
 
     async def _must_not_run(*_a: Any, **_kw: Any):
-        raise AssertionError("executor-first: no other route may run before the Bip harness")
+        raise AssertionError("executor-first: no browser or LLM route may run before the Bip harness")
 
     monkeypatch.setattr(server.bip_executor, "should_route", lambda _p: True)
-    monkeypatch.setattr(server.bip_executor, "run_turn", _opened)
+    monkeypatch.setattr(server.bip_executor, "run_turn", _ran_tool)
     monkeypatch.setattr(server, "_resolve_browser_route", _must_not_run)
     monkeypatch.setattr(server, "query_local_llm", _must_not_run)
     with TestClient(server.app) as client:
-        body = client.post("/api/command", json={"prompt": "open calculator", "voice_enabled": False}).json()
+        body = client.post("/api/command", json={"prompt": "take a screenshot", "voice_enabled": False}).json()
     assert body["executed"] is True and body["routing_reason"] == "bip_executor"
-    assert body["speech"] == "Calculator is open."
+    assert body["speech"] == "Screenshot taken."
     assert body["model"] == "Bip Iter5 2B (MLX executor)"
