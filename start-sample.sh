@@ -88,6 +88,10 @@ Environment overrides:
   PLOV_VOICE_MODE          offline_phonon (default) | auto | online_gradium
   PLOV_LAUNCH_APP          1 (default) | 0
   PLOV_LAUNCH_UI           1 (default) | 0
+  BIB_COMPARE_MODE         0 (default) | 1, same as --compare (Base vs BIP; toggle live with Option+Cmd+C)
+  BIB_TRAINED_LORA_PATH    Distil-trained Bib LoRA GGUF, served on top of the 2B base for compare mode
+  BIB_TRAINED_MODEL_PATH   Merged trained GGUF instead of a LoRA (wins over BIB_TRAINED_LORA_PATH)
+  BIB_TRAINED_PORT         Trained llama-server port, started lazily when compare turns on (default: 8082)
 EOF
             exit 0
             ;;

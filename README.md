@@ -68,6 +68,7 @@ Unseen real macOS + live web Accessibility trees, perturbed non-sequential eleme
 |---|---:|---:|---:|---:|---:|---:|
 | Base `Qwen3.5-0.8B-Q4_K_M` (untuned, grammar) | 96.0% | 51.0% | 24.0% | 0.0% | 100.0% | 334 ms |
 | Base `Qwen3.5-2B-Q4_K_M` (untuned, grammar) | 92.0% | 57.0% | 20.0% | 0.0% | 40.0% | 508 ms |
+| Base `Qwen3.5-2B-Q4_K_M` (untuned, grammar), Run A ¹ | 94.0% | 62.0% *(All)* | 24.0% | 0.0% | 40.0% | 347 ms ¹ |
 | Base `Qwen3.5-4B-Q4_K_M` (untuned, grammar) | 97.0% | 83.0% | 68.0% | 0.0% | 90.0% | 1,182 ms |
 | Base `Qwen3-8B-Q4_K_M` (untuned, grammar) | 98.0% | 73.0% | 32.0% | 0.0% | 90.0% | 1,544 ms |
 | Teacher `zai.glm-5.3-low-thinking` (cloud, Distil eval) | 100.0% | 90.0% | 80.0% | 0.0% | 100.0% | n/a |
@@ -76,9 +77,12 @@ Unseen real macOS + live web Accessibility trees, perturbed non-sequential eleme
 | **BIP Distil `Qwen3.5-0.8B` R3 (`Q4_K_M` + LoRA, raw)** | **100.0%** | **97.0%** | **100.0%** | **0.0%** | **90.0%** | **449 ms** |
 | **BIP Distil `Qwen3.5-2B` R4 (`Q4_K_M` + LoRA, Grammar / Raw)** | **100.0%** | **100.0% EN / 99.0% All** | **100.0%** | **0.0%** | **100.0%** | **557 / 561 ms** |
 | **BIP Distil `Qwen3.5-2B` R5 (`Q4_K_M` + LoRA, shipped default)** | **100.0%** | **98.5% EN / 98.0% All** *(raw parity)* | **100.0%** | **0.0%** | **100.0%** | **580–828 ms** |
+| **BIP Distil `Qwen3.5-2B` Run A (`Q4_K_M` + f16 LoRA, grammar) ¹** | **100.0%** | **98.0% *(All)*** | **100.0%** | **0.0%** | **100.0%** | **381 ms ¹** |
 | **BIP Distil `Qwen3.5-4B` R3 (`Q4_K_M` + LoRA, 100% judge)** | **100.0%** | **99.0%** *(100% bf16)* | **100.0%** | **0.0%** | **100.0%** | **1,141 ms** |
 | **BIP Distil `Qwen3-8B` R4/R5 (`Q4_K_M` + LoRA, deep tier)** | **100.0%** | **98.5–100.0% EN** *(**100/100** R5 bf16 & 100% judge)* | **100.0%** | **0.0%** | **100.0%** | **1,552–1,615 ms** |
 | **BIP Distil `Qwen3.5-9B` R5 (Distil bf16, optional deep tier)** | **100.0%** | **98.5% EN / 99.0% All** *(99% judge, vs 84% base)* | **100.0%** | **0.0%** | **100.0%** | n/a *(bf16)* |
+
+¹ **Run A** is a second, independent Distil Labs training run (hex199's Distil account: 991 Gemini-verified seeds, Distil synthetic data filtered back to the engine contract, teacher `zai.glm-5.3-low-thinking`), scored by the same harness on the same locked 100 rows, served on a Windows laptop with an RTX 4060 (CUDA) instead of the M1 Max, so its latency compares only within Run A. Raw reports: [`distil/results/rtx4060/`](distil/results/rtx4060/), job ids: [`RUN_LOG.md`](distil/results/distil_runs/RUN_LOG.md). The shipped default stays `2B` R5: it ties Run A on this split (98% All, 25/25 traps, 0 false freezes) at the same 2B `Q4_K_M` memory footprint, and it is the only one also trained and scored on the shortcut, Premiere Pro, adversarial and demo suites below.
 
 ### 2. Specialized Held-Out Suites (Live Metal, English-Only Headline + Overall)
 

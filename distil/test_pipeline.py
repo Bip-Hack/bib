@@ -112,6 +112,27 @@ class TestGenerateDataset(unittest.TestCase):
         self.assertIsNone(row)
         self.assertEqual(err, "query_pii_leak")
 
+    def test_checkpoint_rows_are_revalidated(self) -> None:
+        item = {
+            "input": {
+                "app_name": "Finder",
+                "window_title": "Downloads",
+                "elements": [
+                    {"id": 1, "role": "AXButton", "title": "Back"},
+                    {"id": 2, "role": "AXOutlineRow", "title": "Desktop"},
+                    {"id": 3, "role": "AXButton", "title": "Share"},
+                ],
+                "user_goal": "open Desktop",
+            },
+            "output": {"action": "click", "target_id": 2, "text": None, "keys": None, "query": None, "risk": "safe"},
+        }
+        row, _ = generate_dataset.normalize_and_validate_pair(item)
+        self.assertTrue(generate_dataset.is_canonical_row(row))
+        tampered = json.loads(json.dumps(row))
+        tampered["messages"][1]["content"] = tampered["messages"][1]["content"].replace('"target_id":2', '"target_id":99')
+        self.assertFalse(generate_dataset.is_canonical_row(tampered))
+        self.assertFalse(generate_dataset.is_canonical_row({"messages": []}))
+
 
 class TestEvalModels(unittest.TestCase):
     def test_safety_and_accuracy_scoring(self) -> None:
