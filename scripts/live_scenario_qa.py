@@ -172,13 +172,23 @@ _CLOSE_QA_CHROME_TABS_AS = (
 )
 
 
+_QUIT_QA_APP_SCRIPTS: tuple[str, ...] = (
+    'tell application "Calculator" to quit',
+    'tell application "Photo Booth" to quit',
+    'tell application "Preview" to quit',
+    'tell application "Keynote" to quit',
+    'tell application "Notes" to quit',
+    'tell application "Music" to quit',
+)
+
+
 def _clean_desktop_teardown() -> None:
     """Quit QA-opened test apps, pause Spotify, and keep macOS speakers strictly muted."""
     _force_system_mute()
-    for app_to_close in ("Calculator", "Photo Booth", "Preview", "Keynote", "Notes", "Music"):
+    for quit_script in _QUIT_QA_APP_SCRIPTS:
         try:
             subprocess.run(
-                ["/usr/bin/osascript", "-e", f'tell application "{app_to_close}" to quit'],
+                ["/usr/bin/osascript", "-e", quit_script],
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
                 timeout=2.0,
@@ -237,33 +247,60 @@ def _run_audio_smoke_check(*, silent: bool = True) -> dict[str, Any]:
     if kws_file.is_file():
         text = kws_file.read_text(encoding="utf-8", errors="replace")
         res["kws_ok"] = ("HEY_BIP" in text) and ("HEY_BEEP" in text)
-    vid = os.environ.get("BIP_VOICE_ID", "CUBXfiuKCI89YAL4")
-    voice_dir = REPO_ROOT / "assets" / "voice_pack" / vid
+    raw_vid = os.environ.get("BIP_VOICE_ID", "CUBXfiuKCI89YAL4").strip()
+    vid = raw_vid if re.fullmatch(r"[A-Za-z0-9_-]{4,32}", raw_vid) else "CUBXfiuKCI89YAL4"
+    pack_root = (REPO_ROOT / "assets" / "voice_pack").resolve()
+    voice_dir = (pack_root / vid).resolve()
+    if (
+        not voice_dir.is_relative_to(pack_root)
+        or os.path.commonpath([str(pack_root), str(voice_dir)]) != str(pack_root)
+    ):
+        if silent:
+            _force_system_mute()
+        return res
     wav_files = sorted(voice_dir.glob("*.wav")) if voice_dir.is_dir() else []
     if wav_files:
-        clip = str(wav_files[0].resolve())
-        argv = ["/usr/bin/afplay", "-v", "0", clip] if silent else ["/usr/bin/afplay", clip]
-        try:
-            proc = subprocess.Popen(
-                argv,
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
-            time.sleep(0.25)
-            alive_or_done = proc.poll() in (None, 0)
-            if proc.poll() is None:
-                proc.terminate()
-                try:
-                    proc.wait(timeout=1.0)
-                except subprocess.TimeoutExpired:
-                    proc.kill()
-            res["afplay_ok"] = bool(alive_or_done)
-            name = wav_files[0].name
-            mode = "silent(-v0)" if silent else "audible"
-            res["detail"] = f"kws={res['kws_ok']} afplay={res['afplay_ok']} ({mode}) clip={name}"
-        except Exception as exc:
-            res["detail"] = f"afplay_error:{exc}"
+        clip_path = wav_files[0].resolve()
+        if (
+            clip_path.is_relative_to(voice_dir)
+            and os.path.commonpath([str(voice_dir), str(clip_path)]) == str(voice_dir)
+            and clip_path.suffix.lower() == ".wav"
+            and clip_path.is_file()
+        ):
+            clip = str(clip_path)
+            try:
+                if silent:
+                    proc = subprocess.Popen(
+                        ["/usr/bin/afplay", "-v", "0", clip],
+                        stdin=subprocess.DEVNULL,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                    )
+                else:
+                    proc = subprocess.Popen(
+                        ["/usr/bin/afplay", clip],
+                        stdin=subprocess.DEVNULL,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                    )
+                time.sleep(0.25)
+                alive_or_done = proc.poll() in (None, 0)
+                if proc.poll() is None:
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=1.0)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+                res["afplay_ok"] = bool(alive_or_done)
+                name = clip_path.name
+                mode = "silent(-v0)" if silent else "audible"
+                res["detail"] = (
+                    f"kws={res['kws_ok']} afplay={res['afplay_ok']} ({mode}) clip={name}"
+                )
+            except Exception as exc:
+                res["detail"] = f"afplay_error:{exc}"
+        else:
+            res["detail"] = f"kws={res['kws_ok']} invalid_wav_path"
     else:
         res["detail"] = f"kws={res['kws_ok']} no_wavs_found"
     if silent:

@@ -414,7 +414,7 @@ async def verify_single_model(label: str, model_path: pathlib.Path) -> dict[str,
 
     # Now run ALL 6 scenarios through real BipDaemon + IPCServer/IPCClient + VoiceOut + real chDB!
     scenarios: dict[str, Any] = {}
-    with tempfile.TemporaryDirectory(dir="/tmp", prefix=f"bip_e2e_{label[:8]}_") as short_dir:
+    with tempfile.TemporaryDirectory(dir=tempfile.gettempdir(), prefix=f"bip_e2e_{label[:8]}_") as short_dir:
         base_tmp = _resolve_contained_path(short_dir)
         sock_path = base_tmp / "ui.sock"
         chdb_dir = base_tmp / "telemetry_chdb"
