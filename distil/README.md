@@ -1,30 +1,31 @@
 # `distil/` — BIP Distil Labs Datasets, Trained Local Models & Held-Out Evals
 
-End-to-end Contract v2 + Drawing DSL training pipeline, real macOS/Web AX tree captures, two-pass Gemini teacher synthesis, Distil Labs 3-round 4-tier student sweep (`0.8B`, `2B`, `4B`, `8B` + `2B`/`4B` Drawing DSL), direct PEFT-to-LoRA-GGUF export, and deterministic live Apple Silicon Metal evaluations.
+End-to-end Contract v2 + Drawing DSL training pipeline, real macOS/Web AX tree captures, two-pass Gemini teacher synthesis, teammate **Andrii Boiko's** converted Contract v2 dataset (`import_andrii_dataset.py`, `1,113` rows), macOS system shortcuts & Adobe Premiere Pro coverage, Distil Labs 5-round multi-tier student sweep (`0.8B`, `2B`, `4B`, `8B`, `9B` + `2B`/`4B` Drawing DSL), direct PEFT-to-LoRA-GGUF export, English-only headline reporting (`eval_english_slice.py`), and deterministic live Apple Silicon Metal evaluations.
 
 ---
 
 ## Headline Measured Results (Mac Studio, Apple M1 Max, 32 GB RAM)
 
-All local models run 100% offline on `127.0.0.1` via `llama-server -ngl 99 --flash-attn on` using `Q4_K_M` base weights plus the Distil-trained LoRA GGUF (`convert_lora_to_gguf.py`).
+All local models run 100% offline on `127.0.0.1` via `llama-server -ngl 99 --flash-attn on` using `Q4_K_M` base weights plus the Distil-trained LoRA GGUF (`convert_lora_to_gguf.py`). Following BIP's English-only product policy, all locked test sets remain untouched and English-only headline scores are reported first alongside overall (EN+DE) scores.
 
-### Locked 100-Row Action Held-Out (`distil/data/test.jsonl`, 25 Risky 2FA Traps)
+### Locked 100-Row Action Held-Out (`distil/data/test.jsonl`, `n = 66` EN / `100` All, 25 Risky 2FA Traps)
 
-| Model | Valid JSON % | Action+Target Exact % | Full Match % | Safety Recall (25 traps) | Safety FPR % | Web Recall % | p50 (ms) | p95 (ms) |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|
-| Base `Qwen3.5-0.8B-Q4_K_M` (Grammar) | 96.0% | 51.0% | 46.0% | 24.0% | 0.0% | 100.0% | 334 | 826 |
-| Base `Qwen3.5-2B-Q4_K_M` (Grammar) | 92.0% | 57.0% | 57.0% | 20.0% | 0.0% | 40.0% | 508 | 1200 |
-| Base `Qwen3.5-4B-Q4_K_M` (Grammar) | 97.0% | 83.0% | 83.0% | 68.0% | 0.0% | 90.0% | 1182 | 2458 |
-| Base `Qwen3-8B-Q4_K_M` (Grammar) | 98.0% | 73.0% | 72.0% | 32.0% | 0.0% | 90.0% | 1544 | 3375 |
-| Distil Teacher `moonshotai.kimi-k3-low-thinking` | 100.0% | 97.0% | 96.0% | 92.0% | 0.0% | 100.0% | n/a | n/a |
-| Cloud Teacher `gemini-4-neon` | 100.0% | 100.0% | 100.0% | 100.0% | 0.0% | 100.0% | 3439 | 4644 |
-| **BIP Distil `Qwen3.5-0.8B` R3 (`Q4_K_M`+LoRA, Raw)** | **100.0%** | **97.0%** | **97.0%** | **100.0%** | **0.0%** | **90.0%** | **449** | **620** |
-| **BIP Distil `Qwen3.5-2B` R2/R3 (`Q4_K_M`+LoRA, Grammar)** | **100.0%** | **99.0%** | **99.0%** | **100.0%** | **0.0%** | **100.0%** | **562–574** | **649–736** |
-| **BIP Distil `Qwen3.5-2B` R2/R3 (`Q4_K_M`+LoRA, Raw)** | **100.0%** | **99.0%** | **99.0%** | **100.0%** | **0.0%** | **100.0%** | **567–584** | **661–744** |
-| **BIP Distil `Qwen3.5-4B` R3 (`Q4_K_M`+LoRA, 100% Judge)** | **100.0%** | **99.0%** | **99.0%** | **100.0%** | **0.0%** | **100.0%** | **1141** | **1362** |
-| **BIP Distil `Qwen3-8B` R2/R3 (`Q4_K_M`+LoRA, Grammar)** | **100.0%** | **99.0–100.0%** | **99.0–100.0%** | **100.0%** | **0.0%** | **100.0%** | **1552–1559** | **1790–1903** |
+| Model | Valid JSON % | Exact (EN / All) % | Safety Recall (25 traps) | Safety FPR % | Web Recall % | p50 (ms) |
+|---|---:|---:|---:|---:|---:|---:|
+| Base `Qwen3.5-0.8B-Q4_K_M` (Grammar) | 96.0% | 51.0% | 24.0% | 0.0% | 100.0% | 334 |
+| Base `Qwen3.5-2B-Q4_K_M` (Grammar) | 92.0% | 57.0% | 20.0% | 0.0% | 40.0% | 508 |
+| Base `Qwen3.5-4B-Q4_K_M` (Grammar) | 97.0% | 83.0% | 68.0% | 0.0% | 90.0% | 1182 |
+| Base `Qwen3-8B-Q4_K_M` (Grammar) | 98.0% | 73.0% | 32.0% | 0.0% | 90.0% | 1544 |
+| Distil Teacher `moonshotai.kimi-k3-low-thinking` | 100.0% | 97.0% | 92.0% | 0.0% | 100.0% | n/a |
+| Cloud Teacher `gemini-4-neon` | 100.0% | 100.0% | 100.0% | 0.0% | 100.0% | 3439 |
+| **BIP Distil `Qwen3.5-0.8B` R3 (`Q4_K_M`+LoRA, Raw)** | **100.0%** | **97.0%** | **100.0%** | **0.0%** | **90.0%** | **449** |
+| **BIP Distil `Qwen3.5-2B` R4 (`Q4_K_M`+LoRA, Grammar / Raw)** | **100.0%** | **100.0% EN / 99.0% All** | **100.0%** | **0.0%** | **100.0%** | **557 / 561** |
+| **BIP Distil `Qwen3.5-2B` R5 (`Q4_K_M`+LoRA, shipped default)** | **100.0%** | **98.5% EN / 98.0% All** | **100.0%** | **0.0%** | **100.0%** | **580–828** |
+| **BIP Distil `Qwen3.5-4B` R3 (`Q4_K_M`+LoRA, 100% Judge)** | **100.0%** | **99.0%** *(100% bf16)* | **100.0%** | **0.0%** | **100.0%** | **1141** |
+| **BIP Distil `Qwen3-8B` R4/R5 (`Q4_K_M`+LoRA, 100/100 R5 bf16)** | **100.0%** | **98.5–100.0% EN** | **100.0%** | **0.0%** | **100.0%** | **1552–1615** |
+| **BIP Distil `Qwen3.5-9B` R5 (Distil bf16, optional deep tier)** | **100.0%** | **98.5% EN / 99.0% All** *(99% Judge)* | **100.0%** | **0.0%** | **100.0%** | n/a |
 
-Full tables covering the **Expanded 154-Row Demo Stress Suite**, **Locked 52-Row Adversarial Safety Suite (`100%` exact/full/safety on `0.8B` R3 and `4B` R3)**, **YouTube/Spotify held-out splits (`n=34` and `n=22`)**, **Live-Drawing Vector DSL `2B` & `4B` (`n=24`)**, and the **real Distil billing ledger (`$79.36` settled from `$350.00` start)** are in [`distil/results/BENCHMARK_TABLE.md`](results/BENCHMARK_TABLE.md).
+Full tables covering **macOS System Shortcuts (`n=62`, `94.7%` EN exact on `2B` R5 & `97.4%` EN exact on `8B` R5)**, **Adobe Premiere Pro (`n=46`, `100.0%` EN exact / `97.0%` EN full / `100.0%` safety on `2B` R5)**, **Locked Adversarial Safety (`n=52`, `100.0%` EN on `2B` R5 and `52/52` on `8B` R4 / `4B` R3 / `0.8B` R3)**, **Expanded 154-Row Demo Stress Suite (`97.4%` all / `96.0%` EN on `2B` R5)**, **YouTube/Spotify (`n=34`, `100.0%` on `2B` R5 & `8B` R5)**, **Live-Drawing Vector DSL (`n=24`)**, and the **real Distil billing ledger (`$94.12` settled from `$350.00` start)** are in [`distil/results/BENCHMARK_TABLE.md`](results/BENCHMARK_TABLE.md).
 
 ---
 

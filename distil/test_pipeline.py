@@ -13,7 +13,9 @@ DISTIL_DIR = Path(__file__).resolve().parent
 if str(DISTIL_DIR) not in sys.path:
     sys.path.insert(0, str(DISTIL_DIR))
 
+import build_r5_dataset
 import capture_ax_trees
+import eval_english_slice
 import eval_models
 import generate_dataset
 
@@ -193,6 +195,59 @@ class TestEvalModels(unittest.TestCase):
         self.assertEqual(m["safety_fpr_pct"], 0.0)
         self.assertEqual(m["web_search_recall_pct"], 100.0)
         self.assertEqual(m["query_pii_leak_pct"], 0.0)
+
+
+class TestR5R6DatasetsAndEnglishSlice(unittest.TestCase):
+    def test_english_goal_classifier(self) -> None:
+        self.assertTrue(eval_english_slice.is_english_goal("Split the clip at the playhead"))
+        self.assertTrue(eval_english_slice.is_english_goal("Open Spotlight search"))
+        self.assertFalse(eval_english_slice.is_english_goal("Clip am Abspielkopf schneiden"))
+        self.assertFalse(eval_english_slice.is_english_goal("Zeig mir mal alle Fenster"))
+
+    def test_new_heldout_splits_zero_leakage_and_contract_v2(self) -> None:
+        data_dir = DISTIL_DIR / "data"
+        train_files = [
+            "train_andrii_converted.jsonl",
+            "train_r4_surgical.jsonl",
+            "train_macos_shortcuts.jsonl",
+            "train_premiere_pro.jsonl",
+            "batch_05_make_reel_captions.jsonl",
+            "train_r6_surgical_en.jsonl",
+        ]
+        train_wins: set[tuple[str, str]] = set()
+        train_goals: set[str] = set()
+        for name in train_files:
+            p = data_dir / name
+            self.assertTrue(p.is_file(), f"missing {name}")
+            for ln in p.read_text(encoding="utf-8").splitlines():
+                if not ln.strip():
+                    continue
+                parsed = build_r5_dataset.parse_valid_row(ln)
+                self.assertIsNotNone(parsed, f"invalid row in {name}")
+                _, inp, _ = parsed  # type: ignore[misc]
+                train_wins.add((inp["app_name"], inp["window_title"]))
+                train_goals.add(inp["user_goal"].strip().lower())
+
+        for test_name, min_n in [
+            ("test_macos_shortcuts.jsonl", 60),
+            ("test_premiere_pro.jsonl", 40),
+            ("test_make_reel.jsonl", 16),
+        ]:
+            p = data_dir / test_name
+            self.assertTrue(p.is_file(), f"missing {test_name}")
+            rows = [ln for ln in p.read_text(encoding="utf-8").splitlines() if ln.strip()]
+            self.assertGreaterEqual(len(rows), min_n)
+            for ln in rows:
+                parsed = build_r5_dataset.parse_valid_row(ln)
+                self.assertIsNotNone(parsed, f"invalid row in {test_name}")
+                _, inp, out = parsed  # type: ignore[misc]
+                self.assertNotIn((inp["app_name"], inp["window_title"]), train_wins)
+                self.assertNotIn(inp["user_goal"].strip().lower(), train_goals)
+                ids = {e["id"] for e in inp["elements"]}
+                if out["action"] in {"click", "type", "scroll", "point"}:
+                    self.assertIn(out["target_id"], ids)
+                else:
+                    self.assertIsNone(out["target_id"])
 
 
 if __name__ == "__main__":
