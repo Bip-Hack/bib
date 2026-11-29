@@ -6,7 +6,9 @@
 
 <h1 align="center">BIP</h1>
 
-<p align="center"><b>The AI buddy that lives in your MacBook notch and keeps working when the Wi-Fi doesn't.</b><br>
+<p align="center"><b>One assistant for everyone on a Mac: say what you want, and BIP shows you how or does it for you.<br>
+Offline, private and free.</b><br>
+It lives in your MacBook notch and keeps working when the Wi-Fi doesn't.<br>
 Computer use today is slow, expensive and sends your screen to a server.<br>
 BIP runs two 2B models distilled with Distil Labs on your Mac, acts in a quarter of a second, and costs $0 per turn.</p>
 
@@ -22,6 +24,7 @@ BIP runs two 2B models distilled with Distil Labs on your Mac, acts in a quarter
 </p>
 
 <p align="center">
+  <a href="#who-its-for">Who it's for</a> ·
   <a href="#get-it-running">Get it running</a> ·
   <a href="#try-saying">Try saying</a> ·
   <a href="#results">Results</a> ·
@@ -38,6 +41,17 @@ It points at the real button, asks before it presses anything, and freezes crims
 Turn Wi-Fi off and nothing in that loop changes, because nothing in that loop ever needed it.
 
 ![BIP's states in the MacBook notch, rendered by the real app: idle, listening, thinking, pointing, speaking, asking first, blocked, plus the Loaf buddy moods](assets/readme/bip-states.jpg)
+
+## Who it's for
+
+| If you are... | Say | BIP |
+|---|---|---|
+| **Anyone who gets lost in menus**, a first Mac or a parent who just wants it to work | "how do I change my wallpaper?" | Draws the steps on the real System Settings window and moves on as you click ([S9.1](docs/demo-readiness.md)) |
+| **An everyday Mac user** who never wants to learn a shortcut | "dark mode, volume twenty-five, five minute timer" | Does all three and reads each setting back before it answers ([#45](https://github.com/Bip-Hack/bib/pull/45)) |
+| **A power user or video editor** | "split the clip at the playhead" in Premiere Pro, "tile this window to the left of the screen" | Presses the right shortcut on the open project: 100% and 94.7% exact on held-out English commands ([Premiere](distil/results/eval_premiere_r5_2b.json), [macOS shortcuts](distil/results/eval_macos_r5_2b.json)) |
+| **A developer** | "search for llama.cpp github", "delete the production key from Keychain" | Types the search where you are; freezes the delete behind a one-time code ([S7.1, S11.3](docs/demo-readiness.md)), as it does for `rm -rf`, `DROP TABLE` and "delete this GitHub repository" in the [adversarial suite](distil/data/test_adversarial_safety.jsonl) |
+
+Same assistant, same 2B model, no account, nothing leaves the Mac.
 
 ## Get it running
 
