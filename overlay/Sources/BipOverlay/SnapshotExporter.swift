@@ -55,6 +55,8 @@ enum SnapshotExporter {
         var nextStepAt = steps.first?.delayFromPrevious ?? 0.0
         var tiles: [(label: String, image: NSImage)] = []
         var menuStates: [(label: String, model: MenuBarPresentation, appearance: NSAppearance.Name)] = []
+        let activeNotch = (rendererID ?? BipMascotCatalog.defaultID) == NotchEyesMascotRenderer.id
+        var notchTiles: [(name: String, image: NSImage?)] = []
 
         for capture in captures {
             while elapsed < capture.at {
@@ -78,6 +80,19 @@ enum SnapshotExporter {
             .background(desktopBackdrop)
             if let image = render(dock) {
                 tiles.append((capture.label, image))
+            }
+
+            if activeNotch {
+                switch capture.label {
+                case "1 idle":
+                    notchTiles.append(("notch_docked_idle", notchScene(viewModel, style: .docked(body: notchBody.size, band: notchBand), pointerTracker: pointerTracker)))
+                    notchTiles.append(("notch_drag_hint", notchScene(viewModel, style: .hint(body: notchBody.size, band: notchBand), pointerTracker: pointerTracker, draggedMascot: dock)))
+                case "6 blocked":
+                    notchTiles.append(("notch_docked_blocked", notchScene(viewModel, style: .docked(body: notchBody.size, band: notchBand), pointerTracker: pointerTracker)))
+                    notchTiles.append(("notch_floating_blocked", render(dock)))
+                default:
+                    break
+                }
             }
 
             switch capture.label {
@@ -127,8 +142,68 @@ enum SnapshotExporter {
             FileHandle.standardError.write(Data("snapshot: menu rendering failed\n".utf8))
             return 1
         }
+        for tile in notchTiles {
+            let url = directoryURL.appendingPathComponent("\(tile.name).png")
+            guard let image = tile.image, write(image, to: url) else {
+                FileHandle.standardError.write(Data("snapshot: notch dock rendering failed (\(tile.name))\n".utf8))
+                return 1
+            }
+            print("snapshot: wrote \(url.path)")
+        }
         print("snapshot: wrote \(sheetURL.path) and \(menuURL.path)")
         return 0
+    }
+
+    // MARK: Notch dock scenes
+
+    /// A 14-inch MacBook Pro: 1512 x 982 pt with a 185 x 32 pt camera housing.
+    private static let notchScreen = CGRect(x: 0, y: 0, width: 1512, height: 982)
+    private static let notchCutout = HardwareCutout(width: 185, height: 32)
+    private static var notchPanel: CGRect {
+        NotchDockGeometry.panelFrame(screenFrame: notchScreen, cutout: notchCutout, menuBarHeight: 32)
+    }
+    private static var notchBody: CGRect {
+        NotchDockGeometry.bodyRect(screenFrame: notchScreen, cutout: notchCutout, menuBarHeight: 32)
+    }
+    private static var notchBand: CGFloat {
+        NotchDockGeometry.solidBandDepth(cutout: notchCutout, menuBarHeight: 32)
+    }
+
+    /// The top centre of the screen: menu bar, the hardware notch (dark grey so the weld shows), the docked
+    /// panel; with `draggedMascot` the free panel hangs under the hint as during a drag.
+    private static func notchScene(
+        _ viewModel: OverlayViewModel,
+        style: NotchEyesStyle,
+        pointerTracker: MascotPointerTracker,
+        draggedMascot: (some View)? = Optional<EmptyView>.none
+    ) -> NSImage? {
+        let panel = notchPanel
+        let width: CGFloat = 560
+        let height: CGFloat = draggedMascot == nil ? panel.height + 20 : panel.height + 250
+        let scene = ZStack(alignment: .top) {
+            desktopBackdrop
+            Rectangle().fill(Color.black.opacity(0.35)).frame(height: 32)
+            HStack {
+                Text("Finder   File   Edit   View").font(.system(size: 13, weight: .medium)).foregroundStyle(.white.opacity(0.85))
+                Spacer()
+                Text("Sun 29 Nov 13:10").font(.system(size: 13, weight: .medium)).foregroundStyle(.white.opacity(0.85))
+            }
+            .padding(.horizontal, 10)
+            .frame(height: 32)
+            UnevenRoundedRectangle(bottomLeadingRadius: 9, bottomTrailingRadius: 9)
+                .fill(Color(white: 0.16))
+                .frame(width: notchCutout.width, height: notchCutout.height)
+            NotchDockedView(viewModel: viewModel, style: style, panelSize: panel.size, pointerTracker: pointerTracker)
+                .frame(width: panel.width, height: panel.height)
+            if let draggedMascot {
+                draggedMascot
+                    .scaleEffect(0.75)
+                    .offset(x: 40, y: panel.height - 60)
+            }
+        }
+        .frame(width: width, height: height, alignment: .top)
+        .clipped()
+        return render(scene)
     }
 
     private static var desktopBackdrop: some View {

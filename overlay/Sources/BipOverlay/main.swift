@@ -13,6 +13,7 @@ final class OverlayAppDelegate: NSObject, NSApplicationDelegate {
     private var commandBarPanel: CommandBarPanel?
     private var pointerTracker: MascotPointerTracker?
     private var menuBar: MenuBarController?
+    private var notchDock: NotchDockController?
     private let mascotLayout = MascotDockLayout()
     private let confirmLayout = ConfirmActionLayout()
     private let commandBarLayout = CommandBarLayout()
@@ -71,8 +72,9 @@ final class OverlayAppDelegate: NSObject, NSApplicationDelegate {
         dockHostingView.isLeadingAligned = { [weak vm] in
             vm?.isMascotLeadingAligned ?? false
         }
-        dockHostingView.onDragBegan = { [weak vm, weak dockPanel] screenPoint in
+        dockHostingView.onDragBegan = { [weak self, weak vm, weak dockPanel] screenPoint in
             guard let vm, let dockPanel else { return }
+            self?.notchDock?.freeDragBegan()
             vm.beginMascotDrag(at: screenPoint, panelOrigin: dockPanel.frame.origin)
         }
         dockHostingView.onDragChanged = { [weak self, weak vm] screenPoint, dt in
@@ -90,9 +92,11 @@ final class OverlayAppDelegate: NSObject, NSApplicationDelegate {
                 screenFrame: targetScreen?.frame,
                 visibleFrame: targetScreen?.visibleFrame
             )
+            self?.notchDock?.freeDragMoved(to: screenPoint)
         }
-        dockHostingView.onDragEnded = { [weak vm] in
+        dockHostingView.onDragEnded = { [weak self, weak vm] in
             _ = vm?.endMascotDrag()
+            self?.notchDock?.freeDragEnded(at: NSEvent.mouseLocation)
         }
         dockHostingView.onDoubleClick = { [weak self, weak vm] in
             vm?.triggerMascotDoubleClickSpin()
@@ -105,14 +109,26 @@ final class OverlayAppDelegate: NSObject, NSApplicationDelegate {
         vm.onMascotOriginChange = { [weak dockPanel] origin in
             dockPanel?.setFrameOrigin(origin)
         }
-        vm.onTickVisualSync = { [weak vm, weak dockPanel] in
+        vm.onTickVisualSync = { [weak self, weak vm, weak dockPanel] in
             guard let vm, let dockPanel else { return }
             dockPanel.updateClickThrough(mascotVisible: vm.presentation.mascotVisible)
+            self?.notchDock?.tick()
         }
 
         pinMascot(to: screen, geometry: geometry)
         dockPanel.updateClickThrough(mascotVisible: vm.presentation.mascotVisible)
         dockPanel.orderFrontRegardless()
+
+        // Drag the notch eyes into the hardware notch (NotchDockPanel.swift); restores a saved dock.
+        let notchDock = NotchDockController(viewModel: vm, freePanel: dockPanel, layout: mascotLayout, pointerTracker: tracker)
+        notchDock.freeDrag = .init(
+            began: { [weak dockHostingView] point in dockHostingView?.onDragBegan?(point) },
+            changed: { [weak dockHostingView] point, dt in dockHostingView?.onDragChanged?(point, dt) },
+            ended: { [weak dockHostingView] in dockHostingView?.onDragEnded?() },
+            doubleClick: { [weak dockHostingView] in dockHostingView?.onDoubleClick?() }
+        )
+        self.notchDock = notchDock
+        notchDock.restore()
 
         // Non-activating one-click Confirmation Card anchored above the corner mascot; visible ONLY
         // while `viewModel.state.activeConfirm != nil` so it never intercepts mouse events otherwise.
@@ -262,7 +278,11 @@ final class OverlayAppDelegate: NSObject, NSApplicationDelegate {
         }
         viewModel?.updateScreen(geometry)
         pinMascot(to: screen, geometry: geometry)
-        mascotPanel?.orderFrontRegardless()
+        if let notchDock {
+            notchDock.refresh()
+        } else {
+            mascotPanel?.orderFrontRegardless()
+        }
         pinConfirm(to: screen)
         if viewModel?.state.activeConfirm != nil {
             confirmPanel?.orderFrontRegardless()
