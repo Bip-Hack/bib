@@ -29,6 +29,15 @@ class Mac104(FakeMac):
         self.desktop_phrases: list[str] = []
         self.shot_on_disk = ""
         self.disk_backup = False
+        self.last_photo: tuple[str, float] | None = None
+
+    def remember_image(self, path: str) -> None:
+        import time as _t
+
+        self.last_photo = (path, _t.time())
+
+    def last_image(self) -> tuple[str, float] | None:
+        return self.last_photo
 
     async def tool(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
         if name == "type_raw":
@@ -458,3 +467,30 @@ def test_duration_parse(text: str, sec: int) -> None:
 def test_working_memory_has_timer_slot() -> None:
     assert WorkingMemory().timer_ask_ts == 0.0
     assert asyncio.iscoroutinefunction(Mac104().cancel_timers)
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# 10:13 CHAIN-P: one current image (wallpaper_manager last_photo.json)
+# ---------------------------------------------------------------------------------------------------------------
+
+
+def test_chain_p_a_newer_photo_beats_the_older_screenshot_for_put_it_as_wallpaper() -> None:
+    import time as _t
+
+    mac = Mac104()
+    lane, model, *_ = make_lane(mac)
+    run(say(lane, "take a screenshot"))
+    shot = lane.mem.latest(("screenshot",)).ref
+    assert mac.last_photo is not None and mac.last_photo[0] == shot  # the screenshot joined the shared memory
+    mac.last_photo = ("/Users/qa/Pictures/Photo Booth Library/Pictures/Photo 1.jpg", _t.time() + 1.0)  # C's take_photo
+    run(say(lane, "put it as a wallpaper"))
+    assert mac.wallpaper == "/Users/qa/Pictures/Photo Booth Library/Pictures/Photo 1.jpg" and model.texts == []
+
+
+def test_chain_p_screenshot_alone_still_sets_the_screenshot() -> None:
+    mac = Mac104()
+    lane, model, *_ = make_lane(mac)
+    run(say(lane, "take a screenshot"))
+    shot = lane.mem.latest(("screenshot",)).ref
+    run(say(lane, "put it as a wallpaper"))
+    assert mac.wallpaper == shot and model.texts == []

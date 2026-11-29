@@ -348,6 +348,7 @@ class Entity:
     ts: float = 0.0
     group: int = 0
     closed: bool = False
+    wall: float = field(default_factory=time.time)  # wall clock, compared with wallpaper_manager's last_photo.json
 
 
 @dataclass(slots=True)
@@ -542,6 +543,23 @@ def dedupe_repeated_sentence(text: str) -> str:
 _WINDOW_KIND_PREFIXES = ("window_", "tab_", "close_", "reopen_")
 _PEOPLE_APPS = frozenset({"Slack", "Telegram", "WhatsApp", "Messages", "Discord", "Mail", "Signal", "Microsoft Teams"})
 _SHORT_APPS = {"Google Chrome": "Chrome", "Visual Studio Code": "VS Code", "Microsoft Teams": "Teams", "System Settings": "Settings"}
+
+
+def _remember_image(fx: Any, path: str) -> None:
+    fn = getattr(fx, "remember_image", None)
+    if fn is not None and path:
+        try:
+            fn(path)
+        except Exception:  # noqa: BLE001 - the shared image memory is best effort
+            pass
+
+
+def _last_image(fx: Any) -> tuple[str, float] | None:
+    fn = getattr(fx, "last_image", None)
+    try:
+        return fn() if fn is not None else None
+    except Exception:  # noqa: BLE001
+        return None
 
 
 def _short_app(app: str) -> str:
@@ -1386,6 +1404,7 @@ class ChainExecutor:
 
             ok = await wait_for(_exists, CAP_APP)
             mem.push(Entity(kind="screenshot", ref=path))
+            _remember_image(self.fx, path)  # CHAIN-P: one current image for every route
             self._tools.append({"tool": "take_screenshot", "args": {"path": path}, "ok": ok, "ms": 0.0})
             return ok
         if k == "open_file":
@@ -1447,6 +1466,9 @@ class ChainExecutor:
             return None
         if k == "wallpaper_set":
             ent = mem.latest(("screenshot",) if a.get("source") == "screenshot" else ("screenshot", "file"))
+            last = _last_image(self.fx) if a.get("source") != "screenshot" else None
+            if last is not None and (ent is None or (last[0] != ent.ref and last[1] > ent.wall + 0.2)):
+                ent = Entity(kind="file", ref=last[0])  # a newer photo or crop (CHAIN-P) is the picture "it" means
             if (ent is None or not ent.ref) and a.get("source") == "screenshot":
                 latest = getattr(self.fx, "latest_screenshot", None)
                 path = await latest() if latest is not None else ""
@@ -2345,6 +2367,7 @@ class ConversationLane:
             path = self.latest_screenshot()
             if path:
                 mem.push(Entity(kind="screenshot", ref=path))
+                _remember_image(self.fx, path)
         elif act.kind == "wallpaper_set":
             mem.wallpaper_changed = True
             mem.last_reversible = "wallpaper"
@@ -3402,6 +3425,22 @@ class DaemonEffects:
             return best[1]
 
         return await asyncio.to_thread(_scan)
+
+    def remember_image(self, path: str) -> None:
+        """CHAIN-P: Bip's screenshots join the one current-image memory (wallpaper_manager last_photo.json)."""
+        wm = getattr(self.d, "wallpaper_manager", None)
+        if wm is not None and hasattr(wm, "save_last_photo"):
+            wm.save_last_photo(path)
+
+    def last_image(self) -> tuple[str, float] | None:
+        wm = getattr(self.d, "wallpaper_manager", None)
+        if wm is None or not hasattr(wm, "load_last_photo"):
+            return None
+        path = wm.load_last_photo()
+        if path is None:
+            return None
+        data = wm._read_json_file(wm.last_photo_state_path) or {}
+        return str(path), float(data.get("saved_at", 0.0) or 0.0)
 
     def _wall_backup_dir(self) -> pathlib.Path:
         wm = getattr(self.d, "wallpaper_manager", None)
