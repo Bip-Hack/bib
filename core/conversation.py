@@ -1523,7 +1523,8 @@ class ConversationLane:
         n_parsed = sum(1 for p in planned if p.action is not None)
         if not force and len(planned) > 1 and n_parsed == 1:
             return None  # "open spotify and play daft punk", "open slack and type hello": the existing compounds
-        if not force and len(planned) == 1 and self._legacy_owns(planned[0].action, self.mem):
+        live = bool(getattr(self.fx, "live", True))
+        if not force and len(planned) == 1 and self._legacy_owns(planned[0].action, self.mem if live else None):
             self.pending_observe = planned[0].action
             return None
         return await self.run_plan(utterance, planned, stt_ms=stt_ms)
@@ -1863,6 +1864,20 @@ class _ObjC:
         return ok
 
 
+def _under_test() -> bool:
+    return bool(os.environ.get("PYTEST_CURRENT_TEST"))
+
+
+def _is_live_daemon(daemon: Any) -> bool:
+    """True only for the production daemon (real BipNative socket probe), never for test daemons."""
+    try:
+        from core.desktop_control import detect_real_frontmost_app
+
+        return getattr(daemon, "_real_front_app_fn", None) is detect_real_frontmost_app and not _under_test()
+    except Exception:  # noqa: BLE001
+        return False
+
+
 class DaemonEffects:
     """Effects over the running daemon with ZERO Apple Events to other apps (G49: Bip.app has no Automation grant).
 
@@ -1875,6 +1890,7 @@ class DaemonEffects:
         self.d = daemon
         self.turn_id = ""
         self._step = 0
+        self.live = _is_live_daemon(daemon)
         self._wall_prev: list[str] = []
         self._wall_plist: bytes | None = None
         self._objc: _ObjC | None = None
@@ -2019,6 +2035,8 @@ class DaemonEffects:
     def _set_wallpaper_sync(self, path: str) -> dict[str, Any]:
         from core.camera_and_wallpaper import validate_image_path
 
+        if not self.live or _under_test():
+            return {"ok": False, "error": "not a live daemon: the real desktop picture is never touched"}
         safe = validate_image_path(path, allowed_roots=self.d.wallpaper_manager.allowed_roots)
         if self._objc is None:
             self._objc = _ObjC()
@@ -2031,6 +2049,8 @@ class DaemonEffects:
         return {"ok": ok, "image_path": str(safe), "previous_wallpapers": list(self._wall_prev)}
 
     def _restore_wallpaper_sync(self) -> dict[str, Any]:
+        if not self.live or _under_test():
+            return {"ok": False, "error": "not a live daemon: the real desktop picture is never touched"}
         if not self._wall_prev and self._wall_plist is None:
             return {"ok": False, "error": "No saved wallpaper to restore"}
         if self._wall_plist is not None:
