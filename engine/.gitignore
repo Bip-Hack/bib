@@ -1,0 +1,8 @@
+# Local engine runtime artifacts & embedded chDB storage (never commit)
+.venv/
+.plov_chdb/
+bin/
+__pycache__/
+*.pyc
+*.gguf
+*.wav

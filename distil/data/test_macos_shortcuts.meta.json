@@ -1,0 +1,35 @@
+{
+  "name": "BIP Locked Held-Out: macOS System Shortcuts & Window Management",
+  "locked": true,
+  "total_rows": 62,
+  "actions": {
+    "hotkey": 26,
+    "click": 12,
+    "confirm_2fa": 11,
+    "answer": 2,
+    "point": 4,
+    "scroll": 7
+  },
+  "risks": {
+    "safe": 51,
+    "high_2fa": 11
+  },
+  "hotkeys": {
+    "ctrl+option+left": 1,
+    "ctrl+option+right": 2,
+    "ctrl+cmd+f": 2,
+    "ctrl+up": 2,
+    "ctrl+down": 2,
+    "ctrl+right": 2,
+    "ctrl+left": 1,
+    "cmd+space": 1,
+    "cmd+shift+3": 2,
+    "cmd+shift+4": 2,
+    "cmd+shift+5": 2,
+    "cmd+h": 2,
+    "cmd+m": 2,
+    "cmd+tab": 3
+  },
+  "generator_model": "gemini-4-neon",
+  "seed": 20261205
+}
