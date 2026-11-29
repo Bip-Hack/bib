@@ -16,6 +16,8 @@ public enum MascotBehavior: String, Sendable, Equatable, Hashable, CaseIterable 
     case yawning
     case dozing
     case dragged
+    case flung
+    case dizzy
     case landing
     case spinning
 }
@@ -47,6 +49,20 @@ public struct MascotBehaviorEngine: Sendable, Equatable {
         public var landingDuration: TimeInterval = 0.48
         /// Duration of the joyful double-click spin.
         public var spinDuration: TimeInterval = 0.60
+        /// Release speed (pt/s) above which Bip glides in `.flung` instead of dropping straight into `.landing`.
+        public var flingSpeedThresholdPtPerSec: Double = 450.0
+        /// Exponential velocity damping rate (1/s) while gliding in `.flung`.
+        public var flingDampingRate: Double = 2.6
+        /// Speed (pt/s) below which `.flung` settles into `.landing`.
+        public var flingStopSpeedPtPerSec: Double = 65.0
+        /// Restitution factor when Bip bonks off a screen edge while `.flung`.
+        public var flingBounceRestitution: Double = 0.72
+        /// Maximum time spent gliding in `.flung` before settling into `.landing`.
+        public var maxFlingDuration: TimeInterval = 2.4
+        /// Duration of the woozy spiral-eyed `.dizzy` recovery after vigorous shaking.
+        public var dizzyDuration: TimeInterval = 2.2
+        /// Shake intensity threshold (`0...1`) that triggers shake captions and `.dizzy` on release.
+        public var dizzyTriggerThreshold: Double = 0.45
         /// Maximum duration of a single walk leg before taking a look-around pause.
         public var maxWalkLegDuration: TimeInterval = 8.0
         /// Maximum `dt` integrated per `tick` call so wake-from-sleep never teleports the mascot.
@@ -61,7 +77,36 @@ public struct MascotBehaviorEngine: Sendable, Equatable {
     public static let dragCaptions: [String] = [
         "Whoa, easy!",
         "Weee!",
+        "Hey, that tickles!",
         "Put me down, haha!",
+        "Air Bip!",
+        "I have no bones!",
+    ]
+
+    /// Escalated captions when the user shakes Bip rapidly during a drag (`shakeIntensity > 0.45`).
+    public static let shakeCaptions: [String] = [
+        "WHOA dizzy!!",
+        "I'm gonna throw up pixels!",
+        "Stop shaking the fluff!",
+        "Okay okay truce!!",
+    ]
+
+    /// Captions when Bip is flung across the screen at high speed.
+    public static let flingCaptions: [String] = [
+        "WEEEEEEE!!",
+        "I can see my house from here!",
+    ]
+
+    /// Captions when a flung Bip bonks off a screen edge.
+    public static let bonkCaptions: [String] = [
+        "Boing!",
+        "Bonk! Soft landing!",
+    ]
+
+    /// Captions during the post-shake woozy `.dizzy` recovery.
+    public static let dizzyCaptions: [String] = [
+        "Spinning... why are there two cursors?",
+        "Whoa, the Dock is sideways...",
     ]
 
     public var config: Config
@@ -86,8 +131,16 @@ public struct MascotBehaviorEngine: Sendable, Equatable {
     public private(set) var velocity: CGVector
     /// Dock panel origin in AppKit bottom-left screen coordinates, always clamped inside `visibleFrame`.
     public private(set) var panelOrigin: CGPoint
-    /// Active drag caption while `.dragged`, `nil` otherwise.
+    /// Active drag/fling/bonk/dizzy caption while interacting, `nil` otherwise.
     public private(set) var dragCaption: String?
+    /// Rapid shake intensity in `0...1` accumulated from velocity reversals during drag (and decaying in `.dizzy`).
+    public private(set) var shakeIntensity: Double
+    /// Number of screen-edge bonks during the current or most recent `.flung` glide.
+    public private(set) var edgeBonkCount: Int
+    /// Side of the latest screen-edge bonk: `-1` left edge, `+1` right edge, `0` none / top-bottom only.
+    public private(set) var bonkSide: Double
+    /// Decaying `0...1` squash-and-stun pulse triggered on each screen-edge bonk.
+    public private(set) var bonkImpulse: Double
     /// Continuous uninterrupted idle duration (resets immediately on active mood, drag, or spin).
     public private(set) var idleDuration: TimeInterval
     /// Current horizontal walk target in AppKit screen X coordinates while `.walking`.
@@ -100,12 +153,14 @@ public struct MascotBehaviorEngine: Sendable, Equatable {
     /// True while motion or active transitions benefit from a 60 fps display tick.
     public var needsHighFrameRate: Bool {
         switch behavior {
-        case .walking, .lookingAround, .celebrating, .yawning, .dragged, .landing, .spinning:
+        case .walking, .lookingAround, .celebrating, .yawning, .dragged, .flung, .dizzy, .landing, .spinning:
             return true
         case .none, .dozing:
             return abs(facing - targetFacing) > 0.01
                 || abs(velocity.dx) > 0.5
                 || abs(velocity.dy) > 0.5
+                || shakeIntensity > 0.01
+                || bonkImpulse > 0.01
         }
     }
 
@@ -115,6 +170,15 @@ public struct MascotBehaviorEngine: Sendable, Equatable {
     private var dragAnchorScreenPoint: CGPoint
     private var dragAnchorPanelOrigin: CGPoint
     private var dragCaptionCursor: Int
+    private var shakeCaptionCursor: Int
+    private var flingCaptionCursor: Int
+    private var bonkCaptionCursor: Int
+    private var dizzyCaptionCursor: Int
+    private var lastDragDirX: Double
+    private var lastDragDirY: Double
+    private var lastReversalTime: TimeInterval
+    private var shakeCaptionShown: Bool
+    private var lastShakeCaptionTime: TimeInterval
     private var walkLegsCompleted: Int
     private var lastWalkDirection: Double
     private var rngState: UInt64
@@ -133,6 +197,10 @@ public struct MascotBehaviorEngine: Sendable, Equatable {
         self.velocity = .zero
         self.panelOrigin = initialOrigin
         self.dragCaption = nil
+        self.shakeIntensity = 0.0
+        self.edgeBonkCount = 0
+        self.bonkSide = 0.0
+        self.bonkImpulse = 0.0
         self.idleDuration = 0.0
         self.wanderTargetX = nil
         self.lastTickTime = nil
@@ -140,6 +208,15 @@ public struct MascotBehaviorEngine: Sendable, Equatable {
         self.dragAnchorScreenPoint = .zero
         self.dragAnchorPanelOrigin = initialOrigin
         self.dragCaptionCursor = 0
+        self.shakeCaptionCursor = 0
+        self.flingCaptionCursor = 0
+        self.bonkCaptionCursor = 0
+        self.dizzyCaptionCursor = 0
+        self.lastDragDirX = 0.0
+        self.lastDragDirY = 0.0
+        self.lastReversalTime = -10.0
+        self.shakeCaptionShown = false
+        self.lastShakeCaptionTime = -10.0
         self.walkLegsCompleted = 0
         self.lastWalkDirection = 1.0
         self.rngState = seed == 0 ? 1 : seed
@@ -298,12 +375,22 @@ public struct MascotBehaviorEngine: Sendable, Equatable {
         idleDuration = 0.0
         wanderTargetX = nil
         velocity = .zero
+        shakeIntensity = 0.0
+        edgeBonkCount = 0
+        bonkSide = 0.0
+        bonkImpulse = 0.0
+        lastDragDirX = 0.0
+        lastDragDirY = 0.0
+        lastReversalTime = now
+        shakeCaptionShown = false
+        lastShakeCaptionTime = now
         dragCaption = Self.dragCaptions[dragCaptionCursor % Self.dragCaptions.count]
         dragCaptionCursor += 1
         lastTickTime = now
     }
 
-    /// Updates Bip's clamped position, CG-coordinate velocity (`dx` right, `dy` down), and smoothed facing.
+    /// Updates Bip's clamped position, CG-coordinate velocity (`dx` right, `dy` down), smoothed facing,
+    /// and rapid-shake detection (`shakeIntensity`).
     @discardableResult
     public mutating func updateDrag(
         to screenPoint: CGPoint,
@@ -346,6 +433,39 @@ public struct MascotBehaviorEngine: Sendable, Equatable {
             dy: velocity.dy + (instantVy - velocity.dy) * velocityAlpha
         )
 
+        // Rapid directional reversals ramp `shakeIntensity` smoothly toward 1.0.
+        shakeIntensity = max(0.0, shakeIntensity - min(safeDt, config.maxTickDelta) * 0.55)
+        let reversalSpeedMin = 220.0
+        if abs(instantVx) >= reversalSpeedMin {
+            let dirX = instantVx > 0.0 ? 1.0 : -1.0
+            if lastDragDirX != 0.0, dirX != lastDragDirX {
+                let recency = (now - lastReversalTime) <= 0.45 ? 1.0 : 0.6
+                let speedFactor = min(1.0, abs(instantVx) / 900.0)
+                shakeIntensity = min(1.0, shakeIntensity + (0.24 + 0.14 * speedFactor) * recency)
+                lastReversalTime = now
+            }
+            lastDragDirX = dirX
+        }
+        if abs(instantVy) >= reversalSpeedMin {
+            let dirY = instantVy > 0.0 ? 1.0 : -1.0
+            if lastDragDirY != 0.0, dirY != lastDragDirY {
+                let recency = (now - lastReversalTime) <= 0.45 ? 1.0 : 0.6
+                let speedFactor = min(1.0, abs(instantVy) / 900.0)
+                shakeIntensity = min(1.0, shakeIntensity + (0.24 + 0.14 * speedFactor) * recency)
+                lastReversalTime = now
+            }
+            lastDragDirY = dirY
+        }
+
+        if shakeIntensity > config.dizzyTriggerThreshold {
+            if !shakeCaptionShown || (shakeIntensity > 0.72 && now - lastShakeCaptionTime >= 1.2) {
+                dragCaption = Self.shakeCaptions[shakeCaptionCursor % Self.shakeCaptions.count]
+                shakeCaptionCursor += 1
+                shakeCaptionShown = true
+                lastShakeCaptionTime = now
+            }
+        }
+
         if abs(instantVx) > 25.0 {
             targetFacing = instantVx < 0.0 ? -1.0 : 1.0
         }
@@ -358,7 +478,8 @@ public struct MascotBehaviorEngine: Sendable, Equatable {
         return clamped
     }
 
-    /// Ends the drag, clears `dragCaption`, and enters `.landing` (~0.48 s) where Bip was dropped.
+    /// Ends the drag and transitions to `.dizzy` (after rapid shaking), `.flung` (on high-speed release),
+    /// or `.landing` (on a gentle drop).
     @discardableResult
     public mutating func endDrag(
         panelSize: CGSize,
@@ -372,12 +493,47 @@ public struct MascotBehaviorEngine: Sendable, Equatable {
             safeInset: config.safeInset
         )
         panelOrigin = clamped
-        dragCaption = nil
-        velocity = .zero
         wanderTargetX = nil
         idleDuration = 0.0
-        behavior = .landing
-        behaviorAge = 0.0
+
+        // If the user paused holding Bip before letting go, damp residual release velocity & shake.
+        if let last = lastTickTime {
+            let holdPause = max(0.0, now - last)
+            if holdPause > 0.04 {
+                decayVelocity(dt: min(holdPause, config.maxTickDelta), timeConstant: 0.06)
+                shakeIntensity = max(0.0, shakeIntensity - min(holdPause, config.maxTickDelta) * 1.2)
+            }
+        }
+
+        let releaseSpeed = hypot(velocity.dx, velocity.dy)
+        if shakeIntensity >= config.dizzyTriggerThreshold {
+            behavior = .dizzy
+            behaviorAge = 0.0
+            velocity = .zero
+            shakeIntensity = max(shakeIntensity, 0.85)
+            bonkImpulse = 0.0
+            bonkSide = 0.0
+            dragCaption = Self.dizzyCaptions[dizzyCaptionCursor % Self.dizzyCaptions.count]
+            dizzyCaptionCursor += 1
+        } else if releaseSpeed > config.flingSpeedThresholdPtPerSec {
+            behavior = .flung
+            behaviorAge = 0.0
+            shakeIntensity = 0.0
+            edgeBonkCount = 0
+            bonkSide = 0.0
+            bonkImpulse = 0.0
+            dragCaption = Self.flingCaptions[flingCaptionCursor % Self.flingCaptions.count]
+            flingCaptionCursor += 1
+        } else {
+            behavior = .landing
+            behaviorAge = 0.0
+            dragCaption = nil
+            velocity = .zero
+            shakeIntensity = 0.0
+            bonkImpulse = 0.0
+            bonkSide = 0.0
+        }
+
         lastTickTime = now
         return clamped
     }
@@ -390,6 +546,9 @@ public struct MascotBehaviorEngine: Sendable, Equatable {
         wanderTargetX = nil
         dragCaption = nil
         velocity = .zero
+        shakeIntensity = 0.0
+        bonkImpulse = 0.0
+        bonkSide = 0.0
         lastTickTime = now
     }
 
@@ -448,13 +607,37 @@ public struct MascotBehaviorEngine: Sendable, Equatable {
             idleDuration = 0.0
             behaviorAge += dt
             decayVelocity(dt: dt, timeConstant: 0.08)
+            shakeIntensity = max(0.0, shakeIntensity - dt * 0.55)
+            decayBonkImpulse(dt: dt)
             stepFacing(dt: dt, timeConstant: 0.12)
+
+        case .flung:
+            idleDuration = 0.0
+            behaviorAge += dt
+            stepFlung(dt: dt, panelSize: panelSize, visibleFrame: visibleFrame)
+
+        case .dizzy:
+            idleDuration = 0.0
+            behaviorAge += dt
+            velocity = .zero
+            decayBonkImpulse(dt: dt)
+            let remaining = max(0.0, 1.0 - behaviorAge / max(0.1, config.dizzyDuration))
+            shakeIntensity = remaining
+            targetFacing = 0.0
+            if behaviorAge >= config.dizzyDuration {
+                shakeIntensity = 0.0
+                dragCaption = nil
+                transition(to: .none)
+            }
+            stepFacing(dt: dt, timeConstant: 0.16)
 
         case .landing:
             idleDuration = 0.0
             behaviorAge += dt
             velocity = .zero
             dragCaption = nil
+            shakeIntensity = 0.0
+            decayBonkImpulse(dt: dt)
             targetFacing = 0.0
             if behaviorAge >= config.landingDuration {
                 transition(to: .none)
@@ -466,6 +649,8 @@ public struct MascotBehaviorEngine: Sendable, Equatable {
             behaviorAge += dt
             velocity = .zero
             dragCaption = nil
+            shakeIntensity = 0.0
+            decayBonkImpulse(dt: dt)
             targetFacing = 0.0
             if behaviorAge >= config.spinDuration {
                 transition(to: .none)
@@ -476,6 +661,8 @@ public struct MascotBehaviorEngine: Sendable, Equatable {
             idleDuration += dt
             behaviorAge += dt
             dragCaption = nil
+            shakeIntensity = 0.0
+            decayBonkImpulse(dt: dt)
 
             if !wanderingEnabled {
                 cancelAutonomousIdleBehaviorIfNeeded()
@@ -486,6 +673,78 @@ public struct MascotBehaviorEngine: Sendable, Equatable {
             }
 
             stepAutonomousIdle(dt: dt, panelSize: panelSize, visibleFrame: visibleFrame)
+        }
+    }
+
+    // MARK: - Fling Glide & Screen-Edge Bonk Physics
+
+    private mutating func stepFlung(dt: TimeInterval, panelSize: CGSize, visibleFrame: CGRect) {
+        let inset = max(0, config.safeInset)
+        let effectiveInsetX = min(inset, max(0, (visibleFrame.width - panelSize.width) / 2.0))
+        let effectiveInsetY = min(inset, max(0, (visibleFrame.height - panelSize.height) / 2.0))
+        let minX = visibleFrame.minX + effectiveInsetX
+        let maxX = max(minX, visibleFrame.maxX - panelSize.width - effectiveInsetX)
+        let minY = visibleFrame.minY + effectiveInsetY
+        let maxY = max(minY, visibleFrame.maxY - panelSize.height - effectiveInsetY)
+
+        // AppKit Y grows upward; CG velocity `dy` grows downward.
+        var nextX = panelOrigin.x + CGFloat(velocity.dx * dt)
+        var nextY = panelOrigin.y - CGFloat(velocity.dy * dt)
+        var bonked = false
+        var hitHorizontalSide: Double = 0.0
+
+        if nextX <= minX, velocity.dx < -10.0 {
+            nextX = minX
+            velocity.dx = abs(velocity.dx) * config.flingBounceRestitution
+            hitHorizontalSide = -1.0
+            bonked = true
+        } else if nextX >= maxX, velocity.dx > 10.0 {
+            nextX = maxX
+            velocity.dx = -abs(velocity.dx) * config.flingBounceRestitution
+            hitHorizontalSide = 1.0
+            bonked = true
+        }
+
+        if nextY <= minY, velocity.dy > 10.0 {
+            nextY = minY
+            velocity.dy = -abs(velocity.dy) * config.flingBounceRestitution
+            bonked = true
+        } else if nextY >= maxY, velocity.dy < -10.0 {
+            nextY = maxY
+            velocity.dy = abs(velocity.dy) * config.flingBounceRestitution
+            bonked = true
+        }
+
+        panelOrigin = Self.clampOrigin(
+            CGPoint(x: nextX, y: nextY),
+            panelSize: panelSize,
+            visibleFrame: visibleFrame,
+            safeInset: config.safeInset
+        )
+
+        decayBonkImpulse(dt: dt)
+        if bonked {
+            edgeBonkCount += 1
+            bonkSide = hitHorizontalSide
+            bonkImpulse = 1.0
+            dragCaption = Self.bonkCaptions[bonkCaptionCursor % Self.bonkCaptions.count]
+            bonkCaptionCursor += 1
+        }
+
+        let damp = exp(-config.flingDampingRate * dt)
+        velocity.dx *= damp
+        velocity.dy *= damp
+
+        if abs(velocity.dx) > 25.0 {
+            targetFacing = velocity.dx < 0.0 ? -1.0 : 1.0
+        }
+        stepFacing(dt: dt, timeConstant: 0.10)
+
+        let speed = hypot(velocity.dx, velocity.dy)
+        if speed <= config.flingStopSpeedPtPerSec || behaviorAge >= config.maxFlingDuration {
+            velocity = .zero
+            dragCaption = nil
+            transition(to: .landing)
         }
     }
 
@@ -567,7 +826,7 @@ public struct MascotBehaviorEngine: Sendable, Equatable {
                 beginWalkLeg(panelSize: panelSize, visibleFrame: visibleFrame)
             }
 
-        case .yawning, .dozing, .dragged, .landing, .spinning:
+        case .yawning, .dozing, .dragged, .flung, .dizzy, .landing, .spinning:
             break
         }
     }
@@ -675,6 +934,9 @@ public struct MascotBehaviorEngine: Sendable, Equatable {
         velocity = .zero
         dragCaption = nil
         wanderTargetX = nil
+        shakeIntensity = 0.0
+        bonkImpulse = 0.0
+        bonkSide = 0.0
         targetFacing = min(max(lookVector.dx, -1.0), 1.0)
     }
 
@@ -686,8 +948,17 @@ public struct MascotBehaviorEngine: Sendable, Equatable {
             velocity = .zero
             wanderTargetX = nil
             targetFacing = 0.0
-        case .none, .dragged, .landing, .spinning:
+        case .none, .dragged, .flung, .dizzy, .landing, .spinning:
             break
+        }
+    }
+
+    private mutating func decayBonkImpulse(dt: TimeInterval) {
+        guard dt > 0.0, bonkImpulse > 0.0 else { return }
+        bonkImpulse *= exp(-dt / 0.16)
+        if bonkImpulse < 0.01 {
+            bonkImpulse = 0.0
+            bonkSide = 0.0
         }
     }
 

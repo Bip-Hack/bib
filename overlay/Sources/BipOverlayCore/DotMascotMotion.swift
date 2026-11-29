@@ -9,7 +9,7 @@ import Foundation
 
 /// What the dot is doing with its body when the app's behavior engine drives it.
 public enum DotBehavior: String, Sendable, CaseIterable {
-    case none, walking, lookingAround, celebrating, yawning, dozing, dragged, landing, spinning
+    case none, walking, lookingAround, celebrating, yawning, dozing, dragged, flung, dizzy, landing, spinning
 }
 
 /// One idle gag. They come out of a shuffled bag, never the same twice in a row.
@@ -29,6 +29,10 @@ public struct DotMotionInput: Sendable, Equatable {
     public var facing: Double
     /// Velocity of the mascot window, design units per second.
     public var velocity: CGVector
+    /// Rapid drag-shake intensity `0...1`.
+    public var shakeIntensity: Double
+    /// Screen-edge bonk impact pulse `0...1`.
+    public var bonkImpulse: Double
 
     public init(
         mood: MascotMood,
@@ -36,7 +40,9 @@ public struct DotMotionInput: Sendable, Equatable {
         audioLevel: Double = 0,
         behavior: DotBehavior = .none,
         facing: Double = 0,
-        velocity: CGVector = .zero
+        velocity: CGVector = .zero,
+        shakeIntensity: Double = 0.0,
+        bonkImpulse: Double = 0.0
     ) {
         self.mood = mood
         self.look = look
@@ -44,6 +50,8 @@ public struct DotMotionInput: Sendable, Equatable {
         self.behavior = behavior
         self.facing = facing
         self.velocity = velocity
+        self.shakeIntensity = shakeIntensity
+        self.bonkImpulse = bonkImpulse
     }
 }
 
@@ -97,6 +105,8 @@ public struct DotPose: Sendable, Equatable {
     public var happy = 0.0
     /// `0` awake, about `0.5` drowsy (flat upper lids), `1` asleep (closed arcs).
     public var sleepy = 0.0
+    /// `0...1`, animated spinning spiral eyes & wavy cartoon mouth above `0.35`.
+    public var dizzy = 0.0
     public var mouthOpen = 0.0
     public var mouthWide = 0.5
     public var smile = 0.0
@@ -115,7 +125,7 @@ public struct DotPose: Sendable, Equatable {
             hop, scaleY, scaleX, lean, roll, shiftX, grow, red, bristle,
             Double(furWind.dx), Double(furWind.dy), furRipple.amplitude, furRipple.phase,
             faceOffsetX, Double(look.dx), Double(look.dy), cross, eyeScale, lidLeft, lidRight,
-            squint, angry, happy, sleepy, mouthOpen, mouthWide, smile, frown, farEyeScale,
+            squint, angry, happy, sleepy, dizzy, mouthOpen, mouthWide, smile, frown, farEyeScale,
         ]
         return values.allSatisfy(\.isFinite)
     }
@@ -251,6 +261,8 @@ public struct DotMotionModel: Sendable {
     private var angry = 0.0
     private var happy = 0.0
     private var sleepy = 0.0
+    private var dizzy = 0.0
+    private var lastBonkImpulse = 0.0
     private var smile = 0.0
     private var frown = 0.0
     private var mouthWide = 0.5
@@ -339,7 +351,7 @@ public struct DotMotionModel: Sendable {
         guard mood == .idle, behavior == .none, gag == nil, hopArc == nil, queuedHop == nil else { return false }
         guard blinks.isEmpty, spinAt == nil, sleep != .yawning, walkPhase == 0.0 else { return false }
         guard clock >= happyUntil, clock >= startleUntil, clock - exhaleAt > 0.7 else { return false }
-        guard red < 0.004, angry < 0.004, happy < 0.004, flare < 0.004, abs(rollScript) < 0.002 else { return false }
+        guard red < 0.004, angry < 0.004, happy < 0.004, dizzy < 0.004, flare < 0.004, abs(rollScript) < 0.002 else { return false }
         guard abs(sy.v) < 0.05, abs(sy.x - 1.0) < 0.01, abs(lean.v) < 0.02, abs(lean.x) < 0.03 else { return false }
         guard abs(bristle.x) < 0.01, abs(bristle.v) < 0.1, abs(mouth.x) < 0.02, abs(tilt.x) < 0.01 else { return false }
         guard abs(windX.x) < 0.05, abs(windY.x) < 0.05, abs(windX.v) < 0.6, abs(windY.v) < 0.6 else { return false }
@@ -372,6 +384,8 @@ public struct DotMotionModel: Sendable {
             dx: dotClamp(Double(input.velocity.dx), -4000.0, 4000.0),
             dy: dotClamp(Double(input.velocity.dy), -4000.0, 4000.0)
         )
+        out.shakeIntensity = dotClamp(input.shakeIntensity, 0.0, 1.0)
+        out.bonkImpulse = dotClamp(input.bonkImpulse, 0.0, 1.0)
         return out
     }
 
@@ -402,6 +416,7 @@ public struct DotMotionModel: Sendable {
         exhaleAt = clock - 10.0
         entranceAt = clock - 10.0
         flare = 0.0
+        lastBonkImpulse = input.bonkImpulse
         thinkingBeat = -1
         previousLook = input.look
         gazeAnchor = input.look
@@ -517,8 +532,15 @@ public struct DotMotionModel: Sendable {
             nextGagAt = clock + rng.range(3.5, 7.0)
             stillFor = 0.0
             stillAnchor = look
-        case .walking, .lookingAround, .dragged:
+        case .walking, .lookingAround:
             break
+        case .dragged:
+            sy.v += 1.4
+        case .flung:
+            sy.v += 1.8
+            flare = max(flare, 0.25)
+        case .dizzy:
+            flare = max(flare, 0.22)
         case .celebrating:
             startHop(height: 8.0, anticipation: 0.08)
             spinAt = clock + 0.08
@@ -639,6 +661,7 @@ public struct DotMotionModel: Sendable {
         var tFrown = 0.0
         var tHappy = 0.0
         var tSleepy = 0.0
+        var tDizzy = 0.0
         var tBristle = 0.0
         var tFace = 0.0
         var tTilt = 0.0
@@ -873,14 +896,61 @@ public struct DotMotionModel: Sendable {
                 startHop(height: 5.0, anticipation: 0.07)
             }
         case .dragged:
-            tEye = 1.3
-            tMouth = 0.45
-            tWide = 0.1
-            tSy = 1.10
+            let shake = input.shakeIntensity
+            let speed = hypot(Double(input.velocity.dx), Double(input.velocity.dy))
+            tEye = 1.28
+            tMouth = 0.55
+            tWide = 0.14
+            tSy = 1.115 + dotClamp((speed - 160.0) / 4000.0, 0.0, 0.045)
+            breathAmount = 0.008
             // Full tilt at about 400 pt/s of a 136 pt mascot window (294 design units per second).
             tTilt = dotClamp(-Double(input.velocity.dx) * 0.0017, -0.5, 0.5)
-            windBiasX -= dotClamp(Double(input.velocity.dx) * 0.012, -4.0, 4.0)
-            windBiasY -= dotClamp(Double(input.velocity.dy) * 0.012, -4.0, 4.0)
+            // Springy pendulum lean opposite horizontal drag velocity.
+            tLean += dotClamp(-Double(input.velocity.dx) * 0.00055, -0.22, 0.22)
+            windBiasX -= dotClamp(Double(input.velocity.dx) * 0.015, -4.5, 4.5)
+            windBiasY -= dotClamp(Double(input.velocity.dy) * 0.015, -4.5, 4.5)
+            if shake > 0.15 {
+                tDizzy = max(tDizzy, dotClamp((shake - 0.15) / 0.65, 0.0, 1.0))
+                addLean += 0.18 * shake * sin(t * 2.0 * .pi * 8.5)
+                tRoll += 0.32 * shake * sin(t * 2.0 * .pi * 9.0)
+                addSy += 0.05 * shake * sin(t * 2.0 * .pi * 11.0)
+                tCross = max(tCross, shake * 0.85)
+                tRipple = max(tRipple, 0.25 + 0.75 * shake)
+                rippleRate = max(rippleRate, 26.0)
+                tBristle = max(tBristle, 0.28 * shake)
+                tMouth = max(tMouth, 0.55 + 0.25 * shake)
+            }
+            blinking = false
+        case .flung:
+            let vx = Double(input.velocity.dx)
+            let vy = Double(input.velocity.dy)
+            let speed = hypot(vx, vy)
+            tEye = 1.32
+            tMouth = 0.72
+            tWide = 0.22
+            tSy = 1.08 + min(0.10, speed / 1200.0)
+            tTilt = dotClamp(-vx * 0.0022, -0.65, 0.65)
+            tLean += dotClamp(vx * 0.0006, -0.26, 0.26)
+            tRoll += sin(tb * 14.0) * 0.22 * min(1.0, speed / 350.0)
+            windBiasX -= dotClamp(vx * 0.018, -4.8, 4.8)
+            windBiasY -= dotClamp(vy * 0.018, -4.8, 4.8)
+            tRipple = max(tRipple, 0.55)
+            rippleRate = max(rippleRate, 24.0)
+            blinking = false
+        case .dizzy:
+            let strength = max(input.shakeIntensity, dotClamp(1.0 - tb / 2.2, 0.0, 1.0))
+            tDizzy = max(tDizzy, dotClamp(0.45 + 0.55 * strength, 0.0, 1.0))
+            tLean += 0.16 * strength * sin(tb * 5.2)
+            tRoll += 0.22 * strength * cos(tb * 4.8)
+            tShift += 2.6 * strength * sin(tb * 4.5)
+            tSy = 1.0 + 0.04 * strength * sin(tb * 9.0)
+            gazeX = 0.65 * cos(tb * 7.5)
+            gazeY = 0.55 * sin(tb * 7.5)
+            tCross = 0.45 * strength
+            tRipple = max(tRipple, 0.45 * strength)
+            rippleRate = max(rippleRate, 18.0)
+            tMouth = 0.25 * strength
+            tWide = 0.35
             blinking = false
         case .landing:
             break
@@ -889,6 +959,21 @@ public struct DotMotionModel: Sendable {
                 tHappy = 1.0
                 tSmile = 1.0
             }
+        }
+        // Screen-edge bonk jelly squash + stunned blink
+        if !snap, input.bonkImpulse > 0.45, lastBonkImpulse <= 0.45 {
+            sy.v = -6.2
+            flare = max(flare, 0.55)
+            blink(at: t, stretch: 1.5)
+        }
+        lastBonkImpulse = input.bonkImpulse
+        if input.bonkImpulse > 0.05 {
+            addSy -= 0.16 * input.bonkImpulse
+            tSquint = max(tSquint, 0.55 * input.bonkImpulse)
+            tRipple = max(tRipple, 0.85 * input.bonkImpulse)
+            rippleRate = max(rippleRate, 28.0)
+            tMouth = max(tMouth, 0.60 * input.bonkImpulse)
+            tWide = 0.25
         }
         if behavior != .walking, walkPhase > 0.0 {
             // Finish the hop he is in, then stand.
@@ -1059,6 +1144,7 @@ public struct DotMotionModel: Sendable {
         cross += (tCross - cross) * gain(0.07)
         squint += (tSquint - squint) * gain(0.07)
         sleepy += (tSleepy - sleepy) * gain(0.3)
+        dizzy += (tDizzy - dizzy) * gain(0.08)
         smile += (tSmile - smile) * gain(0.06)
         frown = ramp(frown, to: tFrown, up: 0.08, down: 0.2)
         mouthWide += (tWide - mouthWide) * gain(0.03)
@@ -1127,6 +1213,7 @@ public struct DotMotionModel: Sendable {
         out.angry = dotClamp(angry, 0.0, 1.0)
         out.happy = dotClamp(happy, 0.0, 1.0)
         out.sleepy = dotClamp(sleepy, 0.0, 1.0)
+        out.dizzy = dotClamp(dizzy, 0.0, 1.0)
         out.mouthOpen = dotClamp(mouth.x, 0.0, 1.35)
         out.mouthWide = dotClamp(mouthWide, 0.0, 1.0)
         out.smile = dotClamp(smile, 0.0, 1.0)

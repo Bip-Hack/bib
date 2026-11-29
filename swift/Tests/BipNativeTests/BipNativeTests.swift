@@ -1793,6 +1793,705 @@ final class BipNativeTests: XCTestCase {
         XCTAssertEqual(staleType.detail, "STALE_REF: Element e42 no longer present in active window")
     }
 
+    // MARK: - 3g. ScrollTargetPlanner, FrontmostUserAppFilter & AXSnapshotDTO windowFrame
+
+    func testScrollTargetPlannerComputeTargetPoint() {
+        let winFrame = CGRect(x: 100, y: 50, width: 1000, height: 800)
+
+        // 1. Default main pane aims at (0.58, 0.50) when cursor is nil or outside pane
+        let mainNoCursor = ScrollTargetPlanner.computeTargetPoint(
+            windowFrame: winFrame,
+            region: nil,
+            currentCursor: nil
+        )
+        XCTAssertEqual(mainNoCursor.region, "main")
+        XCTAssertEqual(mainNoCursor.point, CGPoint(x: 680, y: 450))
+        XCTAssertTrue(mainNoCursor.shouldMoveCursor)
+
+        // Cursor sitting outside window (e.g. on mascot at top-right or another display) -> must move
+        let outsideCursor = ScrollTargetPlanner.computeTargetPoint(
+            windowFrame: winFrame,
+            region: nil,
+            currentCursor: CGPoint(x: 20, y: 20)
+        )
+        XCTAssertEqual(outsideCursor.point, CGPoint(x: 680, y: 450))
+        XCTAssertTrue(outsideCursor.shouldMoveCursor)
+
+        // Cursor sitting on titlebar (y < 12% of window height) -> outside scrollable pane -> must move
+        let titlebarCursor = ScrollTargetPlanner.computeTargetPoint(
+            windowFrame: winFrame,
+            region: nil,
+            currentCursor: CGPoint(x: 600, y: 70)
+        )
+        XCTAssertEqual(titlebarCursor.point, CGPoint(x: 680, y: 450))
+        XCTAssertTrue(titlebarCursor.shouldMoveCursor)
+
+        // Cursor already inside default main pane with no explicit region -> do NOT move cursor
+        let insideCursor = CGPoint(x: 620, y: 420)
+        let keepCursor = ScrollTargetPlanner.computeTargetPoint(
+            windowFrame: winFrame,
+            region: nil,
+            currentCursor: insideCursor
+        )
+        XCTAssertEqual(keepCursor.region, "main")
+        XCTAssertEqual(keepCursor.point, insideCursor)
+        XCTAssertFalse(keepCursor.shouldMoveCursor)
+
+        // Explicit region requested even when cursor is inside main pane -> MUST move to requested region
+        let explicitMain = ScrollTargetPlanner.computeTargetPoint(
+            windowFrame: winFrame,
+            region: "main",
+            currentCursor: insideCursor
+        )
+        XCTAssertEqual(explicitMain.region, "main")
+        XCTAssertEqual(explicitMain.point, CGPoint(x: 680, y: 450))
+        XCTAssertTrue(explicitMain.shouldMoveCursor)
+
+        // 2. Sidebar / left pane aims at (0.18, 0.50) (Telegram/WhatsApp/Mail chat list)
+        let sidebar = ScrollTargetPlanner.computeTargetPoint(
+            windowFrame: winFrame,
+            region: "sidebar",
+            currentCursor: insideCursor
+        )
+        XCTAssertEqual(sidebar.region, "sidebar")
+        XCTAssertEqual(sidebar.point, CGPoint(x: 280, y: 450))
+        XCTAssertTrue(sidebar.shouldMoveCursor)
+
+        let leftAlias = ScrollTargetPlanner.computeTargetPoint(
+            windowFrame: winFrame,
+            region: "left",
+            currentCursor: insideCursor
+        )
+        XCTAssertEqual(leftAlias.region, "sidebar")
+        XCTAssertEqual(leftAlias.point, CGPoint(x: 280, y: 450))
+        XCTAssertTrue(leftAlias.shouldMoveCursor)
+
+        // 3. Right pane aims at (0.78, 0.50)
+        let rightPane = ScrollTargetPlanner.computeTargetPoint(
+            windowFrame: winFrame,
+            region: "right",
+            currentCursor: insideCursor
+        )
+        XCTAssertEqual(rightPane.region, "right")
+        XCTAssertEqual(rightPane.point, CGPoint(x: 880, y: 450))
+        XCTAssertTrue(rightPane.shouldMoveCursor)
+
+        // 4. Center pane aims at (0.50, 0.50)
+        let centerPane = ScrollTargetPlanner.computeTargetPoint(
+            windowFrame: winFrame,
+            region: "center",
+            currentCursor: insideCursor
+        )
+        XCTAssertEqual(centerPane.region, "center")
+        XCTAssertEqual(centerPane.point, CGPoint(x: 600, y: 450))
+        XCTAssertTrue(centerPane.shouldMoveCursor)
+
+        // 5. Zero / empty / nil windowFrame falls back cleanly to display bounds
+        let displayBounds = CGRect(x: 0, y: 0, width: 1512, height: 982)
+        let nilFallback = ScrollTargetPlanner.computeTargetPoint(
+            windowFrame: nil,
+            region: "main",
+            currentCursor: nil,
+            fallbackBounds: displayBounds
+        )
+        XCTAssertEqual(nilFallback.point, CGPoint(x: (1512 * 0.58).rounded(), y: 491))
+        XCTAssertTrue(nilFallback.shouldMoveCursor)
+
+        let zeroFallback = ScrollTargetPlanner.computeTargetPoint(
+            windowFrame: .zero,
+            region: "sidebar",
+            currentCursor: nil,
+            fallbackBounds: displayBounds
+        )
+        XCTAssertEqual(zeroFallback.point, CGPoint(x: (1512 * 0.18).rounded(), y: 491))
+        XCTAssertTrue(zeroFallback.shouldMoveCursor)
+
+        let invalidBothFallback = ScrollTargetPlanner.computeTargetPoint(
+            windowFrame: CGRect(x: 0, y: 0, width: 0, height: -10),
+            region: "center",
+            currentCursor: nil,
+            fallbackBounds: .zero
+        )
+        XCTAssertEqual(invalidBothFallback.point, CGPoint(x: 720, y: 450))
+        XCTAssertTrue(invalidBothFallback.shouldMoveCursor)
+    }
+
+    func testScrollTargetPlannerChunkDeltasEaseOutAndSigns() {
+        // Positive scroll (up / left): exact sum, smooth ease-out non-increasing magnitudes
+        let upChunks = ScrollTargetPlanner.chunkDeltas(totalPixels: 600, steps: 8)
+        XCTAssertEqual(upChunks.count, 8)
+        XCTAssertEqual(upChunks.reduce(0, +), 600)
+        XCTAssertTrue(upChunks.allSatisfy { $0 > 0 })
+        XCTAssertGreaterThan(upChunks.first ?? 0, upChunks.last ?? 0, "Ease-out must start faster than it ends")
+        for i in 1..<upChunks.count {
+            XCTAssertLessThanOrEqual(upChunks[i], upChunks[i - 1], "Ease-out deltas should be monotonically non-increasing")
+        }
+
+        // Negative scroll (down / right): exact negative sum, all negative, non-increasing magnitudes
+        let downChunks = ScrollTargetPlanner.chunkDeltas(totalPixels: -600, steps: 8)
+        XCTAssertEqual(downChunks.count, 8)
+        XCTAssertEqual(downChunks.reduce(0, +), -600)
+        XCTAssertTrue(downChunks.allSatisfy { $0 < 0 })
+        XCTAssertEqual(downChunks, upChunks.map { -$0 })
+
+        // Verify all clamped amounts 1...10 produce 6...10 steps and exact amount*200 sums
+        for amount in 1...10 {
+            let steps = ScrollTargetPlanner.recommendedSteps(forAmount: amount)
+            XCTAssertGreaterThanOrEqual(steps, 6)
+            XCTAssertLessThanOrEqual(steps, 10)
+            let total = amount * ScrollTargetPlanner.pixelsPerAmountUnit
+            let pos = ScrollTargetPlanner.chunkDeltas(totalPixels: total, steps: steps)
+            let neg = ScrollTargetPlanner.chunkDeltas(totalPixels: -total, steps: steps)
+            XCTAssertEqual(pos.count, steps)
+            XCTAssertEqual(pos.reduce(0, +), Int32(total))
+            XCTAssertEqual(neg.reduce(0, +), Int32(-total))
+        }
+
+        // Edge cases: zero, small totals (< steps), single step
+        XCTAssertTrue(ScrollTargetPlanner.chunkDeltas(totalPixels: 0, steps: 8).isEmpty)
+        let small = ScrollTargetPlanner.chunkDeltas(totalPixels: 3, steps: 8)
+        XCTAssertEqual(small.count, 3)
+        XCTAssertEqual(small.reduce(0, +), 3)
+        XCTAssertEqual(ScrollTargetPlanner.chunkDeltas(totalPixels: -50, steps: 1), [-50])
+    }
+
+    func testScrollExecuteValidationWithoutLiveEvents() async {
+        let axReader = AXReader()
+        let timerMgr = TimerManager(playSoundOnComplete: false) { _ in }
+        defer { timerMgr.cancelAll() }
+        let actions = MacActions(axReader: axReader, timerManager: timerMgr)
+
+        let badDir = await actions.execute(tool: "scroll", args: ["direction": .string("diagonal")])
+        XCTAssertFalse(badDir.ok)
+        XCTAssertEqual(badDir.tool, "scroll")
+        XCTAssertTrue(badDir.detail.contains("Unsupported scroll direction"))
+
+        let badCoord = await actions.execute(tool: "scroll", args: [
+            "direction": .string("down"),
+            "x": .double(-50),
+            "y": .double(200),
+        ])
+        XCTAssertFalse(badCoord.ok)
+        XCTAssertEqual(badCoord.tool, "scroll")
+        XCTAssertTrue(badCoord.detail.contains("Invalid or out-of-bounds scroll coordinates"))
+    }
+
+    func testAXSnapshotDTOWindowFrameEncodingDecodingAndBackwardCompatibility() throws {
+        let frame = RectDTO(x: 120, y: 40, w: 1280, h: 820)
+
+        // 1. AXSnapshotDTO with windowFrame encodes "window_frame" and round-trips cleanly
+        let withFrame = AXSnapshotDTO(
+            snapshotId: "snap_wf1",
+            frontApp: "Telegram",
+            bundleId: "ru.keepcoder.Telegram",
+            pid: 555,
+            windowId: 88,
+            windowTitle: "Telegram",
+            windowRect: frame,
+            windowFrame: frame,
+            elements: [],
+            screenLines: [],
+            screenBlock: "[screen]\n[/screen]",
+            axMs: 9.4,
+            electronEnabled: false,
+            redactedCount: 0,
+            quarantinedCount: 0
+        )
+        let encodedWith = try JSONEncoder().encode(withFrame)
+        let jsonWith = try JSONSerialization.jsonObject(with: encodedWith) as? [String: Any]
+        let wfObj = jsonWith?["window_frame"] as? [String: Any]
+        XCTAssertEqual(wfObj?["x"] as? Double, 120)
+        XCTAssertEqual(wfObj?["y"] as? Double, 40)
+        XCTAssertEqual(wfObj?["w"] as? Double, 1280)
+        XCTAssertEqual(wfObj?["h"] as? Double, 820)
+        XCTAssertEqual(try JSONDecoder().decode(AXSnapshotDTO.self, from: encodedWith), withFrame)
+
+        // 2. AXSnapshotDTO without windowFrame (default nil) omits "window_frame" and decodes nil
+        let withoutFrame = AXSnapshotDTO(
+            snapshotId: "snap_wf2",
+            frontApp: "Finder",
+            bundleId: "com.apple.finder",
+            pid: 556,
+            windowId: 89,
+            windowTitle: "Desktop",
+            windowRect: nil,
+            elements: [],
+            screenLines: [],
+            screenBlock: "[screen]\n[/screen]",
+            axMs: 3.1,
+            electronEnabled: false,
+            redactedCount: 0,
+            quarantinedCount: 0
+        )
+        XCTAssertNil(withoutFrame.windowFrame)
+        let encodedWithout = try JSONEncoder().encode(withoutFrame)
+        let jsonWithout = try JSONSerialization.jsonObject(with: encodedWithout) as? [String: Any]
+        XCTAssertNil(jsonWithout?["window_frame"], "window_frame must be omitted when nil")
+        let decodedWithout = try JSONDecoder().decode(AXSnapshotDTO.self, from: encodedWithout)
+        XCTAssertNil(decodedWithout.windowFrame)
+        XCTAssertEqual(decodedWithout, withoutFrame)
+
+        // 3. Legacy JSON lacking "window_frame" decodes cleanly (100% backward compatible)
+        let legacyJSON = """
+        {
+            "snapshot_id": "snap_legacy",
+            "front_app": "Notes",
+            "bundle_id": "com.apple.Notes",
+            "pid": 777,
+            "window_title": "Quick Note",
+            "elements": [],
+            "screen_lines": [],
+            "screen_block": "[screen]\\n[/screen]",
+            "ax_ms": 4.2,
+            "electron_enabled": false,
+            "redacted_count": 0,
+            "quarantined_count": 0
+        }
+        """.data(using: .utf8)!
+        let decodedLegacy = try JSONDecoder().decode(AXSnapshotDTO.self, from: legacyJSON)
+        XCTAssertEqual(decodedLegacy.snapshotId, "snap_legacy")
+        XCTAssertNil(decodedLegacy.windowFrame)
+        XCTAssertNil(decodedLegacy.windowRect)
+
+        // 4. SnapshotStore tracks latestWindowFrame and AXReader timeout is tightly capped at 0.5s
+        let store = SnapshotStore()
+        XCTAssertNil(store.latestWindowFrame)
+        store.save(snapshotId: "snap_wf1", elements: [], windowFrame: frame)
+        XCTAssertEqual(store.latestWindowFrame, frame)
+        XCTAssertEqual(AXReader.appMessagingTimeout, 0.5)
+        XCTAssertEqual(AXReader.perElementTimeout, 0.5)
+    }
+
+    func testFrontmostUserAppFilterSkipsOverlayAndSystemChrome() {
+        // 1. Own/overlay detection by name or bundle identifier
+        XCTAssertTrue(FrontmostUserAppFilter.isOwnOrOverlayApp(localizedName: "BipOverlay", bundleIdentifier: nil))
+        XCTAssertTrue(FrontmostUserAppFilter.isOwnOrOverlayApp(localizedName: "BipNative", bundleIdentifier: nil))
+        XCTAssertTrue(FrontmostUserAppFilter.isOwnOrOverlayApp(localizedName: "Helper", bundleIdentifier: "dev.plovhack.BipOverlay"))
+        XCTAssertTrue(FrontmostUserAppFilter.isOwnOrOverlayApp(localizedName: nil, bundleIdentifier: "dev.plovhack.bipnative"))
+        XCTAssertFalse(FrontmostUserAppFilter.isOwnOrOverlayApp(localizedName: "Telegram", bundleIdentifier: "ru.keepcoder.Telegram"))
+        XCTAssertFalse(FrontmostUserAppFilter.isOwnOrOverlayApp(localizedName: "Google Chrome", bundleIdentifier: "com.google.Chrome"))
+
+        // 2. Z-ordered CGWindowList skips BipOverlay, BipNative, Dock, Window Server, Control Center,
+        //    SystemUIServer, Notification Center, non-zero layers, tiny bounds (< 100x80), and transparent windows
+        let entries: [WindowListEntry] = [
+            WindowListEntry(pid: 10, ownerName: "BipOverlay", windowNumber: 1, layer: 0, bounds: CGRect(x: 0, y: 0, width: 1512, height: 982)),
+            WindowListEntry(pid: 11, ownerName: "BipNative", windowNumber: 2, layer: 0, bounds: CGRect(x: 0, y: 0, width: 400, height: 300)),
+            WindowListEntry(pid: 12, ownerName: "Window Server", windowNumber: 3, layer: 0, bounds: CGRect(x: 0, y: 0, width: 1512, height: 982)),
+            WindowListEntry(pid: 13, ownerName: "Dock", windowNumber: 4, layer: 0, bounds: CGRect(x: 0, y: 920, width: 1512, height: 62)),
+            WindowListEntry(pid: 14, ownerName: "Control Center", windowNumber: 5, layer: 0, bounds: CGRect(x: 1100, y: 25, width: 320, height: 420)),
+            WindowListEntry(pid: 15, ownerName: "SystemUIServer", windowNumber: 6, layer: 0, bounds: CGRect(x: 0, y: 0, width: 1512, height: 25)),
+            WindowListEntry(pid: 16, ownerName: "Notification Center", windowNumber: 7, layer: 0, bounds: CGRect(x: 1150, y: 30, width: 350, height: 200)),
+            // Non-zero layer floating widget -> skipped
+            WindowListEntry(pid: 20, ownerName: "Raycast", windowNumber: 8, layer: 3, bounds: CGRect(x: 400, y: 200, width: 700, height: 400)),
+            // Tiny helper window (< 100x80) -> skipped
+            WindowListEntry(pid: 21, ownerName: "Telegram", windowNumber: 9, layer: 0, bounds: CGRect(x: 100, y: 100, width: 80, height: 60)),
+            // Invisible alpha=0 window -> skipped
+            WindowListEntry(pid: 22, ownerName: "Slack", windowNumber: 10, layer: 0, bounds: CGRect(x: 0, y: 25, width: 1200, height: 800), alpha: 0.0),
+            // First real user window -> MUST BE SELECTED
+            WindowListEntry(pid: 30, ownerName: "Telegram", windowNumber: 11, layer: 0, bounds: CGRect(x: 80, y: 40, width: 1100, height: 760)),
+            // Behind Telegram -> must not beat Telegram
+            WindowListEntry(pid: 31, ownerName: "Terminal", windowNumber: 12, layer: 0, bounds: CGRect(x: 100, y: 100, width: 900, height: 600)),
+        ]
+
+        let selected = FrontmostUserAppFilter.selectTopmostUserWindow(from: entries)
+        XCTAssertEqual(selected, ResolvedWindowTarget(
+            pid: 30,
+            ownerName: "Telegram",
+            windowNumber: 11,
+            bounds: CGRect(x: 80, y: 40, width: 1100, height: 760)
+        ))
+
+        // selectTopmostWindow(for:in:) finds Terminal's visible window, returns nil for skipped or tiny-only PIDs
+        XCTAssertEqual(FrontmostUserAppFilter.selectTopmostWindow(for: 31, in: entries)?.windowNumber, 12)
+        XCTAssertNil(FrontmostUserAppFilter.selectTopmostWindow(for: 10, in: entries))
+        XCTAssertNil(FrontmostUserAppFilter.selectTopmostWindow(for: 21, in: entries))
+
+        // Empty or overlay-only list returns nil
+        XCTAssertNil(FrontmostUserAppFilter.selectTopmostUserWindow(from: Array(entries.prefix(7))))
+
+        // Raw CGWindowListCopyWindowInfo dictionary parsing
+        let rawBounds = CGRect(x: 50, y: 60, width: 1024, height: 700).dictionaryRepresentation as NSDictionary
+        let parsed = AXReader.parseWindowListEntries([
+            [
+                kCGWindowOwnerPID as String: NSNumber(value: 99),
+                kCGWindowOwnerName as String: "Google Chrome",
+                kCGWindowNumber as String: NSNumber(value: 404),
+                kCGWindowLayer as String: NSNumber(value: 0),
+                kCGWindowIsOnscreen as String: NSNumber(value: true),
+                kCGWindowAlpha as String: NSNumber(value: 1.0),
+                kCGWindowBounds as String: rawBounds,
+            ],
+        ])
+        XCTAssertEqual(parsed.count, 1)
+        XCTAssertEqual(parsed[0].pid, 99)
+        XCTAssertEqual(parsed[0].ownerName, "Google Chrome")
+        XCTAssertEqual(parsed[0].windowNumber, 404)
+        XCTAssertEqual(parsed[0].bounds, CGRect(x: 50, y: 60, width: 1024, height: 700))
+    }
+
+    // MARK: - 3h. Modal Sheets, Primary Window Fallback, Enhanced AX Enablement & Finder Sidebar
+
+    func testAXWindowSelectorFallbackChainFocusedToMainToVisibleStandardWindow() {
+        let stdRect = RectDTO(x: 100, y: 60, w: 1200, h: 800)
+        let focusedWin = AXWindowCandidate(role: "AXWindow", subrole: "AXStandardWindow", title: "Focused", rect: stdRect)
+        let mainWin = AXWindowCandidate(role: "AXWindow", subrole: "AXStandardWindow", title: "Main Chrome", rect: stdRect)
+        let minimizedWin = AXWindowCandidate(role: "AXWindow", subrole: "AXStandardWindow", title: "Minimized", rect: stdRect, isMinimized: true)
+        let tinyHelper = AXWindowCandidate(role: "AXWindow", subrole: "AXUnknown", title: "", rect: RectDTO(x: 0, y: 0, w: 1, h: 1))
+        let floatingPanel = AXWindowCandidate(role: "AXWindow", subrole: "AXFloatingWindow", title: "Palette", rect: RectDTO(x: 20, y: 20, w: 220, h: 180))
+        let visibleStandard = AXWindowCandidate(role: "AXWindow", subrole: "AXStandardWindow", title: "Google Chrome", rect: stdRect)
+        let dialogWin = AXWindowCandidate(role: "AXWindow", subrole: "AXDialog", title: "Add Account", rect: RectDTO(x: 300, y: 200, w: 480, h: 320))
+
+        // 1. Focused window wins when usable
+        XCTAssertEqual(
+            AXWindowSelector.selectPrimary(focused: focusedWin, main: mainWin, windows: [visibleStandard]),
+            .focused
+        )
+
+        // 2. Unfocused app (focused == nil, e.g. snapshot(app: "Google Chrome")) falls back to kAXMainWindowAttribute
+        XCTAssertEqual(
+            AXWindowSelector.selectPrimary(focused: nil, main: mainWin, windows: [minimizedWin, visibleStandard]),
+            .main
+        )
+
+        // 3. Minimized or degenerate focused window falls back smoothly to kAXMainWindowAttribute
+        XCTAssertEqual(
+            AXWindowSelector.selectPrimary(focused: tinyHelper, main: mainWin, windows: [visibleStandard]),
+            .main
+        )
+        XCTAssertEqual(
+            AXWindowSelector.selectPrimary(focused: minimizedWin, main: mainWin, windows: [visibleStandard]),
+            .main
+        )
+
+        // 4. Both focused and main nil -> picks first visible AXStandardWindow, skipping minimized, 1x1 helpers, and floating panels
+        XCTAssertEqual(
+            AXWindowSelector.selectPrimary(
+                focused: nil,
+                main: nil,
+                windows: [minimizedWin, tinyHelper, floatingPanel, visibleStandard]
+            ),
+            .windowIndex(3)
+        )
+
+        // 5. When no AXStandardWindow is present (e.g. standalone Mail dialog), picks visible AXDialog over floating panel
+        XCTAssertEqual(
+            AXWindowSelector.selectPrimary(
+                focused: nil,
+                main: nil,
+                windows: [minimizedWin, floatingPanel, dialogWin]
+            ),
+            .windowIndex(2)
+        )
+
+        // 6. Frame-unreadable non-minimized AXStandardWindow beats minimized windows; empty returns nil
+        let noRectStd = AXWindowCandidate(role: "AXWindow", subrole: "AXStandardWindow", title: "NoRect", rect: nil, isMinimized: false)
+        XCTAssertEqual(
+            AXWindowSelector.selectPrimary(focused: nil, main: nil, windows: [minimizedWin, noRectStd]),
+            .windowIndex(1)
+        )
+        XCTAssertNil(AXWindowSelector.selectPrimary(focused: nil, main: nil, windows: []))
+    }
+
+    func testEnhancedAccessibilityEnablementCoversMessagingBrowsersAndElectronApps() {
+        let requiredBundleIds = [
+            // Telegram
+            "ru.keepcoder.Telegram",
+            "org.telegram.desktop",
+            "RU.KEEPCODER.TELEGRAM",
+            // WhatsApp
+            "net.whatsapp.WhatsApp",
+            "desktop.WhatsApp",
+            // Electron apps
+            "com.tinyspeck.slackmacgap",
+            "com.hnc.Discord",
+            "com.microsoft.VSCode",
+            "com.todesktop.230313mzl4w4u92", // Cursor
+            // Browsers (Chromium + Safari)
+            "com.google.Chrome",
+            "com.brave.Browser",
+            "company.thebrowser.Browser", // Arc
+            "com.microsoft.edgemac",
+            "com.apple.Safari",
+            "com.apple.SafariTechnologyPreview",
+        ]
+
+        for bundleId in requiredBundleIds {
+            XCTAssertTrue(
+                AXReader.shouldEnableEnhancedAccessibility(bundleId: bundleId),
+                "Expected enhanced AX enablement for \(bundleId)"
+            )
+            let attrs = AXReader.enablementAttributes(for: bundleId)
+            XCTAssertTrue(attrs.contains("AXManualAccessibility"), "Missing AXManualAccessibility for \(bundleId)")
+            XCTAssertTrue(attrs.contains("AXEnhancedUserInterface"), "Missing AXEnhancedUserInterface for \(bundleId)")
+        }
+
+        // Standard native AppKit apps do not need forced Chromium/Electron AX flags
+        for nativeBundleId in ["com.apple.finder", "com.apple.mail", "com.apple.Notes", "com.apple.Terminal", ""] {
+            XCTAssertFalse(
+                AXReader.shouldEnableEnhancedAccessibility(bundleId: nativeBundleId),
+                "Unexpected enhanced AX enablement for \(nativeBundleId)"
+            )
+            XCTAssertTrue(AXReader.enablementAttributes(for: nativeBundleId).isEmpty)
+        }
+    }
+
+    func testModalSheetControlsOutrankBackgroundWindowAndKeepEmptyTextFields() throws {
+        let windowRect = RectDTO(x: 100, y: 80, w: 1000, h: 700)
+        var nodes: [RawAXNode] = []
+
+        // 50 background Mail buttons/rows that exceed the 40-element cap
+        for i in 1...50 {
+            nodes.append(RawAXNode(
+                id: i,
+                role: "AXButton",
+                label: "Background Mail Action \(i)",
+                enabled: true,
+                rect: RectDTO(x: Double(120 + (i % 10) * 85), y: Double(120 + (i / 10) * 45), w: 78, h: 30),
+                depth: 2,
+                actions: ["AXPress"]
+            ))
+        }
+
+        // Attached modal AXSheet (e.g. Mail "Add Account" sheet)
+        let sheetWrapperId = 200
+        let emailFieldId = 201
+        let serverComboId = 202
+        let continueBtnId = 203
+        let cancelBtnId = 204
+        let sheetHeadingId = 205
+        let overhangingBtnId = 206
+
+        nodes.append(RawAXNode(
+            id: sheetWrapperId,
+            role: "AXSheet",
+            label: "Add Account",
+            rect: RectDTO(x: 280, y: 140, w: 460, h: 320),
+            depth: 0
+        ))
+        // Empty, unfocused email text field (no label, no value yet)
+        nodes.append(RawAXNode(
+            id: emailFieldId,
+            role: "AXTextField",
+            label: "",
+            value: nil,
+            enabled: true,
+            focused: false,
+            rect: RectDTO(x: 340, y: 220, w: 320, h: 26),
+            depth: 2
+        ))
+        // Empty, unfocused combo box inside sheet
+        nodes.append(RawAXNode(
+            id: serverComboId,
+            role: "AXComboBox",
+            label: "",
+            value: nil,
+            enabled: true,
+            focused: false,
+            rect: RectDTO(x: 340, y: 260, w: 320, h: 26),
+            depth: 2
+        ))
+        // Continue button (even when initially disabled before email entry)
+        nodes.append(RawAXNode(
+            id: continueBtnId,
+            role: "AXButton",
+            label: "Continue",
+            enabled: false,
+            rect: RectDTO(x: 560, y: 390, w: 96, h: 30),
+            depth: 2,
+            actions: ["AXPress"]
+        ))
+        nodes.append(RawAXNode(
+            id: cancelBtnId,
+            role: "AXButton",
+            label: "Cancel",
+            enabled: true,
+            rect: RectDTO(x: 450, y: 390, w: 96, h: 30),
+            depth: 2,
+            actions: ["AXPress"]
+        ))
+        nodes.append(RawAXNode(
+            id: sheetHeadingId,
+            role: "AXStaticText",
+            label: "",
+            value: "Enter your email address",
+            enabled: true,
+            rect: RectDTO(x: 340, y: 180, w: 300, h: 22),
+            depth: 2
+        ))
+        // Sheet control slightly overhanging a compact parent window must not suffer viewport penalty
+        nodes.append(RawAXNode(
+            id: overhangingBtnId,
+            role: "AXButton",
+            label: "Sign In",
+            enabled: true,
+            rect: RectDTO(x: 340, y: 820, w: 120, h: 32),
+            depth: 2,
+            actions: ["AXPress"]
+        ))
+
+        let sheetIds: Set<Int> = [
+            sheetWrapperId, emailFieldId, serverComboId,
+            continueBtnId, cancelBtnId, sheetHeadingId, overhangingBtnId,
+        ]
+        let pruned = AXPruner.prune(
+            nodes: nodes,
+            windowRect: windowRect,
+            goal: nil,
+            maxElements: 40,
+            sheetNodeIds: sheetIds
+        )
+
+        XCTAssertEqual(pruned.items.count, 40)
+        // Outer AXSheet wrapper is not emitted as an element
+        XCTAssertFalse(pruned.items.contains { $0.node.id == sheetWrapperId })
+        // Every interactive and text control inside the modal sheet survives the 40-element cap
+        let keptIds = Set(pruned.items.map { $0.node.id })
+        XCTAssertTrue(keptIds.contains(emailFieldId), "Empty modal sheet email AXTextField must survive")
+        XCTAssertTrue(keptIds.contains(serverComboId), "Empty modal sheet AXComboBox must survive")
+        XCTAssertTrue(keptIds.contains(continueBtnId), "Modal sheet Continue button must survive even when disabled")
+        XCTAssertTrue(keptIds.contains(cancelBtnId), "Modal sheet Cancel button must survive")
+        XCTAssertTrue(keptIds.contains(sheetHeadingId), "Modal sheet static prompt must survive")
+        XCTAssertTrue(keptIds.contains(overhangingBtnId), "Overhanging modal sheet button must survive")
+
+        let headingDTO = try XCTUnwrap(pruned.items.first(where: { $0.node.id == sheetHeadingId })?.dto)
+        XCTAssertEqual(headingDTO.label, "Enter your email address")
+
+        let continueDTO = try XCTUnwrap(pruned.items.first(where: { $0.node.id == continueBtnId })?.dto)
+        let bgDTO = try XCTUnwrap(pruned.items.first(where: { $0.node.id <= 50 })?.dto)
+        XCTAssertGreaterThan(continueDTO.score, bgDTO.score, "Modal sheet controls must outrank background window controls")
+    }
+
+    func testFinderSidebarItemsAndContentElementsAreNotPruned() throws {
+        let windowRect = RectDTO(x: 100, y: 60, w: 1200, h: 760)
+
+        // 1. Sidebar container detection matches Finder sidebar by description OR left-pane geometry, not main content outline
+        XCTAssertTrue(AXReader.isSidebarContainer(
+            role: "AXOutline",
+            label: "sidebar",
+            rect: RectDTO(x: 100, y: 110, w: 210, h: 700),
+            windowRect: windowRect
+        ))
+        XCTAssertTrue(AXReader.isSidebarContainer(
+            role: "AXOutline",
+            label: "",
+            rect: RectDTO(x: 108, y: 110, w: 200, h: 700),
+            windowRect: windowRect
+        ))
+        XCTAssertFalse(AXReader.isSidebarContainer(
+            role: "AXOutline",
+            label: "list view",
+            rect: RectDTO(x: 320, y: 110, w: 980, h: 700),
+            windowRect: windowRect
+        ))
+
+        // 2. Empty structural AXRow / AXCell wrappers collapse while labelled / pressable / openable rows survive
+        XCTAssertTrue(AXReader.isCollapsibleWrapperContainer(
+            role: "AXRow", label: "", value: nil, domId: nil, focused: false, actions: []
+        ))
+        XCTAssertTrue(AXReader.isCollapsibleWrapperContainer(
+            role: "AXCell", label: "", value: nil, domId: nil, focused: false, actions: []
+        ))
+        XCTAssertFalse(AXReader.isCollapsibleWrapperContainer(
+            role: "AXRow", label: "Downloads", value: nil, domId: nil, focused: false, actions: []
+        ))
+        XCTAssertFalse(AXReader.isCollapsibleWrapperContainer(
+            role: "AXRow", label: "", value: "Recents", domId: nil, focused: false, actions: []
+        ))
+        XCTAssertFalse(AXReader.isCollapsibleWrapperContainer(
+            role: "AXGroup", label: "", value: nil, domId: nil, focused: false, actions: ["AXOpen"]
+        ))
+
+        // 3. Build a realistic Finder window: 45 content files/buttons + 6 Finder sidebar items
+        var nodes: [RawAXNode] = []
+        for i in 1...12 {
+            nodes.append(RawAXNode(
+                id: i,
+                role: "AXButton",
+                label: "Toolbar \(i)",
+                rect: RectDTO(x: Double(120 + i * 70), y: 75, w: 60, h: 28),
+                depth: 2,
+                actions: ["AXPress"]
+            ))
+        }
+        for i in 1...35 {
+            nodes.append(RawAXNode(
+                id: 100 + i,
+                role: "AXTextField",
+                label: "",
+                value: "Document_\(i).pdf",
+                rect: RectDTO(x: 340, y: Double(120 + i * 24), w: 280, h: 20),
+                depth: 5
+            ))
+        }
+        // Finder Icon View item represented as AXGroup with AXOpen action
+        let iconFileId = 199
+        nodes.append(RawAXNode(
+            id: iconFileId,
+            role: "AXGroup",
+            label: "PitchDeck.key",
+            rect: RectDTO(x: 420, y: 200, w: 96, h: 96),
+            depth: 4,
+            actions: ["AXOpen", "AXShowMenu"]
+        ))
+
+        // Finder sidebar AXOutline + items (mix of AXStaticText, AXTextField, AXRow with empty label & value set)
+        let sidebarOutlineId = 300
+        nodes.append(RawAXNode(
+            id: sidebarOutlineId,
+            role: "AXOutline",
+            label: "sidebar",
+            rect: RectDTO(x: 105, y: 115, w: 200, h: 680),
+            depth: 3,
+            childCount: 6
+        ))
+        let sidebarEntries: [(id: Int, role: String, label: String, value: String?)] = [
+            (301, "AXStaticText", "", "Recents"),
+            (302, "AXStaticText", "", "Applications"),
+            (303, "AXTextField", "", "Desktop"),
+            (304, "AXTextField", "", "Documents"),
+            (305, "AXRow", "", "Downloads"),
+            (306, "AXStaticText", "", "Trash"),
+        ]
+        var sidebarIds: Set<Int> = [sidebarOutlineId]
+        for (idx, item) in sidebarEntries.enumerated() {
+            sidebarIds.insert(item.id)
+            nodes.append(RawAXNode(
+                id: item.id,
+                role: item.role,
+                label: item.label,
+                value: item.value,
+                enabled: true,
+                rect: RectDTO(x: 120, y: Double(140 + idx * 28), w: 160, h: 22),
+                depth: 6
+            ))
+        }
+
+        let pruned = AXPruner.prune(
+            nodes: nodes,
+            windowRect: windowRect,
+            goal: nil,
+            maxElements: 40,
+            sidebarNodeIds: sidebarIds
+        )
+
+        XCTAssertEqual(pruned.items.count, 40)
+        let labels = Set(pruned.items.map { $0.dto.label })
+        for expected in ["Recents", "Applications", "Desktop", "Documents", "Downloads", "Trash"] {
+            XCTAssertTrue(labels.contains(expected), "Finder sidebar item '\(expected)' must survive 40-element pruning; got \(labels)")
+        }
+        XCTAssertTrue(pruned.items.contains { $0.node.id == sidebarOutlineId }, "Finder sidebar AXOutline must survive")
+
+        // Verify goal matching finds Finder Icon View AXGroup with AXOpen action
+        let iconGoalPruned = AXPruner.prune(
+            nodes: nodes,
+            windowRect: windowRect,
+            goal: "open PitchDeck",
+            maxElements: 40,
+            sidebarNodeIds: sidebarIds
+        )
+        XCTAssertTrue(iconGoalPruned.items.contains { $0.node.id == iconFileId }, "Finder AXGroup with AXOpen must not be pruned")
+    }
+
     // MARK: - 4. TimerManager, PowerGuard, NetworkMonitor & UDS NDJSON RPC Server
 
     func testPowerGuardAndTimerManager() {

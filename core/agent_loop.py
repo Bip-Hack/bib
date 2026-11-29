@@ -63,7 +63,9 @@ __all__ = [
 
 DEFAULT_MAX_ITERATIONS = 4
 DEFAULT_WALL_CLOCK_CAP_SEC = 12.0
-DEFAULT_SETTLE_SEC = 0.45
+DEFAULT_SETTLE_SEC = 0.35
+ADAPTIVE_SETTLE_FIRST_POLL_SEC = 0.06
+ADAPTIVE_SETTLE_POLL_SEC = 0.10
 MAX_LOOP_CONTEXT_CHARS = 180
 
 NAVIGATION_TOOLS: frozenset[str] = frozenset({"open_app", "open_url", "click"})
@@ -403,6 +405,42 @@ _RECOVERABLE_ERROR_PATTERNS: tuple[re.Pattern[str], ...] = (
 )
 
 
+_PHANTOM_REF_ERROR_RE = re.compile(
+    r"(?:\bunknown\s+element\s+ref\b|\bnot\s+present\s+in\s+the\s+active\s+screen\s+snapshot\b|\bnot\s+in\s+snapshot\b)",
+    re.I,
+)
+_REF_TARGET_TOOLS: frozenset[str] = frozenset({"click", "type_text"})
+
+
+def _is_phantom_ref_error(tool: str, detail: str) -> bool:
+    """Return True if a click/type_text failure indicates a non-existent snapshot ref."""
+    if tool not in _REF_TARGET_TOOLS:
+        return False
+    return bool(_PHANTOM_REF_ERROR_RE.search(detail or ""))
+
+
+def _is_ref_in_snapshot(ref: str, screen: ScreenSnapshot) -> bool:
+    """Return True if `ref` exists in `screen.elements`."""
+    clean_ref = ref.strip()
+    if not clean_ref or not screen.elements:
+        return False
+    return any(el.ref == clean_ref for el in screen.elements)
+
+
+def _screen_fingerprint(
+    screen: ScreenSnapshot,
+) -> tuple[str, str, str, int, tuple[tuple[str, str, str], ...]]:
+    """Lightweight fingerprint of a ScreenSnapshot to detect UI state transitions."""
+    elem_sig = tuple((el.ref, el.role, el.title) for el in screen.elements[:32])
+    return (
+        screen.front_app.strip().lower(),
+        screen.window_title.strip(),
+        screen.active_url.strip(),
+        len(screen.elements),
+        elem_sig,
+    )
+
+
 def is_recoverable_error(tool: str, detail: str, status: str = "error") -> bool:
     """Return True if a failed tool call can plausibly recover after a screen refresh / replan."""
     norm_status = status.strip().lower()
@@ -701,18 +739,27 @@ def needs_multi_step(
     succeeded_tools_after: set[str] = set()
     unrecovered_recoverable = False
     unrecovered_fatal = False
+    unrecovered_phantom_refs = 0
+    saw_later_success = False
     for r in reversed(records):
         if r.ok:
             succeeded_tools_after.add(r.tool)
+            saw_later_success = True
         elif r.recovered or bool(
             _RECOVERY_EQUIVALENT_TOOLS.get(r.tool, frozenset({r.tool})) & succeeded_tools_after
         ):
             continue
         else:
+            if not saw_later_success and _is_phantom_ref_error(r.tool, r.detail):
+                unrecovered_phantom_refs += 1
             if r.recoverable or is_recoverable_error(r.tool, r.detail, r.status):
                 unrecovered_recoverable = True
             else:
                 unrecovered_fatal = True
+
+    # Phantom-ref circuit breaker: stop after at most 1 retry on repeated unknown refs.
+    if unrecovered_phantom_refs >= 2:
+        return False
 
     if unrecovered_recoverable:
         return True
@@ -2128,6 +2175,7 @@ class AgentLoop:
         wall_clock_cap_sec: float = DEFAULT_WALL_CLOCK_CAP_SEC,
         settle_sec: float = DEFAULT_SETTLE_SEC,
         enable_deterministic_recovery: bool = True,
+        adaptive_settle: bool | None = None,
     ) -> None:
         if max_iterations < 1:
             raise ValueError("max_iterations must be >= 1")
@@ -2140,12 +2188,14 @@ class AgentLoop:
         self._execute_step_fn = execute_step_fn
         self._refresh_screen_fn = refresh_screen_fn
         self._on_progress_fn = on_progress_fn
+        self._custom_sleep_fn = sleep_fn is not None
         self._sleep_fn: SleepFn = sleep_fn or asyncio.sleep
         self._clock_fn: ClockFn = clock_fn or time.monotonic
         self.max_iterations = int(max_iterations)
         self.wall_clock_cap_sec = float(wall_clock_cap_sec)
         self.settle_sec = float(settle_sec)
         self.enable_deterministic_recovery = bool(enable_deterministic_recovery)
+        self._adaptive_settle_override = adaptive_settle
 
     async def _emit_progress(
         self,
@@ -2174,6 +2224,43 @@ class AgentLoop:
         if refreshed is None:
             return current
         return ScreenSnapshot.from_any(refreshed)
+
+    async def _adaptive_settle(
+        self,
+        refresh_fn: RefreshScreenFn | None,
+        sleep_fn: SleepFn,
+        baseline: ScreenSnapshot,
+        *,
+        use_adaptive: bool = True,
+        max_settle_sec: float | None = None,
+    ) -> ScreenSnapshot:
+        """Poll `refresh_fn` adaptively (0.06s, then 0.10s up to `settle_sec`) until UI changes."""
+        cap = self.settle_sec if max_settle_sec is None else max(0.0, float(max_settle_sec))
+        if cap <= 0.0:
+            return await self._refresh_screen(refresh_fn, baseline)
+        if refresh_fn is None:
+            await sleep_fn(cap)
+            return baseline
+        if not use_adaptive:
+            await sleep_fn(cap)
+            return await self._refresh_screen(refresh_fn, baseline)
+
+        baseline_fp = _screen_fingerprint(baseline)
+        latest = baseline
+        elapsed = 0.0
+        first_poll = True
+        while elapsed < cap - 1e-9:
+            step_delay = ADAPTIVE_SETTLE_FIRST_POLL_SEC if first_poll else ADAPTIVE_SETTLE_POLL_SEC
+            first_poll = False
+            wait = min(step_delay, cap - elapsed)
+            if wait <= 1e-9:
+                break
+            await sleep_fn(round(wait, 6))
+            elapsed += wait
+            latest = await self._refresh_screen(refresh_fn, latest)
+            if _screen_fingerprint(latest) != baseline_fp:
+                return latest
+        return latest
 
     def _update_context_front_app(self, base_context: str, screen: ScreenSnapshot) -> str:
         """Keep `front_app=...` in base_context consistent when refreshed screen changes app."""
@@ -2210,6 +2297,12 @@ class AgentLoop:
 
         t_start = self._clock_fn()
         current_screen = ScreenSnapshot.from_any(screen)
+        screen_observed = (screen is not None) or (active_refresh_fn is not None)
+        if self._adaptive_settle_override is not None:
+            use_adaptive = self._adaptive_settle_override
+        else:
+            custom_sleep_supplied = (sleep_fn is not None) or self._custom_sleep_fn
+            use_adaptive = (not custom_sleep_supplied) or (self.settle_sec == DEFAULT_SETTLE_SEC)
 
         # 0. Direct < 1 ms local screen reader for pure screen-reading questions.
         direct_answer = summarize_screen_for_question(
@@ -2248,12 +2341,14 @@ class AgentLoop:
         timed_out = False
         iterations_run = 0
 
-        # Duplicate / infinite-loop tracking.
+        # Duplicate / infinite-loop & phantom-ref tracking.
         attempt_counts: dict[tuple[str, str], int] = {}
         failed_at_step: dict[tuple[str, str], int] = {}
         succeeded_fps: set[tuple[str, str]] = set()
         last_state_change_step = 0
         last_error: str | None = None
+        phantom_ref_failures = 0
+        phantom_ref_refreshed = False
 
         for iteration in range(1, self.max_iterations + 1):
             # Wall-clock cap check before starting iteration 2+.
@@ -2315,11 +2410,19 @@ class AgentLoop:
             if plan_outcome.plain_text:
                 last_plain_text = plan_outcome.plain_text
 
-            # Filter out known-invalid tool names and duplicate / looping calls.
+            # Filter out known-invalid tool names, phantom refs, and duplicate / looping calls.
             raw_calls = [c for c in plan_outcome.tool_calls if c.name in TOOL_NAMES]
             candidate_calls: list[ParsedToolCall] = []
             blocked_by_duplicate = False
+            blocked_by_phantom_ref = False
             for call in raw_calls:
+                if (
+                    phantom_ref_failures >= 1
+                    and call.name in _REF_TARGET_TOOLS
+                    and not _is_ref_in_snapshot(str(call.arguments.get("ref", "")), current_screen)
+                ):
+                    blocked_by_phantom_ref = True
+                    continue
                 fp = canonical_action_fingerprint(call.name, call.arguments)
                 if fp in failed_at_step and last_state_change_step <= failed_at_step[fp]:
                     blocked_by_duplicate = True
@@ -2349,14 +2452,22 @@ class AgentLoop:
                     if recovery_calls:
                         candidate_calls = recovery_calls
                         blocked_by_duplicate = False
+                        blocked_by_phantom_ref = False
 
             if not candidate_calls:
-                stop_reason = "duplicate_guard" if blocked_by_duplicate else "no_more_actions"
+                if blocked_by_phantom_ref:
+                    stop_reason = "phantom_ref_circuit_breaker"
+                elif blocked_by_duplicate:
+                    stop_reason = "duplicate_guard"
+                else:
+                    stop_reason = "no_more_actions"
                 break
 
             total_hint = max(len(clauses), len(steps) + len(candidate_calls), 1)
             batch_had_nav = False
+            batch_had_state_change = False
             batch_had_recoverable_err = False
+            refreshed_in_batch = False
             stop_now = False
 
             for idx_in_batch, call in enumerate(candidate_calls):
@@ -2415,19 +2526,46 @@ class AgentLoop:
                                 prev.recovered = True
                     if call.name in STATE_CHANGING_TOOLS:
                         last_state_change_step = step_idx
+                        batch_had_state_change = True
+                        phantom_ref_failures = 0
+                        phantom_ref_refreshed = False
                     if call.name in NAVIGATION_TOOLS:
                         batch_had_nav = True
 
-                    # Intra-batch settle + AX refresh when a navigation step precedes another step.
+                    # Intra-batch adaptive settle + AX refresh when a nav step precedes another step.
                     if idx_in_batch + 1 < len(candidate_calls) and call.name in NAVIGATION_TOOLS:
-                        if self.settle_sec > 0:
-                            await active_sleep_fn(self.settle_sec)
-                        current_screen = await self._refresh_screen(
-                            active_refresh_fn, current_screen
+                        current_screen = await self._adaptive_settle(
+                            active_refresh_fn,
+                            active_sleep_fn,
+                            current_screen,
+                            use_adaptive=use_adaptive,
                         )
+                        if active_refresh_fn is not None:
+                            screen_observed = True
                 else:
                     failed_at_step[fp] = step_idx
                     last_error = rec.detail or f"{call.name} failed"
+                    is_phantom_err = _is_phantom_ref_error(call.name, rec.detail) or (
+                        call.name in _REF_TARGET_TOOLS
+                        and screen_observed
+                        and not current_screen.elements
+                        and "element not found" in rec.detail.lower()
+                    )
+                    if is_phantom_err:
+                        phantom_ref_failures += 1
+                        if phantom_ref_refreshed:
+                            stop_reason = "phantom_ref_circuit_breaker"
+                            stop_now = True
+                            break
+                        current_screen = await self._refresh_screen(
+                            active_refresh_fn, current_screen
+                        )
+                        if active_refresh_fn is not None:
+                            screen_observed = True
+                        phantom_ref_refreshed = True
+                        refreshed_in_batch = True
+                        batch_had_recoverable_err = True
+                        break
                     if rec.recoverable:
                         batch_had_recoverable_err = True
                         # Break inner batch so we refresh AX screen before planning recovery.
@@ -2453,11 +2591,21 @@ class AgentLoop:
                 timed_out = True
                 break
 
-            # Observe phase before next iteration: settle after navigation, then refresh AX screen.
-            if batch_had_nav and self.settle_sec > 0:
-                await active_sleep_fn(self.settle_sec)
-            if batch_had_nav or batch_had_recoverable_err or active_refresh_fn is not None:
-                current_screen = await self._refresh_screen(active_refresh_fn, current_screen)
+            # Observe phase before next iteration: adaptive settle after state changes, then refresh.
+            if not refreshed_in_batch:
+                if (batch_had_nav or batch_had_state_change) and self.settle_sec > 0:
+                    current_screen = await self._adaptive_settle(
+                        active_refresh_fn,
+                        active_sleep_fn,
+                        current_screen,
+                        use_adaptive=use_adaptive,
+                    )
+                    if active_refresh_fn is not None:
+                        screen_observed = True
+                elif batch_had_nav or batch_had_recoverable_err or active_refresh_fn is not None:
+                    current_screen = await self._refresh_screen(active_refresh_fn, current_screen)
+                    if active_refresh_fn is not None:
+                        screen_observed = True
 
         # Compute final status and honest spoken acknowledgement.
         awaiting_confirm = any(r.status == "confirm_required" for r in steps)
@@ -2488,7 +2636,13 @@ class AgentLoop:
         else:
             final_status = "error"
 
-        if not steps and last_plain_text:
+        if stop_reason == "phantom_ref_circuit_breaker" and not current_screen.elements:
+            app_name = strip_invisible_and_control(current_screen.front_app or "")
+            if app_name and app_name.lower() != "unknown":
+                spoken_ack = f"I can't see clickable elements in {app_name} right now."
+            else:
+                spoken_ack = "I can't see clickable elements on screen right now."
+        elif not steps and last_plain_text:
             spoken_ack = last_plain_text
         else:
             spoken_ack = format_honest_outcome(

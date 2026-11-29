@@ -79,7 +79,7 @@ struct HUDPillView: View {
             }
 
             // Active countdown timer badge
-            if let timer = engine.activeTimer, timer.state == "running" {
+            if let timer = engine.activeTimer, timer.state == "running", !timer.isExpired(at: now) {
                 pillDivider
                 HStack(spacing: 4) {
                     Image(systemName: "timer")

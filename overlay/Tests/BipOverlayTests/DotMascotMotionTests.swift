@@ -42,7 +42,7 @@ final class DotMascotMotionTests: XCTestCase {
         XCTAssertTrue((0.0...1.0).contains(pose.furRipple.amplitude), file: file, line: line)
         XCTAssertLessThanOrEqual(hypot(pose.look.dx, pose.look.dy), 1.0 + 1e-9, file: file, line: line)
         XCTAssertTrue((0.7...1.45).contains(pose.eyeScale), file: file, line: line)
-        for value in [pose.cross, pose.lidLeft, pose.lidRight, pose.squint, pose.angry, pose.happy, pose.sleepy, pose.smile, pose.frown, pose.mouthWide] {
+        for value in [pose.cross, pose.lidLeft, pose.lidRight, pose.squint, pose.angry, pose.happy, pose.sleepy, pose.dizzy, pose.smile, pose.frown, pose.mouthWide] {
             XCTAssertTrue((0.0...1.0).contains(value), "\(value)", file: file, line: line)
         }
         XCTAssertTrue((0.0...1.35).contains(pose.mouthOpen), file: file, line: line)
@@ -535,5 +535,78 @@ final class DotMascotMotionTests: XCTestCase {
         run(&model, from: start, seconds: 1.0, input: DotMotionInput(mood: .idle)) { _, pose in
             XCTAssertEqual(pose.happy, 0.0, accuracy: 1e-9)
         }
+    }
+
+    func testDragShakeFlungBonkDizzyAndLandingProduceFiniteExpressivePoses() {
+        var model = DotMotionModel(seed: 42)
+        var time = run(&model, from: 0.0, seconds: 0.3, input: DotMotionInput(mood: .idle)).time
+
+        // 1. Shaken drag -> velocity tilt + pendulum lean + high dizzy (> 0.35 triggers spiral eyes!)
+        var peakShakeDizzy = 0.0
+        var peakShakeRipple = 0.0
+        var sawVelocityTilt = false
+        let shakenDrag = DotMotionInput(
+            mood: .idle,
+            behavior: .dragged,
+            velocity: CGVector(dx: 240.0, dy: -80.0),
+            shakeIntensity: 0.85
+        )
+        time = run(&model, from: time, seconds: 0.6, input: shakenDrag) { _, pose in
+            self.assertInBounds(pose)
+            peakShakeDizzy = max(peakShakeDizzy, pose.dizzy)
+            peakShakeRipple = max(peakShakeRipple, pose.furRipple.amplitude)
+            if pose.roll < -0.15 { sawVelocityTilt = true }
+        }.time
+        XCTAssertGreaterThan(peakShakeDizzy, 0.5, "intense drag shaking must drive dizzy > 0.35 for spiral eyes")
+        XCTAssertGreaterThan(peakShakeRipple, 0.5)
+        XCTAssertTrue(sawVelocityTilt)
+
+        // 2. Flung glide + screen-edge bonk -> velocity stretch + jelly squash + stunned blink
+        let flungFast = DotMotionInput(
+            mood: .idle,
+            behavior: .flung,
+            velocity: CGVector(dx: -500.0, dy: 120.0)
+        )
+        let preBonk = run(&model, from: time, seconds: 0.25, input: flungFast) { _, pose in
+            self.assertInBounds(pose)
+        }
+        time = preBonk.time
+        XCTAssertGreaterThan(preBonk.pose.roll, 0.2, "flung leftward must tilt opposite velocity")
+        XCTAssertGreaterThan(preBonk.pose.furWind.dx, 0.5, "fur must stream behind flung direction")
+
+        var bonkMinScaleY = 1.0
+        var bonkBlinked = false
+        let flungBonk = DotMotionInput(
+            mood: .idle,
+            behavior: .flung,
+            velocity: CGVector(dx: 360.0, dy: 90.0),
+            bonkImpulse: 1.0
+        )
+        time = run(&model, from: time, seconds: 0.25, input: flungBonk) { _, pose in
+            self.assertInBounds(pose)
+            bonkMinScaleY = min(bonkMinScaleY, pose.scaleY)
+            if pose.lidLeft < 0.2 { bonkBlinked = true }
+        }.time
+        XCTAssertLessThan(bonkMinScaleY, 0.86, "bonkImpulse must trigger dramatic jelly impact squash")
+        XCTAssertTrue(bonkBlinked, "bonkImpulse must trigger a stunned blink")
+
+        // 3. Dizzy recovery -> non-zero dizzy (> 0.35), finite sway, not at rest
+        var peakDizzyPose = 0.0
+        let dizzyInput = DotMotionInput(mood: .idle, behavior: .dizzy, shakeIntensity: 0.8)
+        time = run(&model, from: time, seconds: 0.8, input: dizzyInput) { _, pose in
+            self.assertInBounds(pose)
+            peakDizzyPose = max(peakDizzyPose, pose.dizzy)
+        }.time
+        XCTAssertGreaterThan(peakDizzyPose, 0.65)
+        XCTAssertFalse(model.isAtRest)
+
+        // 4. Landing bounce -> jelly settle & dizzy clears cleanly
+        var landingSquash = 1.0
+        let settled = run(&model, from: time, seconds: 0.6, input: DotMotionInput(mood: .idle, behavior: .landing)) { _, pose in
+            self.assertInBounds(pose)
+            landingSquash = min(landingSquash, pose.scaleY)
+        }
+        XCTAssertLessThan(landingSquash, 0.88)
+        XCTAssertLessThan(settled.pose.dizzy, 0.1)
     }
 }

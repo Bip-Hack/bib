@@ -21,13 +21,18 @@ from core.camera_and_wallpaper import (
     ACK_SET_WALLPAPER,
     ACK_TAKE_PHOTO,
     ALLOWED_IMAGE_EXTENSIONS,
+    PHOTO_BOOTH_COUNTDOWN_EPERM_CAP_SEC,
     _GET_WALLPAPERS_AS,
+    _SAVE_CLIPBOARD_PNG_AS,
     _SET_DESKTOP_WALLPAPER_AS,
     _SET_WALLPAPER_AS,
     CameraWallpaperIntent,
     WallpaperManager,
+    default_bip_photos_dir,
+    default_photo_search_dirs,
     detect_camera_wallpaper_intent,
     execute_camera_wallpaper_intent,
+    extract_photo_from_photo_booth,
     find_shutter_button_ref,
     validate_image_path,
 )
@@ -927,3 +932,421 @@ def test_camera_and_wallpaper_module_is_sast_clean() -> None:
             val = node.value
             assert not val.startswith("/" + "tmp")
             assert not val.startswith("/private/" + "tmp")
+
+
+# ---------------------------------------------------------------------------
+# 6. macOS Tahoe TCC EPERM Immunity, Depth-2 Scan, Spotlight & Clipboard Tests
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "utterance",
+    [
+        "open latest photo",
+        "open my latest photo",
+        "open the latest photo",
+        "open the latest screenshot",
+        "open my last screenshot",
+        "show latest photo",
+        "open the screenshot",
+        "open latest screenshot",
+    ],
+)
+def test_detect_open_photo_extended_and_screenshot_utterances(utterance: str) -> None:
+    intent = detect_camera_wallpaper_intent(utterance)
+    assert intent is not None
+    assert intent.action == "open_photo"
+    assert intent.target_app == "Preview"
+
+
+def test_take_screenshot_not_hijacked_as_take_photo() -> None:
+    assert detect_camera_wallpaper_intent("take a screenshot") is None
+
+
+def test_default_bip_photos_dir_and_expanded_search_dirs() -> None:
+    home = pathlib.Path.home()
+    assert default_bip_photos_dir() == home / "Pictures" / "Bip"
+    assert default_photo_search_dirs() == (
+        home / "Pictures" / "Bip",
+        home / "Pictures" / "Photo Booth Library" / "Pictures",
+        home / "Pictures" / "Screenshots",
+        home / "Pictures",
+        home / "Desktop",
+        home / "Downloads",
+    )
+
+
+def test_find_newest_photo_depth2_skips_bundles_and_handles_eperm(
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    state_dir = tmp_path / "state"
+    eperm_dir = tmp_path / "Photo Booth Library" / "Pictures"
+    eperm_dir.mkdir(parents=True)
+    pics_dir = tmp_path / "Pictures"
+    pics_dir.mkdir()
+
+    # Depth 0, 1, 2, 3 files
+    d0 = _make_image(pics_dir / "d0.jpg")
+    d1 = _make_image(pics_dir / "trip" / "d1.png")
+    d2 = _make_image(pics_dir / "trip" / "berlin" / "d2.jpg")
+    d3 = _make_image(pics_dir / "trip" / "berlin" / "too_deep" / "d3.jpg")
+
+    # Excluded subdirs should never be scanned even if newer
+    bundle_photo = _make_image(pics_dir / "MyLib.photoslibrary" / "newest_bundle.jpg")
+    pb_bundle_photo = _make_image(pics_dir / "Old.photoboothlibrary" / "newest_pb.jpg")
+    nm_photo = _make_image(pics_dir / "node_modules" / "icon.png")
+    hidden_photo = _make_image(pics_dir / ".git" / "hidden.png")
+    venv_photo = _make_image(pics_dir / ".venv" / "pkg.png")
+
+    now = time.time()
+    os.utime(d0, (now - 100, now - 100))
+    os.utime(d1, (now - 50, now - 50))
+    os.utime(d2, (now - 10, now - 10))
+    os.utime(d3, (now + 500, now + 500))
+    for skipped in (bundle_photo, pb_bundle_photo, nm_photo, hidden_photo, venv_photo):
+        os.utime(skipped, (now + 900, now + 900))
+
+    real_scandir = os.scandir
+
+    def flaky_scandir(path: Any) -> Any:
+        if pathlib.Path(path) == eperm_dir:
+            raise PermissionError(1, "Operation not permitted", str(path))
+        return real_scandir(path)
+
+    monkeypatch.setattr(os, "scandir", flaky_scandir)
+
+    wm = WallpaperManager(state_dir=state_dir, allowed_roots=[tmp_path])
+    newest = wm.find_newest_photo(search_dirs=[eperm_dir, pics_dir])
+    assert newest == d2.resolve()
+
+
+def test_find_newest_photo_spotlight_fallback_strict_dirs_and_validation(
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    state_dir = tmp_path / "state"
+    pictures = tmp_path / "Pictures"
+    desktop = tmp_path / "Desktop"
+    downloads = tmp_path / "Downloads"
+    outside = tmp_path / "code"
+    for d in (pictures, desktop, downloads, outside):
+        d.mkdir(parents=True, exist_ok=True)
+
+    # Create a deeply nested photo (depth 4 -> missed by bounded depth-2 dir scan, found by Spotlight)
+    deep_dl = _make_image(downloads / "a" / "b" / "c" / "d" / "spotlight_found.png")
+    older_pic = _make_image(pictures / "a" / "b" / "c" / "d" / "older.jpg")
+    bundle_img = _make_image(pictures / "Photos.photoslibrary" / "originals" / "bundle.jpg")
+    outside_img = _make_image(outside / "cache_img.png")
+    bad_ext = _make_image(downloads / "notes.txt")
+
+    now = time.time()
+    os.utime(older_pic, (now - 60, now - 60))
+    os.utime(deep_dl, (now - 5, now - 5))
+    os.utime(bundle_img, (now + 100, now + 100))
+    os.utime(outside_img, (now + 200, now + 200))
+
+    queried_dirs: list[str] = []
+
+    def fake_mdfind(
+        onlyin_dir: pathlib.Path,
+        *,
+        timeout: float = 3.0,
+    ) -> tuple[int, str, str]:
+        assert timeout > 0
+        queried_dirs.append(str(onlyin_dir))
+        if onlyin_dir == pictures.resolve():
+            return (0, f"{older_pic}\n{bundle_img}\n{outside_img}\n", "")
+        if onlyin_dir == downloads.resolve():
+            return (0, f"{deep_dl}\n{bad_ext}\n", "")
+        return (0, "", "")
+
+    import core.camera_and_wallpaper as cw_mod
+
+    monkeypatch.setattr(cw_mod, "_run_static_mdfind_images", fake_mdfind)
+    monkeypatch.setattr(
+        cw_mod,
+        "default_photo_search_dirs",
+        lambda: (pictures, desktop, downloads),
+    )
+    monkeypatch.setattr(
+        cw_mod,
+        "_default_spotlight_photo_dirs",
+        lambda: (pictures, desktop, downloads),
+    )
+
+    wm = WallpaperManager(state_dir=state_dir, allowed_roots=[tmp_path])
+    found = wm.find_newest_photo()
+    assert found == deep_dl.resolve()
+    assert queried_dirs == [str(pictures.resolve()), str(desktop.resolve()), str(downloads.resolve())]
+
+    # Disabled when use_spotlight=False
+    queried_dirs.clear()
+    assert wm.find_newest_photo(use_spotlight=False) is None
+    assert queried_dirs == []
+
+
+def test_save_clipboard_image_png_and_tiff_conversion_via_sips(tmp_path: pathlib.Path) -> None:
+    state_dir = tmp_path / "state"
+    bip_dir = tmp_path / "Pictures" / "Bip"
+    calls: list[tuple[str, ...]] = []
+    mode = {"fmt": "png"}
+
+    def fake_runner(argv: tuple[str, ...], timeout: float) -> tuple[int, str, str]:
+        calls.append(argv)
+        if argv[0] == "/usr/bin/osascript" and argv[2] == _SAVE_CLIPBOARD_PNG_AS:
+            dst = pathlib.Path(argv[4])
+            if mode["fmt"] == "empty":
+                return (1, "", "No image on clipboard")
+            if mode["fmt"] == "png":
+                dst.write_bytes(b"\x89PNG\r\n\x1a\nfakepng")
+                return (0, "png", "")
+            if mode["fmt"] == "tiff":
+                dst.write_bytes(b"II*\x00faketiff")
+                return (0, "tiff", "")
+        if argv[0] == "/usr/bin/sips":
+            assert argv[1:4] == ("-s", "format", "png")
+            src = pathlib.Path(argv[4])
+            assert src.exists()
+            assert argv[5] == "--out"
+            out_png = pathlib.Path(argv[6])
+            out_png.write_bytes(b"\x89PNG\r\n\x1a\nconverted")
+            return (0, "", "")
+        raise AssertionError(f"Unexpected argv: {argv}")
+
+    wm = WallpaperManager(state_dir=state_dir, runner=fake_runner, allowed_roots=[tmp_path])
+
+    # 1. Direct PNG clipboard save
+    saved_png = wm.save_clipboard_image(dest_dir=bip_dir)
+    assert saved_png is not None
+    assert saved_png.parent == bip_dir.resolve()
+    assert saved_png.name.startswith("bip_photo_")
+    assert saved_png.suffix == ".png"
+    assert stat.S_IMODE(saved_png.stat().st_mode) == 0o600
+
+    # 2. TIFF clipboard fallback converts via /usr/bin/sips and deletes temp .tiff
+    mode["fmt"] = "tiff"
+    saved_from_tiff = wm.save_clipboard_image(dest_dir=bip_dir)
+    assert saved_from_tiff is not None
+    assert saved_from_tiff.read_bytes() == b"\x89PNG\r\n\x1a\nconverted"
+    assert list(bip_dir.glob("*.tiff")) == []
+    assert any(c[0] == "/usr/bin/sips" for c in calls)
+
+    # 3. Empty clipboard returns None cleanly
+    mode["fmt"] = "empty"
+    assert wm.save_clipboard_image(dest_dir=bip_dir) is None
+
+
+@pytest.mark.asyncio
+async def test_take_photo_eperm_photo_booth_extracts_via_clipboard_and_persists(
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    state_dir = tmp_path / "state"
+    pb_dir = tmp_path / "Photo Booth Library" / "Pictures"
+    pb_dir.mkdir(parents=True)
+    bip_dir = tmp_path / "Pictures" / "Bip"
+    bip_dir.mkdir(parents=True)
+
+    real_scandir = os.scandir
+
+    def eperm_pb_scandir(path: Any) -> Any:
+        if pathlib.Path(path) == pb_dir:
+            raise PermissionError(1, "Operation not permitted", str(path))
+        return real_scandir(path)
+
+    monkeypatch.setattr(os, "scandir", eperm_pb_scandir)
+
+    def fake_runner(argv: tuple[str, ...]) -> tuple[int, str, str]:
+        if argv[0] == "/usr/bin/osascript" and argv[2] == _SAVE_CLIPBOARD_PNG_AS:
+            pathlib.Path(argv[4]).write_bytes(b"\x89PNG\r\n\x1a\nberlin-selfie")
+            return (0, "png", "")
+        if argv[0] == "/usr/bin/open":
+            return (0, "", "")
+        raise AssertionError(f"Unexpected argv: {argv}")
+
+    wm = WallpaperManager(state_dir=state_dir, runner=fake_runner, allowed_roots=[tmp_path])
+    tool_calls: list[tuple[str, dict[str, Any]]] = []
+    slept: list[float] = []
+
+    async def fake_exec(tool: str, args: dict[str, Any]) -> dict[str, Any]:
+        tool_calls.append((tool, args))
+        return {"ok": True}
+
+    async def rec_sleep(sec: float) -> None:
+        slept.append(sec)
+
+    intent = detect_camera_wallpaper_intent("take a picture")
+    assert intent is not None
+    res = await execute_camera_wallpaper_intent(
+        intent,
+        execute_tool_fn=fake_exec,
+        wallpaper_manager=wm,
+        sleep_fn=rec_sleep,
+        photo_search_dirs=[pb_dir, bip_dir],
+        photo_wait_timeout_sec=4.5,
+        photo_poll_interval_sec=0.25,
+    )
+
+    assert res["ok"] is True
+    assert res["photo_path"] is not None
+    saved = pathlib.Path(res["photo_path"])
+    assert saved.exists()
+    assert saved.parent == bip_dir.resolve()
+    assert wm.load_last_photo() == saved
+    assert ("press_keys", {"keys": "cmd+c"}) in tool_calls
+    # Polling sleeps capped at <= PHOTO_BOOTH_COUNTDOWN_EPERM_CAP_SEC (3.4s), plus 0.35s open + 0.25s copy
+    poll_sleep_total = sum(slept[1:-1])
+    assert poll_sleep_total <= PHOTO_BOOTH_COUNTDOWN_EPERM_CAP_SEC + 1e-6
+
+    # Subsequent "open the latest photo" resolves immediately from last_photo.json
+    open_intent = detect_camera_wallpaper_intent("open the latest photo")
+    assert open_intent is not None
+    r_open = await execute_camera_wallpaper_intent(
+        open_intent,
+        execute_tool_fn=fake_exec,
+        wallpaper_manager=wm,
+        sleep_fn=_noop_sleep,
+        photo_search_dirs=[pb_dir],
+    )
+    assert r_open["ok"] is True
+    assert r_open["photo_path"] == str(saved)
+
+
+@pytest.mark.asyncio
+async def test_take_photo_eperm_falls_back_to_capture_window_fn_when_clipboard_empty(
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    state_dir = tmp_path / "state"
+    pb_dir = tmp_path / "Photo Booth Library" / "Pictures"
+    pb_dir.mkdir(parents=True)
+    real_scandir = os.scandir
+
+    def eperm_pb_scandir(path: Any) -> Any:
+        if pathlib.Path(path) == pb_dir:
+            raise PermissionError(1, "Operation not permitted", str(path))
+        return real_scandir(path)
+
+    monkeypatch.setattr(os, "scandir", eperm_pb_scandir)
+
+    def empty_clip_runner(argv: tuple[str, ...]) -> tuple[int, str, str]:
+        if argv[0] == "/usr/bin/osascript" and argv[2] == _SAVE_CLIPBOARD_PNG_AS:
+            return (1, "", "No image on clipboard")
+        return (0, "", "")
+
+    wm = WallpaperManager(state_dir=state_dir, runner=empty_clip_runner, allowed_roots=[tmp_path])
+
+    async def fake_exec(tool: str, args: dict[str, Any]) -> dict[str, Any]:
+        return {"ok": True}
+
+    async def fake_capture() -> bytes:
+        return b"\x89PNG\r\n\x1a\nwindow-capture-bytes"
+
+    intent = detect_camera_wallpaper_intent("take a photo")
+    assert intent is not None
+    res = await execute_camera_wallpaper_intent(
+        intent,
+        execute_tool_fn=fake_exec,
+        wallpaper_manager=wm,
+        sleep_fn=_noop_sleep,
+        photo_search_dirs=[pb_dir],
+        photo_wait_timeout_sec=0.25,
+        capture_window_fn=fake_capture,
+    )
+
+    assert res["ok"] is True
+    assert res["photo_path"] is not None
+    saved = pathlib.Path(res["photo_path"])
+    assert saved.read_bytes() == b"\x89PNG\r\n\x1a\nwindow-capture-bytes"
+    assert wm.load_last_photo() == saved
+
+
+@pytest.mark.asyncio
+async def test_open_photo_extracts_from_running_photo_booth_via_clipboard_and_capture(
+    tmp_path: pathlib.Path,
+) -> None:
+    empty_dir = tmp_path / "empty"
+    empty_dir.mkdir()
+
+    # Case A: Photo Booth is front_app -> cmd+c -> save_clipboard_image -> opens in Preview
+    def clip_runner(argv: tuple[str, ...]) -> tuple[int, str, str]:
+        if argv[0] == "/usr/bin/osascript" and argv[2] == _SAVE_CLIPBOARD_PNG_AS:
+            pathlib.Path(argv[4]).write_bytes(b"\x89PNG\r\n\x1a\nfrom-pb-clipboard")
+            return (0, "png", "")
+        if argv[0] == "/usr/bin/open":
+            return (0, "", "")
+        return (1, "", "")
+
+    wm_a = WallpaperManager(state_dir=tmp_path / "state_a", runner=clip_runner, allowed_roots=[tmp_path])
+    calls_a: list[tuple[str, dict[str, Any]]] = []
+
+    async def exec_a(tool: str, args: dict[str, Any]) -> dict[str, Any]:
+        calls_a.append((tool, args))
+        return {"ok": True}
+
+    async def refresh_pb_front() -> dict[str, Any]:
+        return {"front_app": "Photo Booth", "elements": []}
+
+    open_intent = detect_camera_wallpaper_intent("open latest photo")
+    assert open_intent is not None
+    res_a = await execute_camera_wallpaper_intent(
+        open_intent,
+        execute_tool_fn=exec_a,
+        wallpaper_manager=wm_a,
+        refresh_screen_fn=refresh_pb_front,
+        sleep_fn=_noop_sleep,
+        photo_search_dirs=[empty_dir],
+    )
+    assert res_a["ok"] is True
+    assert res_a["photo_path"] is not None
+    assert ("press_keys", {"keys": "cmd+c"}) in calls_a
+    assert wm_a.load_last_photo() == pathlib.Path(res_a["photo_path"])
+
+    # Case B: Photo Booth running in background (pgrep rc=0), clipboard empty -> capture_window_fn
+    empty_dir_b = tmp_path / "empty_b"
+    empty_dir_b.mkdir()
+
+    def bg_pb_runner(argv: tuple[str, ...]) -> tuple[int, str, str]:
+        if argv[0] == "/usr/bin/pgrep":
+            return (0, "12345", "")
+        if argv[0] == "/usr/bin/osascript" and argv[2] == _SAVE_CLIPBOARD_PNG_AS:
+            return (1, "", "No image on clipboard")
+        if argv[0] == "/usr/bin/open":
+            return (0, "", "")
+        return (1, "", "")
+
+    wm_b = WallpaperManager(state_dir=tmp_path / "state_b", runner=bg_pb_runner, allowed_roots=[tmp_path])
+    calls_b: list[tuple[str, dict[str, Any]]] = []
+
+    async def exec_b(tool: str, args: dict[str, Any]) -> dict[str, Any]:
+        calls_b.append((tool, args))
+        return {"ok": True}
+
+    async def capture_b() -> dict[str, Any]:
+        return {"png_bytes": b"\x89PNG\r\n\x1a\nbg-pb-capture"}
+
+    res_b = await execute_camera_wallpaper_intent(
+        open_intent,
+        execute_tool_fn=exec_b,
+        wallpaper_manager=wm_b,
+        sleep_fn=_noop_sleep,
+        photo_search_dirs=[empty_dir_b],
+        capture_window_fn=capture_b,
+    )
+    assert res_b["ok"] is True
+    assert res_b["photo_path"] is not None
+    assert ("open_app", {"app": "Photo Booth"}) in calls_b
+    assert ("press_keys", {"keys": "cmd+c"}) in calls_b
+    assert pathlib.Path(res_b["photo_path"]).read_bytes() == b"\x89PNG\r\n\x1a\nbg-pb-capture"
+    assert wm_b.load_last_photo() == pathlib.Path(res_b["photo_path"])
+
+    # Direct helper smoke check
+    extracted = await extract_photo_from_photo_booth(
+        execute_tool_fn=exec_a,
+        wallpaper_manager=wm_a,
+        sleep_fn=_noop_sleep,
+        dest_dir=empty_dir,
+    )
+    assert extracted is not None
+    assert extracted.exists()

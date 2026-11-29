@@ -488,7 +488,9 @@ final class OverlayViewModel {
     }
 
     private func refreshPresentation() {
-        let timer = engine.activeTimer.flatMap { $0.state == "running" ? $0 : nil }
+        let timer = engine.activeTimer.flatMap {
+            ($0.state == "running" && !$0.isExpired(at: now)) ? $0 : nil
+        }
         let next = CompanionPresentation(
             overlayVisible: menu.isOverlayVisible,
             mascotVisible: menu.isMascotVisible(engine: engine),
@@ -529,8 +531,11 @@ final class OverlayViewModel {
                 case .geminiDrag, .crimsonLock:
                     needsHighRate = true
                 default:
+                    let hasLiveTimer = self.engine.activeTimer.map {
+                        $0.state == "running" && !$0.isExpired(at: self.now)
+                    } ?? false
                     needsHighRate = self.engine.activeConfirm != nil
-                        || (self.hudPillEnabled && self.engine.activeTimer?.state == "running")
+                        || (self.hudPillEnabled && hasLiveTimer)
                 }
                 let intervalNs: UInt64
                 if self.behaviorEngine.needsHighFrameRate {
@@ -538,9 +543,9 @@ final class OverlayViewModel {
                 } else if needsHighRate {
                     intervalNs = 33_000_000
                 } else if self.mascot.hasPendingTransitions {
-                    intervalNs = 80_000_000
+                    intervalNs = 50_000_000
                 } else {
-                    intervalNs = 100_000_000
+                    intervalNs = 50_000_000
                 }
                 try? await Task.sleep(nanoseconds: intervalNs)
             }

@@ -48,9 +48,11 @@ __all__ = [
     "CameraWallpaperIntent",
     "WallpaperManager",
     "default_allowed_image_roots",
+    "default_bip_photos_dir",
     "default_photo_search_dirs",
     "detect_camera_wallpaper_intent",
     "execute_camera_wallpaper_intent",
+    "extract_photo_from_photo_booth",
     "find_shutter_button_ref",
     "validate_image_path",
 ]
@@ -64,6 +66,14 @@ CommandRunner = Callable[..., SubprocessResult | subprocess.CompletedProcess[str
 ExecuteToolFn = Callable[[str, dict[str, Any]], Awaitable[Any] | Any]
 RefreshScreenFn = Callable[[], Awaitable[Any] | Any]
 SleepFn = Callable[[float], Awaitable[None]]
+CaptureWindowFn = Callable[
+    [],
+    Awaitable[bytes | pathlib.Path | Mapping[str, Any] | None]
+    | bytes
+    | pathlib.Path
+    | Mapping[str, Any]
+    | None,
+]
 
 # ---------------------------------------------------------------------------
 # Constants
@@ -116,9 +126,27 @@ _SYSTEM_DESKTOP_EXTRA_EXTENSIONS: frozenset[str] = frozenset({".madesktop"})
 
 DEFAULT_OSASCRIPT_TIMEOUT_SEC = 5.0
 DEFAULT_OPEN_TIMEOUT_SEC = 3.0
+DEFAULT_SPOTLIGHT_TIMEOUT_SEC = 3.0
+DEFAULT_SIPS_TIMEOUT_SEC = 5.0
 MAX_UTTERANCE_CHARS = 512
 MAX_SCAN_ENTRIES_PER_DIR = 2000
+MAX_SCAN_DEPTH = 2
 MAX_POLL_ITERATIONS = 30
+PHOTO_BOOTH_COUNTDOWN_EPERM_CAP_SEC = 3.4
+
+_SKIP_SCAN_DIR_NAMES: frozenset[str] = frozenset(
+    {
+        ".git",
+        ".venv",
+        "node_modules",
+        "__pycache__",
+        "photo booth library",
+    }
+)
+_SKIP_SCAN_DIR_SUFFIXES: tuple[str, ...] = (
+    ".photoslibrary",
+    ".photoboothlibrary",
+)
 
 # Spoken acknowledgments
 ACK_OPEN_CAMERA = "Opening Photo Booth!"
@@ -184,11 +212,41 @@ _SET_DESKTOP_WALLPAPER_AS = (
     "end run"
 )
 
+_SAVE_CLIPBOARD_PNG_AS = (
+    "on run argv\n"
+    "    set outPath to item 1 of argv\n"
+    "    try\n"
+    "        set imgData to the clipboard as «class PNGf»\n"
+    '        set fmt to "png"\n'
+    "    on error\n"
+    "        try\n"
+    "            set imgData to the clipboard as TIFF picture\n"
+    '            set fmt to "tiff"\n'
+    "        on error errMsg\n"
+    '            error "No image on clipboard: " & errMsg\n'
+    "        end try\n"
+    "    end try\n"
+    "    set fh to open for access (POSIX file outPath) with write permission\n"
+    "    try\n"
+    "        set eof fh to 0\n"
+    "        write imgData to fh\n"
+    "        close access fh\n"
+    "    on error errMsg\n"
+    "        try\n"
+    "            close access fh\n"
+    "        end try\n"
+    "        error errMsg\n"
+    "    end try\n"
+    "    return fmt\n"
+    "end run"
+)
+
 _ALLOWED_OSASCRIPT_SOURCES: frozenset[str] = frozenset(
     {
         _GET_WALLPAPERS_AS,
         _SET_WALLPAPER_AS,
         _SET_DESKTOP_WALLPAPER_AS,
+        _SAVE_CLIPBOARD_PNG_AS,
     }
 )
 
@@ -233,7 +291,8 @@ _SET_WALLPAPER_RE = re.compile(
     r"|\bput\s+(?:it|this|that|the\s+photo|this\s+photo|that\s+photo|the\s+picture|this\s+picture|that\s+picture|the\s+image)\s+"
     r"(?:on|onto|as)\s+(?:my\s+|the\s+)?desktop(?:\s+(?:wallpaper|background))?\b"
     r"|\bset\s+(?:as\s+)?(?:my\s+|the\s+)?desktop\s+(?:wallpaper|background)\b"
-    r"|\bchange\s+(?:my\s+|the\s+)?(?:desktop\s+)?wallpaper\s+to\s+(?:it|this|that|this\s+photo|this\s+picture|the\s+photo|the\s+picture)\b"
+    r"|\b(?:change|switch|update|set)\s+(?:my\s+|the\s+)?(?:desktop\s+)?(?:wallpaper|background)"
+    r"(?:\s+to\s+(?:it|this|that|this\s+photo|this\s+picture|the\s+photo|the\s+picture|a\s+new\s+(?:one|photo|picture|image)))?\b"
     r")",
     re.IGNORECASE,
 )
@@ -260,13 +319,14 @@ _OPEN_CAMERA_RE = re.compile(
     re.IGNORECASE,
 )
 
-# Open last/captured photo in Preview
+# Open last/captured photo or screenshot in Preview
 _OPEN_PHOTO_RE = re.compile(
     r"(?:"
     r"\b(?:open|show(?:\s+me)?|view|display|preview)\s+"
     r"(?:this|that|the|my)\s+(?:last\s+|latest\s+|newest\s+|recent\s+|captured\s+)?"
-    r"(?:picture|photo|photograph|pic|image|selfie)\b"
-    r"|\b(?:open|show(?:\s+me)?|view)\s+(?:last|latest|newest)\s+(?:picture|photo|pic|image|selfie)\b"
+    r"(?:picture|photo|photograph|pic|image|selfie|screenshot)\b"
+    r"|\b(?:open|show(?:\s+me)?|view|display|preview)\s+(?:last|latest|newest|recent)\s+"
+    r"(?:picture|photo|photograph|pic|image|selfie|screenshot)\b"
     r"|\bopen\s+(?:it|this|that)\s+in\s+preview\b"
     r")",
     re.IGNORECASE,
@@ -581,14 +641,53 @@ def default_allowed_image_roots() -> tuple[pathlib.Path, ...]:
     return tuple(resolved_roots)
 
 
+def default_bip_photos_dir() -> pathlib.Path:
+    """Return Bip's own TCC-safe photos directory (`~/Pictures/Bip`)."""
+    return pathlib.Path.home() / "Pictures" / "Bip"
+
+
 def default_photo_search_dirs() -> tuple[pathlib.Path, ...]:
     """Return ordered directories to scan for newly captured or recent photos."""
     home = pathlib.Path.home()
     return (
+        default_bip_photos_dir(),
         home / "Pictures" / "Photo Booth Library" / "Pictures",
+        home / "Pictures" / "Screenshots",
         home / "Pictures",
         home / "Desktop",
+        home / "Downloads",
     )
+
+
+def _default_spotlight_photo_dirs() -> tuple[pathlib.Path, ...]:
+    """Return strictly bounded user folders eligible for Spotlight image fallback."""
+    home = pathlib.Path.home()
+    return (
+        home / "Pictures",
+        home / "Desktop",
+        home / "Downloads",
+    )
+
+
+def _should_skip_scan_subdir(name: str) -> bool:
+    """Return True if a child directory should be skipped during bounded photo scan."""
+    if not name or name.startswith("."):
+        return True
+    low = name.lower()
+    if low in _SKIP_SCAN_DIR_NAMES:
+        return True
+    return low.endswith(_SKIP_SCAN_DIR_SUFFIXES)
+
+
+def _is_dir_eperm(path: pathlib.Path) -> bool:
+    """Return True if scanning `path` fails with macOS TCC `PermissionError`."""
+    try:
+        with os.scandir(path):
+            return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
 
 
 def _is_within_root(resolved_path: pathlib.Path, root: pathlib.Path) -> bool:
@@ -733,6 +832,91 @@ def _run_static_open_preview(
         )
     except subprocess.TimeoutExpired:
         return (124, "", "open Preview timed out")
+    except OSError as exc:
+        return (1, "", str(exc))
+
+
+def _run_static_sips_to_png(
+    src_path: pathlib.Path,
+    dst_path: pathlib.Path,
+    *,
+    timeout: float = DEFAULT_SIPS_TIMEOUT_SEC,
+) -> SubprocessResult:
+    """Convert an image file to PNG using `/usr/bin/sips` (zero shell)."""
+    try:
+        proc = subprocess.run(
+            [
+                "/usr/bin/sips",
+                "-s",
+                "format",
+                "png",
+                str(src_path),
+                "--out",
+                str(dst_path),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+        return (
+            int(proc.returncode),
+            str(proc.stdout or "").strip(),
+            str(proc.stderr or "").strip(),
+        )
+    except subprocess.TimeoutExpired:
+        return (124, "", "sips timed out")
+    except OSError as exc:
+        return (1, "", str(exc))
+
+
+def _run_static_mdfind_images(
+    onlyin_dir: pathlib.Path,
+    *,
+    timeout: float = DEFAULT_SPOTLIGHT_TIMEOUT_SEC,
+) -> SubprocessResult:
+    """Query Spotlight for images strictly inside `onlyin_dir` (zero shell)."""
+    try:
+        proc = subprocess.run(
+            [
+                "/usr/bin/mdfind",
+                "-onlyin",
+                str(onlyin_dir),
+                'kMDItemContentTypeTree == "public.image"',
+            ],
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+        return (
+            int(proc.returncode),
+            str(proc.stdout or "").strip(),
+            str(proc.stderr or "").strip(),
+        )
+    except subprocess.TimeoutExpired:
+        return (124, "", "mdfind timed out")
+    except OSError as exc:
+        return (1, "", str(exc))
+
+
+def _run_static_pgrep_photo_booth(*, timeout: float = 2.0) -> SubprocessResult:
+    """Check whether Photo Booth is running via `/usr/bin/pgrep -x` (zero shell)."""
+    try:
+        proc = subprocess.run(
+            ["/usr/bin/pgrep", "-x", "Photo Booth"],
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+        return (
+            int(proc.returncode),
+            str(proc.stdout or "").strip(),
+            str(proc.stderr or "").strip(),
+        )
+    except subprocess.TimeoutExpired:
+        return (124, "", "pgrep timed out")
     except OSError as exc:
         return (1, "", str(exc))
 
@@ -1176,14 +1360,187 @@ class WallpaperManager:
         except ValueError:
             return None
 
-    def find_newest_photo(
+    def _resolve_dest_dir(self, dest_dir: pathlib.Path | None) -> pathlib.Path:
+        candidate_raw = default_bip_photos_dir() if dest_dir is None else pathlib.Path(dest_dir)
+        raw_str = os.fspath(candidate_raw)
+        if not raw_str or "\x00" in raw_str or "\n" in raw_str or "\r" in raw_str:
+            raise ValueError("Invalid destination directory path")
+        if ".." in candidate_raw.parts:
+            raise ValueError(f"Path traversal rejected in dest_dir: {raw_str!r}")
+        expanded = candidate_raw.expanduser()
+        if expanded.is_symlink():
+            raise ValueError(f"Refusing symlinked destination directory: {expanded}")
+        resolved = expanded.resolve()
+        if not any(_is_within_root(resolved, root) for root in self._allowed_roots):
+            raise ValueError(f"Destination directory outside allowed roots: {resolved}")
+        resolved.mkdir(parents=True, exist_ok=True)
+        return resolved
+
+    @staticmethod
+    def _allocate_photo_path(resolved_dir: pathlib.Path, *, ext: str = ".png") -> pathlib.Path:
+        suffix = ext.lower() if ext.startswith(".") else f".{ext.lower()}"
+        if suffix not in ALLOWED_IMAGE_EXTENSIONS:
+            raise ValueError(f"Disallowed image extension {suffix!r}")
+        now = time.time()
+        stamp = time.strftime("%Y%m%d_%H%M%S", time.localtime(now))
+        millis = int((now % 1.0) * 1000)
+        base = f"bip_photo_{stamp}_{millis:03d}"
+        candidate = resolved_dir / f"{base}{suffix}"
+        counter = 1
+        while candidate.exists():
+            candidate = resolved_dir / f"{base}_{counter}{suffix}"
+            counter += 1
+        return candidate
+
+    def is_photo_booth_running(self) -> bool:
+        """Return True if the Photo Booth process is currently running."""
+        if self._runner is not None:
+            try:
+                rc, _out, _err = _invoke_custom_runner(
+                    self._runner,
+                    ("/usr/bin/pgrep", "-x", "Photo Booth"),
+                    2.0,
+                )
+                return rc == 0
+            except Exception:
+                return False
+        rc, _out, _err = _run_static_pgrep_photo_booth(timeout=2.0)
+        return rc == 0
+
+    def save_image_bytes(
+        self,
+        image_bytes: bytes,
+        *,
+        dest_dir: pathlib.Path | None = None,
+        ext: str = ".png",
+    ) -> pathlib.Path | None:
+        """Atomically save raw image bytes to `dest_dir` (default `~/Pictures/Bip`)."""
+        if not isinstance(image_bytes, (bytes, bytearray)) or len(image_bytes) == 0:
+            return None
+        resolved_dir = self._resolve_dest_dir(dest_dir)
+        target_path = self._allocate_photo_path(resolved_dir, ext=ext)
+        fd, tmp_name = tempfile.mkstemp(prefix=".bip-img-", dir=str(resolved_dir))
+        tmp_path = pathlib.Path(tmp_name)
+        try:
+            os.chmod(tmp_path, 0o600)
+            with os.fdopen(fd, "wb") as handle:
+                handle.write(image_bytes)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.chmod(tmp_path, 0o600)
+            os.replace(tmp_path, target_path)
+            os.chmod(target_path, 0o600)
+        except Exception:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+            raise
+        return validate_image_path(target_path, allowed_roots=self._allowed_roots)
+
+    def save_clipboard_image(
+        self,
+        dest_dir: pathlib.Path | None = None,
+    ) -> pathlib.Path | None:
+        """Save macOS clipboard PNG/TIFF image cleanly to `dest_dir` (`~/Pictures/Bip`)."""
+        resolved_dir = self._resolve_dest_dir(dest_dir)
+        target_path = self._allocate_photo_path(resolved_dir, ext=".png")
+
+        rc, out, _err = self._run_osascript(_SAVE_CLIPBOARD_PNG_AS, str(target_path))
+        if rc != 0:
+            try:
+                target_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+            return None
+
+        try:
+            if (
+                not target_path.exists()
+                or target_path.is_symlink()
+                or not target_path.is_file()
+                or target_path.stat().st_size == 0
+            ):
+                target_path.unlink(missing_ok=True)
+                return None
+        except OSError:
+            return None
+
+        if out.strip().lower() == "tiff":
+            tiff_path = target_path.with_suffix(".tiff")
+            try:
+                os.replace(target_path, tiff_path)
+                if self._runner is not None:
+                    sips_rc, _sips_out, _sips_err = _invoke_custom_runner(
+                        self._runner,
+                        (
+                            "/usr/bin/sips",
+                            "-s",
+                            "format",
+                            "png",
+                            str(tiff_path),
+                            "--out",
+                            str(target_path),
+                        ),
+                        DEFAULT_SIPS_TIMEOUT_SEC,
+                    )
+                else:
+                    sips_rc, _sips_out, _sips_err = _run_static_sips_to_png(
+                        tiff_path,
+                        target_path,
+                        timeout=DEFAULT_SIPS_TIMEOUT_SEC,
+                    )
+            finally:
+                try:
+                    tiff_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+
+            if sips_rc != 0:
+                try:
+                    target_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+                return None
+
+            try:
+                if (
+                    not target_path.exists()
+                    or target_path.is_symlink()
+                    or not target_path.is_file()
+                    or target_path.stat().st_size == 0
+                ):
+                    target_path.unlink(missing_ok=True)
+                    return None
+            except OSError:
+                return None
+
+        try:
+            os.chmod(target_path, 0o600)
+        except OSError:
+            pass
+
+        try:
+            return validate_image_path(target_path, allowed_roots=self._allowed_roots)
+        except ValueError:
+            try:
+                target_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+            return None
+
+    def _find_newest_photo_via_spotlight(
         self,
         *,
-        search_dirs: Sequence[pathlib.Path] | None = None,
         since_mtime: float = 0.0,
+        spotlight_dirs: Sequence[pathlib.Path] | None = None,
     ) -> pathlib.Path | None:
-        """Scan photo directories (bounded, non-recursive) for the newest allowed image."""
-        dirs = tuple(search_dirs) if search_dirs is not None else default_photo_search_dirs()
+        """Spotlight fallback strictly scoped to ~/Pictures, ~/Desktop, ~/Downloads."""
+        dirs = (
+            tuple(spotlight_dirs)
+            if spotlight_dirs is not None
+            else _default_spotlight_photo_dirs()
+        )
         best_path: pathlib.Path | None = None
         best_mtime: float = float(since_mtime)
 
@@ -1192,32 +1549,137 @@ class WallpaperManager:
                 dir_path = pathlib.Path(directory).expanduser()
                 if not dir_path.exists() or not dir_path.is_dir():
                     continue
-                entries_seen = 0
-                with os.scandir(dir_path) as it:
-                    for entry in it:
-                        entries_seen += 1
-                        if entries_seen > MAX_SCAN_ENTRIES_PER_DIR:
-                            break
-                        if entry.name.startswith("."):
-                            continue
-                        suffix = pathlib.Path(entry.name).suffix.lower()
-                        if suffix not in ALLOWED_IMAGE_EXTENSIONS:
-                            continue
-                        try:
-                            safe_file = validate_image_path(
-                                entry.path,
-                                allowed_roots=self._allowed_roots,
-                            )
-                            st = safe_file.stat()
-                        except (ValueError, OSError):
-                            continue
-                        if since_mtime > 0.0 and st.st_mtime <= since_mtime:
-                            continue
-                        if best_path is None or st.st_mtime > best_mtime:
-                            best_path = safe_file
-                            best_mtime = st.st_mtime
+                resolved_dir = dir_path.resolve()
             except OSError:
                 continue
+
+            if self._runner is not None:
+                rc, out, _err = _invoke_custom_runner(
+                    self._runner,
+                    (
+                        "/usr/bin/mdfind",
+                        "-onlyin",
+                        str(resolved_dir),
+                        'kMDItemContentTypeTree == "public.image"',
+                    ),
+                    DEFAULT_SPOTLIGHT_TIMEOUT_SEC,
+                )
+            else:
+                rc, out, _err = _run_static_mdfind_images(
+                    resolved_dir,
+                    timeout=DEFAULT_SPOTLIGHT_TIMEOUT_SEC,
+                )
+            if rc != 0 or not out:
+                continue
+
+            seen = 0
+            for raw_line in out.splitlines():
+                seen += 1
+                if seen > MAX_SCAN_ENTRIES_PER_DIR:
+                    break
+                candidate_str = raw_line.strip()
+                if not candidate_str:
+                    continue
+                cand_path = pathlib.Path(candidate_str)
+                try:
+                    rel_parts = cand_path.relative_to(resolved_dir).parts
+                except ValueError:
+                    rel_parts = cand_path.parts
+                if any(
+                    _should_skip_scan_subdir(part) for part in rel_parts[:-1]
+                ) or (rel_parts and rel_parts[-1].startswith(".")):
+                    continue
+                if cand_path.suffix.lower() not in ALLOWED_IMAGE_EXTENSIONS:
+                    continue
+                try:
+                    safe_file = validate_image_path(
+                        cand_path,
+                        allowed_roots=self._allowed_roots,
+                    )
+                    if not _is_within_root(safe_file, resolved_dir):
+                        continue
+                    st = safe_file.stat()
+                except (ValueError, OSError):
+                    continue
+                if since_mtime > 0.0 and st.st_mtime <= since_mtime:
+                    continue
+                if best_path is None or st.st_mtime > best_mtime:
+                    best_path = safe_file
+                    best_mtime = st.st_mtime
+
+        return best_path
+
+    def find_newest_photo(
+        self,
+        *,
+        search_dirs: Sequence[pathlib.Path] | None = None,
+        since_mtime: float = 0.0,
+        max_depth: int = MAX_SCAN_DEPTH,
+        use_spotlight: bool = True,
+    ) -> pathlib.Path | None:
+        """Scan photo directories (bounded up to depth 2, TCC-safe) for newest allowed image."""
+        dirs = tuple(search_dirs) if search_dirs is not None else default_photo_search_dirs()
+        depth_limit = max(0, int(max_depth))
+        best_path: pathlib.Path | None = None
+        best_mtime: float = float(since_mtime)
+
+        for directory in dirs:
+            try:
+                root_path = pathlib.Path(directory).expanduser()
+                if not root_path.exists() or not root_path.is_dir():
+                    continue
+            except (PermissionError, OSError):
+                continue
+
+            entries_seen = 0
+            queue: list[tuple[pathlib.Path, int]] = [(root_path, 0)]
+            while queue and entries_seen < MAX_SCAN_ENTRIES_PER_DIR:
+                current_dir, depth = queue.pop(0)
+                try:
+                    with os.scandir(current_dir) as it:
+                        for entry in it:
+                            entries_seen += 1
+                            if entries_seen > MAX_SCAN_ENTRIES_PER_DIR:
+                                break
+                            if entry.name.startswith("."):
+                                continue
+                            try:
+                                is_subdir = entry.is_dir(follow_symlinks=False)
+                            except (PermissionError, OSError):
+                                continue
+                            if is_subdir:
+                                if depth < depth_limit and not _should_skip_scan_subdir(
+                                    entry.name
+                                ):
+                                    queue.append((pathlib.Path(entry.path), depth + 1))
+                                continue
+
+                            suffix = pathlib.Path(entry.name).suffix.lower()
+                            if suffix not in ALLOWED_IMAGE_EXTENSIONS:
+                                continue
+                            try:
+                                safe_file = validate_image_path(
+                                    entry.path,
+                                    allowed_roots=self._allowed_roots,
+                                )
+                                st = safe_file.stat()
+                            except (ValueError, PermissionError, OSError):
+                                continue
+                            if since_mtime > 0.0 and st.st_mtime <= since_mtime:
+                                continue
+                            if best_path is None or st.st_mtime > best_mtime:
+                                best_path = safe_file
+                                best_mtime = st.st_mtime
+                except (PermissionError, OSError):
+                    continue
+
+        if (
+            best_path is None
+            and use_spotlight
+            and self._runner is None
+            and search_dirs is None
+        ):
+            best_path = self._find_newest_photo_via_spotlight(since_mtime=since_mtime)
 
         return best_path
 
@@ -1311,6 +1773,157 @@ async def _run_manager_call(wm: WallpaperManager, fn: Callable[..., Any], *args:
     return await asyncio.to_thread(fn, *args)
 
 
+def _resolve_bip_dest_dir(
+    wm: WallpaperManager,
+    photo_search_dirs: Sequence[pathlib.Path] | None,
+) -> pathlib.Path | None:
+    """Choose `~/Pictures/Bip` on live macOS or an allowed writable test dir in sandboxes."""
+    bip_dir = default_bip_photos_dir()
+    try:
+        bip_resolved = bip_dir.expanduser().resolve()
+        if any(_is_within_root(bip_resolved, root) for root in wm.allowed_roots):
+            return bip_dir
+    except OSError:
+        pass
+    if photo_search_dirs:
+        for directory in photo_search_dirs:
+            try:
+                cand = pathlib.Path(directory).expanduser().resolve()
+                if (
+                    any(_is_within_root(cand, root) for root in wm.allowed_roots)
+                    and not _is_dir_eperm(cand)
+                ):
+                    return cand
+            except OSError:
+                continue
+    try:
+        state_photos = (wm.state_dir / "photos").resolve()
+        if any(_is_within_root(state_photos, root) for root in wm.allowed_roots):
+            return state_photos
+    except OSError:
+        pass
+    return None
+
+
+def _persist_captured_payload(
+    wm: WallpaperManager,
+    payload: Any,
+    *,
+    dest_dir: pathlib.Path | None,
+) -> pathlib.Path | None:
+    """Persist bytes, path, or mapping returned by `capture_window_fn` to `dest_dir`."""
+    if payload is None:
+        return None
+    if isinstance(payload, (bytes, bytearray)):
+        try:
+            return wm.save_image_bytes(bytes(payload), dest_dir=dest_dir, ext=".png")
+        except (ValueError, OSError):
+            return None
+    if isinstance(payload, (pathlib.Path, str)):
+        try:
+            validated = validate_image_path(payload, allowed_roots=wm.allowed_roots)
+        except ValueError:
+            return None
+        try:
+            raw = validated.read_bytes()
+            if raw:
+                return wm.save_image_bytes(
+                    raw,
+                    dest_dir=dest_dir,
+                    ext=validated.suffix.lower() or ".png",
+                )
+        except (ValueError, OSError):
+            return validated
+        return validated
+    if isinstance(payload, Mapping):
+        for key in ("png_bytes", "image_bytes", "bytes", "data"):
+            val = payload.get(key)
+            if isinstance(val, (bytes, bytearray)) and len(val) > 0:
+                return _persist_captured_payload(wm, val, dest_dir=dest_dir)
+        for key in ("path", "photo_path", "file_path"):
+            val = payload.get(key)
+            if isinstance(val, (pathlib.Path, str)) and str(val).strip():
+                return _persist_captured_payload(wm, val, dest_dir=dest_dir)
+    return None
+
+
+async def extract_photo_from_photo_booth(
+    *,
+    execute_tool_fn: ExecuteToolFn,
+    wallpaper_manager: WallpaperManager,
+    tools: list[dict[str, Any]] | None = None,
+    sleep_fn: SleepFn = asyncio.sleep,
+    dest_dir: pathlib.Path | None = None,
+    capture_window_fn: CaptureWindowFn | None = None,
+    activate_photo_booth: bool = False,
+) -> pathlib.Path | None:
+    """Extract the selected Photo Booth photo via Cmd+C clipboard or window capture (TCC-proof)."""
+    tool_log = tools if tools is not None else []
+
+    if activate_photo_booth:
+        open_ok, _open_detail, _ = await _call_tool(
+            execute_tool_fn,
+            "open_app",
+            {"app": "Photo Booth"},
+            tool_log,
+        )
+        if not open_ok:
+            return None
+        await sleep_fn(0.2)
+
+    copy_ok, _copy_detail, _ = await _call_tool(
+        execute_tool_fn,
+        "press_keys",
+        {"keys": "cmd+c"},
+        tool_log,
+    )
+    if copy_ok:
+        await sleep_fn(0.25)
+        try:
+            clipped = await _run_manager_call(
+                wallpaper_manager,
+                wallpaper_manager.save_clipboard_image,
+                dest_dir,
+            )
+        except (ValueError, OSError):
+            clipped = None
+        tool_log.append(
+            {
+                "tool": "save_clipboard_image",
+                "args": {"dest_dir": str(dest_dir) if dest_dir is not None else ""},
+                "ok": clipped is not None,
+                "detail": str(clipped) if clipped is not None else "No image on clipboard",
+            }
+        )
+        if clipped is not None:
+            return clipped
+
+    if capture_window_fn is not None:
+        try:
+            raw_capture = capture_window_fn()
+            if inspect.isawaitable(raw_capture):
+                raw_capture = await raw_capture
+        except Exception:
+            raw_capture = None
+        captured = _persist_captured_payload(
+            wallpaper_manager,
+            raw_capture,
+            dest_dir=dest_dir,
+        )
+        tool_log.append(
+            {
+                "tool": "capture_window",
+                "args": {},
+                "ok": captured is not None,
+                "detail": str(captured) if captured is not None else "Window capture returned empty",
+            }
+        )
+        if captured is not None:
+            return captured
+
+    return None
+
+
 async def execute_camera_wallpaper_intent(
     intent: CameraWallpaperIntent,
     *,
@@ -1321,6 +1934,7 @@ async def execute_camera_wallpaper_intent(
     photo_search_dirs: Sequence[pathlib.Path] | None = None,
     photo_wait_timeout_sec: float = 4.5,
     photo_poll_interval_sec: float = 0.25,
+    capture_window_fn: CaptureWindowFn | None = None,
 ) -> dict[str, Any]:
     """Execute a `CameraWallpaperIntent` end-to-end using Bip tools and `WallpaperManager`."""
     wm = wallpaper_manager if wallpaper_manager is not None else WallpaperManager()
@@ -1344,7 +1958,10 @@ async def execute_camera_wallpaper_intent(
         }
 
     if action == "take_photo":
-        existing_before = wm.find_newest_photo(search_dirs=photo_search_dirs)
+        existing_before = wm.find_newest_photo(
+            search_dirs=photo_search_dirs,
+            use_spotlight=False,
+        )
         before_mtime = 0.0
         if existing_before is not None:
             try:
@@ -1392,6 +2009,14 @@ async def execute_camera_wallpaper_intent(
             )
 
         if not shutter_ok:
+            shutter_ok, shutter_detail, _ = await _call_tool(
+                execute_tool_fn,
+                "press_keys",
+                {"keys": "cmd+t"},
+                tools,
+            )
+
+        if not shutter_ok:
             return {
                 "ok": False,
                 "action": action,
@@ -1401,23 +2026,51 @@ async def execute_camera_wallpaper_intent(
                 "tools": tools,
             }
 
+        effective_dirs = (
+            tuple(photo_search_dirs)
+            if photo_search_dirs is not None
+            else default_photo_search_dirs()
+        )
+        pb_dir_eperm = any(
+            _is_dir_eperm(pathlib.Path(d).expanduser()) for d in effective_dirs
+        )
+
         captured: pathlib.Path | None = None
         poll_interval = max(0.05, float(photo_poll_interval_sec))
         max_wait = max(0.0, float(photo_wait_timeout_sec))
+        if pb_dir_eperm:
+            max_wait = min(max_wait, PHOTO_BOOTH_COUNTDOWN_EPERM_CAP_SEC)
+
         elapsed = 0.0
         polls = 0
         while polls < MAX_POLL_ITERATIONS:
             captured = wm.find_newest_photo(
                 search_dirs=photo_search_dirs,
                 since_mtime=since_mtime,
+                use_spotlight=False,
             )
             if captured is not None:
                 break
             if elapsed >= max_wait:
                 break
-            await sleep_fn(poll_interval)
-            elapsed += poll_interval
+            step_wait = min(poll_interval, max_wait - elapsed)
+            if step_wait <= 0.0:
+                break
+            await sleep_fn(step_wait)
+            elapsed += step_wait
             polls += 1
+
+        if captured is None:
+            bip_dest_dir = _resolve_bip_dest_dir(wm, photo_search_dirs)
+            captured = await extract_photo_from_photo_booth(
+                execute_tool_fn=execute_tool_fn,
+                wallpaper_manager=wm,
+                tools=tools,
+                sleep_fn=sleep_fn,
+                dest_dir=bip_dest_dir,
+                capture_window_fn=capture_window_fn,
+                activate_photo_booth=False,
+            )
 
         saved_path_str: str | None = None
         if captured is not None:
@@ -1442,6 +2095,35 @@ async def execute_camera_wallpaper_intent(
             photo_path = wm.find_newest_photo(search_dirs=photo_search_dirs)
             if photo_path is not None:
                 photo_path = wm.save_last_photo(photo_path)
+
+        if photo_path is None:
+            pb_front = False
+            if refresh_screen_fn is not None:
+                snap = await _call_refresh(refresh_screen_fn)
+                front_app, _ = _extract_elements_and_app(snap)
+                pb_front = _is_photo_booth_front(front_app)
+
+            pb_running = pb_front
+            if not pb_running and (
+                photo_search_dirs is None
+                or wm.uses_custom_runner
+                or capture_window_fn is not None
+            ):
+                pb_running = await _run_manager_call(wm, wm.is_photo_booth_running)
+
+            if pb_running:
+                bip_dest_dir = _resolve_bip_dest_dir(wm, photo_search_dirs)
+                extracted = await extract_photo_from_photo_booth(
+                    execute_tool_fn=execute_tool_fn,
+                    wallpaper_manager=wm,
+                    tools=tools,
+                    sleep_fn=sleep_fn,
+                    dest_dir=bip_dest_dir,
+                    capture_window_fn=capture_window_fn,
+                    activate_photo_booth=not pb_front,
+                )
+                if extracted is not None:
+                    photo_path = wm.save_last_photo(extracted)
 
         if photo_path is None:
             return {

@@ -214,6 +214,7 @@ public struct AXSnapshotResponse: Codable, Equatable, Sendable {
     public let windowId: UInt32?
     public let windowTitle: String
     public let windowRect: RectDTO?
+    public let windowFrame: RectDTO?
     public let activeUrl: String?
     public let elements: [AXElementDTO]
     public let screenLines: [String]
@@ -231,6 +232,7 @@ public struct AXSnapshotResponse: Codable, Equatable, Sendable {
         case windowId = "window_id"
         case windowTitle = "window_title"
         case windowRect = "window_rect"
+        case windowFrame = "window_frame"
         case activeUrl = "active_url"
         case elements
         case screenLines = "screen_lines"
@@ -249,6 +251,7 @@ public struct AXSnapshotResponse: Codable, Equatable, Sendable {
         windowId: UInt32?,
         windowTitle: String,
         windowRect: RectDTO?,
+        windowFrame: RectDTO? = nil,
         activeUrl: String? = nil,
         elements: [AXElementDTO],
         screenLines: [String],
@@ -265,6 +268,7 @@ public struct AXSnapshotResponse: Codable, Equatable, Sendable {
         self.windowId = windowId
         self.windowTitle = windowTitle
         self.windowRect = windowRect
+        self.windowFrame = windowFrame
         self.activeUrl = activeUrl
         self.elements = elements
         self.screenLines = screenLines
@@ -275,6 +279,9 @@ public struct AXSnapshotResponse: Codable, Equatable, Sendable {
         self.quarantinedCount = quarantinedCount
     }
 }
+
+/// Backward-compatible alias for `AXSnapshotResponse`.
+public typealias AXSnapshotDTO = AXSnapshotResponse
 
 /// Standardized tool execution response returned over `execute_tool`.
 public struct ToolExecutionResult: Codable, Equatable, Sendable {

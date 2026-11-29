@@ -1135,6 +1135,160 @@ public enum TargetStabilityChecker {
     }
 }
 
+// MARK: - Scroll Target & Smooth Chunk Planner (Pure, Unit-Tested)
+
+public enum ScrollTargetPlanner {
+    public static let defaultFallbackBounds = CGRect(x: 0, y: 0, width: 1440, height: 900)
+    public static let pixelsPerAmountUnit = 200
+
+    public struct TargetResult: Equatable, Sendable {
+        public let point: CGPoint
+        public let shouldMoveCursor: Bool
+        public let region: String
+
+        public init(point: CGPoint, shouldMoveCursor: Bool, region: String) {
+            self.point = point
+            self.shouldMoveCursor = shouldMoveCursor
+            self.region = region
+        }
+    }
+
+    /// Computes the target screen point and whether the cursor should move for a scroll operation.
+    ///
+    /// - Supported regions:
+    ///   - `"main"` (default): aims at `(0.58, 0.50)` of the window frame (pane x in `[0.30, 0.94]`, y in `[0.12, 0.92]`)
+    ///   - `"sidebar"` / `"left"`: aims at `(0.18, 0.50)` (pane x in `[0.04, 0.34]`, y in `[0.12, 0.92]`)
+    ///   - `"right"`: aims at `(0.78, 0.50)` (pane x in `[0.62, 0.96]`, y in `[0.12, 0.92]`)
+    ///   - `"center"`: aims at `(0.50, 0.50)` (pane x in `[0.20, 0.80]`, y in `[0.12, 0.92]`)
+    /// - Only moves the cursor if `currentCursor` is outside the target pane or an explicit `region` was requested.
+    public static func computeTargetPoint(
+        windowFrame: CGRect?,
+        region: String? = nil,
+        currentCursor: CGPoint? = nil,
+        fallbackBounds: CGRect = defaultFallbackBounds
+    ) -> TargetResult {
+        let frame: CGRect
+        if let wf = windowFrame, TargetStabilityChecker.isValidNonZeroRect(wf) {
+            frame = wf
+        } else if TargetStabilityChecker.isValidNonZeroRect(fallbackBounds) {
+            frame = fallbackBounds
+        } else {
+            frame = defaultFallbackBounds
+        }
+
+        let trimmed = region?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let explicitRegionRequested = (trimmed != nil && !(trimmed?.isEmpty ?? true))
+
+        let normalizedRegion: String
+        let targetFracX: CGFloat
+        let targetFracY: CGFloat
+        let paneMinFracX: CGFloat
+        let paneMaxFracX: CGFloat
+
+        switch trimmed {
+        case "sidebar", "left":
+            normalizedRegion = "sidebar"
+            targetFracX = 0.18
+            targetFracY = 0.50
+            paneMinFracX = 0.04
+            paneMaxFracX = 0.34
+        case "right":
+            normalizedRegion = "right"
+            targetFracX = 0.78
+            targetFracY = 0.50
+            paneMinFracX = 0.62
+            paneMaxFracX = 0.96
+        case "center":
+            normalizedRegion = "center"
+            targetFracX = 0.50
+            targetFracY = 0.50
+            paneMinFracX = 0.20
+            paneMaxFracX = 0.80
+        default:
+            normalizedRegion = "main"
+            targetFracX = 0.58
+            targetFracY = 0.50
+            paneMinFracX = 0.30
+            paneMaxFracX = 0.94
+        }
+
+        let paneRect = CGRect(
+            x: frame.minX + frame.width * paneMinFracX,
+            y: frame.minY + frame.height * 0.12,
+            width: frame.width * (paneMaxFracX - paneMinFracX),
+            height: frame.height * 0.80
+        )
+
+        if !explicitRegionRequested,
+           let cursor = currentCursor,
+           cursor.x.isFinite,
+           cursor.y.isFinite,
+           paneRect.contains(cursor) {
+            return TargetResult(
+                point: cursor,
+                shouldMoveCursor: false,
+                region: normalizedRegion
+            )
+        }
+
+        let targetPoint = CGPoint(
+            x: (frame.minX + frame.width * targetFracX).rounded(),
+            y: (frame.minY + frame.height * targetFracY).rounded()
+        )
+        return TargetResult(
+            point: targetPoint,
+            shouldMoveCursor: true,
+            region: normalizedRegion
+        )
+    }
+
+    /// Maps clamped scroll amount (`1...10`) to `6...10` smooth incremental scroll ticks.
+    public static func recommendedSteps(forAmount amount: Int) -> Int {
+        let clamped = max(1, min(10, amount))
+        return min(10, max(6, 5 + clamped))
+    }
+
+    /// Splits `totalPixels` (signed) into `steps` smooth ease-out pixel deltas whose sum equals `totalPixels` exactly.
+    ///
+    /// Uses a quadratic ease-out curve (`1 - (1 - t)^2`) so early ticks carry larger deltas and later ticks taper smoothly,
+    /// avoiding single-large-tick drops in Telegram, WhatsApp, Chromium, and Electron scroll containers.
+    public static func chunkDeltas(totalPixels: Int, steps: Int = 8) -> [Int32] {
+        guard totalPixels != 0 else { return [] }
+        let sign: Int32 = totalPixels > 0 ? 1 : -1
+        let absTotal = abs(totalPixels)
+        let clampedSteps = max(1, min(steps, 20))
+        let effectiveSteps = min(clampedSteps, absTotal)
+
+        if effectiveSteps == 1 {
+            return [sign * Int32(clamping: absTotal)]
+        }
+
+        var deltas: [Int32] = []
+        deltas.reserveCapacity(effectiveSteps)
+        var prevCumulative = 0
+
+        for idx in 1...effectiveSteps {
+            let cumulative: Int
+            if idx == effectiveSteps {
+                cumulative = absTotal
+            } else {
+                let t = Double(idx) / Double(effectiveSteps)
+                let eased = 1.0 - (1.0 - t) * (1.0 - t)
+                let remainingSteps = effectiveSteps - idx
+                // Keep at least 1px available for each remaining step so every chunk stays non-zero.
+                let maxAllowed = absTotal - remainingSteps
+                let minAllowed = prevCumulative + 1
+                let raw = Int((Double(absTotal) * eased).rounded())
+                cumulative = max(minAllowed, min(maxAllowed, raw))
+            }
+            let mag = cumulative - prevCumulative
+            prevCumulative = cumulative
+            deltas.append(sign * Int32(clamping: mag))
+        }
+        return deltas
+    }
+}
+
 // MARK: - In-Memory Countdown Timer Manager
 
 public final class TimerManager: @unchecked Sendable {
@@ -1436,7 +1590,27 @@ public final class MacActions: @unchecked Sendable {
                 return fail(tool, start, "Missing required argument: direction")
             }
             let amount = args["amount"]?.intValue ?? 3
-            return scroll(direction: direction, amount: amount, start: start)
+            let region = args["region"]?.stringValue
+            let rawX = args["x"]?.doubleValue ?? args["target_x"]?.doubleValue
+            let rawY = args["y"]?.doubleValue ?? args["target_y"]?.doubleValue
+            let targetPoint: CGPoint?
+            if rawX != nil || rawY != nil {
+                guard let tx = rawX,
+                      let ty = rawY,
+                      let validated = Self.validateScreenPoint(x: tx, y: ty) else {
+                    return fail(tool, start, "Invalid or out-of-bounds scroll coordinates")
+                }
+                targetPoint = validated
+            } else {
+                targetPoint = nil
+            }
+            return scroll(
+                direction: direction,
+                amount: amount,
+                region: region,
+                targetPoint: targetPoint,
+                start: start
+            )
 
         case "invoke_menu":
             guard let path = args["path"]?.stringArrayValue, path.count >= 2 else {
@@ -1949,7 +2123,7 @@ public final class MacActions: @unchecked Sendable {
         if let resolvedAppName {
             targetApp = findRunningApp(named: resolvedAppName)
         } else {
-            targetApp = NSWorkspace.shared.frontmostApplication
+            targetApp = axReader.resolveFrontmostUserApp()?.app ?? NSWorkspace.shared.frontmostApplication
         }
 
         guard let running = targetApp else {
@@ -2454,31 +2628,31 @@ public final class MacActions: @unchecked Sendable {
             move.flags = .maskAlternate
             move.post(tap: .cghidEventTap)
         }
-        usleep(10_000)
+        usleep(6_000)
 
         let optKey = CGKeyCode(kVK_Option)
         if let optDown = CGEvent(keyboardEventSource: nil, virtualKey: optKey, keyDown: true) {
             optDown.flags = .maskAlternate
             optDown.post(tap: .cghidEventTap)
         }
-        usleep(10_000)
+        usleep(6_000)
 
         if let down = CGEvent(mouseEventSource: nil, mouseType: .leftMouseDown, mouseCursorPosition: point, mouseButton: .left) {
             down.flags = .maskAlternate
             down.post(tap: .cghidEventTap)
         }
-        usleep(28_000)
+        usleep(20_000)
         if let up = CGEvent(mouseEventSource: nil, mouseType: .leftMouseUp, mouseCursorPosition: point, mouseButton: .left) {
             up.flags = .maskAlternate
             up.post(tap: .cghidEventTap)
         }
-        usleep(10_000)
+        usleep(6_000)
 
         if let optUp = CGEvent(keyboardEventSource: nil, virtualKey: optKey, keyDown: false) {
             optUp.flags = []
             optUp.post(tap: .cghidEventTap)
         }
-        usleep(10_000)
+        usleep(6_000)
 
         if let savedCursor {
             CGWarpMouseCursorPosition(savedCursor)
@@ -2557,7 +2731,7 @@ public final class MacActions: @unchecked Sendable {
 
         // Fallback: HID media key event (NX_KEYTYPE_PLAY=16, NEXT=17, PREVIOUS=18)
         let okDown = postHIDMediaKey(keyType: nxKeyType, isKeyDown: true)
-        usleep(18_000)
+        usleep(10_000)
         let okUp = postHIDMediaKey(keyType: nxKeyType, isKeyDown: false)
         return ToolExecutionResult(
             ok: okDown && okUp,
@@ -2827,13 +3001,13 @@ public final class MacActions: @unchecked Sendable {
     /// Waits for `el` to become enabled and spatially stable (`<= 2.0pt` delta across two consecutive readings).
     ///
     /// - Fast path: if already enabled with a valid non-zero frame, performs a single quick stability check
-    ///   (`<= pollIntervalMs`, default `40ms`) and returns immediately when static.
+    ///   (`<= pollIntervalMs`, default `20ms`) and returns immediately when static.
     /// - Loading/animating path: polls up to `maxWaitMs` (default `1200ms`) until enabled and frame stabilizes.
     /// - Stale path: returns `nil` immediately on `.invalidUIElement` / `.cannotComplete` / `.noValue`.
     public func waitForStableElement(
         _ el: AXUIElement,
         maxWaitMs: Int = 1200,
-        pollIntervalMs: Int = 40
+        pollIntervalMs: Int = 20
     ) -> CGRect? {
         switch waitForStableElementDetailed(el, maxWaitMs: maxWaitMs, pollIntervalMs: pollIntervalMs) {
         case .ready(let rect):
@@ -2848,7 +3022,7 @@ public final class MacActions: @unchecked Sendable {
     private func waitForStableElementDetailed(
         _ el: AXUIElement,
         maxWaitMs: Int = 1200,
-        pollIntervalMs: Int = 40
+        pollIntervalMs: Int = 20
     ) -> StabilityWaitResult {
         AXUIElementSetMessagingTimeout(el, AXReader.perElementTimeout)
         let clampedPollMs = max(10, min(pollIntervalMs, 200))
@@ -3126,14 +3300,14 @@ public final class MacActions: @unchecked Sendable {
         if let move = CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: point, mouseButton: .left) {
             move.post(tap: .cghidEventTap)
         }
-        usleep(8_000)
+        usleep(6_000)
 
         switch button.lowercased() {
         case "right":
             if let down = CGEvent(mouseEventSource: nil, mouseType: .rightMouseDown, mouseCursorPosition: point, mouseButton: .right) {
                 down.post(tap: .cghidEventTap)
             }
-            usleep(28_000)
+            usleep(20_000)
             if let up = CGEvent(mouseEventSource: nil, mouseType: .rightMouseUp, mouseCursorPosition: point, mouseButton: .right) {
                 up.post(tap: .cghidEventTap)
             }
@@ -3144,13 +3318,13 @@ public final class MacActions: @unchecked Sendable {
                     down.setIntegerValueField(.mouseEventClickState, value: clickCount)
                     down.post(tap: .cghidEventTap)
                 }
-                usleep(24_000)
+                usleep(18_000)
                 if let up = CGEvent(mouseEventSource: nil, mouseType: .leftMouseUp, mouseCursorPosition: point, mouseButton: .left) {
                     up.setIntegerValueField(.mouseEventClickState, value: clickCount)
                     up.post(tap: .cghidEventTap)
                 }
                 if clickCount == 1 {
-                    usleep(40_000)
+                    usleep(30_000)
                 }
             }
 
@@ -3158,7 +3332,7 @@ public final class MacActions: @unchecked Sendable {
             if let down = CGEvent(mouseEventSource: nil, mouseType: .leftMouseDown, mouseCursorPosition: point, mouseButton: .left) {
                 down.post(tap: .cghidEventTap)
             }
-            usleep(28_000) // Required 28 ms down/up gap for Electron & Chromium hit testing
+            usleep(22_000) // >1 frame down/up gap for Electron & Chromium hit testing
             if let up = CGEvent(mouseEventSource: nil, mouseType: .leftMouseUp, mouseCursorPosition: point, mouseButton: .left) {
                 up.post(tap: .cghidEventTap)
             }
@@ -3313,12 +3487,12 @@ public final class MacActions: @unchecked Sendable {
 
                 if targetRect.w > 0 && targetRect.h > 0 {
                     performSyntheticClick(at: targetRect.center)
-                    usleep(25_000)
+                    usleep(15_000)
                 }
             }
         } else if targetRect.w > 0 && targetRect.h > 0 {
             performSyntheticClick(at: targetRect.center)
-            usleep(25_000)
+            usleep(15_000)
         }
 
         let method = typeIntoFocusedElement(text, submit: submit)
@@ -3354,7 +3528,7 @@ public final class MacActions: @unchecked Sendable {
                         keyDown.keyboardSetUnicodeString(stringLength: units.count, unicodeString: &units)
                         keyUp.keyboardSetUnicodeString(stringLength: units.count, unicodeString: &units)
                         keyDown.post(tap: .cghidEventTap)
-                        usleep(4_000)
+                        usleep(3_000)
                         keyUp.post(tap: .cghidEventTap)
                     }
                 case .returnKey:
@@ -3362,7 +3536,7 @@ public final class MacActions: @unchecked Sendable {
                 case .tabKey:
                     postSingleKey(CGKeyCode(kVK_Tab))
                 }
-                usleep(4_000)
+                usleep(3_000)
             }
         } else {
             method = "pasteboard_cmd_v"
@@ -3370,7 +3544,7 @@ public final class MacActions: @unchecked Sendable {
         }
 
         if submit {
-            usleep(12_000)
+            usleep(8_000)
             postSingleKey(CGKeyCode(kVK_Return))
         }
         return method
@@ -3403,12 +3577,12 @@ public final class MacActions: @unchecked Sendable {
         if let move = CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: fromPt, mouseButton: .left) {
             move.post(tap: .cghidEventTap)
         }
-        usleep(8_000)
+        usleep(6_000)
 
         if let down = CGEvent(mouseEventSource: nil, mouseType: .leftMouseDown, mouseCursorPosition: fromPt, mouseButton: .left) {
             down.post(tap: .cghidEventTap)
         }
-        usleep(16_000)
+        usleep(10_000)
 
         for pt in points.dropFirst() {
             if let drag = CGEvent(mouseEventSource: nil, mouseType: .leftMouseDragged, mouseCursorPosition: pt, mouseButton: .left) {
@@ -3417,7 +3591,7 @@ public final class MacActions: @unchecked Sendable {
             usleep(perStepUs)
         }
 
-        usleep(12_000)
+        usleep(8_000)
         if let up = CGEvent(mouseEventSource: nil, mouseType: .leftMouseUp, mouseCursorPosition: toPt, mouseButton: .left) {
             up.post(tap: .cghidEventTap)
         }
@@ -3566,7 +3740,7 @@ public final class MacActions: @unchecked Sendable {
                 modDown.flags = activeFlags
                 modDown.post(tap: .cghidEventTap)
             }
-            usleep(4_000)
+            usleep(5_000)
         }
 
         // 2. Primary key down + up with full modifier flags
@@ -3574,21 +3748,26 @@ public final class MacActions: @unchecked Sendable {
             keyDown.flags = parsed.modifierFlags
             keyDown.post(tap: .cghidEventTap)
         }
-        usleep(12_000)
+        usleep(7_000)
         if let keyUp = CGEvent(keyboardEventSource: nil, virtualKey: parsed.primaryKeyCode, keyDown: false) {
             keyUp.flags = parsed.modifierFlags
             keyUp.post(tap: .cghidEventTap)
         }
-        usleep(4_000)
+        if !parsed.modifierKeyCodes.isEmpty {
+            usleep(5_000)
+        }
 
         // 3. Modifier up events in reverse order
-        for modKey in parsed.modifierKeyCodes.reversed() {
+        let reversedMods = Array(parsed.modifierKeyCodes.reversed())
+        for (idx, modKey) in reversedMods.enumerated() {
             activeFlags.remove(flagForModifierKey(modKey))
             if let modUp = CGEvent(keyboardEventSource: nil, virtualKey: modKey, keyDown: false) {
                 modUp.flags = activeFlags
                 modUp.post(tap: .cghidEventTap)
             }
-            usleep(4_000)
+            if idx + 1 < reversedMods.count {
+                usleep(5_000)
+            }
         }
     }
 
@@ -3597,7 +3776,7 @@ public final class MacActions: @unchecked Sendable {
             down.flags = []
             down.post(tap: .cghidEventTap)
         }
-        usleep(8_000)
+        usleep(6_000)
         if let up = CGEvent(keyboardEventSource: nil, virtualKey: keyCode, keyDown: false) {
             up.flags = []
             up.post(tap: .cghidEventTap)
@@ -3615,42 +3794,132 @@ public final class MacActions: @unchecked Sendable {
         }
     }
 
-    // MARK: - 18. scroll (`CGEventCreateScrollWheelEvent2(nil, .pixel, ...)`)
+    // MARK: - 18. scroll (Region-Targeted + Smooth Ease-Out Chunked Pixel Ticks + Top/Bottom)
 
-    private func scroll(direction: String, amount: Int, start: CFAbsoluteTime) -> ToolExecutionResult {
-        let clamped = max(1, min(5, amount))
-        let pixels = Int32(clamped * 120)
-        let dy: Int32
-        let dx: Int32
-        switch direction.lowercased() {
+    private func scroll(
+        direction: String,
+        amount: Int = 3,
+        region: String? = nil,
+        targetPoint: CGPoint? = nil,
+        start: CFAbsoluteTime
+    ) -> ToolExecutionResult {
+        let normalizedDirection = direction.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+
+        // Fast-path jump to top/bottom via safe macOS Cmd+Up / Cmd+Down chords
+        if normalizedDirection == "top" || normalizedDirection == "bottom" {
+            let chordName = (normalizedDirection == "top") ? "cmd+up" : "cmd+down"
+            guard let chord = KeyChordParser.parse(chordName) else {
+                return fail("scroll", start, "Failed to parse \(chordName) chord")
+            }
+            postKeyChord(chord)
+            return ToolExecutionResult(
+                ok: true,
+                tool: "scroll",
+                ms: elapsedMs(since: start),
+                detail: "Scrolled to \(normalizedDirection)",
+                data: [
+                    "direction": .string(normalizedDirection),
+                    "method": .string("key_chord"),
+                    "chord": .string(chordName),
+                ]
+            )
+        }
+
+        let isVertical: Bool
+        let sign: Int
+        switch normalizedDirection {
         case "up":
-            dy = pixels; dx = 0
+            isVertical = true; sign = 1
         case "down":
-            dy = -pixels; dx = 0
+            isVertical = true; sign = -1
         case "left":
-            dy = 0; dx = pixels
+            isVertical = false; sign = 1
         case "right":
-            dy = 0; dx = -pixels
+            isVertical = false; sign = -1
         default:
             return fail("scroll", start, "Unsupported scroll direction: \(direction)")
         }
 
-        guard let event = CGEvent(
-            scrollWheelEvent2Source: nil,
-            units: .pixel,
-            wheelCount: 2,
-            wheel1: dy,
-            wheel2: dx,
-            wheel3: 0
-        ) else {
-            return fail("scroll", start, "Failed to create CGEvent scroll wheel event")
+        let clampedAmount = max(1, min(10, amount))
+        let totalPixels = clampedAmount * ScrollTargetPlanner.pixelsPerAmountUnit
+        let steps = ScrollTargetPlanner.recommendedSteps(forAmount: clampedAmount)
+        let chunks = ScrollTargetPlanner.chunkDeltas(totalPixels: sign * totalPixels, steps: steps)
+
+        let plan: ScrollTargetPlanner.TargetResult
+        if let explicitPoint = targetPoint {
+            plan = ScrollTargetPlanner.TargetResult(
+                point: explicitPoint,
+                shouldMoveCursor: true,
+                region: region?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? "custom"
+            )
+        } else {
+            let activeFrame = axReader.resolveFrontmostUserWindowFrame()
+            let mainBounds = NSScreen.main?.frame ?? NSScreen.screens.first?.frame ?? ScrollTargetPlanner.defaultFallbackBounds
+            let currentCursor = CGEvent(source: nil)?.location
+            plan = ScrollTargetPlanner.computeTargetPoint(
+                windowFrame: activeFrame,
+                region: region,
+                currentCursor: currentCursor,
+                fallbackBounds: mainBounds
+            )
         }
-        event.post(tap: .cghidEventTap)
+
+        if plan.shouldMoveCursor {
+            CGWarpMouseCursorPosition(plan.point)
+            CGAssociateMouseAndMouseCursorPosition(1)
+            if let move = CGEvent(
+                mouseEventSource: nil,
+                mouseType: .mouseMoved,
+                mouseCursorPosition: plan.point,
+                mouseButton: .left
+            ) {
+                move.post(tap: .cghidEventTap)
+            }
+            usleep(8_000)
+        }
+
+        for (idx, delta) in chunks.enumerated() {
+            let dy: Int32 = isVertical ? delta : 0
+            let dx: Int32 = isVertical ? 0 : delta
+            guard let event = CGEvent(
+                scrollWheelEvent2Source: nil,
+                units: .pixel,
+                wheelCount: 2,
+                wheel1: dy,
+                wheel2: dx,
+                wheel3: 0
+            ) else {
+                return fail("scroll", start, "Failed to create CGEvent scroll wheel event")
+            }
+            event.location = plan.point
+            event.post(tap: .cghidEventTap)
+            if idx + 1 < chunks.count {
+                usleep(6_000)
+            }
+        }
+
+        let targetRect = RectDTO(
+            x: max(0.0, (Double(plan.point.x) - 16.0).rounded()),
+            y: max(0.0, (Double(plan.point.y) - 16.0).rounded()),
+            w: 32.0,
+            h: 32.0
+        )
         return ToolExecutionResult(
             ok: true,
             tool: "scroll",
             ms: elapsedMs(since: start),
-            detail: "Scrolled \(direction) (\(clamped))"
+            detail: "Scrolled \(normalizedDirection) (\(clampedAmount), \(plan.region))",
+            targetRect: targetRect,
+            data: [
+                "direction": .string(normalizedDirection),
+                "amount": .int(clampedAmount),
+                "region": .string(plan.region),
+                "total_pixels": .int(totalPixels),
+                "steps": .int(chunks.count),
+                "target_x": .double(Double(plan.point.x)),
+                "target_y": .double(Double(plan.point.y)),
+                "cursor_moved": .bool(plan.shouldMoveCursor),
+            ]
         )
     }
 

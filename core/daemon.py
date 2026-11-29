@@ -52,6 +52,16 @@ from core.camera_and_wallpaper import (
     detect_camera_wallpaper_intent,
     execute_camera_wallpaper_intent,
 )
+from core.desktop_control import (
+    EpisodicContext,
+    detect_desktop_intent,
+    detect_real_frontmost_app,
+    execute_desktop_intent,
+    list_running_user_apps,
+    move_to_trash,
+    perform_smart_scroll,
+    type_text_direct,
+)
 from core.ipc import DEFAULT_SOCKET_PATH, VALID_INCOMING_TYPES, IPCServer
 from core.media_and_apps import (
     SpotifyController,
@@ -127,13 +137,48 @@ _WEB_APP_FALLBACK_URLS: dict[str, str] = {
     "gmail": "https://mail.google.com",
     "youtube": "https://www.youtube.com",
     "google maps": "https://www.google.com/maps",
+    "google": "https://www.google.com",
+    "google docs": "https://docs.google.com",
+    "google drive": "https://drive.google.com",
+    "google calendar": "https://calendar.google.com",
     "notion": "https://www.notion.so",
     "chatgpt": "https://chatgpt.com",
+    "claude": "https://claude.ai",
     "figma": "https://www.figma.com",
     "linear": "https://linear.app",
     "reddit": "https://www.reddit.com",
     "linkedin": "https://www.linkedin.com",
+    "twitter": "https://x.com",
+    "instagram": "https://www.instagram.com",
+    "netflix": "https://www.netflix.com",
+    "amazon": "https://www.amazon.com",
+    "wikipedia": "https://www.wikipedia.org",
+    "whatsapp web": "https://web.whatsapp.com",
+    "telegram web": "https://web.telegram.org",
+    "stack overflow": "https://stackoverflow.com",
+    "hacker news": "https://news.ycombinator.com",
 }
+_OPEN_WEB_SERVICE_RE = re.compile(
+    r"^(?:(?:hey\s+bip|bip)[\s,]+)?(?:(?:please|can\s+you|could\s+you)\s+)?"
+    r"(?:open|launch|go\s+to|visit|pull\s+up)\s+(?:the\s+)?(?P<target>[a-z0-9][a-z0-9 ._-]{1,36})\s*[.!?]*$",
+    re.IGNORECASE,
+)
+
+
+def _fuzzy_match_web_service(raw_target: str) -> tuple[str, str] | None:
+    """Resolve exact or typo'd popular web-service names (e.g. 'linekdin' -> 'linkedin')."""
+    import difflib
+
+    cleaned = re.sub(r"\s+", " ", str(raw_target or "").strip().lower())
+    if not cleaned or len(cleaned) < 4:
+        return None
+    if cleaned in _WEB_APP_FALLBACK_URLS:
+        return (cleaned, _WEB_APP_FALLBACK_URLS[cleaned])
+    matches = difflib.get_close_matches(cleaned, list(_WEB_APP_FALLBACK_URLS.keys()), n=1, cutoff=0.72)
+    if matches:
+        key = matches[0]
+        return (key, _WEB_APP_FALLBACK_URLS[key])
+    return None
 _DATE_ONLY_ISO_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _INVOICE_QUERY_RE = re.compile(
     r"\b(?:invoice|rechnung|receipt|quittung|bill)\b.*\b(?:due|fällig|faellig|total|amount|paid|pay|bezahlen|when)\b"
@@ -157,6 +202,28 @@ _PRONOUN_APP_ACTION_RE = re.compile(
 )
 _INTRA_TURN_UI_TOOLS: frozenset[str] = frozenset(
     {"click", "type_text", "press_keys", "scroll", "escalate", "invoke_menu"}
+)
+_BIP_OVERLAY_FRONT_APPS: frozenset[str] = frozenset(
+    {"bipoverlay", "bipnative", "biplauncher", "bip"}
+)
+_TYPE_TEXT_MISSING_REF_TOKENS: tuple[str, ...] = (
+    "unknown element ref",
+    "not found",
+    "stale",
+    "no element",
+    "couldn't find",
+    "could not find",
+    "invalid ref",
+    "missing ref",
+)
+_TYPE_TEXT_SECURITY_BLOCK_TOKENS: tuple[str, ...] = (
+    "secure",
+    "password",
+    "blocked",
+    "denied",
+    "forbidden",
+    "credential",
+    "keychain",
 )
 
 _CONFIRM_APPROVE_PHRASES: frozenset[str] = frozenset(
@@ -978,6 +1045,10 @@ class BipDaemon:
         trace_log_path: pathlib.Path | str | None = None,
         memory: AgentMemory | None = None,
         recipes: RecipeRegistry | None = None,
+        episodic: EpisodicContext | None = None,
+        real_front_app_fn: Callable[[], tuple[str, dict[str, float] | None]] | None = None,
+        list_running_apps_fn: Callable[[], list[str]] | None = None,
+        type_text_direct_fn: Callable[..., dict[str, Any]] | None = None,
         enable_pipelines: bool = False,
         non_blocking_tts: bool = False,
         spotify_controller: SpotifyController | None = None,
@@ -1018,7 +1089,25 @@ class BipDaemon:
         self.model_label = model_label
         self.memory = memory
         self.recipes = recipes
+        self.episodic = episodic if episodic is not None else EpisodicContext()
         self.wallpaper_manager = WallpaperManager()
+        self._real_front_app_fn: Callable[[], tuple[str, dict[str, float] | None]] | None = (
+            real_front_app_fn
+            if real_front_app_fn is not None
+            else (
+                detect_real_frontmost_app
+                if isinstance(native_client, NativeUDSClient)
+                and native_client.socket_path.exists()
+                else None
+            )
+        )
+        self._list_running_apps_fn = list_running_apps_fn
+        self._last_running_apps_sync_ts: float = 0.0
+        self._type_text_direct_fn = (
+            type_text_direct_fn if type_text_direct_fn is not None else type_text_direct
+        )
+        self._skip_real_front_app_probe = False
+        self._desktop_control_opts: dict[str, Any] = {}
         self._enable_pipelines = bool(enable_pipelines)
         self._non_blocking_tts = bool(non_blocking_tts)
         self._max_agent_iterations = max(1, int(max_agent_iterations))
@@ -1394,6 +1483,9 @@ class BipDaemon:
 
         Preserves existing `self._context` unchanged if BipNative is unavailable, times out,
         or returns an empty/error payload (e.g., headless tests without a live native socket).
+        When BipNative returns `BipOverlay`/`BipNative`, a missing app, or 0 elements on a live
+        macOS host, probes `self._real_front_app_fn` to resolve the real frontmost app & bounds
+        and re-queries `snapshot(app=real_app)` if needed.
         """
         if self.native_client is None:
             return False
@@ -1405,17 +1497,82 @@ class BipDaemon:
             return False
 
         raw_elements = snap.get("elements")
-        raw_front_app = snap.get("front_app")
+        raw_front_app_val = snap.get("front_app")
+        raw_front_app = (
+            raw_front_app_val.strip() if isinstance(raw_front_app_val, str) else ""
+        )
         has_elements = isinstance(raw_elements, list)
-        has_front_app = isinstance(raw_front_app, str) and bool(raw_front_app.strip())
+        elements_list = raw_elements if has_elements else []
+        front_low = raw_front_app.lower()
+        is_bip_overlay_front = front_low in _BIP_OVERLAY_FRONT_APPS
+        needs_real_probe = (
+            not raw_front_app
+            or is_bip_overlay_front
+            or len(elements_list) == 0
+        )
+
+        real_app = ""
+        real_rect: dict[str, float] | None = None
+        if (
+            needs_real_probe
+            and self._real_front_app_fn is not None
+            and not getattr(self, "_skip_real_front_app_probe", False)
+        ):
+            try:
+                probed = await asyncio.to_thread(self._real_front_app_fn)
+                if isinstance(probed, tuple) and len(probed) == 2:
+                    real_app = str(probed[0] or "").strip()
+                    if isinstance(probed[1], Mapping):
+                        real_rect = {
+                            str(k): float(v)
+                            for k, v in probed[1].items()
+                            if isinstance(v, (int, float))
+                        }
+            except Exception:
+                real_app = ""
+                real_rect = None
+
+        if real_app and (is_bip_overlay_front or real_app.lower() != front_low):
+            try:
+                snap2 = await self.native_client.snapshot(app=real_app, timeout=timeout)
+            except TypeError:
+                snap2 = None
+            except Exception:
+                snap2 = None
+            if isinstance(snap2, Mapping) and snap2.get("ok", False):
+                snap2_elems = snap2.get("elements")
+                snap2_front = str(snap2.get("front_app") or "").strip()
+                if isinstance(snap2_elems, list) and (
+                    len(snap2_elems) > 0
+                    or len(elements_list) == 0
+                    or is_bip_overlay_front
+                ):
+                    snap = snap2
+                    raw_elements = snap2_elems
+                    has_elements = True
+                    elements_list = snap2_elems
+                    if snap2_front and snap2_front.lower() not in _BIP_OVERLAY_FRONT_APPS:
+                        raw_front_app = snap2_front
+                        front_low = raw_front_app.lower()
+                        is_bip_overlay_front = False
+
+        effective_front_app = raw_front_app
+        if real_app and (
+            is_bip_overlay_front
+            or not effective_front_app
+            or (len(elements_list) == 0 and real_app.lower() != effective_front_app.lower())
+        ):
+            effective_front_app = real_app
+
+        has_front_app = bool(effective_front_app)
         if not has_elements and not has_front_app:
             return False
 
-        raw_rect = snap.get("window_rect")
+        raw_rect = snap.get("window_rect") or snap.get("window_frame") or real_rect
         raw_active_url = snap.get("active_url")
         alert_events = self.update_screen_snapshot(
-            raw_elements if has_elements else self._context.screen_elements,
-            front_app=str(raw_front_app) if has_front_app else None,
+            elements_list if has_elements else self._context.screen_elements,
+            front_app=effective_front_app if has_front_app else None,
             window_id=snap.get("window_id") if snap.get("window_id") is not None else None,
             window_title=str(snap["window_title"]) if isinstance(snap.get("window_title"), str) else None,
             active_url=str(raw_active_url) if isinstance(raw_active_url, str) and raw_active_url.strip() else None,
@@ -1425,6 +1582,18 @@ class BipDaemon:
         )
         for ev in alert_events:
             await self.ipc.broadcast(ev)
+
+        # Periodically sync running user apps for manual closure detection (throttled)
+        if self._list_running_apps_fn is not None:
+            now_mono = self._clock()
+            if (now_mono - self._last_running_apps_sync_ts) >= 10.0:
+                self._last_running_apps_sync_ts = now_mono
+                try:
+                    running_apps = await asyncio.to_thread(self._list_running_apps_fn)
+                    if running_apps:
+                        self.episodic.sync_running_apps(running_apps)
+                except Exception:
+                    pass
         return True
 
     def _elements_by_ref(self) -> dict[str, ScreenElement]:
@@ -1516,6 +1685,12 @@ class BipDaemon:
             )
             if mem_ctx:
                 parts.append(mem_ctx)
+        try:
+            ep_summary = self.episodic.build_compact_summary(max_chars=140)
+        except Exception:
+            ep_summary = ""
+        if ep_summary:
+            parts.append(f'episodic="{ep_summary}"')
         return " ".join(parts)
 
     # ------------------------------------------------------------------
@@ -1743,6 +1918,12 @@ class BipDaemon:
 
         resolved = self.entity_resolver.resolve_command(command_text)
         clean_command = resolved.resolved_text
+        # Fuzzy web-service typo repair ("open linekdin" -> "open linkedin", "open yotube" -> "open youtube")
+        _web_m = _OPEN_WEB_SERVICE_RE.match(clean_command)
+        if _web_m is not None:
+            _fuzzy_web = _fuzzy_match_web_service(_web_m.group("target"))
+            if _fuzzy_web is not None and _fuzzy_web[0] != _web_m.group("target").strip().lower():
+                clean_command = clean_command[: _web_m.start("target")] + _fuzzy_web[0] + clean_command[_web_m.end("target") :]
         self._last_utterance = clean_command
         self._prune_recent_turns()
 
@@ -2099,6 +2280,27 @@ class BipDaemon:
                 "redacted_pii_boxes": 0,
                 "latency": latency_event,
             }
+
+        # Deterministic Everyday Desktop Control (folders, screenshots, trash recovery,
+        # app reopen, YouTube/Google result & video controls, smooth scroll, browser nav,
+        # undo stack, episodic queries, confirmation-gated Trash moves).
+        # Runs AFTER prompt-injection quarantine shield so Stage Command #6 is never hijacked.
+        if self._enable_pipelines:
+            dc_intent = detect_desktop_intent(
+                clean_command,
+                episodic=self.episodic,
+                front_app=self._context.front_app,
+                active_url=self._context.active_url,
+            )
+            if dc_intent is not None:
+                return await self._run_desktop_control_turn(
+                    turn_id=turn_id,
+                    t_start=t_start,
+                    command_text=command_text,
+                    clean_command=clean_command,
+                    stt_ms=stt_ms,
+                    intent=dc_intent,
+                )
 
         # Fast autonomous computer-use pipelines (Maps directions, Spotify artist search,
         # Gmail read-last-email, multi-app Invoice -> Reminder) — every step stays guarded
@@ -3112,6 +3314,7 @@ class BipDaemon:
             execute_tool_fn=_guarded_exec,
             wallpaper_manager=self.wallpaper_manager,
             refresh_screen_fn=_refresh_screen,
+            capture_window_fn=self._capture_active_window,
         )
         ok = bool(cw_res.get("ok", False))
         turn_status = "ok" if ok else "error"
@@ -3172,6 +3375,305 @@ class BipDaemon:
             "latency": latency_event,
         }
 
+    async def _run_desktop_control_turn(
+        self,
+        *,
+        turn_id: str,
+        t_start: float,
+        command_text: str,
+        clean_command: str,
+        stt_ms: float,
+        intent: Any,
+    ) -> dict[str, Any]:
+        """Run a deterministic everyday desktop control intent with IPC, Crimson Lock & traces."""
+        self._log(f"[desktop_control] Executing '{intent.action}' ({intent.sub_action or '-'})")
+        exec_t0 = time.perf_counter()
+        executed_tools: list[str] = []
+        trace_steps: list[dict[str, Any]] = []
+        step_counter = [0]
+
+        async def _guarded_exec(tool: str, args: dict[str, Any]) -> dict[str, Any]:
+            step_counter[0] += 1
+            step_num = step_counter[0]
+            call_args = dict(args)
+            executed_tools.append(tool)
+            validation, decision = self.firewall.check_tool_call(
+                tool,
+                call_args,
+                active_app=self._context.front_app,
+                window_title=self._context.window_title,
+                screen_elements=self._context.screen_elements,
+                turn_id=turn_id,
+                enforce_snapshot_refs=bool(
+                    self._context.screen_elements and tool in {"click", "type_text"}
+                ),
+            )
+            effective_rect = decision.target_rect or self._resolve_ref_rect(call_args)
+            if not validation.ok or decision.tier == SafetyTier.BLOCKED:
+                trace_steps.append(
+                    {
+                        "step": step_num,
+                        "tool": tool,
+                        "args": call_args,
+                        "outcome": "denied",
+                        "detail": decision.reason,
+                    }
+                )
+                return {"ok": False, "status": "denied", "detail": decision.reason}
+            st0 = time.perf_counter()
+            step_res = await self._execute_tool(turn_id, tool, call_args, step=step_num)
+            sms = round((time.perf_counter() - st0) * 1000.0, 2)
+            ok = bool(step_res.get("ok", True))
+            trace_steps.append(
+                {
+                    "step": step_num,
+                    "tool": tool,
+                    "args": call_args,
+                    "outcome": "ok" if ok else "error",
+                    "exec_ms": sms,
+                    "detail": str(step_res.get("detail", "")),
+                }
+            )
+            await self.ipc.broadcast(
+                self._build_tool_event(
+                    turn_id=turn_id,
+                    step=step_num,
+                    tool=tool,
+                    args=call_args,
+                    target_rect=step_res.get("target_rect", effective_rect),
+                    status="ok" if ok else "error",
+                    ms=sms,
+                    detail=str(step_res.get("detail", "")),
+                )
+            )
+            return step_res
+
+        await self._emit_status("acting")
+        dc_res = await execute_desktop_intent(
+            intent,
+            episodic=self.episodic,
+            execute_tool_fn=_guarded_exec,
+            front_app=self._context.front_app,
+            window_title=self._context.window_title,
+            active_url=self._context.active_url,
+            window_frame=self._context.window_rect,
+            **self._desktop_control_opts,
+        )
+
+        # Confirmation-gated delete -> issue Crimson Lock pending action (NEVER auto-delete!)
+        if dc_res.get("confirm_required"):
+            target_path = str(dc_res.get("target_path") or "")
+            target_name = str(
+                dc_res.get("target_name") or (pathlib.Path(target_path).name if target_path else "file")
+            )
+            summary = str(dc_res.get("summary") or f"Move {target_name} to Trash?")
+            pending_item = self.firewall.confirm_gate.issue(
+                turn_id=turn_id,
+                tool="move_to_trash",
+                args={"path": target_path},
+                risk="DESTRUCTIVE",
+                summary=summary,
+                target_rect=None,
+            )
+            pending_meta: dict[str, Any] = {
+                "turn_id": turn_id,
+                "step": step_counter[0] + 1,
+                "tool": "move_to_trash",
+                "args": {"path": target_path},
+                "target_rect": None,
+                "utterance": clean_command,
+                "kind": "trash_delete",
+                "target_path": target_path,
+                "target_name": target_name,
+            }
+            if "trash_dir" in self._desktop_control_opts:
+                pending_meta["trash_dir"] = self._desktop_control_opts["trash_dir"]
+            if "allowed_roots" in self._desktop_control_opts:
+                pending_meta["allowed_roots"] = self._desktop_control_opts["allowed_roots"]
+            self._pending_turn_meta[pending_item.action_id] = pending_meta
+
+            spoken_ack = str(dc_res.get("spoken_ack") or f"Confirm: {summary}")
+            await self._emit_status("confirm")
+            await self.ipc.broadcast(
+                {
+                    "type": "confirm_request",
+                    "action_id": pending_item.action_id,
+                    "turn_id": turn_id,
+                    "risk": "DESTRUCTIVE",
+                    "tool": "move_to_trash",
+                    "target_rect": None,
+                    "summary": summary,
+                    "expires_ms": pending_item.expires_ms,
+                }
+            )
+            await self.ipc.broadcast(
+                {
+                    "type": "answer_card",
+                    "turn_id": turn_id,
+                    "source": "local",
+                    "text": spoken_ack,
+                    "cached_age_sec": 0,
+                    "citations": [],
+                }
+            )
+            exec_ms = (time.perf_counter() - exec_t0) * 1000.0
+            tts_ttfb_ms = await self._speak_line(spoken_ack)
+            if self.voice_out is not None and spoken_ack:
+                await self._emit_status("confirm")
+            total_ms = (time.perf_counter() - t_start) * 1000.0 + stt_ms
+            latency_event = {
+                "type": "latency",
+                "turn_id": turn_id,
+                "model": self.model_label,
+                "offline": self.breaker.offline,
+                "ax_ms": round(self._context.ax_ms, 2),
+                "prefill_hidden_ms": 0.0,
+                "stt_ms": round(stt_ms, 2),
+                "llm_ms": 0.0,
+                "exec_ms": round(exec_ms, 2),
+                "tts_ttfb_ms": round(tts_ttfb_ms, 2),
+                "total_post_release_ms": round(total_ms, 2),
+                "redacted_pii_boxes": 0,
+            }
+            await self.ipc.broadcast(latency_event)
+            self.trace.record(
+                "turn",
+                {
+                    "turn_id": turn_id,
+                    "desktop_control_action": intent.action,
+                    "utterance_raw": command_text,
+                    "utterance_resolved": clean_command,
+                    "confirm_required": True,
+                    "action_id": pending_item.action_id,
+                    "target_path": target_path,
+                    "spoken_ack": spoken_ack,
+                    "exec_ms": round(exec_ms, 2),
+                    "total_post_release_ms": round(total_ms, 2),
+                    "status": "confirm",
+                },
+            )
+            return {
+                "turn_id": turn_id,
+                "status": "confirm",
+                "action": intent.action,
+                "sub_action": intent.sub_action,
+                "action_id": pending_item.action_id,
+                "confirm_required": True,
+                "target_path": target_path,
+                "tools": executed_tools,
+                "bytes_uploaded": 0,
+                "redacted_pii_boxes": 0,
+                "latency": latency_event,
+            }
+
+        ok = bool(dc_res.get("ok", False))
+        turn_status = "ok" if ok else "error"
+        spoken_ack = str(dc_res.get("spoken_ack") or dc_res.get("detail") or "Done.")
+
+        # Register captured screenshot with WallpaperManager so "use it as wallpaper" works immediately
+        photo_path = str(dc_res.get("photo_path") or "").strip()
+        if ok and photo_path:
+            try:
+                self.wallpaper_manager.save_last_photo(photo_path)
+            except Exception as exc:
+                self._log(f"[desktop_control] save_last_photo skipped: {exc}")
+
+        exec_ms = (time.perf_counter() - exec_t0) * 1000.0
+        if not executed_tools:
+            executed_tools.append(intent.action)
+            await self.ipc.broadcast(
+                self._build_tool_event(
+                    turn_id=turn_id,
+                    step=1,
+                    tool=intent.action,
+                    args=dict(intent.params),
+                    target_rect=None,
+                    status="ok" if ok else "error",
+                    ms=round(exec_ms, 2),
+                    detail=str(dc_res.get("detail", "")),
+                    visual_mode="scroll" if intent.action == "smart_scroll" else "badge",
+                )
+            )
+
+        await self.ipc.broadcast(
+            {
+                "type": "answer_card",
+                "turn_id": turn_id,
+                "source": "local",
+                "text": spoken_ack,
+                "cached_age_sec": 0,
+                "citations": [],
+            }
+        )
+        tts_ttfb_ms = await self._speak_line(spoken_ack)
+        total_ms = (time.perf_counter() - t_start) * 1000.0 + stt_ms
+
+        self.telemetry.record_run(
+            AgentRunRecord(
+                turn_id=turn_id,
+                front_app=self._context.front_app,
+                model=self.model_label,
+                offline=self.breaker.offline,
+                tool_count=len(executed_tools),
+                tools=executed_tools,
+                status=turn_status,
+                ax_ms=self._context.ax_ms,
+                prefill_hidden_ms=0.0,
+                stt_ms=stt_ms,
+                llm_ms=0.0,
+                exec_ms=exec_ms,
+                tts_ttfb_ms=tts_ttfb_ms,
+                total_ms=total_ms,
+                bytes_uploaded=0,
+            ),
+            auto_flush=True,
+        )
+        latency_event = {
+            "type": "latency",
+            "turn_id": turn_id,
+            "model": self.model_label,
+            "offline": self.breaker.offline,
+            "ax_ms": round(self._context.ax_ms, 2),
+            "prefill_hidden_ms": 0.0,
+            "stt_ms": round(stt_ms, 2),
+            "llm_ms": 0.0,
+            "exec_ms": round(exec_ms, 2),
+            "tts_ttfb_ms": round(tts_ttfb_ms, 2),
+            "total_post_release_ms": round(total_ms, 2),
+            "redacted_pii_boxes": 0,
+        }
+        await self.ipc.broadcast(latency_event)
+        self.trace.record(
+            "turn",
+            {
+                "turn_id": turn_id,
+                "desktop_control_action": intent.action,
+                "desktop_control_sub_action": intent.sub_action,
+                "utterance_raw": command_text,
+                "utterance_resolved": clean_command,
+                "steps": trace_steps,
+                "spoken_ack": spoken_ack,
+                "exec_ms": round(exec_ms, 2),
+                "total_post_release_ms": round(total_ms, 2),
+                "status": turn_status,
+            },
+        )
+        self.wake_engine.open_followup_window(15.0)
+        await self._emit_status(
+            "wake_armed" if (self.wake_engine.enabled or self.wake_engine.always_listen) else "idle"
+        )
+        return {
+            "turn_id": turn_id,
+            "status": turn_status,
+            "action": intent.action,
+            "sub_action": intent.sub_action,
+            "photo_path": photo_path or None,
+            "tools": executed_tools,
+            "bytes_uploaded": 0,
+            "redacted_pii_boxes": 0,
+            "latency": latency_event,
+        }
+
     async def _handle_confirm_reply(self, action_id: str, *, approved: bool) -> None:
         meta = self._pending_turn_meta.pop(action_id, None)
         pending = self.firewall.confirm_gate.resolve(action_id, approved=approved)
@@ -3199,6 +3701,83 @@ class BipDaemon:
 
         if meta and isinstance(meta.get("utterance"), str):
             self._last_utterance = meta["utterance"]
+
+        # Confirmed safe Trash deletion from desktop_control (`kind="trash_delete"`)
+        if meta and meta.get("kind") == "trash_delete":
+            target_path = str(meta.get("target_path") or args.get("path") or "")
+            t0 = time.perf_counter()
+            try:
+                trash_kwargs: dict[str, Any] = {}
+                if meta.get("trash_dir") is not None:
+                    trash_kwargs["trash_dir"] = meta["trash_dir"]
+                if meta.get("allowed_roots") is not None:
+                    trash_kwargs["allowed_roots"] = meta["allowed_roots"]
+                trash_res = await asyncio.to_thread(
+                    move_to_trash,
+                    target_path,
+                    self.episodic,
+                    **trash_kwargs,
+                )
+                ok = bool(trash_res.get("ok", False))
+                moved_name = str(trash_res.get("name") or meta.get("target_name") or "file")
+                detail = str(trash_res.get("trash_path") or "Moved to Trash")
+                ack = (
+                    f"Moved {moved_name} to Trash. Say 'recover it' anytime to put it back."
+                    if ok
+                    else f"Could not move {moved_name} to Trash."
+                )
+            except (ValueError, OSError) as exc:
+                ok = False
+                detail = str(exc)
+                ack = f"Could not move file to Trash: {exc}"
+            ms = round((time.perf_counter() - t0) * 1000.0, 2)
+            if ok:
+                self._record_completed_turn(
+                    self._last_utterance or "move_to_trash",
+                    [("move_to_trash", {"path": target_path})],
+                )
+            self.trace.record(
+                "confirm_reply",
+                {
+                    "action_id": action_id,
+                    "turn_id": turn_id,
+                    "tool": "move_to_trash",
+                    "kind": "trash_delete",
+                    "target_path": target_path,
+                    "approved": True,
+                    "exec_ok": ok,
+                    "exec_ms": ms,
+                    "detail": detail,
+                },
+            )
+            await self.ipc.broadcast(
+                self._build_tool_event(
+                    turn_id=turn_id,
+                    step=step,
+                    tool="move_to_trash",
+                    args={"path": target_path},
+                    target_rect=target_rect,
+                    status="ok" if ok else "error",
+                    ms=ms,
+                    detail=detail,
+                )
+            )
+            await self.ipc.broadcast(
+                {
+                    "type": "answer_card",
+                    "turn_id": turn_id,
+                    "source": "local",
+                    "text": ack,
+                    "cached_age_sec": 0,
+                    "citations": [],
+                }
+            )
+            await self._speak_line(ack)
+            self.wake_engine.open_followup_window(15.0)
+            await self._emit_status(
+                "wake_armed" if (self.wake_engine.enabled or self.wake_engine.always_listen) else "idle"
+            )
+            return
 
         t0 = time.perf_counter()
         res = await self._execute_tool(turn_id, tool, args, approved_action_id=action_id, step=step)
@@ -3493,6 +4072,40 @@ class BipDaemon:
         except Exception:
             return False
 
+    def _record_episodic_tool(self, tool: str, args: Mapping[str, Any], res: Mapping[str, Any]) -> None:
+        """Persist successful everyday desktop tool side effects into `self.episodic`."""
+        if not bool(res.get("ok", True)):
+            return
+        try:
+            if tool == "web_search":
+                site = str(args.get("site") or "web").strip().lower()
+                query = str(args.get("query") or "").strip()
+                url = str(res.get("url") or args.get("url") or "").strip()
+                if query:
+                    self.episodic.record_search(site, query, url=url)
+            elif tool == "quit_app":
+                app_name = str(args.get("app") or "").strip()
+                if app_name:
+                    self.episodic.record_closed_app(app_name, source="bip")
+                    self.episodic.record_action(
+                        "quit_app",
+                        f"Closed {app_name}",
+                        {"app_name": app_name},
+                    )
+            elif tool == "open_file":
+                file_path = str(args.get("path") or res.get("path") or "").strip()
+                if file_path:
+                    self.episodic.record_created_file(file_path, kind="file")
+            elif tool == "create_note":
+                title = str(args.get("title") or "Note").strip()
+                self.episodic.record_action(
+                    "create_note",
+                    f"Created note {title}",
+                    {"title": title},
+                )
+        except Exception:
+            pass
+
     async def _execute_tool(
         self,
         turn_id: str,
@@ -3534,15 +4147,19 @@ class BipDaemon:
             srch_ms = round((time.perf_counter() - t_srch) * 1000.0, 2)
             if card.source in {"tavily", "tavily_cache"}:
                 await self.ipc.broadcast(card.to_ipc_event(turn_id))
-                return {
+                out_res = {
                     "ok": True,
                     "detail": card.source,
                     "bytes_uploaded": card.bytes_uploaded,
                     "cache_ms": srch_ms if card.source == "tavily_cache" else None,
                     "offline_fallback": False,
                 }
+                self._record_episodic_tool(tool, args, out_res)
+                return out_res
             if not self.breaker.offline and (self._tool_executor is not None or self.native_client is not None):
-                return await self._dispatch_native_tool(tool, args)
+                out_res = await self._dispatch_native_tool(tool, args)
+                self._record_episodic_tool(tool, args, out_res)
+                return out_res
             await self.ipc.broadcast(card.to_ipc_event(turn_id))
             return {
                 "ok": True if card.offline_bypassed else not bool(card.error),
@@ -3585,6 +4202,37 @@ class BipDaemon:
                 )
             if tool == "open_url":
                 return await self.browser.open_url(str(args["url"]))
+
+        # Universal smooth window-targeted scroll when not on CDP and not using a mocked _tool_executor
+        if tool == "scroll" and self._tool_executor is None:
+            scroll_dir = str(args.get("direction", "down"))
+            scroll_amt = int(args.get("amount", 3))
+            scroll_region = str(args.get("region", "main"))
+            scroll_edge = str(args.get("edge", ""))
+            try:
+                smart_res = await asyncio.to_thread(
+                    perform_smart_scroll,
+                    direction=scroll_dir,
+                    amount=scroll_amt,
+                    region=scroll_region,
+                    edge=scroll_edge,
+                    window_frame=self._context.window_rect,
+                    front_app=self._context.front_app,
+                )
+                if isinstance(smart_res, Mapping) and smart_res.get("ok"):
+                    self.episodic.record_scroll_state(
+                        str(smart_res.get("direction", scroll_dir)),
+                        str(smart_res.get("region", scroll_region)),
+                    )
+                    return {
+                        "ok": True,
+                        "detail": f"smart_scroll:{smart_res.get('method', 'cg_pixel_smooth')}:{scroll_dir}",
+                        "bytes_uploaded": 0,
+                        "scroll": dict(smart_res),
+                    }
+            except Exception as exc:
+                self._log(f"[scroll] perform_smart_scroll fallback: {exc}")
+            return await self._dispatch_native_tool("scroll", args)
 
         # Built-in Gemini escalation (single-window capture + local PII redaction + coordinate execution)
         if tool == "escalate":
@@ -3687,12 +4335,43 @@ class BipDaemon:
 
         # Delegate native macOS tools to injected executor or NativeUDSClient
         res = await self._dispatch_native_tool(tool, args)
-        # Web-app fallback: if open_app fails ("Application not found") for a known web service
-        # (e.g. "GitHub", "YouTube", "Gmail"), open its HTTPS URL in the browser cleanly.
+
+        # Resilient `type_text` fallback: when AX snapshot missed/staled the element ref
+        # (NOT a security/secure-field block), fall back to `type_raw` -> `type_text_direct`!
+        if tool == "type_text" and not bool(res.get("ok", True)) and "text" in args:
+            err_low = f"{res.get('detail', '')} {res.get('error', '')}".lower()
+            is_missing_ref = any(tok in err_low for tok in _TYPE_TEXT_MISSING_REF_TOKENS)
+            is_security_block = any(tok in err_low for tok in _TYPE_TEXT_SECURITY_BLOCK_TOKENS)
+            if is_missing_ref and not is_security_block:
+                raw_args = {
+                    "text": str(args["text"]),
+                    "submit": bool(args.get("submit", False)),
+                }
+                raw_res = await self._dispatch_native_tool("type_raw", raw_args)
+                if bool(raw_res.get("ok", False)):
+                    return {
+                        **raw_res,
+                        "detail": str(raw_res.get("detail") or "Typed text via type_raw fallback"),
+                    }
+                if self._type_text_direct_fn is not None:
+                    direct_res = await asyncio.to_thread(
+                        self._type_text_direct_fn,
+                        raw_args["text"],
+                        submit=raw_args["submit"],
+                    )
+                    if isinstance(direct_res, Mapping) and bool(direct_res.get("ok", False)):
+                        return dict(direct_res)
+
+        # Web-app fallback: if open_app fails ("Application not found") for a known or typo'd web service
+        # (e.g. "GitHub", "YouTube", "Gmail", "Linekdin"), open its HTTPS URL in the browser cleanly.
         if tool == "open_app" and not bool(res.get("ok", True)):
             err_msg = str(res.get("detail") or res.get("error") or "").lower()
             app_key = str(args.get("app", "")).strip().lower()
             fallback_url = _WEB_APP_FALLBACK_URLS.get(app_key)
+            if not fallback_url:
+                fuzzy = _fuzzy_match_web_service(app_key)
+                if fuzzy is not None:
+                    fallback_url = fuzzy[1]
             if fallback_url and ("not found" in err_msg or "unable to find" in err_msg):
                 url_res = await self._dispatch_native_tool("open_url", {"url": fallback_url})
                 if bool(url_res.get("ok", False)):
@@ -3700,6 +4379,8 @@ class BipDaemon:
                         **url_res,
                         "detail": f"Opened {fallback_url} (web fallback for {args.get('app', '')})",
                     }
+
+        self._record_episodic_tool(tool, args, res)
         return res
 
 
@@ -4059,6 +4740,9 @@ async def _run_daemon_forever(
         trace_log_path=trace_log,
         memory=agent_memory,
         recipes=recipe_registry,
+        episodic=EpisodicContext(),
+        real_front_app_fn=detect_real_frontmost_app,
+        list_running_apps_fn=list_running_user_apps,
         enable_pipelines=True,
         non_blocking_tts=True,
         max_agent_iterations=6,

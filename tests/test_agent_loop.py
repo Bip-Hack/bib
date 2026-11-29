@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 
 from core.agent_loop import (
+    DEFAULT_SETTLE_SEC,
     MAX_LOOP_CONTEXT_CHARS,
     AgentLoop,
     PlanOutcome,
@@ -1417,3 +1418,269 @@ def test_multistep_open_gmail_and_read_last_mail_exact_url_and_chrome_filter() -
     assert res.local_screen_answer == "Your latest email on screen is: Alex — Demo agenda at 2pm."
     assert res.spoken_ack == "Your latest email on screen is: Alex — Demo agenda at 2pm."
     assert "Compose" not in res.spoken_ack
+
+
+# ---------------------------------------------------------------------------
+# 7. Phantom-Ref Circuit Breaker & Fast Adaptive Settle Tests
+# ---------------------------------------------------------------------------
+
+
+def test_phantom_ref_circuit_breaker_stops_empty_snapshot_hallucination_loop() -> None:
+    exec_refs: list[str] = []
+    refresh_calls = 0
+
+    async def hallucinating_plan(
+        utt: str, ctx: str, screen: ScreenSnapshot, iteration: int
+    ) -> PlanOutcome:
+        return PlanOutcome(tool_calls=[ParsedToolCall("click", {"ref": f"e{9 + iteration}"})])
+
+    async def missing_ref_exec(tool: str, args: dict[str, Any], step: int) -> dict[str, Any]:
+        exec_refs.append(str(args.get("ref", "")))
+        return {
+            "ok": False,
+            "detail": f"Unknown element ref '{args.get('ref')}' in snapshot",
+        }
+
+    async def empty_refresh() -> ScreenSnapshot:
+        nonlocal refresh_calls
+        refresh_calls += 1
+        return ScreenSnapshot(front_app="Finder", window_title="Recents", elements=[])
+
+    loop = AgentLoop(
+        plan_fn=hallucinating_plan,
+        execute_step_fn=missing_ref_exec,
+        refresh_screen_fn=empty_refresh,
+        max_iterations=6,
+        settle_sec=0.0,
+    )
+    res = asyncio.run(
+        loop.run(
+            "go to downloads",
+            screen=ScreenSnapshot(front_app="Finder", window_title="Recents", elements=[]),
+        )
+    )
+
+    assert res.status == "error"
+    assert res.stop_reason == "phantom_ref_circuit_breaker"
+    assert res.iterations <= 2
+    assert exec_refs == ["e10"]
+    assert refresh_calls == 1
+    assert res.spoken_ack == "I can't see clickable elements in Finder right now."
+
+
+def test_phantom_ref_circuit_breaker_allows_non_ref_recovery_and_populated_refresh() -> None:
+    # A. Refresh still empty, but iteration 2 switches to keyboard shortcut -> succeeds!
+    async def fallback_keys_plan(
+        utt: str, ctx: str, screen: ScreenSnapshot, iteration: int
+    ) -> PlanOutcome:
+        if iteration == 1:
+            return PlanOutcome(tool_calls=[ParsedToolCall("click", {"ref": "e10"})])
+        return PlanOutcome(tool_calls=[ParsedToolCall("press_keys", {"keys": "cmd+opt+l"})])
+
+    async def exec_fn(tool: str, args: dict[str, Any], step: int) -> dict[str, Any]:
+        if tool == "click" and args.get("ref") == "e10":
+            return {"ok": False, "detail": "Unknown element ref 'e10' in snapshot"}
+        return {"ok": True, "detail": f"ok:{tool}"}
+
+    async def empty_refresh() -> ScreenSnapshot:
+        return ScreenSnapshot(front_app="Finder", elements=[])
+
+    loop_keys = AgentLoop(
+        plan_fn=fallback_keys_plan,
+        execute_step_fn=exec_fn,
+        refresh_screen_fn=empty_refresh,
+        settle_sec=0.0,
+    )
+    res_keys = asyncio.run(
+        loop_keys.run("open downloads", screen=ScreenSnapshot(front_app="Finder", elements=[]))
+    )
+    assert res_keys.status == "ok"
+    assert res_keys.iterations == 2
+    assert res_keys.steps[0].recovered is True
+    assert res_keys.steps[1].tool == "press_keys"
+
+    # B. Refresh populates real elements -> iteration 2 clicks valid ref e1 -> succeeds!
+    async def populated_plan(
+        utt: str, ctx: str, screen: ScreenSnapshot, iteration: int
+    ) -> PlanOutcome:
+        if iteration == 1:
+            return PlanOutcome(tool_calls=[ParsedToolCall("click", {"ref": "e10"})])
+        return PlanOutcome(tool_calls=[ParsedToolCall("click", {"ref": "e1"})])
+
+    async def populated_refresh() -> ScreenSnapshot:
+        return ScreenSnapshot(
+            front_app="Finder",
+            elements=[ScreenElement(ref="e1", role="AXButton", title="Downloads")],
+        )
+
+    loop_pop = AgentLoop(
+        plan_fn=populated_plan,
+        execute_step_fn=exec_fn,
+        refresh_screen_fn=populated_refresh,
+        settle_sec=0.0,
+    )
+    res_pop = asyncio.run(
+        loop_pop.run("open downloads", screen=ScreenSnapshot(front_app="Finder", elements=[]))
+    )
+    assert res_pop.status == "ok"
+    assert res_pop.iterations == 2
+    assert res_pop.steps[-1].args == {"ref": "e1"}
+
+    # C. type_text phantom ref on empty snapshot also trips circuit breaker after 1 retry
+    type_execs = 0
+
+    async def bad_type_plan(
+        utt: str, ctx: str, screen: ScreenSnapshot, iteration: int
+    ) -> PlanOutcome:
+        return PlanOutcome(
+            tool_calls=[ParsedToolCall("type_text", {"ref": f"e{iteration + 5}", "text": "hi"})]
+        )
+
+    async def bad_type_exec(tool: str, args: dict[str, Any], step: int) -> dict[str, Any]:
+        nonlocal type_execs
+        type_execs += 1
+        return {"ok": False, "detail": f"Unknown element ref '{args.get('ref')}' in snapshot"}
+
+    loop_type = AgentLoop(
+        plan_fn=bad_type_plan,
+        execute_step_fn=bad_type_exec,
+        refresh_screen_fn=empty_refresh,
+        max_iterations=6,
+        settle_sec=0.0,
+    )
+    res_type = asyncio.run(
+        loop_type.run("type hi", screen=ScreenSnapshot(front_app="Finder", elements=[]))
+    )
+    assert res_type.status == "error"
+    assert res_type.stop_reason == "phantom_ref_circuit_breaker"
+    assert type_execs == 1
+    assert res_type.spoken_ack == "I can't see clickable elements in Finder right now."
+
+
+def test_needs_multi_step_stops_after_repeated_phantom_ref_errors() -> None:
+    # Single phantom-ref failure allows 1 refresh + retry
+    step1 = {
+        "step": 1,
+        "tool": "click",
+        "args": {"ref": "e10"},
+        "ok": False,
+        "detail": "Unknown element ref 'e10' in snapshot",
+    }
+    assert needs_multi_step("open downloads", [ParsedToolCall("click", {"ref": "e10"})], [step1]) is True
+
+    # Two consecutive phantom-ref failures stop looping immediately
+    step2 = {
+        "step": 2,
+        "tool": "click",
+        "args": {"ref": "e11"},
+        "ok": False,
+        "detail": "Unknown element ref 'e11' in snapshot",
+    }
+    assert (
+        needs_multi_step(
+            "open downloads",
+            [ParsedToolCall("click", {"ref": "e11"})],
+            [step1, step2],
+        )
+        is False
+    )
+
+
+def test_adaptive_settle_exits_immediately_on_ui_change_and_caps_when_slow() -> None:
+    assert DEFAULT_SETTLE_SEC == 0.35
+
+    # A. Fast app transitions on poll #1 -> exits after just 0.06s (saves ~390ms vs 0.45s!)
+    sleeps_fast: list[float] = []
+    refreshes_fast = 0
+
+    async def fast_plan(
+        utt: str, ctx: str, screen: ScreenSnapshot, iteration: int
+    ) -> PlanOutcome:
+        if iteration == 1:
+            return PlanOutcome(tool_calls=[ParsedToolCall("open_app", {"app": "Spotify"})])
+        return PlanOutcome(tool_calls=[ParsedToolCall("media_control", {"action": "play"})])
+
+    async def ok_exec(tool: str, args: dict[str, Any], step: int) -> dict[str, Any]:
+        return {"ok": True, "detail": f"ok:{tool}"}
+
+    async def fast_refresh() -> ScreenSnapshot:
+        nonlocal refreshes_fast
+        refreshes_fast += 1
+        return ScreenSnapshot(front_app="Spotify", window_title="Spotify")
+
+    async def rec_sleep_fast(sec: float) -> None:
+        sleeps_fast.append(sec)
+
+    loop_fast = AgentLoop(
+        plan_fn=fast_plan,
+        execute_step_fn=ok_exec,
+        refresh_screen_fn=fast_refresh,
+        sleep_fn=rec_sleep_fast,
+    )
+    res_fast = asyncio.run(
+        loop_fast.run(
+            "open Spotify and play music",
+            screen=ScreenSnapshot(front_app="Finder", window_title="Desktop"),
+        )
+    )
+    assert res_fast.status == "ok"
+    assert sleeps_fast == [0.06]
+    assert refreshes_fast == 1
+
+    # B. Medium app transitions on poll #2 (element count changes) -> sleeps [0.06, 0.10]
+    sleeps_med: list[float] = []
+    poll_num = 0
+
+    async def med_refresh() -> ScreenSnapshot:
+        nonlocal poll_num
+        poll_num += 1
+        if poll_num == 1:
+            return ScreenSnapshot(front_app="Finder", window_title="Desktop", elements=[])
+        return ScreenSnapshot(
+            front_app="Finder",
+            window_title="Desktop",
+            elements=[ScreenElement(ref="e1", role="AXButton", title="Play")],
+        )
+
+    async def rec_sleep_med(sec: float) -> None:
+        sleeps_med.append(sec)
+
+    loop_med = AgentLoop(
+        plan_fn=fast_plan,
+        execute_step_fn=ok_exec,
+        refresh_screen_fn=med_refresh,
+        sleep_fn=rec_sleep_med,
+    )
+    res_med = asyncio.run(
+        loop_med.run(
+            "open Spotify and play music",
+            screen=ScreenSnapshot(front_app="Finder", window_title="Desktop", elements=[]),
+        )
+    )
+    assert res_med.status == "ok"
+    assert sleeps_med == [0.06, 0.10]
+
+    # C. Slow app never changes within cap -> polls up to exact 0.35s cap ([0.06, 0.10, 0.10, 0.09])
+    sleeps_slow: list[float] = []
+
+    async def unchanged_refresh() -> ScreenSnapshot:
+        return ScreenSnapshot(front_app="Finder", window_title="Desktop", elements=[])
+
+    async def rec_sleep_slow(sec: float) -> None:
+        sleeps_slow.append(sec)
+
+    loop_slow = AgentLoop(
+        plan_fn=fast_plan,
+        execute_step_fn=ok_exec,
+        refresh_screen_fn=unchanged_refresh,
+        sleep_fn=rec_sleep_slow,
+    )
+    res_slow = asyncio.run(
+        loop_slow.run(
+            "open Spotify and play music",
+            screen=ScreenSnapshot(front_app="Finder", window_title="Desktop", elements=[]),
+        )
+    )
+    assert res_slow.status == "ok"
+    assert sleeps_slow == [0.06, 0.10, 0.10, 0.09]
+    assert round(sum(sleeps_slow), 6) == 0.35

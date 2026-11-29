@@ -133,28 +133,30 @@ struct MascotTimerChipView: View {
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 0.5)) { timeline in
-            HStack(spacing: 5) {
-                Image(systemName: "timer")
-                    .font(.system(size: 11, weight: .bold))
-                    .foregroundStyle(BipTheme.cyan)
-                Text("\(timer.label) \(timer.formattedRemaining(at: timeline.date))")
-                    .font(.system(size: 12, weight: .semibold, design: .monospaced))
-                    .monospacedDigit()
-                    .foregroundStyle(BipTheme.textPrimary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
+            if !timer.isExpired(at: timeline.date) {
+                HStack(spacing: 5) {
+                    Image(systemName: "timer")
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundStyle(BipTheme.cyan)
+                    Text("\(timer.label) \(timer.formattedRemaining(at: timeline.date))")
+                        .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                        .monospacedDigit()
+                        .foregroundStyle(BipTheme.textPrimary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(
+                    Capsule(style: .continuous)
+                        .fill(BipTheme.glassFill)
+                        .overlay(
+                            Capsule(style: .continuous)
+                                .stroke(BipTheme.cyan.opacity(0.5), lineWidth: 1.0)
+                        )
+                )
+                .shadow(color: Color.black.opacity(0.45), radius: 8, y: 3)
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
-            .background(
-                Capsule(style: .continuous)
-                    .fill(BipTheme.glassFill)
-                    .overlay(
-                        Capsule(style: .continuous)
-                            .stroke(BipTheme.cyan.opacity(0.5), lineWidth: 1.0)
-                    )
-            )
-            .shadow(color: Color.black.opacity(0.45), radius: 8, y: 3)
         }
     }
 }

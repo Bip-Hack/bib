@@ -911,18 +911,50 @@ private struct SwitchbackMascotPainter {
         case .dragged:
             let vx = Double(context.velocity.dx)
             let vy = Double(context.velocity.dy)
-            let tilt = Self.clamp(vx / 32.0, -22.0, 22.0)
+            let shake = context.shakeIntensity
+            let tilt = Self.clamp(vx / 32.0, -22.0, 22.0) + sin(t * 50.0) * 10.0 * shake
             let stretchExtra = min(0.08, hypot(vx, vy) / 4500.0)
             overlay.offsetY = -4.0
             overlay.extraRotDeg = tilt
-            overlay.scaleX = 0.91 - stretchExtra * 0.4
-            overlay.scaleY = 1.11 + stretchExtra
+            overlay.scaleX = 0.91 - stretchExtra * 0.4 + sin(t * 60.0) * 0.05 * shake
+            overlay.scaleY = 1.11 + stretchExtra - sin(t * 60.0) * 0.05 * shake
             overlay.eyeScaleMultiplier = 1.22
-            overlay.extraArmLDeg = 24.0 + sin(t * 16.0) * 10.0
-            overlay.extraArmRDeg = -24.0 - sin(t * 16.0) * 10.0
+            overlay.extraArmLDeg = 24.0 + sin(t * (16.0 + shake * 24.0)) * (10.0 + shake * 14.0)
+            overlay.extraArmRDeg = -24.0 - sin(t * (16.0 + shake * 24.0)) * (10.0 + shake * 14.0)
             overlay.extraEarDeg = -6.0 - tilt * 0.35
             overlay.shadowScale = 0.72
             overlay.shadowAlpha = 0.45
+
+        case .flung:
+            let vx = Double(context.velocity.dx)
+            let vy = Double(context.velocity.dy)
+            let speed = hypot(vx, vy)
+            let bonk = context.bonkImpulse
+            let tilt = Self.clamp(vx / 26.0, -26.0, 26.0) + sin(age * 16.0) * 6.0 * min(1.0, speed / 400.0)
+            let stretch = min(0.11, speed / 3200.0)
+            overlay.offsetY = -5.0 + bonk * 4.0
+            overlay.extraRotDeg = tilt
+            overlay.scaleX = (0.90 - stretch * 0.35) + bonk * 0.24
+            overlay.scaleY = (1.12 + stretch) - bonk * 0.24
+            overlay.eyeScaleMultiplier = bonk > 0.3 ? 0.45 : 1.26
+            overlay.extraArmLDeg = 32.0 + sin(t * 22.0) * 12.0
+            overlay.extraArmRDeg = -32.0 - sin(t * 22.0) * 12.0
+            overlay.extraEarDeg = -10.0 - tilt * 0.4
+            overlay.shadowScale = 0.68 + bonk * 0.22
+            overlay.shadowAlpha = 0.42 + bonk * 0.25
+
+        case .dizzy:
+            let strength = max(context.shakeIntensity, Self.clamp(1.0 - age / 2.2, 0.0, 1.0))
+            let sway = sin(age * 5.2) * strength
+            overlay.extraRotDeg = sway * 14.0
+            overlay.offsetY = sin(age * 9.0) * 1.4 * strength
+            overlay.scaleX = 1.0 + cos(age * 8.0) * 0.045 * strength
+            overlay.scaleY = 1.0 - cos(age * 8.0) * 0.045 * strength
+            overlay.eyeScaleMultiplier = 0.78 + sin(age * 11.0) * 0.22 * strength
+            overlay.extraGazeX = cos(age * 7.5) * 2.4 * strength
+            overlay.extraEarDeg = sin(age * 6.5) * 12.0 * strength
+            overlay.extraArmLDeg = 14.0 * strength + sin(age * 7.0) * 12.0 * strength
+            overlay.extraArmRDeg = -14.0 * strength - cos(age * 7.0) * 12.0 * strength
 
         case .landing:
             let p = Self.clamp(age / 0.48, 0.0, 1.0)

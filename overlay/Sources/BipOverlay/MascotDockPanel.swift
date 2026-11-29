@@ -72,13 +72,13 @@ final class MascotDockPanel: NSPanel {
     }
 
     /// Ensures the speech bubble, timer chip, and hidden states NEVER intercept clicks destined for
-    /// underlying apps, while keeping Bip's ~88×88 pt body immediately clickable and draggable.
+    /// underlying apps, while keeping Bip's ~104×104 pt body hitbox immediately clickable and draggable.
     func updateClickThrough(
         mascotVisible: Bool,
         isDragging: Bool,
         layout: MascotDockLayout,
         isLeadingAligned: Bool,
-        hitboxRadius: CGFloat = 44.0
+        hitboxRadius: CGFloat = 52.0
     ) {
         if !mascotVisible {
             if !ignoresMouseEvents {
@@ -115,8 +115,9 @@ final class MascotDockPanel: NSPanel {
 }
 
 /// Custom `NSHostingView` whose `hitTest(_:)` returns `nil` for EVERY point outside Bip's circular
-/// ~88×88 pt body hitbox, keeping the transparent region and speech bubble 100% click-through.
-/// Handles drag (`mouseDown`/`mouseDragged`/`mouseUp`) and double-click cleanly without activating the app.
+/// ~104×104 pt body hitbox (radius 52 pt), keeping the transparent region and speech bubble 100% click-through.
+/// Handles drag (`mouseDown`/`mouseDragged`/`mouseUp`), double-click, and open/closed hand cursor feedback
+/// cleanly without activating the app.
 @MainActor
 final class MascotInteractiveHostingView<Content: View>: NSHostingView<Content> {
     let layout: MascotDockLayout
@@ -134,13 +135,15 @@ final class MascotInteractiveHostingView<Content: View>: NSHostingView<Content> 
     private var mouseDownClickCount = 0
     private var maxDragDistance: CGFloat = 0.0
     private var lastEventTimestamp: TimeInterval = 0.0
+    private var hoverTrackingArea: NSTrackingArea?
+    private var isShowingHandCursor = false
 
-    private let dragThresholdPoints: CGFloat = 4.0
+    private let dragThresholdPoints: CGFloat = 3.0
 
     init(
         rootView: Content,
         layout: MascotDockLayout,
-        hitboxRadius: CGFloat = 44.0
+        hitboxRadius: CGFloat = 52.0
     ) {
         self.layout = layout
         self.hitboxRadius = hitboxRadius
@@ -162,6 +165,21 @@ final class MascotInteractiveHostingView<Content: View>: NSHostingView<Content> 
         true
     }
 
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let existing = hoverTrackingArea {
+            removeTrackingArea(existing)
+        }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        hoverTrackingArea = area
+    }
+
     override func hitTest(_ point: NSPoint) -> NSView? {
         guard isMascotVisible() else { return nil }
         let localPoint = superview.map { convert(point, from: $0) } ?? point
@@ -177,6 +195,20 @@ final class MascotInteractiveHostingView<Content: View>: NSHostingView<Content> 
         return self
     }
 
+    override func mouseEntered(with event: NSEvent) {
+        updateHandCursor(for: convert(event.locationInWindow, from: nil), pressing: isTrackingMouse)
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        updateHandCursor(for: convert(event.locationInWindow, from: nil), pressing: isTrackingMouse)
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        if !isTrackingMouse {
+            updateHandCursor(for: nil, pressing: false)
+        }
+    }
+
     override func mouseDown(with event: NSEvent) {
         isTrackingMouse = true
         hasStartedDrag = false
@@ -184,6 +216,7 @@ final class MascotInteractiveHostingView<Content: View>: NSHostingView<Content> 
         mouseDownClickCount = event.clickCount
         maxDragDistance = 0.0
         lastEventTimestamp = event.timestamp
+        updateHandCursor(for: nil, pressing: true)
     }
 
     override func mouseDragged(with event: NSEvent) {
@@ -216,6 +249,31 @@ final class MascotInteractiveHostingView<Content: View>: NSHostingView<Content> 
             onDragEnded?()
         } else if mouseDownClickCount == 2, maxDragDistance < dragThresholdPoints {
             onDoubleClick?()
+        }
+        updateHandCursor(for: convert(event.locationInWindow, from: nil), pressing: false)
+    }
+
+    private func updateHandCursor(for localPoint: NSPoint?, pressing: Bool) {
+        if pressing {
+            NSCursor.closedHand.set()
+            isShowingHandCursor = true
+            return
+        }
+        if let localPoint,
+           isMascotVisible(),
+           MascotBehaviorEngine.isPointInMascotHitbox(
+               localPoint,
+               panelSize: bounds.size,
+               layout: layout,
+               isLeadingAligned: isLeadingAligned(),
+               hitboxRadius: hitboxRadius
+           )
+        {
+            NSCursor.openHand.set()
+            isShowingHandCursor = true
+        } else if isShowingHandCursor {
+            NSCursor.arrow.set()
+            isShowingHandCursor = false
         }
     }
 }
@@ -273,6 +331,10 @@ struct MascotDockView: View {
             return mascot.bubble
         }()
 
+        let visibleTimer: ActiveTimerState? = presentation.runningTimer.flatMap { timer in
+            timer.isExpired(at: viewModel.now) ? nil : timer
+        }
+
         let horizontalAlignment: HorizontalAlignment = isLeading ? .leading : .trailing
         let frameAlignment: Alignment = isLeading ? .bottomLeading : .bottomTrailing
         let transitionAnchor: UnitPoint = isLeading ? .bottomLeading : .bottomTrailing
@@ -291,7 +353,7 @@ struct MascotDockView: View {
             }
 
             HStack(alignment: .bottom, spacing: 6) {
-                if !isLeading, let timer = presentation.runningTimer {
+                if !isLeading, let timer = visibleTimer {
                     MascotTimerChipView(timer: timer)
                         .frame(maxWidth: timerMaxWidth, alignment: .trailing)
                         .padding(.bottom, 10)
@@ -307,11 +369,13 @@ struct MascotDockView: View {
                     behaviorAge: behaviorEngine.behaviorAge,
                     facing: behaviorEngine.facing,
                     velocity: behaviorEngine.velocity,
+                    shakeIntensity: behaviorEngine.shakeIntensity,
+                    bonkImpulse: behaviorEngine.bonkImpulse,
                     pointerProvider: { [pointerTracker] in pointerTracker.localPointer() }
                 )
                 .layoutPriority(1)
 
-                if isLeading, let timer = presentation.runningTimer {
+                if isLeading, let timer = visibleTimer {
                     MascotTimerChipView(timer: timer)
                         .frame(maxWidth: timerMaxWidth, alignment: .leading)
                         .padding(.bottom, 10)
@@ -330,7 +394,7 @@ struct MascotDockView: View {
         .opacity(visible ? 1.0 : 0.0)
         .animation(.spring(response: 0.34, dampingFraction: 0.8), value: visible)
         .animation(.spring(response: 0.30, dampingFraction: 0.8), value: activeBubble)
-        .animation(.spring(response: 0.30, dampingFraction: 0.85), value: presentation.runningTimer)
+        .animation(.spring(response: 0.30, dampingFraction: 0.85), value: visibleTimer)
         .allowsHitTesting(false)
     }
 }

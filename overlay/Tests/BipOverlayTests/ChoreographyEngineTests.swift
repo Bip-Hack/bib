@@ -235,4 +235,56 @@ final class ChoreographyEngineTests: XCTestCase {
         XCTAssertFalse(engine.cursorVisible)
         XCTAssertEqual(engine.activeEffect, .none)
     }
+
+    func testActiveTimerIsExpiredAndChoreographyEngineAutoClearsStuckZeroTimer() {
+        let running = ActiveTimerState(
+            timerId: "tm_stuck",
+            label: "Timer",
+            initialRemainingSec: 5,
+            state: "running",
+            updatedAt: t0
+        )
+        XCTAssertFalse(running.isExpired(at: t0))
+        XCTAssertFalse(running.isExpired(at: t0.addingTimeInterval(4.0)))
+        XCTAssertEqual(running.remainingSeconds(at: t0.addingTimeInterval(5.0)), 0)
+        XCTAssertEqual(running.formattedRemaining(at: t0.addingTimeInterval(5.0)), "0:00")
+        // Still within the default 3.5 s grace period after hitting 0:00
+        XCTAssertFalse(running.isExpired(at: t0.addingTimeInterval(5.0)))
+        XCTAssertFalse(running.isExpired(at: t0.addingTimeInterval(8.4)))
+        // Past 5.0 + 3.5 = 8.5 s -> expired even if daemon never sent completed
+        XCTAssertTrue(running.isExpired(at: t0.addingTimeInterval(8.5)))
+        XCTAssertTrue(running.isExpired(at: t0.addingTimeInterval(12.0)))
+        // Custom grace period
+        XCTAssertTrue(running.isExpired(at: t0.addingTimeInterval(6.0), gracePeriod: 1.0))
+
+        let completed = ActiveTimerState(
+            timerId: "tm_done",
+            label: "Timer",
+            initialRemainingSec: 0,
+            state: "completed",
+            updatedAt: t0
+        )
+        XCTAssertFalse(completed.isExpired(at: t0.addingTimeInterval(3.4)))
+        XCTAssertTrue(completed.isExpired(at: t0.addingTimeInterval(3.6)))
+
+        // ChoreographyEngine.tick(now:) automatically clears a stuck running Timer 0:00
+        var engine = ChoreographyEngine(screen: screen, now: t0)
+        engine.apply(.timerUpdate(TimerUpdateEvent(
+            timerId: "tm_stuck",
+            label: "Timer",
+            remainingSec: 5,
+            state: "running"
+        )), now: t0)
+        XCTAssertNotNil(engine.activeTimer)
+
+        engine.tick(now: t0.addingTimeInterval(5.0))
+        XCTAssertNotNil(engine.activeTimer)
+        XCTAssertEqual(engine.activeTimer?.formattedRemaining(at: t0.addingTimeInterval(5.0)), "0:00")
+
+        engine.tick(now: t0.addingTimeInterval(8.0))
+        XCTAssertNotNil(engine.activeTimer)
+
+        engine.tick(now: t0.addingTimeInterval(8.6))
+        XCTAssertNil(engine.activeTimer, "stuck running Timer 0:00 must auto-clear after grace period")
+    }
 }

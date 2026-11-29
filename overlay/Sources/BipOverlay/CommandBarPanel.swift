@@ -203,13 +203,21 @@ final class CommandBarPanel: NSPanel, NSWindowDelegate {
         guard !trimmed.isEmpty else { return }
         barState.query = ""
         dismiss(restorePreviousApp: true)
-        onSubmitCommand(trimmed)
+        let submitHandler = onSubmitCommand
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(65))
+            submitHandler(trimmed)
+        }
     }
 
     private func switchToVoice() {
         barState.query = ""
         dismiss(restorePreviousApp: true)
-        onTriggerListen()
+        let listenHandler = onTriggerListen
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(50))
+            listenHandler()
+        }
     }
 
     private func activeScreen() -> NSScreen? {

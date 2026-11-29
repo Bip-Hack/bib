@@ -59,6 +59,10 @@ struct MascotRenderContext: Equatable {
     public var facing: Double = 0
     /// Mascot window velocity in pt/s (`dx` right, `dy` down).
     public var velocity: CGVector = .zero
+    /// Rapid drag-shake intensity in `0...1`.
+    public var shakeIntensity: Double = 0.0
+    /// Decaying screen-edge bonk impact pulse in `0...1`.
+    public var bonkImpulse: Double = 0.0
 
     init(
         mood: MascotMood,
@@ -75,7 +79,9 @@ struct MascotRenderContext: Equatable {
         behavior: MascotBehavior = .none,
         behaviorAge: TimeInterval = 0,
         facing: Double = 0,
-        velocity: CGVector = .zero
+        velocity: CGVector = .zero,
+        shakeIntensity: Double = 0.0,
+        bonkImpulse: Double = 0.0
     ) {
         self.mood = mood
         self.previousMood = previousMood
@@ -92,6 +98,8 @@ struct MascotRenderContext: Equatable {
         self.behaviorAge = behaviorAge
         self.facing = facing
         self.velocity = velocity
+        self.shakeIntensity = shakeIntensity
+        self.bonkImpulse = bonkImpulse
     }
 
     /// Crossfades three palette entries by the smoothed accent weights.
@@ -186,7 +194,9 @@ final class MascotMotionSmoother {
         behavior: MascotBehavior = .none,
         behaviorAge: TimeInterval = 0,
         facing: Double = 0,
-        velocity: CGVector = .zero
+        velocity: CGVector = .zero,
+        shakeIntensity: Double = 0.0,
+        bonkImpulse: Double = 0.0
     ) -> MascotRenderContext {
         let isFirstFrame = lastDate == nil
         let dt = lastDate.map { min(max(date.timeIntervalSince($0), 0.0), 0.1) } ?? 0.0
@@ -229,7 +239,9 @@ final class MascotMotionSmoother {
             behavior: behavior,
             behaviorAge: behaviorAge,
             facing: facing,
-            velocity: velocity
+            velocity: velocity,
+            shakeIntensity: shakeIntensity,
+            bonkImpulse: bonkImpulse
         )
     }
 }
@@ -244,6 +256,8 @@ struct BipMascotView: View {
     var behaviorAge: TimeInterval = 0
     var facing: Double = 0
     var velocity: CGVector = .zero
+    var shakeIntensity: Double = 0.0
+    var bonkImpulse: Double = 0.0
     /// The user's own pointer in overlay-local coordinates; an idle mascot glances at it.
     var pointerProvider: (@MainActor () -> PointPayload?)?
 
@@ -251,7 +265,7 @@ struct BipMascotView: View {
 
     private var frameInterval: TimeInterval {
         switch behavior {
-        case .walking, .lookingAround, .celebrating, .yawning, .dragged, .landing, .spinning:
+        case .walking, .lookingAround, .celebrating, .yawning, .dragged, .flung, .dizzy, .landing, .spinning:
             return 1.0 / 60.0
         case .none, .dozing:
             return state.mood == .idle ? 1.0 / 15.0 : 1.0 / 30.0
@@ -271,7 +285,9 @@ struct BipMascotView: View {
                     behavior: behavior,
                     behaviorAge: behaviorAge,
                     facing: facing,
-                    velocity: velocity
+                    velocity: velocity,
+                    shakeIntensity: shakeIntensity,
+                    bonkImpulse: bonkImpulse
                 )
             )
         }

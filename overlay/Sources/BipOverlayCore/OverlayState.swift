@@ -49,6 +49,16 @@ public struct ActiveTimerState: Sendable, Equatable {
     public func formattedRemaining(at now: Date) -> String {
         BadgeTextFormatter.formatDuration(seconds: remainingSeconds(at: now))
     }
+
+    /// Returns true once a non-running timer has sat past `gracePeriod`, or a running timer has
+    /// counted down to `0:00` and remained there past `gracePeriod` (even if the daemon never sent
+    /// a final `completed` update).
+    public func isExpired(at now: Date, gracePeriod: TimeInterval = 3.5) -> Bool {
+        if state != "running" {
+            return now.timeIntervalSince(updatedAt) > gracePeriod
+        }
+        return now.timeIntervalSince(updatedAt) >= TimeInterval(max(0, initialRemainingSec)) + gracePeriod
+    }
 }
 
 public struct AnswerCardState: Sendable, Equatable {
@@ -361,8 +371,8 @@ public struct ChoreographyEngine: Sendable, Equatable {
             answerCard = nil
         }
 
-        // 4. Clear completed timer after grace period
-        if let timer = activeTimer, timer.state != "running", now.timeIntervalSince(timer.updatedAt) > 4.0 {
+        // 4. Clear completed or expired timer after grace period
+        if let timer = activeTimer, timer.isExpired(at: now) {
             activeTimer = nil
         }
 

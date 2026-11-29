@@ -333,7 +333,7 @@ enum DotMascotPainter {
         eye(&body, x: -spread + faceX + pose.cross * 3.8, y: eyeY, rx: 3.8 * leftScale, ry: 4.9 * leftScale, lid: pose.lidLeft, side: -1.0, pose: pose, brow: brow)
         eye(&body, x: spread + faceX - pose.cross * 3.8, y: eyeY + 0.5, rx: 3.1 * rightScale, ry: 4.0 * rightScale, lid: pose.lidRight, side: 1.0, pose: pose, brow: brow)
 
-        // 5. Mouth: a frown on guard, a smile when pleased, an "o" while talking, otherwise none
+        // 5. Mouth: a frown on guard, a wobbling wavy mouth when dizzy, a smile when pleased, an "o" while talking, otherwise none
         let mouthX = Double(pose.look.dx) * 2.5 + pose.faceOffsetX
         let mouthY = 7.5 + Double(pose.look.dy) * 2.0
         let line = StrokeStyle(lineWidth: 1.6, lineCap: .round)
@@ -342,6 +342,27 @@ enum DotMascotPainter {
             frown.move(to: CGPoint(x: mouthX - 3.0, y: mouthY + 1.0))
             frown.addQuadCurve(to: CGPoint(x: mouthX + 3.0, y: mouthY + 1.0), control: CGPoint(x: mouthX, y: mouthY - 0.9))
             body.stroke(frown, with: .color(ink.opacity(pose.frown)), style: line)
+        } else if pose.dizzy > 0.35 {
+            var wavy = Path()
+            let halfW = 4.2
+            let wavePhase = pose.furRipple.phase * 0.7
+            let amp = 1.25 * pose.dizzy
+            let steps = 16
+            for i in 0...steps {
+                let u = Double(i) / Double(steps)
+                let px = mouthX - halfW + u * halfW * 2.0
+                let py = mouthY + sin(u * 2.0 * .pi * 1.5 + wavePhase) * amp
+                if i == 0 {
+                    wavy.move(to: CGPoint(x: px, y: py))
+                } else {
+                    wavy.addLine(to: CGPoint(x: px, y: py))
+                }
+            }
+            body.stroke(
+                wavy,
+                with: .color(ink.opacity(min(1.0, pose.dizzy * 1.4))),
+                style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round)
+            )
         } else if pose.smile > 0.08, pose.mouthOpen < 0.15 {
             var smile = Path()
             smile.addArc(
@@ -373,6 +394,42 @@ enum DotMascotPainter {
         pose: DotPose,
         brow: Color
     ) {
+        // Animated spinning cartoon spiral eyes when dizzy / shaken rapidly.
+        if pose.dizzy > 0.35 {
+            let scleraRx = rx * 1.12
+            let scleraRy = ry * 1.05
+            let scleraRect = CGRect(x: x - scleraRx, y: y - scleraRy, width: scleraRx * 2.0, height: scleraRy * 2.0)
+            let scleraPath = Path(ellipseIn: scleraRect)
+            graphics.fill(scleraPath, with: .color(Color.white.opacity(0.96)))
+            graphics.stroke(scleraPath, with: .color(ink), style: StrokeStyle(lineWidth: 1.1, lineCap: .round))
+
+            // Opposite spin directions per eye for maximum cartoon wooziness.
+            let spinDirection = side < 0.0 ? 1.0 : -1.0
+            let spinOffset = pose.furRipple.phase * 0.85 * spinDirection
+            let turns = 2.25
+            let segments = 36
+            let maxRx = scleraRx * 0.82
+            let maxRy = scleraRy * 0.82
+            var spiral = Path()
+            for step in 0...segments {
+                let u = Double(step) / Double(segments)
+                let theta = u * turns * 2.0 * .pi * spinDirection + spinOffset
+                let px = x + cos(theta) * (maxRx * u)
+                let py = y + sin(theta) * (maxRy * u)
+                if step == 0 {
+                    spiral.move(to: CGPoint(x: px, y: py))
+                } else {
+                    spiral.addLine(to: CGPoint(x: px, y: py))
+                }
+            }
+            graphics.stroke(
+                spiral,
+                with: .color(ink),
+                style: StrokeStyle(lineWidth: 1.05, lineCap: .round, lineJoin: .round)
+            )
+            return
+        }
+
         if pose.happy > 0.5 {
             var arc = Path()
             arc.addArc(center: CGPoint(x: x, y: y + 1.5), radius: rx, startAngle: .degrees(205.0), endAngle: .degrees(335.0), clockwise: false)

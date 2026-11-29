@@ -430,6 +430,7 @@ public enum AXPruner {
         "AXTable",
         "AXWebArea",
         "AXWindow",
+        "AXSheet",
         "AXApplication",
         "AXToolbar",
     ]
@@ -491,11 +492,16 @@ public enum AXPruner {
     }
 
     /// Runs the 5-stage goal-aware pruner capping output at `<= maxElements` (default 40).
+    /// - Parameters:
+    ///   - sheetNodeIds: Node IDs belonging to attached modal `AXSheet`s (prioritized over background window controls).
+    ///   - sidebarNodeIds: Node IDs belonging to sidebar navigation outlines (e.g. Finder sidebar) so they aren't starved by main-pane items.
     public static func prune(
         nodes: [RawAXNode],
         windowRect: RectDTO? = nil,
         goal: String? = nil,
-        maxElements: Int = maxElementsDefault
+        maxElements: Int = maxElementsDefault,
+        sheetNodeIds: Set<Int> = [],
+        sidebarNodeIds: Set<Int> = []
     ) -> PrunedResult {
         let cap = max(1, min(maxElements, 40))
         var redactedCount = 0
@@ -541,6 +547,19 @@ public enum AXPruner {
                 }
             }
 
+            // AppKit static text, headings, rows/cells, and Finder sidebar text fields often store
+            // their visible name in AXValue with an empty AXTitle/AXDescription.
+            var effectiveLabel = cleanLabel
+            if effectiveLabel.isEmpty,
+               !isSecure,
+               let cv = cleanValue,
+               !cv.isEmpty,
+               (node.role == "AXStaticText" || node.role == "AXHeading" ||
+                node.role == "AXRow" || node.role == "AXCell" ||
+                (node.role == "AXTextField" && cv.count <= 120)) {
+                effectiveLabel = cv
+            }
+
             var cleanDomId: String? = nil
             if let rawDomId = node.domId, !rawDomId.isEmpty {
                 let (cd, qDom) = AXTextSanitizer.sanitize(rawDomId)
@@ -552,7 +571,7 @@ public enum AXPruner {
             }
 
             let hasInteractiveRole = interactiveRoles.contains(node.role) || isSecure
-            let hasPressAction = node.actions.contains("AXPress") || node.actions.contains("AXConfirm")
+            let hasPressAction = node.actions.contains("AXPress") || node.actions.contains("AXConfirm") || node.actions.contains("AXOpen")
             let isContainer = containerRoles.contains(node.role)
 
             // Filter unlabelled pure layout containers unless pressable or focused
@@ -560,8 +579,8 @@ public enum AXPruner {
                 continue
             }
             // Filter completely empty unlabelled non-textbox/non-focused chrome
-            if cleanLabel.isEmpty && (cleanValue == nil) && !node.focused && !isSecure {
-                let allowEmpty = (node.role == "AXTextField" || node.role == "AXTextArea" || node.role == "AXSearchField")
+            if effectiveLabel.isEmpty && (cleanValue == nil) && !node.focused && !isSecure {
+                let allowEmpty = (node.role == "AXTextField" || node.role == "AXTextArea" || node.role == "AXSearchField" || node.role == "AXComboBox")
                 if !allowEmpty {
                     continue
                 }
@@ -575,7 +594,7 @@ public enum AXPruner {
             stage1.append(Candidate(
                 node: node,
                 compactRole: compact,
-                sanitizedLabel: cleanLabel,
+                sanitizedLabel: effectiveLabel,
                 sanitizedValue: cleanValue,
                 sanitizedDomId: cleanDomId,
                 isSecure: isSecure,
@@ -592,7 +611,8 @@ public enum AXPruner {
             let qx = Int((cand.node.rect.x / 8.0).rounded())
             let qy = Int((cand.node.rect.y / 8.0).rounded())
             let normLabel = cand.sanitizedLabel.lowercased()
-            let key = "\(cand.compactRole)|\(normLabel)|\(qx),\(qy)"
+            let normIdentity = !normLabel.isEmpty ? normLabel : (cand.sanitizedValue?.lowercased() ?? "")
+            let key = "\(cand.compactRole)|\(normIdentity)|\(qx),\(qy)"
             if !cand.node.focused && seenKeys.contains(key) {
                 continue
             }
@@ -600,12 +620,23 @@ public enum AXPruner {
             stage2.append(cand)
         }
 
-        // Stage 3: Focus, viewport containment, and interactivity scoring
+        // Stage 3: Focus, viewport containment, modal sheet/sidebar priority, and interactivity scoring
         let winCG = windowRect?.cgRect
         for i in stage2.indices {
             var s = 0.0
             let node = stage2[i].node
+            let inSheet = sheetNodeIds.contains(node.id)
+            let inSidebar = sidebarNodeIds.contains(node.id)
+
             if node.focused { s += 100.0 }
+            if inSheet { s += 50.0 }
+            if inSidebar {
+                if node.role == "AXStaticText" || node.role == "AXHeading" {
+                    s += 42.0
+                } else if node.role == "AXTextField" || node.role == "AXRow" || node.role == "AXCell" || node.role == "AXOutline" {
+                    s += 20.0
+                }
+            }
             if interactiveRoles.contains(node.role) || stage2[i].isSecure {
                 s += 30.0
                 if node.role == "AXTextField" || node.role == "AXSecureTextField" ||
@@ -616,13 +647,13 @@ public enum AXPruner {
             } else if node.role == "AXStaticText" || node.role == "AXHeading" {
                 s += 8.0
             }
-            if node.actions.contains("AXPress") || node.actions.contains("AXConfirm") { s += 12.0 }
+            if node.actions.contains("AXPress") || node.actions.contains("AXConfirm") || node.actions.contains("AXOpen") { s += 12.0 }
             if node.enabled { s += 5.0 } else { s -= 10.0 }
             if !stage2[i].sanitizedLabel.isEmpty { s += 10.0 }
 
-            // Prioritize elements inside the active window viewport
+            // Prioritize elements inside the active window viewport (modal sheets stay prioritized even if overhanging)
             if let win = winCG, !win.isEmpty {
-                if win.intersects(node.rect.cgRect) {
+                if inSheet || win.intersects(node.rect.cgRect) {
                     s += 15.0
                 } else {
                     s -= 25.0
@@ -736,6 +767,7 @@ public final class SnapshotStore: @unchecked Sendable {
     private var expiredSnapshots: [String: [String: EvictedElementDescriptor]] = [:]
     private var expiredOrder: [String] = []
     private var latestSnapshotId: String?
+    private var lastWindowFrame: RectDTO?
     private let maxSnapshots: Int
     private let maxExpiredSnapshots: Int
 
@@ -744,7 +776,7 @@ public final class SnapshotStore: @unchecked Sendable {
         self.maxExpiredSnapshots = max(1, maxExpiredSnapshots)
     }
 
-    public func save(snapshotId: String, elements: [StoredAXElement]) {
+    public func save(snapshotId: String, elements: [StoredAXElement], windowFrame: RectDTO? = nil) {
         var map: [String: StoredAXElement] = [:]
         map.reserveCapacity(elements.count)
         for el in elements {
@@ -758,6 +790,9 @@ public final class SnapshotStore: @unchecked Sendable {
             order.append(snapshotId)
         }
         latestSnapshotId = snapshotId
+        if let windowFrame, windowFrame.w > 0, windowFrame.h > 0 {
+            lastWindowFrame = windowFrame
+        }
         while order.count > maxSnapshots {
             let evictedId = order.removeFirst()
             if let evictedMap = snapshots.removeValue(forKey: evictedId) {
@@ -810,12 +845,275 @@ public final class SnapshotStore: @unchecked Sendable {
         defer { lock.unlock() }
         return latestSnapshotId
     }
+
+    public var latestWindowFrame: RectDTO? {
+        lock.lock()
+        defer { lock.unlock() }
+        return lastWindowFrame
+    }
+}
+
+// MARK: - Pure Frontmost User App & Window Filter (Unit-Tested)
+
+/// Pure value representation of an on-screen window from `CGWindowListCopyWindowInfo`.
+public struct WindowListEntry: Equatable, Sendable {
+    public let pid: pid_t
+    public let ownerName: String
+    public let bundleIdentifier: String?
+    public let windowNumber: UInt32
+    public let layer: Int
+    public let bounds: CGRect
+    public let isOnScreen: Bool
+    public let alpha: Double
+
+    public init(
+        pid: pid_t,
+        ownerName: String,
+        bundleIdentifier: String? = nil,
+        windowNumber: UInt32 = 0,
+        layer: Int = 0,
+        bounds: CGRect,
+        isOnScreen: Bool = true,
+        alpha: Double = 1.0
+    ) {
+        self.pid = pid
+        self.ownerName = ownerName
+        self.bundleIdentifier = bundleIdentifier
+        self.windowNumber = windowNumber
+        self.layer = layer
+        self.bounds = bounds
+        self.isOnScreen = isOnScreen
+        self.alpha = alpha
+    }
+}
+
+/// Topmost real user window resolved from `CGWindowListCopyWindowInfo`.
+public struct ResolvedWindowTarget: Equatable, Sendable {
+    public let pid: pid_t
+    public let ownerName: String
+    public let windowNumber: UInt32
+    public let bounds: CGRect
+
+    public init(pid: pid_t, ownerName: String, windowNumber: UInt32, bounds: CGRect) {
+        self.pid = pid
+        self.ownerName = ownerName
+        self.windowNumber = windowNumber
+        self.bounds = bounds
+    }
+}
+
+/// Pure filter that skips `BipOverlay`, `BipNative`, and macOS system chrome windows
+/// to resolve the topmost real user application window.
+public enum FrontmostUserAppFilter {
+    public static let minWindowWidth: CGFloat = 100.0
+    public static let minWindowHeight: CGFloat = 80.0
+
+    public static let skippedOwnerNames: Set<String> = [
+        "bipoverlay",
+        "bipnative",
+        "window server",
+        "windowserver",
+        "dock",
+        "control center",
+        "controlcenter",
+        "systemuiserver",
+        "notification center",
+        "notificationcenter",
+    ]
+
+    /// Returns `true` if `localizedName` or `bundleIdentifier` belongs to `BipOverlay` or `BipNative`.
+    public static func isOwnOrOverlayApp(localizedName: String?, bundleIdentifier: String?) -> Bool {
+        let name = (localizedName ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let bundle = (bundleIdentifier ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if name == "bipoverlay" || name == "bipnative" || name.contains("bipoverlay") || name.contains("bipnative") {
+            return true
+        }
+        if bundle.contains("bipoverlay") || bundle.contains("bipnative") {
+            return true
+        }
+        return false
+    }
+
+    /// Returns `true` if a CGWindow entry belongs to Bip itself or macOS system chrome.
+    public static func isSkippedWindowOwner(ownerName: String, bundleIdentifier: String? = nil) -> Bool {
+        if isOwnOrOverlayApp(localizedName: ownerName, bundleIdentifier: bundleIdentifier) {
+            return true
+        }
+        let normalized = ownerName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if normalized.isEmpty {
+            return true
+        }
+        return skippedOwnerNames.contains(normalized)
+    }
+
+    /// Returns `true` if the window entry is a visible layer-0 user window with bounds `>= 100x80`.
+    public static func isEligibleUserWindow(_ entry: WindowListEntry) -> Bool {
+        guard entry.layer == 0,
+              entry.isOnScreen,
+              entry.alpha > 0.01,
+              entry.pid > 0,
+              !entry.bounds.isNull,
+              !entry.bounds.isInfinite,
+              entry.bounds.width.isFinite,
+              entry.bounds.height.isFinite,
+              entry.bounds.width >= minWindowWidth,
+              entry.bounds.height >= minWindowHeight else {
+            return false
+        }
+        return !isSkippedWindowOwner(ownerName: entry.ownerName, bundleIdentifier: entry.bundleIdentifier)
+    }
+
+    /// Walks on-screen windows in z-order (front-to-back) and returns the topmost real user window.
+    public static func selectTopmostUserWindow(from entries: [WindowListEntry]) -> ResolvedWindowTarget? {
+        for entry in entries where isEligibleUserWindow(entry) {
+            return ResolvedWindowTarget(
+                pid: entry.pid,
+                ownerName: entry.ownerName,
+                windowNumber: entry.windowNumber,
+                bounds: entry.bounds
+            )
+        }
+        return nil
+    }
+
+    /// Finds the topmost visible layer-0 window (`>= 100x80`) owned by `pid`.
+    public static func selectTopmostWindow(for pid: pid_t, in entries: [WindowListEntry]) -> ResolvedWindowTarget? {
+        guard pid > 0 else { return nil }
+        for entry in entries where entry.pid == pid && isEligibleUserWindow(entry) {
+            return ResolvedWindowTarget(
+                pid: entry.pid,
+                ownerName: entry.ownerName,
+                windowNumber: entry.windowNumber,
+                bounds: entry.bounds
+            )
+        }
+        return nil
+    }
+}
+
+// MARK: - Pure Primary Window Fallback Selector (Unit-Tested)
+
+/// Pure descriptor of an `AXWindow` candidate for deterministic fallback selection.
+public struct AXWindowCandidate: Equatable, Sendable {
+    public let role: String
+    public let subrole: String?
+    public let title: String
+    public let rect: RectDTO?
+    public let isMinimized: Bool
+
+    public init(
+        role: String = "AXWindow",
+        subrole: String? = "AXStandardWindow",
+        title: String = "",
+        rect: RectDTO? = nil,
+        isMinimized: Bool = false
+    ) {
+        self.role = role
+        self.subrole = subrole
+        self.title = title
+        self.rect = rect
+        self.isMinimized = isMinimized
+    }
+}
+
+/// Which AX source won primary window selection.
+public enum AXPrimaryWindowSelection: Equatable, Sendable {
+    case focused
+    case main
+    case windowIndex(Int)
+}
+
+/// Deterministic window fallback selector:
+/// `kAXFocusedWindowAttribute` -> `kAXMainWindowAttribute` -> first visible standard window in `kAXWindowsAttribute`.
+public enum AXWindowSelector {
+    public static let minStandardWindowWidth: Double = 50.0
+    public static let minStandardWindowHeight: Double = 50.0
+    public static let minPrimaryWindowWidth: Double = 20.0
+    public static let minPrimaryWindowHeight: Double = 20.0
+
+    public static func isUsablePrimaryWindow(_ candidate: AXWindowCandidate) -> Bool {
+        guard !candidate.isMinimized else { return false }
+        if let r = candidate.rect {
+            guard r.w >= minPrimaryWindowWidth, r.h >= minPrimaryWindowHeight else {
+                return false
+            }
+        }
+        return true
+    }
+
+    public static func isVisibleStandardWindow(_ candidate: AXWindowCandidate) -> Bool {
+        guard !candidate.isMinimized else { return false }
+        guard candidate.subrole == "AXStandardWindow" else { return false }
+        guard let r = candidate.rect,
+              r.w >= minStandardWindowWidth,
+              r.h >= minStandardWindowHeight else {
+            return false
+        }
+        return true
+    }
+
+    public static func isVisibleWindow(_ candidate: AXWindowCandidate) -> Bool {
+        guard !candidate.isMinimized else { return false }
+        guard candidate.role == "AXWindow" || candidate.role == "AXSheet" else { return false }
+        guard let r = candidate.rect,
+              r.w >= minStandardWindowWidth,
+              r.h >= minStandardWindowHeight else {
+            return false
+        }
+        return true
+    }
+
+    /// Selects the primary window following:
+    /// 1. `focused` (`kAXFocusedWindowAttribute`) if usable
+    /// 2. `main` (`kAXMainWindowAttribute`) if usable
+    /// 3. First visible `AXStandardWindow` in `windows` (`kAXWindowsAttribute`)
+    /// 4. First visible dialog / sheet / regular `AXWindow` (skipping floating utility panels)
+    /// 5. Any visible `AXWindow`/`AXSheet`, then non-minimized `AXStandardWindow`, then non-minimized, then index 0.
+    public static func selectPrimary(
+        focused: AXWindowCandidate?,
+        main: AXWindowCandidate?,
+        windows: [AXWindowCandidate]
+    ) -> AXPrimaryWindowSelection? {
+        if let focused, isUsablePrimaryWindow(focused) {
+            return .focused
+        }
+        if let main, isUsablePrimaryWindow(main) {
+            return .main
+        }
+        guard !windows.isEmpty else { return nil }
+
+        if let idx = windows.firstIndex(where: isVisibleStandardWindow) {
+            return .windowIndex(idx)
+        }
+
+        let floatingSubroles: Set<String> = ["AXFloatingWindow", "AXSystemFloatingWindow", "AXUnknown"]
+        if let idx = windows.firstIndex(where: {
+            isVisibleWindow($0) && !floatingSubroles.contains($0.subrole ?? "")
+        }) {
+            return .windowIndex(idx)
+        }
+
+        if let idx = windows.firstIndex(where: isVisibleWindow) {
+            return .windowIndex(idx)
+        }
+
+        if let idx = windows.firstIndex(where: { !$0.isMinimized && $0.subrole == "AXStandardWindow" }) {
+            return .windowIndex(idx)
+        }
+
+        if let idx = windows.firstIndex(where: { !$0.isMinimized }) {
+            return .windowIndex(idx)
+        }
+
+        return .windowIndex(0)
+    }
 }
 
 // MARK: - Batched Accessibility Reader & On-Demand Menu Miner
 
 public final class AXReader: @unchecked Sendable {
-    public static let perElementTimeout: Float = 1.5
+    public static let appMessagingTimeout: Float = 0.5
+    public static let perElementTimeout: Float = 0.5
 
     /// 11 attributes fetched in 1 Mach IPC per node via `AXUIElementCopyMultipleAttributeValues`.
     public static let batchedAttributes: [String] = [
@@ -832,13 +1130,20 @@ public final class AXReader: @unchecked Sendable {
         "AXDOMIdentifier",
     ]
 
-    /// Known Chromium bundle IDs that support `AXEnhancedUserInterface` fallback.
+    /// Known Chromium bundle IDs that support `AXManualAccessibility` & `AXEnhancedUserInterface`.
     public static let chromiumBundleIds: Set<String> = [
         "com.google.Chrome",
         "com.google.Chrome.canary",
+        "com.google.Chrome.beta",
+        "com.google.Chrome.dev",
         "company.thebrowser.Browser",
         "com.brave.Browser",
+        "com.brave.Browser.beta",
+        "com.brave.Browser.nightly",
         "com.microsoft.edgemac",
+        "com.microsoft.edgemac.Beta",
+        "com.microsoft.edgemac.Dev",
+        "com.microsoft.edgemac.Canary",
         "org.chromium.Chromium",
         "com.vivaldi.Vivaldi",
         "com.operasoftware.Opera",
@@ -851,6 +1156,27 @@ public final class AXReader: @unchecked Sendable {
         "org.mozilla.firefox",
         "org.mozilla.firefoxdeveloperedition",
     ])
+
+    /// Messaging and cross-platform apps (Telegram, WhatsApp, Signal, etc.) that expose chat rows & composers
+    /// reliably when `AXManualAccessibility` / `AXEnhancedUserInterface` are enabled.
+    public static let messagingAppBundleIds: Set<String> = [
+        "ru.keepcoder.Telegram",
+        "org.telegram.desktop",
+        "ph.telegra.Telegraph",
+        "net.whatsapp.WhatsApp",
+        "desktop.WhatsApp",
+        "net.whatsapp.WhatsApp.beta",
+        "org.whispersystems.signal-desktop",
+    ]
+
+    /// Both AX enablement attributes applied to Chromium, Electron, Safari, and messaging apps.
+    public static let enhancedAXAttributes: [String] = [
+        "AXManualAccessibility",
+        "AXEnhancedUserInterface",
+    ]
+
+    /// Accessibility attribute exposing attached modal sheets on an `AXWindow` or `AXApplication`.
+    public static let axSheetsAttribute: String = "AXSheets"
 
     /// Normalizes and validates an extracted browser URL (`http://` / `https://`), rejecting unsafe schemes
     /// and prompt-injection text. When `allowBareHost` is `true` (e.g. Chrome/Arc omnibox values like
@@ -914,9 +1240,13 @@ public final class AXReader: @unchecked Sendable {
     /// Known Electron bundle IDs requiring `AXManualAccessibility = kCFBooleanTrue`.
     public static let electronBundleIds: Set<String> = [
         "com.microsoft.VSCode",
+        "com.microsoft.VSCodeInsiders",
+        "com.vscodium",
         "com.todesktop.230313mzl4w4u92", // Cursor
         "com.tinyspeck.slackmacgap",
         "com.hnc.Discord",
+        "com.hnc.DiscordPTB",
+        "com.hnc.DiscordCanary",
         "notion.id",
         "com.linear",
         "md.obsidian",
@@ -924,6 +1254,59 @@ public final class AXReader: @unchecked Sendable {
         "com.spotify.client",
         "com.electron.app",
     ]
+
+    private static let enhancedAXLowerBundleIds: Set<String> = Set(
+        chromiumBundleIds
+            .union(browserBundleIds)
+            .union(electronBundleIds)
+            .union(messagingAppBundleIds)
+            .map { $0.lowercased() }
+    )
+
+    /// Returns `true` when `bundleId` should receive `AXManualAccessibility` and `AXEnhancedUserInterface`.
+    public static func shouldEnableEnhancedAccessibility(bundleId: String) -> Bool {
+        let lower = bundleId.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !lower.isEmpty else { return false }
+        if enhancedAXLowerBundleIds.contains(lower) {
+            return true
+        }
+        return lower.contains("electron")
+            || lower.contains("chromium")
+            || lower.contains("telegram")
+            || lower.contains("whatsapp")
+    }
+
+    /// Returns the AX attributes (`AXManualAccessibility`, `AXEnhancedUserInterface`) to enable for `bundleId`.
+    public static func enablementAttributes(for bundleId: String) -> [String] {
+        shouldEnableEnhancedAccessibility(bundleId: bundleId) ? enhancedAXAttributes : []
+    }
+
+    /// Detects sidebar navigation containers (e.g., Finder sidebar `AXOutline`, Mail mailboxes) so their items
+    /// remain prioritized over dense main-pane rows.
+    public static func isSidebarContainer(
+        role: String,
+        label: String,
+        rect: RectDTO?,
+        windowRect: RectDTO?
+    ) -> Bool {
+        guard role == "AXOutline" || role == "AXList" || role == "AXScrollArea" else {
+            return false
+        }
+        let lower = label.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if lower.contains("sidebar") || lower.contains("source list") || lower.contains("favorites") {
+            return true
+        }
+        if role == "AXOutline",
+           let r = rect,
+           let wr = windowRect,
+           wr.w >= 300,
+           r.w >= 60,
+           r.w <= wr.w * 0.42,
+           abs(r.x - wr.x) <= 40 {
+            return true
+        }
+        return false
+    }
 
     /// Minimum number of pruned interactive AX elements before triggering offline Vision OCR fallback.
     public static let ocrFallbackMinInteractiveThreshold = 3
@@ -933,6 +1316,8 @@ public final class AXReader: @unchecked Sendable {
         "AXGroup",
         "AXGenericElement",
         "AXUnknown",
+        "AXRow",
+        "AXCell",
         "",
     ]
 
@@ -957,7 +1342,7 @@ public final class AXReader: @unchecked Sendable {
     ]
 
     /// Returns `true` when an AX node is a redundant empty unnamed wrapper container
-    /// (`AXGroup` / `AXGenericElement` / `AXUnknown`) that should pass straight through
+    /// (`AXGroup` / `AXGenericElement` / `AXUnknown` / unlabelled `AXRow` / `AXCell`) that should pass straight through
     /// to its children without burning depth budget or element slots.
     public static func isCollapsibleWrapperContainer(
         role: String,
@@ -976,7 +1361,7 @@ public final class AXReader: @unchecked Sendable {
         if let domId, !domId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return false
         }
-        if actions.contains("AXPress") || actions.contains("AXConfirm") {
+        if actions.contains("AXPress") || actions.contains("AXConfirm") || actions.contains("AXOpen") {
             return false
         }
         return true
@@ -1253,13 +1638,122 @@ public final class AXReader: @unchecked Sendable {
     public init(
         snapshotStore: SnapshotStore = SnapshotStore(),
         backoffCache: AXEnablementBackoffCache = AXEnablementBackoffCache(backoffSeconds: 3.0),
-        maxNodesVisited: Int = 600,
-        maxWalkDepth: Int = 18
+        maxNodesVisited: Int = 900,
+        maxWalkDepth: Int = 22
     ) {
         self.snapshotStore = snapshotStore
         self.backoffCache = backoffCache
         self.maxNodesVisited = maxNodesVisited
         self.maxWalkDepth = maxWalkDepth
+    }
+
+    /// Live resolved frontmost user application with optional on-screen CGWindow bounds & ID.
+    public struct ResolvedUserApp {
+        public let app: NSRunningApplication
+        public let windowBounds: RectDTO?
+        public let windowId: UInt32?
+
+        public init(app: NSRunningApplication, windowBounds: RectDTO?, windowId: UInt32?) {
+            self.app = app
+            self.windowBounds = windowBounds
+            self.windowId = windowId
+        }
+    }
+
+    /// Parses raw dictionaries from `CGWindowListCopyWindowInfo` into pure `WindowListEntry` values.
+    public static func parseWindowListEntries(_ rawList: [[String: Any]]) -> [WindowListEntry] {
+        var entries: [WindowListEntry] = []
+        entries.reserveCapacity(rawList.count)
+        for entry in rawList {
+            let pid = (entry[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value ?? 0
+            let ownerName = (entry[kCGWindowOwnerName as String] as? String) ?? ""
+            let windowNumber = (entry[kCGWindowNumber as String] as? NSNumber)?.uint32Value ?? 0
+            let layer = (entry[kCGWindowLayer as String] as? NSNumber)?.intValue ?? 0
+            let isOnScreen = (entry[kCGWindowIsOnscreen as String] as? NSNumber)?.boolValue ?? true
+            let alpha = (entry[kCGWindowAlpha as String] as? NSNumber)?.doubleValue ?? 1.0
+            let bounds: CGRect
+            if let rawBounds = entry[kCGWindowBounds as String],
+               CFGetTypeID(rawBounds as CFTypeRef) == CFDictionaryGetTypeID(),
+               let rect = CGRect(dictionaryRepresentation: rawBounds as! CFDictionary) {
+                bounds = rect
+            } else {
+                bounds = .zero
+            }
+            entries.append(WindowListEntry(
+                pid: pid,
+                ownerName: ownerName,
+                windowNumber: windowNumber,
+                layer: layer,
+                bounds: bounds,
+                isOnScreen: isOnScreen,
+                alpha: alpha
+            ))
+        }
+        return entries
+    }
+
+    /// Reads current on-screen layer windows via `CGWindowListCopyWindowInfo`.
+    public static func copyOnScreenWindowEntries() -> [WindowListEntry] {
+        let options: CGWindowListOption = [.optionOnScreenOnly, .excludeDesktopElements]
+        guard let list = CGWindowListCopyWindowInfo(options, kCGNullWindowID) as? [[String: Any]] else {
+            return []
+        }
+        return parseWindowListEntries(list)
+    }
+
+    /// Resolves the frontmost real user application, falling back to `CGWindowListCopyWindowInfo`
+    /// when `NSWorkspace.shared.frontmostApplication` is `nil`, `BipOverlay`/`BipNative`, or stale
+    /// with no visible layer-0 user window.
+    public func resolveFrontmostUserApp() -> ResolvedUserApp? {
+        let entries = Self.copyOnScreenWindowEntries()
+        let front = NSWorkspace.shared.frontmostApplication
+
+        if let front,
+           !FrontmostUserAppFilter.isOwnOrOverlayApp(
+               localizedName: front.localizedName,
+               bundleIdentifier: front.bundleIdentifier
+           ) {
+            if let ownedWindow = FrontmostUserAppFilter.selectTopmostWindow(for: front.processIdentifier, in: entries) {
+                return ResolvedUserApp(
+                    app: front,
+                    windowBounds: RectDTO(cgRect: ownedWindow.bounds),
+                    windowId: ownedWindow.windowNumber
+                )
+            }
+            // Frontmost app has no visible layer-0 window (>=100x80); fall back to topmost real user window.
+            if let topmost = FrontmostUserAppFilter.selectTopmostUserWindow(from: entries),
+               let fallbackApp = NSRunningApplication(processIdentifier: topmost.pid) {
+                return ResolvedUserApp(
+                    app: fallbackApp,
+                    windowBounds: RectDTO(cgRect: topmost.bounds),
+                    windowId: topmost.windowNumber
+                )
+            }
+            return ResolvedUserApp(app: front, windowBounds: nil, windowId: nil)
+        }
+
+        if let topmost = FrontmostUserAppFilter.selectTopmostUserWindow(from: entries),
+           let fallbackApp = NSRunningApplication(processIdentifier: topmost.pid) {
+            return ResolvedUserApp(
+                app: fallbackApp,
+                windowBounds: RectDTO(cgRect: topmost.bounds),
+                windowId: topmost.windowNumber
+            )
+        }
+
+        if let front {
+            return ResolvedUserApp(app: front, windowBounds: nil, windowId: nil)
+        }
+        return nil
+    }
+
+    /// Returns the topmost real user window frame (skipping `BipOverlay`/`BipNative`/system chrome),
+    /// falling back to the last captured snapshot's window frame.
+    public func resolveFrontmostUserWindowFrame() -> CGRect? {
+        if let topmost = FrontmostUserAppFilter.selectTopmostUserWindow(from: Self.copyOnScreenWindowEntries()) {
+            return topmost.bounds
+        }
+        return snapshotStore.latestWindowFrame?.cgRect
     }
 
     /// Captures a batched, pruned Accessibility snapshot of the frontmost (or named) app.
@@ -1271,7 +1765,27 @@ public final class AXReader: @unchecked Sendable {
         let start = CFAbsoluteTimeGetCurrent()
         let snapshotId = "snap_\(UUID().uuidString.prefix(12).lowercased())"
 
-        guard let targetApp = resolveTargetApp(named: appName) else {
+        let explicitName = appName?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolved: ResolvedUserApp?
+        if let name = explicitName, !name.isEmpty {
+            if let match = resolveTargetApp(named: name) {
+                let win = FrontmostUserAppFilter.selectTopmostWindow(
+                    for: match.processIdentifier,
+                    in: Self.copyOnScreenWindowEntries()
+                )
+                resolved = ResolvedUserApp(
+                    app: match,
+                    windowBounds: win.map { RectDTO(cgRect: $0.bounds) },
+                    windowId: win?.windowNumber
+                )
+            } else {
+                resolved = nil
+            }
+        } else {
+            resolved = resolveFrontmostUserApp()
+        }
+
+        guard let target = resolved else {
             let elapsedMs = (CFAbsoluteTimeGetCurrent() - start) * 1000.0
             return AXSnapshotResponse(
                 snapshotId: snapshotId,
@@ -1281,6 +1795,7 @@ public final class AXReader: @unchecked Sendable {
                 windowId: nil,
                 windowTitle: "",
                 windowRect: nil,
+                windowFrame: nil,
                 elements: [],
                 screenLines: [],
                 screenBlock: "[screen]\n[/screen]",
@@ -1291,22 +1806,68 @@ public final class AXReader: @unchecked Sendable {
             )
         }
 
+        let primary = captureSnapshotForApp(
+            target.app,
+            fallbackWindowBounds: target.windowBounds,
+            fallbackWindowId: target.windowId,
+            snapshotId: snapshotId,
+            start: start,
+            goal: goal,
+            maxElements: maxElements
+        )
+
+        // If an implicit frontmost app returned 0 elements and no AX window (e.g. stale Terminal/Telegram),
+        // retry once against the topmost real visible user window from CGWindowListCopyWindowInfo.
+        if (explicitName == nil || explicitName?.isEmpty == true),
+           primary.elements.isEmpty,
+           primary.windowTitle.isEmpty,
+           let topmost = FrontmostUserAppFilter.selectTopmostUserWindow(from: Self.copyOnScreenWindowEntries()),
+           topmost.pid != target.app.processIdentifier,
+           let fallbackApp = NSRunningApplication(processIdentifier: topmost.pid) {
+            return captureSnapshotForApp(
+                fallbackApp,
+                fallbackWindowBounds: RectDTO(cgRect: topmost.bounds),
+                fallbackWindowId: topmost.windowNumber,
+                snapshotId: snapshotId,
+                start: start,
+                goal: goal,
+                maxElements: maxElements
+            )
+        }
+
+        return primary
+    }
+
+    private func captureSnapshotForApp(
+        _ targetApp: NSRunningApplication,
+        fallbackWindowBounds: RectDTO?,
+        fallbackWindowId: UInt32?,
+        snapshotId: String,
+        start: CFAbsoluteTime,
+        goal: String?,
+        maxElements: Int
+    ) -> AXSnapshotResponse {
         let pid = targetApp.processIdentifier
         let bundleId = targetApp.bundleIdentifier ?? ""
         let appDisplayName = targetApp.localizedName ?? bundleId
         let appElement = AXUIElementCreateApplication(pid)
-        AXUIElementSetMessagingTimeout(appElement, Self.perElementTimeout)
+        AXUIElementSetMessagingTimeout(appElement, Self.appMessagingTimeout)
 
-        // Enable Electron/Chromium AX tree at runtime when applicable
-        let electronEnabled = enableElectronOrChromiumIfNeeded(
+        // Enable AXManualAccessibility & AXEnhancedUserInterface for Chromium/Electron/Safari/Messaging apps
+        let enablement = enableAccessibilityIfNeeded(
             appElement: appElement,
             pid: pid,
             bundleId: bundleId
         )
+        let electronEnabled = enablement.enabled
 
-        // Locate frontmost window (fallback to first AXWindows entry)
-        let focusedWindow = copyElementAttribute(appElement, attribute: kAXFocusedWindowAttribute as String)
-            ?? copyElementArrayAttribute(appElement, attribute: kAXWindowsAttribute as String).first
+        // Locate primary window with smooth fallback:
+        // kAXFocusedWindowAttribute -> kAXMainWindowAttribute -> first visible standard window in kAXWindowsAttribute
+        let appWindows = copyElementArrayAttribute(appElement, attribute: kAXWindowsAttribute as String)
+        let (primaryWindow, primaryCandidate, cachedWindowCandidates) = resolvePrimaryWindow(
+            appElement: appElement,
+            appWindows: appWindows
+        )
 
         let windowTitle: String
         let windowRect: RectDTO?
@@ -1315,165 +1876,339 @@ public final class AXReader: @unchecked Sendable {
         var addressBarUrl: String? = nil
         let isBrowser = Self.browserBundleIds.contains(bundleId)
 
-        if let win = focusedWindow {
+        if let win = primaryWindow {
             AXUIElementSetMessagingTimeout(win, Self.perElementTimeout)
-            windowTitle = copyStringAttribute(win, attribute: kAXTitleAttribute as String) ?? ""
-            windowRect = readElementRect(win)
-            windowId = lookupCGWindowID(pid: pid, expectedTitle: windowTitle)
+            windowTitle = primaryCandidate?.title ?? (copyStringAttribute(win, attribute: kAXTitleAttribute as String) ?? "")
+            windowRect = primaryCandidate?.rect ?? readElementRect(win) ?? fallbackWindowBounds
+            windowId = lookupCGWindowID(pid: pid, expectedTitle: windowTitle) ?? fallbackWindowId
             if let docRaw = copyURLStringAttribute(win, attribute: kAXDocumentAttribute as String) {
                 activeUrl = Self.normalizeExtractedURL(docRaw, allowBareHost: false)
             }
-            // Hit-test flush on lazy/hidden Electron/Chromium windows
-            if electronEnabled || Self.electronBundleIds.contains(bundleId) || Self.chromiumBundleIds.contains(bundleId),
+            // Hit-test flush on lazy/hidden Chromium/Electron/Safari/Messaging windows
+            if electronEnabled || Self.shouldEnableEnhancedAccessibility(bundleId: bundleId),
                let wr = windowRect, wr.w > 10, wr.h > 10 {
                 performHitTestFlush(appElement: appElement, windowRect: wr)
             }
         } else {
             windowTitle = ""
-            windowRect = nil
-            windowId = lookupCGWindowID(pid: pid, expectedTitle: nil)
+            windowRect = fallbackWindowBounds
+            windowId = lookupCGWindowID(pid: pid, expectedTitle: nil) ?? fallbackWindowId
         }
+        let resolvedWindowFrame = windowRect ?? fallbackWindowBounds
 
-        // BFS/DFS traversal unioning AXChildren ∪ AXWindows deduplicated with CFEqual
-        var rawNodes: [RawAXNode] = []
-        var elementById: [Int: AXUIElement] = [:]
-        var dedup = AXElementDeduplicator()
-        var queue: [(element: AXUIElement, depth: Int)] = []
-
-        if let win = focusedWindow {
-            if dedup.insert(win) {
-                queue.append((win, 0))
-            }
-        }
-        // Union with AXWindows at root so floating sheets/popovers are discovered too
-        let appWindows = copyElementArrayAttribute(appElement, attribute: kAXWindowsAttribute as String)
-        for win in appWindows.prefix(3) {
-            if dedup.insert(win) {
-                queue.append((win, 0))
-            }
-        }
-
-        var cursor = 0
-        var nextId = 1
-        var totalVisited = 0
-        let maxTotalVisited = maxNodesVisited * 5
-        while cursor < queue.count && rawNodes.count < maxNodesVisited && totalVisited < maxTotalVisited {
-            let (el, depth) = queue[cursor]
-            cursor += 1
-            totalVisited += 1
-            if depth > maxWalkDepth { continue }
-
-            AXUIElementSetMessagingTimeout(el, Self.perElementTimeout)
-
-            let batch = readBatchedAttributes(el)
-            let role = batch.role ?? ""
-
-            // Skip AXMenuBar / AXScrollBar subtrees completely mid-walk
-            if role == "AXMenuBar" || role == "AXMenuBarItem" || role == "AXScrollBar" {
-                continue
+        func performWalk() -> (
+            rawNodes: [RawAXNode],
+            elementById: [Int: AXUIElement],
+            sheetNodeIds: Set<Int>,
+            sidebarNodeIds: Set<Int>
+        ) {
+            struct TraversalItem {
+                let element: AXUIElement
+                let depth: Int
+                let inSheet: Bool
+                let inSidebar: Bool
             }
 
-            let isSecure = (role == "AXSecureTextField" || batch.subrole == "AXSecureTextField")
+            var rawNodes: [RawAXNode] = []
+            var elementById: [Int: AXUIElement] = [:]
+            var sheetNodeIds: Set<Int> = []
+            var sidebarNodeIds: Set<Int> = []
+            var dedup = AXElementDeduplicator()
+            var sheetQueue: [TraversalItem] = []
+            var normalQueue: [TraversalItem] = []
 
-            // Label resolution chain: AXTitle -> AXDescription -> AXTitleUIElement -> AXPlaceholderValue -> AXDOMIdentifier
-            var titleUIText: String? = nil
-            if (batch.title?.isEmpty ?? true) && (batch.description?.isEmpty ?? true),
-               let titleEl = batch.titleUIElement {
-                AXUIElementSetMessagingTimeout(titleEl, Self.perElementTimeout)
-                titleUIText = copyStringAttribute(titleEl, attribute: kAXValueAttribute as String)
-                    ?? copyStringAttribute(titleEl, attribute: kAXTitleAttribute as String)
-            }
-
-            let resolvedLabel = AXTextSanitizer.resolveLabel(
-                title: batch.title,
-                description: batch.description,
-                titleUIElementText: titleUIText,
-                placeholder: batch.placeholder,
-                domIdentifier: batch.domId
-            )
-
-            // Active browser URL extraction: AXDocument -> AXWebArea.AXURL -> browser address bar fallback
-            if activeUrl == nil {
-                if role == "AXWebArea",
-                   let webURLRaw = copyURLStringAttribute(el, attribute: kAXURLAttribute as String) {
-                    activeUrl = Self.normalizeExtractedURL(webURLRaw, allowBareHost: false)
-                } else if addressBarUrl == nil,
-                          isBrowser,
-                          !isSecure,
-                          Self.isAddressBarElement(
-                              role: role,
-                              label: resolvedLabel,
-                              placeholder: batch.placeholder,
-                              domId: batch.domId
-                          ) {
-                    addressBarUrl = Self.normalizeExtractedURL(batch.value, allowBareHost: true)
+            // 1. Enqueue attached modal sheets ("AXSheets", top-level focused AXSheet, and direct AXSheet children)
+            //    FIRST so modal dialogs (e.g. Mail "Add Account", Save/Open panels, Finder sheets) are never missed or starved.
+            let appSheets = copyElementArrayAttribute(appElement, attribute: Self.axSheetsAttribute)
+            for sheet in appSheets {
+                if dedup.insert(sheet) {
+                    sheetQueue.append(TraversalItem(element: sheet, depth: 0, inSheet: true, inSidebar: false))
                 }
             }
-
-            // Redact AXSecureTextField values completely
-            let safeValue: String? = isSecure ? nil : batch.value
-            let actions = copyActionNames(el)
-
-            // Union AXChildren ∪ AXWindows deduplicated with CFEqual
-            let childElements = readChildrenUnionWindows(el)
-
-            // Skeleton AX noise reduction: collapse empty unnamed AXGroup/AXGenericElement/AXUnknown wrappers
-            // directly into their children without burning depth budget or element slots.
-            if Self.isCollapsibleWrapperContainer(
-                role: role,
-                label: resolvedLabel,
-                value: safeValue,
-                domId: batch.domId,
-                focused: batch.focused,
-                actions: actions
-            ) {
-                for child in childElements {
-                    if dedup.insert(child) {
-                        queue.append((child, depth))
+            if let focusedUI = copyElementAttribute(appElement, attribute: kAXFocusedUIElementAttribute as String),
+               let topLevel = copyElementAttribute(focusedUI, attribute: kAXTopLevelUIElementAttribute as String) {
+                AXUIElementSetMessagingTimeout(topLevel, Self.perElementTimeout)
+                let topRole = copyStringAttribute(topLevel, attribute: kAXRoleAttribute as String) ?? ""
+                if topRole == (kAXSheetRole as String), dedup.insert(topLevel) {
+                    sheetQueue.append(TraversalItem(element: topLevel, depth: 0, inSheet: true, inSidebar: false))
+                }
+            }
+            if let win = primaryWindow {
+                let winSheets = copyElementArrayAttribute(win, attribute: Self.axSheetsAttribute)
+                for sheet in winSheets {
+                    if dedup.insert(sheet) {
+                        sheetQueue.append(TraversalItem(element: sheet, depth: 0, inSheet: true, inSidebar: false))
                     }
                 }
-                continue
-            }
-
-            let rect = batch.rect ?? readElementRectFallback(el) ?? RectDTO(x: 0, y: 0, w: 0, h: 0)
-            let childCount: Int? = (Self.meaningfulContainerRoles.contains(role) && !childElements.isEmpty)
-                ? childElements.count
-                : nil
-
-            let nodeId = nextId
-            nextId += 1
-            let rawNode = RawAXNode(
-                id: nodeId,
-                role: role,
-                subrole: batch.subrole,
-                label: resolvedLabel,
-                value: safeValue,
-                placeholder: batch.placeholder,
-                enabled: batch.enabled,
-                focused: batch.focused,
-                isSecure: isSecure,
-                rect: rect,
-                depth: depth,
-                actions: actions,
-                domId: batch.domId,
-                childCount: childCount
-            )
-            rawNodes.append(rawNode)
-            elementById[nodeId] = el
-
-            for child in childElements {
-                if dedup.insert(child) {
-                    queue.append((child, depth + 1))
+                // AppKit windows also frequently attach modal AXSheets directly under kAXChildrenAttribute.
+                let directChildren = copyElementArrayAttribute(win, attribute: kAXChildrenAttribute as String)
+                for child in directChildren {
+                    AXUIElementSetMessagingTimeout(child, Self.perElementTimeout)
+                    let childRole = copyStringAttribute(child, attribute: kAXRoleAttribute as String) ?? ""
+                    if childRole == (kAXSheetRole as String), dedup.insert(child) {
+                        sheetQueue.append(TraversalItem(element: child, depth: 0, inSheet: true, inSidebar: false))
+                    }
                 }
             }
+            for win in appWindows.prefix(6) {
+                let winSheets = copyElementArrayAttribute(win, attribute: Self.axSheetsAttribute)
+                for sheet in winSheets {
+                    if dedup.insert(sheet) {
+                        sheetQueue.append(TraversalItem(element: sheet, depth: 0, inSheet: true, inSidebar: false))
+                    }
+                }
+            }
+
+            // 2. Enqueue primary window, then up to 2 additional visible non-minimized auxiliary windows.
+            if let win = primaryWindow {
+                if dedup.insert(win) {
+                    normalQueue.append(TraversalItem(element: win, depth: 0, inSheet: false, inSidebar: false))
+                }
+            }
+            var extraWindowsAdded = 0
+            for (idx, win) in appWindows.prefix(8).enumerated() where extraWindowsAdded < 2 {
+                guard !dedup.contains(win) else { continue }
+                let cand = idx < cachedWindowCandidates.count ? cachedWindowCandidates[idx] : readWindowCandidate(win)
+                guard AXWindowSelector.isUsablePrimaryWindow(cand) else { continue }
+                if dedup.insert(win) {
+                    normalQueue.append(TraversalItem(element: win, depth: 0, inSheet: cand.role == "AXSheet", inSidebar: false))
+                    extraWindowsAdded += 1
+                }
+            }
+
+            var sheetCursor = 0
+            var normalCursor = 0
+            var nextId = 1
+            var totalVisited = 0
+            let maxTotalVisited = maxNodesVisited * 4
+
+            while (sheetCursor < sheetQueue.count || normalCursor < normalQueue.count)
+                && rawNodes.count < maxNodesVisited
+                && totalVisited < maxTotalVisited
+            {
+                let item: TraversalItem
+                if sheetCursor < sheetQueue.count {
+                    item = sheetQueue[sheetCursor]
+                    sheetCursor += 1
+                } else {
+                    item = normalQueue[normalCursor]
+                    normalCursor += 1
+                }
+
+                totalVisited += 1
+                if item.depth > maxWalkDepth { continue }
+
+                let el = item.element
+                AXUIElementSetMessagingTimeout(el, Self.perElementTimeout)
+
+                let batch = readBatchedAttributes(el)
+                let role = batch.role ?? ""
+
+                // Skip AXMenuBar / AXScrollBar subtrees completely mid-walk
+                if role == "AXMenuBar" || role == "AXMenuBarItem" || role == "AXScrollBar" {
+                    continue
+                }
+
+                let isSecure = (role == "AXSecureTextField" || batch.subrole == "AXSecureTextField")
+
+                // Label resolution chain: AXTitle -> AXDescription -> AXTitleUIElement -> AXPlaceholderValue -> AXDOMIdentifier
+                var titleUIText: String? = nil
+                if (batch.title?.isEmpty ?? true) && (batch.description?.isEmpty ?? true),
+                   let titleEl = batch.titleUIElement {
+                    AXUIElementSetMessagingTimeout(titleEl, Self.perElementTimeout)
+                    titleUIText = copyStringAttribute(titleEl, attribute: kAXValueAttribute as String)
+                        ?? copyStringAttribute(titleEl, attribute: kAXTitleAttribute as String)
+                }
+
+                let resolvedLabel = AXTextSanitizer.resolveLabel(
+                    title: batch.title,
+                    description: batch.description,
+                    titleUIElementText: titleUIText,
+                    placeholder: batch.placeholder,
+                    domIdentifier: batch.domId
+                )
+
+                // Active browser URL extraction: AXDocument -> AXWebArea.AXURL -> browser address bar fallback
+                if activeUrl == nil {
+                    if role == "AXWebArea",
+                       let webURLRaw = copyURLStringAttribute(el, attribute: kAXURLAttribute as String) {
+                        activeUrl = Self.normalizeExtractedURL(webURLRaw, allowBareHost: false)
+                    } else if addressBarUrl == nil,
+                              isBrowser,
+                              !isSecure,
+                              Self.isAddressBarElement(
+                                  role: role,
+                                  label: resolvedLabel,
+                                  placeholder: batch.placeholder,
+                                  domId: batch.domId
+                              ) {
+                        addressBarUrl = Self.normalizeExtractedURL(batch.value, allowBareHost: true)
+                    }
+                }
+
+                // Redact AXSecureTextField values completely
+                let safeValue: String? = isSecure ? nil : batch.value
+                let actions = copyActionNames(el)
+
+                // Union AXSheets ∪ AXChildren ∪ AXWindows deduplicated with CFEqual in 1 batched IPC
+                let (childSheets, childElements) = readChildrenAndSheets(el)
+                let nodeInSheet = item.inSheet || role == "AXSheet"
+
+                // Enqueue discovered modal sheets into priority sheetQueue immediately
+                for sheet in childSheets {
+                    if dedup.insert(sheet) {
+                        sheetQueue.append(TraversalItem(element: sheet, depth: 0, inSheet: true, inSidebar: false))
+                    }
+                }
+
+                // Skeleton AX noise reduction: collapse empty unnamed AXGroup/AXGenericElement/AXUnknown/AXRow/AXCell wrappers
+                // directly into their children without burning depth budget or element slots.
+                if Self.isCollapsibleWrapperContainer(
+                    role: role,
+                    label: resolvedLabel,
+                    value: safeValue,
+                    domId: batch.domId,
+                    focused: batch.focused,
+                    actions: actions
+                ) {
+                    for child in childElements {
+                        if dedup.insert(child) {
+                            let childItem = TraversalItem(
+                                element: child,
+                                depth: item.depth,
+                                inSheet: nodeInSheet,
+                                inSidebar: item.inSidebar
+                            )
+                            if nodeInSheet {
+                                sheetQueue.append(childItem)
+                            } else {
+                                normalQueue.append(childItem)
+                            }
+                        }
+                    }
+                    continue
+                }
+
+                let rect = batch.rect ?? readElementRectFallback(el) ?? RectDTO(x: 0, y: 0, w: 0, h: 0)
+                let nodeInSidebar = item.inSidebar || Self.isSidebarContainer(
+                    role: role,
+                    label: resolvedLabel,
+                    rect: rect,
+                    windowRect: windowRect
+                )
+                let totalChildCount = childSheets.count + childElements.count
+                let childCount: Int? = (Self.meaningfulContainerRoles.contains(role) && totalChildCount > 0)
+                    ? totalChildCount
+                    : nil
+
+                let nodeId = nextId
+                nextId += 1
+                let rawNode = RawAXNode(
+                    id: nodeId,
+                    role: role,
+                    subrole: batch.subrole,
+                    label: resolvedLabel,
+                    value: safeValue,
+                    placeholder: batch.placeholder,
+                    enabled: batch.enabled,
+                    focused: batch.focused,
+                    isSecure: isSecure,
+                    rect: rect,
+                    depth: item.depth,
+                    actions: actions,
+                    domId: batch.domId,
+                    childCount: childCount
+                )
+                rawNodes.append(rawNode)
+                elementById[nodeId] = el
+                if nodeInSheet {
+                    sheetNodeIds.insert(nodeId)
+                }
+                if nodeInSidebar {
+                    sidebarNodeIds.insert(nodeId)
+                }
+
+                for child in childElements {
+                    if dedup.insert(child) {
+                        let childItem = TraversalItem(
+                            element: child,
+                            depth: item.depth + 1,
+                            inSheet: nodeInSheet,
+                            inSidebar: nodeInSidebar
+                        )
+                        if nodeInSheet {
+                            sheetQueue.append(childItem)
+                        } else {
+                            normalQueue.append(childItem)
+                        }
+                    }
+                }
+            }
+
+            // Ensure currently focused UI element (e.g. inside a sheet/popover/deep web DOM) is never missed
+            if !rawNodes.contains(where: { $0.focused }),
+               let focusedUI = copyElementAttribute(appElement, attribute: kAXFocusedUIElementAttribute as String),
+               dedup.insert(focusedUI) {
+                AXUIElementSetMessagingTimeout(focusedUI, Self.perElementTimeout)
+                let batch = readBatchedAttributes(focusedUI)
+                let role = batch.role ?? ""
+                if !role.isEmpty && role != "AXMenuBar" && role != "AXMenuBarItem" && role != "AXScrollBar" {
+                    let isSecure = (role == "AXSecureTextField" || batch.subrole == "AXSecureTextField")
+                    let resolvedLabel = AXTextSanitizer.resolveLabel(
+                        title: batch.title,
+                        description: batch.description,
+                        titleUIElementText: nil,
+                        placeholder: batch.placeholder,
+                        domIdentifier: batch.domId
+                    )
+                    let safeValue: String? = isSecure ? nil : batch.value
+                    let rect = batch.rect ?? readElementRectFallback(focusedUI) ?? RectDTO(x: 0, y: 0, w: 0, h: 0)
+                    let nodeId = nextId
+                    nextId += 1
+                    rawNodes.append(RawAXNode(
+                        id: nodeId,
+                        role: role,
+                        subrole: batch.subrole,
+                        label: resolvedLabel,
+                        value: safeValue,
+                        placeholder: batch.placeholder,
+                        enabled: batch.enabled,
+                        focused: true,
+                        isSecure: isSecure,
+                        rect: rect,
+                        depth: 1,
+                        actions: copyActionNames(focusedUI),
+                        domId: batch.domId
+                    ))
+                    elementById[nodeId] = focusedUI
+                }
+            }
+
+            return (rawNodes, elementById, sheetNodeIds, sidebarNodeIds)
         }
+
+        var walk = performWalk()
+
+        // First-time AXManualAccessibility / AXEnhancedUserInterface wake-up retry for lazy Chromium/Electron/Messaging trees
+        if enablement.newlyEnabled && walk.rawNodes.count <= 2 {
+            if let wr = windowRect, wr.w > 10, wr.h > 10 {
+                performHitTestFlush(appElement: appElement, windowRect: wr)
+            }
+            usleep(80_000)
+            walk = performWalk()
+        }
+
+        let rawNodes = walk.rawNodes
+        let elementById = walk.elementById
 
         // Run 5-stage goal-aware pruner (<= 40 elements)
         var pruned = AXPruner.prune(
             nodes: rawNodes,
             windowRect: windowRect,
             goal: goal,
-            maxElements: maxElements
+            maxElements: maxElements,
+            sheetNodeIds: walk.sheetNodeIds,
+            sidebarNodeIds: walk.sidebarNodeIds
         )
 
         // U2: Automatic offline Apple Vision OCR fallback when non-sensitive window yields < 3 interactive elements
@@ -1523,7 +2258,7 @@ public final class AXReader: @unchecked Sendable {
             ))
         }
 
-        snapshotStore.save(snapshotId: snapshotId, elements: stored)
+        snapshotStore.save(snapshotId: snapshotId, elements: stored, windowFrame: resolvedWindowFrame)
 
         let screenBlock = ([ "[screen]" ] + lines + [ "[/screen]" ]).joined(separator: "\n")
         let elapsedMs = (CFAbsoluteTimeGetCurrent() - start) * 1000.0
@@ -1538,6 +2273,7 @@ public final class AXReader: @unchecked Sendable {
             windowId: windowId,
             windowTitle: windowTitle,
             windowRect: windowRect,
+            windowFrame: resolvedWindowFrame,
             activeUrl: finalActiveUrl,
             elements: dtos,
             screenLines: lines,
@@ -1675,54 +2411,127 @@ public final class AXReader: @unchecked Sendable {
         return prefixFallback
     }
 
-    // MARK: - Electron / Chromium Runtime Enablement
+    // MARK: - Electron / Chromium / Safari / Messaging Runtime Enablement
 
     @discardableResult
-    private func enableElectronOrChromiumIfNeeded(
+    private func enableAccessibilityIfNeeded(
         appElement: AXUIElement,
         pid: pid_t,
         bundleId: String
-    ) -> Bool {
-        let isChromium = Self.chromiumBundleIds.contains(bundleId)
-        let isElectron = Self.electronBundleIds.contains(bundleId) || bundleId.lowercased().contains("electron")
-        guard isChromium || isElectron else {
-            return false
+    ) -> (enabled: Bool, newlyEnabled: Bool) {
+        let attributes = Self.enablementAttributes(for: bundleId)
+        guard !attributes.isEmpty else {
+            return (false, false)
         }
 
         let key = ProcessKey.current(for: pid)
         if backoffCache.isAlreadyEnabled(key: key) {
-            return true
+            return (true, false)
         }
         guard backoffCache.shouldAttempt(key: key) else {
-            return false
+            return (false, false)
         }
 
         AXUIElementSetMessagingTimeout(appElement, Self.perElementTimeout)
-        let manualErr = AXUIElementSetAttributeValue(
-            appElement,
-            "AXManualAccessibility" as CFString,
-            kCFBooleanTrue
-        )
-        if manualErr == .success {
-            backoffCache.recordSuccess(key: key)
-            return true
-        }
-
-        // Fallback to AXEnhancedUserInterface for Chromium bundle IDs
-        if isChromium {
-            let enhancedErr = AXUIElementSetAttributeValue(
+        var anySuccess = false
+        for attr in attributes {
+            let err = AXUIElementSetAttributeValue(
                 appElement,
-                "AXEnhancedUserInterface" as CFString,
+                attr as CFString,
                 kCFBooleanTrue
             )
-            if enhancedErr == .success {
-                backoffCache.recordSuccess(key: key)
-                return true
+            if err == .success {
+                anySuccess = true
             }
         }
 
+        if anySuccess {
+            backoffCache.recordSuccess(key: key)
+            return (true, true)
+        }
+
         backoffCache.recordRefusal(key: key)
-        return false
+        return (false, false)
+    }
+
+    /// Resolves the primary window with fallback:
+    /// `kAXFocusedWindowAttribute` -> `kAXMainWindowAttribute` -> first visible standard window in `kAXWindowsAttribute`.
+    private func resolvePrimaryWindow(
+        appElement: AXUIElement,
+        appWindows: [AXUIElement]
+    ) -> (window: AXUIElement?, candidate: AXWindowCandidate?, cachedWindows: [AXWindowCandidate]) {
+        let focusedEl = copyElementAttribute(appElement, attribute: kAXFocusedWindowAttribute as String)
+        let focusedCand = focusedEl.map { readWindowCandidate($0) }
+        if let focusedEl, let focusedCand, AXWindowSelector.isUsablePrimaryWindow(focusedCand) {
+            return (focusedEl, focusedCand, [])
+        }
+
+        let mainEl = copyElementAttribute(appElement, attribute: kAXMainWindowAttribute as String)
+        let mainCand = mainEl.map { readWindowCandidate($0) }
+        if let mainEl, let mainCand, AXWindowSelector.isUsablePrimaryWindow(mainCand) {
+            return (mainEl, mainCand, [])
+        }
+
+        let inspected = Array(appWindows.prefix(12))
+        let candidates = inspected.map { readWindowCandidate($0) }
+        guard let selection = AXWindowSelector.selectPrimary(
+            focused: focusedCand,
+            main: mainCand,
+            windows: candidates
+        ) else {
+            return (nil, nil, candidates)
+        }
+
+        switch selection {
+        case .focused:
+            return (focusedEl, focusedCand, candidates)
+        case .main:
+            return (mainEl, mainCand, candidates)
+        case .windowIndex(let idx):
+            guard idx >= 0, idx < inspected.count else {
+                return (nil, nil, candidates)
+            }
+            return (inspected[idx], candidates[idx], candidates)
+        }
+    }
+
+    private func readWindowCandidate(_ window: AXUIElement) -> AXWindowCandidate {
+        AXUIElementSetMessagingTimeout(window, Self.perElementTimeout)
+        let attrs = [
+            kAXRoleAttribute as String,
+            kAXSubroleAttribute as String,
+            kAXTitleAttribute as String,
+            "AXFrame",
+            kAXMinimizedAttribute as String,
+        ] as CFArray
+        var cfValues: CFArray?
+        let err = AXUIElementCopyMultipleAttributeValues(
+            window,
+            attrs,
+            AXCopyMultipleAttributeOptions(rawValue: 0),
+            &cfValues
+        )
+        guard err == .success, let values = cfValues as? [AnyObject], values.count == 5 else {
+            return AXWindowCandidate(
+                role: copyStringAttribute(window, attribute: kAXRoleAttribute as String) ?? "AXWindow",
+                subrole: copyStringAttribute(window, attribute: kAXSubroleAttribute as String),
+                title: copyStringAttribute(window, attribute: kAXTitleAttribute as String) ?? "",
+                rect: readElementRect(window),
+                isMinimized: false
+            )
+        }
+        let role = asString(values[0]) ?? "AXWindow"
+        let subrole = asString(values[1])
+        let title = asString(values[2]) ?? ""
+        let rect = asCGRect(values[3]).map { RectDTO(cgRect: $0) } ?? readElementRectFallback(window)
+        let isMinimized = asBool(values[4]) ?? false
+        return AXWindowCandidate(
+            role: role,
+            subrole: subrole,
+            title: title,
+            rect: rect,
+            isMinimized: isMinimized
+        )
     }
 
     private func performHitTestFlush(appElement: AXUIElement, windowRect: RectDTO) {
@@ -1775,25 +2584,39 @@ public final class AXReader: @unchecked Sendable {
         return result
     }
 
-    private func readChildrenUnionWindows(_ element: AXUIElement) -> [AXUIElement] {
-        let attrs = [kAXChildrenAttribute as String, kAXWindowsAttribute as String] as CFArray
+    /// Reads `"AXSheets"`, `kAXChildrenAttribute`, and `kAXWindowsAttribute` in 1 batched Mach IPC,
+    /// returning attached sheets separately so they can be prioritized ahead of background window children.
+    private func readChildrenAndSheets(_ element: AXUIElement) -> (sheets: [AXUIElement], children: [AXUIElement]) {
+        let attrs = [
+            Self.axSheetsAttribute,
+            kAXChildrenAttribute as String,
+            kAXWindowsAttribute as String,
+        ] as CFArray
         var cfValues: CFArray?
         let err = AXUIElementCopyMultipleAttributeValues(element, attrs, AXCopyMultipleAttributeOptions(rawValue: 0), &cfValues)
-        guard err == .success, let values = cfValues as? [AnyObject], values.count == 2 else {
-            return []
+        guard err == .success, let values = cfValues as? [AnyObject], values.count == 3 else {
+            return ([], [])
         }
-        var combined: [AXUIElement] = []
+        var sheets: [AXUIElement] = []
+        var children: [AXUIElement] = []
         var localDedup = AXElementDeduplicator()
-        for idx in 0..<2 {
+        if let sheetArr = values[0] as? [AXUIElement] {
+            for sheet in sheetArr {
+                if localDedup.insert(sheet) {
+                    sheets.append(sheet)
+                }
+            }
+        }
+        for idx in 1..<3 {
             if let arr = values[idx] as? [AXUIElement] {
                 for child in arr {
                     if localDedup.insert(child) {
-                        combined.append(child)
+                        children.append(child)
                     }
                 }
             }
         }
-        return combined
+        return (sheets, children)
     }
 
     private func readElementRect(_ element: AXUIElement) -> RectDTO? {
@@ -1924,7 +2747,7 @@ public final class AXReader: @unchecked Sendable {
                 return match
             }
         }
-        return NSWorkspace.shared.frontmostApplication
+        return resolveFrontmostUserApp()?.app ?? NSWorkspace.shared.frontmostApplication
     }
 
     private func lookupCGWindowID(pid: pid_t, expectedTitle: String?) -> UInt32? {

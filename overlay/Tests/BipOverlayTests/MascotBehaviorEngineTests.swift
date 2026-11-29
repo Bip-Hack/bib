@@ -14,9 +14,9 @@ final class MascotBehaviorEngineTests: XCTestCase {
         )
     }
 
-    // MARK: 1. All 9 MascotBehavior Cases
+    // MARK: 1. All 11 MascotBehavior Cases
 
-    func testAllNineMascotBehaviorCasesMatchSharedInterface() {
+    func testAllElevenMascotBehaviorCasesMatchSharedInterface() {
         let expected: [MascotBehavior] = [
             .none,
             .walking,
@@ -25,15 +25,17 @@ final class MascotBehaviorEngineTests: XCTestCase {
             .yawning,
             .dozing,
             .dragged,
+            .flung,
+            .dizzy,
             .landing,
             .spinning,
         ]
         XCTAssertEqual(MascotBehavior.allCases, expected)
-        XCTAssertEqual(MascotBehavior.allCases.count, 9)
-        XCTAssertEqual(Set(MascotBehavior.allCases).count, 9)
+        XCTAssertEqual(MascotBehavior.allCases.count, 11)
+        XCTAssertEqual(Set(MascotBehavior.allCases).count, 11)
         XCTAssertEqual(
             MascotBehavior.allCases.map(\.rawValue),
-            ["none", "walking", "lookingAround", "celebrating", "yawning", "dozing", "dragged", "landing", "spinning"]
+            ["none", "walking", "lookingAround", "celebrating", "yawning", "dozing", "dragged", "flung", "dizzy", "landing", "spinning"]
         )
     }
 
@@ -281,7 +283,7 @@ final class MascotBehaviorEngineTests: XCTestCase {
         XCTAssertEqual(clampedEdge.x, visibleFrame.minX + 12.0, accuracy: 0.01)
         XCTAssertEqual(clampedEdge.y, visibleFrame.maxY - panelSize.height - 12.0, accuracy: 0.01)
 
-        // Drag back to drop point inside screen and release
+        // Drag back to drop point inside screen, pause gently, and release
         t += 0.1
         let dropPoint = engine.updateDrag(
             to: CGPoint(x: 900, y: 300),
@@ -292,7 +294,8 @@ final class MascotBehaviorEngineTests: XCTestCase {
         )
         XCTAssertEqual(dropPoint.x, movedDownRight.x - 250, accuracy: 0.01)
 
-        t += 0.02
+        // Hold still briefly before releasing so Bip settles into a gentle .landing
+        t += 0.65
         let settled = engine.endDrag(panelSize: panelSize, visibleFrame: visibleFrame, now: t)
         XCTAssertEqual(settled, dropPoint)
         XCTAssertEqual(engine.behavior, .landing)
@@ -312,13 +315,168 @@ final class MascotBehaviorEngineTests: XCTestCase {
         XCTAssertEqual(engine.behavior, .none)
         XCTAssertEqual(engine.panelOrigin, dropPoint)
 
-        // Subsequent drags cycle through all 3 funny captions
-        engine.beginDrag(at: CGPoint(x: 500, y: 300), panelOrigin: dropPoint, now: t + 0.1)
-        XCTAssertEqual(engine.dragCaption, "Weee!")
-        engine.beginDrag(at: CGPoint(x: 500, y: 300), panelOrigin: dropPoint, now: t + 0.2)
-        XCTAssertEqual(engine.dragCaption, "Put me down, haha!")
-        engine.beginDrag(at: CGPoint(x: 500, y: 300), panelOrigin: dropPoint, now: t + 0.3)
-        XCTAssertEqual(engine.dragCaption, "Whoa, easy!")
+        // Subsequent drags cycle through all 6 funny captions
+        let expectedCaptions = [
+            "Weee!",
+            "Hey, that tickles!",
+            "Put me down, haha!",
+            "Air Bip!",
+            "I have no bones!",
+            "Whoa, easy!",
+        ]
+        for (index, caption) in expectedCaptions.enumerated() {
+            engine.beginDrag(at: CGPoint(x: 500, y: 300), panelOrigin: dropPoint, now: t + Double(index + 1) * 0.1)
+            XCTAssertEqual(engine.dragCaption, caption)
+        }
+    }
+
+    func testRapidDragShakingRampsShakeIntensityShowsShakeCaptionsAndEntersDizzyRecovery() {
+        let startOrigin = CGPoint(x: 550, y: 260)
+        var engine = MascotBehaviorEngine(initialOrigin: startOrigin)
+        var t: TimeInterval = 2.0
+
+        engine.beginDrag(at: CGPoint(x: 700, y: 300), panelOrigin: startOrigin, now: t)
+        XCTAssertEqual(engine.shakeIntensity, 0.0, accuracy: 1e-9)
+
+        // Rapidly shake Bip left and right across several reversals
+        let offsets: [CGFloat] = [-110, 110, -110, 110, -90, 90]
+        var peakShake = 0.0
+        var sawShakeCaption = false
+        for offset in offsets {
+            t += 0.06
+            _ = engine.updateDrag(
+                to: CGPoint(x: 700 + offset, y: 300),
+                dt: 0.06,
+                panelSize: panelSize,
+                visibleFrame: visibleFrame,
+                now: t
+            )
+            peakShake = max(peakShake, engine.shakeIntensity)
+            if let caption = engine.dragCaption, MascotBehaviorEngine.shakeCaptions.contains(caption) {
+                sawShakeCaption = true
+            }
+        }
+
+        XCTAssertGreaterThan(peakShake, 0.45, "rapid reversals must ramp shakeIntensity past 0.45")
+        XCTAssertTrue(sawShakeCaption, "shaking must escalate to a funny shake caption")
+
+        // Releasing right after shaking transitions into .dizzy recovery
+        t += 0.01
+        _ = engine.endDrag(panelSize: panelSize, visibleFrame: visibleFrame, now: t)
+        XCTAssertEqual(engine.behavior, .dizzy)
+        XCTAssertEqual(engine.velocity, .zero)
+        XCTAssertEqual(engine.dragCaption, "Spinning... why are there two cursors?")
+        XCTAssertGreaterThan(engine.shakeIntensity, 0.5)
+        XCTAssertTrue(engine.needsHighFrameRate)
+
+        // Mid-recovery (~1.0 s): still dizzy, shakeIntensity smoothly decaying
+        for _ in 0..<10 {
+            t += 0.1
+            engine.tick(now: t, mood: .idle, panelSize: panelSize, visibleFrame: visibleFrame)
+        }
+        XCTAssertEqual(engine.behavior, .dizzy)
+        XCTAssertGreaterThan(engine.shakeIntensity, 0.2)
+        XCTAssertLessThan(engine.shakeIntensity, 0.7)
+
+        // Past 2.2 s dizzy duration -> cleanly recovers to .none
+        for _ in 0..<13 {
+            t += 0.1
+            engine.tick(now: t, mood: .idle, panelSize: panelSize, visibleFrame: visibleFrame)
+        }
+        XCTAssertEqual(engine.behavior, .none)
+        XCTAssertEqual(engine.shakeIntensity, 0.0, accuracy: 1e-9)
+        XCTAssertNil(engine.dragCaption)
+
+        // Active agent mood snaps out of .dizzy immediately
+        engine.beginDrag(at: CGPoint(x: 700, y: 300), panelOrigin: startOrigin, now: t + 0.1)
+        t += 0.1
+        for offset in offsets {
+            t += 0.06
+            _ = engine.updateDrag(
+                to: CGPoint(x: 700 + offset, y: 300),
+                dt: 0.06,
+                panelSize: panelSize,
+                visibleFrame: visibleFrame,
+                now: t
+            )
+        }
+        t += 0.01
+        _ = engine.endDrag(panelSize: panelSize, visibleFrame: visibleFrame, now: t)
+        XCTAssertEqual(engine.behavior, .dizzy)
+        t += 0.05
+        engine.tick(now: t, mood: .listening, panelSize: panelSize, visibleFrame: visibleFrame)
+        XCTAssertEqual(engine.behavior, .none)
+        XCTAssertEqual(engine.shakeIntensity, 0.0, accuracy: 1e-9)
+        XCTAssertNil(engine.dragCaption)
+    }
+
+    func testHighVelocityFlingGlidesBonksOffScreenEdgesAndClampsStrictlyInsideVisibleFrame() {
+        let startOrigin = CGPoint(x: 520, y: 240)
+        var engine = MascotBehaviorEngine(initialOrigin: startOrigin)
+        var t: TimeInterval = 5.0
+
+        // Smooth single-direction fast throw to the left (no reversals -> shakeIntensity == 0)
+        engine.beginDrag(at: CGPoint(x: 700, y: 300), panelOrigin: startOrigin, now: t)
+        for step in 1...4 {
+            t += 0.02
+            _ = engine.updateDrag(
+                to: CGPoint(x: 700 - CGFloat(step) * 45, y: 300 + CGFloat(step) * 10),
+                dt: 0.02,
+                panelSize: panelSize,
+                visibleFrame: visibleFrame,
+                now: t
+            )
+        }
+        XCTAssertEqual(engine.shakeIntensity, 0.0, accuracy: 1e-9)
+        XCTAssertLessThan(engine.velocity.dx, -450.0)
+
+        // Release at high speed -> enters .flung with fling caption
+        t += 0.01
+        let releaseOrigin = engine.endDrag(panelSize: panelSize, visibleFrame: visibleFrame, now: t)
+        XCTAssertEqual(engine.behavior, .flung)
+        XCTAssertEqual(engine.dragCaption, "WEEEEEEE!!")
+        XCTAssertTrue(engine.needsHighFrameRate)
+
+        var sawPositiveVxAfterLeftBounce = false
+        var sawBonkCaption = false
+        var sawBonkImpulse = false
+        var sawLandingAfterFling = false
+        let minX = visibleFrame.minX + engine.config.safeInset
+        let maxX = visibleFrame.maxX - panelSize.width - engine.config.safeInset
+        let minY = visibleFrame.minY + engine.config.safeInset
+        let maxY = visibleFrame.maxY - panelSize.height - engine.config.safeInset
+
+        for _ in 0..<240 {
+            t += 1.0 / 60.0
+            engine.tick(now: t, mood: .idle, panelSize: panelSize, visibleFrame: visibleFrame)
+
+            // Strictly clamped inside visibleFrame on every single frame
+            XCTAssertGreaterThanOrEqual(engine.panelOrigin.x, minX - 0.01)
+            XCTAssertLessThanOrEqual(engine.panelOrigin.x, maxX + 0.01)
+            XCTAssertGreaterThanOrEqual(engine.panelOrigin.y, minY - 0.01)
+            XCTAssertLessThanOrEqual(engine.panelOrigin.y, maxY + 0.01)
+
+            if engine.edgeBonkCount > 0, engine.velocity.dx > 10.0 {
+                sawPositiveVxAfterLeftBounce = true
+            }
+            if engine.bonkImpulse > 0.5 {
+                sawBonkImpulse = true
+            }
+            if let caption = engine.dragCaption, MascotBehaviorEngine.bonkCaptions.contains(caption) {
+                sawBonkCaption = true
+            }
+            if engine.behavior == .landing {
+                sawLandingAfterFling = true
+            }
+        }
+
+        XCTAssertNotEqual(engine.panelOrigin, releaseOrigin, "flung Bip must glide from release point")
+        XCTAssertGreaterThanOrEqual(engine.edgeBonkCount, 1, "fast throw toward left edge must bonk")
+        XCTAssertTrue(sawPositiveVxAfterLeftBounce, "left-edge bonk must reflect velocity rightward")
+        XCTAssertTrue(sawBonkImpulse, "edge bonk must emit a squash bonkImpulse")
+        XCTAssertTrue(sawBonkCaption, "edge bonk must show a bonk caption")
+        XCTAssertTrue(sawLandingAfterFling, "flung glide must finish with a .landing bounce")
+        XCTAssertEqual(engine.behavior, .none, "after fling + landing, Bip returns cleanly to .none")
     }
 
     // MARK: 6. Double-Click Spin
@@ -436,6 +594,22 @@ final class MascotBehaviorEngineTests: XCTestCase {
         // Alignment shift delta matches exact distance between trailing and leading centers
         let shiftDelta = MascotBehaviorEngine.alignmentShiftDelta(panelSize: layout.panelSize, layout: layout)
         XCTAssertEqual(trailingCenter.x - leadingCenter.x, shiftDelta, accuracy: 0.001)
+
+        // Expanded 52 pt live hitbox captures the fluffy rim (48 pt) while staying click-through outside (56 pt)
+        XCTAssertTrue(MascotBehaviorEngine.isPointInMascotHitbox(
+            CGPoint(x: trailingCenter.x + 48, y: trailingCenter.y),
+            panelSize: layout.panelSize,
+            layout: layout,
+            isLeadingAligned: false,
+            hitboxRadius: 52.0
+        ))
+        XCTAssertFalse(MascotBehaviorEngine.isPointInMascotHitbox(
+            CGPoint(x: trailingCenter.x + 56, y: trailingCenter.y),
+            panelSize: layout.panelSize,
+            layout: layout,
+            isLeadingAligned: false,
+            hitboxRadius: 52.0
+        ))
     }
 
     // MARK: 9. MenuBarViewModel Wandering Pet Persistence & Presentation
