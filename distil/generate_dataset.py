@@ -906,6 +906,16 @@ def build_test_batches() -> list[dict[str, Any]]:
     ]
 
 
+def is_canonical_row(row: Any) -> bool:
+    """True if a stored {messages: [user, assistant]} row still passes normalize_and_validate_pair unchanged."""
+    try:
+        user, assistant = row["messages"][0]["content"], row["messages"][1]["content"]
+        again, _ = normalize_and_validate_pair({"input": json.loads(user), "output": json.loads(assistant)})
+    except (KeyError, IndexError, TypeError, json.JSONDecodeError):
+        return False
+    return again is not None and again["messages"][0]["content"] == user and again["messages"][1]["content"] == assistant
+
+
 def verify_batch_with_gemini(
     *,
     api_key: str,
@@ -978,7 +988,8 @@ def run_split_pipeline(
         bid = batch["id"]
         with ckpt_lock:
             if bid in state and isinstance(state[bid].get("verified"), list):
-                cached = state[bid]["verified"]
+                # A checkpoint file is plain JSON on disk: re-run every cached row through the contract check.
+                cached = [r for r in state[bid]["verified"] if is_canonical_row(r)]
                 print(f"[{split_name}] {b_idx}/{len(batches)} {bid}: loaded {len(cached)} cached verified rows", flush=True)
                 return bid, cached
 
@@ -1254,8 +1265,8 @@ def main() -> int:
     parser.add_argument("--out-dir", default=str(DATA_DIR), help="Output Distil dataset dir (default: distil/data)")
     parser.add_argument(
         "--checkpoint-dir",
-        default="/tmp/bib-distil-checkpoints",
-        help="Checkpoint directory outside git worktree",
+        default=str(Path.home() / ".cache" / "bib-distil-checkpoints"),
+        help="Checkpoint directory outside the git worktree (per-user, not a shared /tmp)",
     )
     parser.add_argument("--seed", type=int, default=20261128, help="Deterministic RNG seed")
     parser.add_argument("--target-test", type=int, default=100, help="Target held-out test set size")
