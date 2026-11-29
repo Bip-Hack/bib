@@ -22,7 +22,7 @@ import time
 BRAND_DIR = pathlib.Path(__file__).resolve().parent
 CHROME = pathlib.Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
 
-# Design tokens from design/BIP_DESIGN.md.
+# Design tokens: warm-neutral blacks, porcelain text, warm-white eye light.
 INK_0 = "#050506"
 INK_1 = "#0C0C0F"
 INK_2 = "#141418"
@@ -30,7 +30,7 @@ BONE = "#F2EFE8"
 EYE_CORE = "#FFF4E6"
 EYE_GLOW = "#FFE7C8"
 
-# The app's `BipIridescentPalette` (BipGlassMaterial.swift), as (position, rgb) stops.
+# The iridescent edge-glow palette of the notch app, as (position, rgb) stops.
 IRIDESCENT_STOPS = [
     (0.00, (107, 224, 255)),
     (0.18, (128, 140, 255)),
