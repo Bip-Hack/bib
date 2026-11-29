@@ -331,3 +331,22 @@ def test_typed_command_goes_executor_first_then_speaks(engine: dict[str, Any], m
     assert body["executed"] is True and body["routing_reason"] == "bip_executor"
     assert body["speech"] == "Screenshot taken."
     assert body["model"] == "Bip Iter5 2B (MLX executor)"
+
+
+def test_voice_action_request_goes_to_executor_not_chat(engine: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    from bip_executor import BipToolStep, BipTurnResult
+
+    ran: list[str] = []
+
+    async def _wrote(text: str, **_kw: Any) -> Any:
+        ran.append(text)
+        return BipTurnResult(ok=True, steps=[BipToolStep(tool="create_note", args={"body": "hello jury"}, status="ok", detail="", ms=90.0)])
+
+    monkeypatch.setattr(server.bip_executor, "sockets_present", lambda: True)
+    monkeypatch.setattr(server.bip_executor, "run_turn", _wrote)
+    assert server._executor_takes("write a note saying hello jury")
+    assert server._executor_takes("dump the messy notes into my inbox")
+    assert not server._executor_takes("are you smarter than siri?")
+    with TestClient(server.app) as client:
+        body = client.post("/api/command", json={"prompt": "write a note saying hello jury", "voice_enabled": False}).json()
+    assert body["routing_reason"] == "bip_executor" and ran == ["write a note saying hello jury"]

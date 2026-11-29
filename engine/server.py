@@ -47,7 +47,7 @@ try:
         match_lasso_to_ax_elements,
     )
     from .grounding import browser_search_decision, clarify_options_for_vague, command_shortcut, direct_decision, task_entry_candidates, ground_decision, labels_match, rank_candidates
-    from .intent import classify_turn, detect_language, is_conversational_question, is_vague_reference, needs_screen_context, strip_wake_name
+    from .intent import classify_turn, detect_language, is_action_request, is_conversational_question, is_vague_reference, needs_screen_context, strip_wake_name
     from .bip_executor import BIP_EXECUTOR_LABEL, BipExecutor, BipTurnResult
     from .system_control import SystemControl, SystemControlOutcome
     from .screen_reader import SCREEN_READ_INSTRUCTION, ScreenRead, ScreenReader, is_screen_read_request
@@ -131,7 +131,7 @@ except ImportError:
         match_lasso_to_ax_elements,
     )
     from grounding import browser_search_decision, clarify_options_for_vague, command_shortcut, direct_decision, task_entry_candidates, ground_decision, labels_match, rank_candidates
-    from intent import classify_turn, detect_language, is_conversational_question, is_vague_reference, needs_screen_context, strip_wake_name
+    from intent import classify_turn, detect_language, is_action_request, is_conversational_question, is_vague_reference, needs_screen_context, strip_wake_name
     from bip_executor import BIP_EXECUTOR_LABEL, BipExecutor, BipTurnResult
     from system_control import SystemControl, SystemControlOutcome
     from screen_reader import SCREEN_READ_INSTRUCTION, ScreenRead, ScreenReader, is_screen_read_request
@@ -1714,6 +1714,14 @@ def _prune_expired_pending_actions() -> None:
 
 system_control = SystemControl()
 screen_reader = ScreenReader()
+
+
+def _executor_takes(prompt: str) -> bool:
+    """Every action-like request goes to Andrii's executor while it is up, from every input path:
+    its 21-tool vocabulary, or any imperative request ("write a note saying hello jury")."""
+    if bip_executor.should_route(prompt):
+        return True
+    return bip_executor.enabled and bip_executor.sockets_present() and is_action_request(prompt)
 bip_executor = BipExecutor()
 
 
@@ -3324,7 +3332,7 @@ async def run_command_endpoint(req: CommandRequest) -> Any:
         launch_res = app_launcher.resolve_prompt(req.prompt)
         if launch_res is not None:
             fast_dry_run = bool(req.dry_run or settings_store.dry_run)
-            if launch_res.installed or fast_dry_run or not bip_executor.should_route(req.prompt):
+            if launch_res.installed or fast_dry_run or not _executor_takes(req.prompt):
                 return await _run_app_launch_fast_path(
                     launch_res,
                     prompt=req.prompt,
@@ -3348,7 +3356,7 @@ async def run_command_endpoint(req: CommandRequest) -> Any:
         and not is_teach_prompt(req.prompt)
         and not is_reel_prompt(req.prompt)
         and not is_draw_prompt(req.prompt, has_lasso=False)
-        and bip_executor.should_route(req.prompt)
+        and _executor_takes(req.prompt)
     ):
         bip_first = await _run_bip_harness_turn(
             req,
@@ -6216,6 +6224,15 @@ async def _iter_voice_stream_turn(req: VoiceStreamTurnRequest):
     ):
         # "Read the chat" by voice takes the same Bip AX read lane as typed input.
         intent = type(intent)("action", intent.prompt, "screen_read")
+    if (
+        intent.kind in {"chat", "clarify"}
+        and req.lasso_rect is None
+        and not is_conversational_question(intent.prompt)
+        and _executor_takes(intent.prompt)
+    ):
+        # Voice and wake word take the same executor-first router as typed /api/command:
+        # "dump the messy notes into my inbox" acts, it never gets a chat promise.
+        intent = type(intent)("action", intent.prompt, "bip_executor")
     effective_spicy = persona_state.spicy_mode
 
     if intent.kind == "chat":
@@ -6371,7 +6388,7 @@ async def _iter_voice_action_turn(req: VoiceStreamTurnRequest, kind: str, prompt
                 )
             else:
                 routing = decide_initial_route(prompt)
-                executor_turn = system_control.owns(prompt) or bip_executor.should_route(prompt)
+                executor_turn = system_control.owns(prompt) or _executor_takes(prompt)
                 if routing.tier == DEEP_TIER and should_speak and not executor_turn:
                     filler = persona_state.escalation_filler(
                         safety_override=is_safety_context(prompt),

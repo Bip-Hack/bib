@@ -533,7 +533,13 @@ _ACTION_CLAIM_RE = re.compile(
     r"|\b(?:i(?:'ve|\u2019ve|\s+have)?|just)\s+(?:(?:also|just|already|now|totally)\s+)?(?:turned|switched|toggled|flipped|set|opened|closed|launched|"
     r"started|muted|unmuted|enabled|disabled|killed|changed|cranked|dimmed|shut)\b"
     rf"|\b(?:turned|switched|toggled|flipped|shut)\s+(?:it|that|your|the)?\s*{_CLAIM_SUBJECT}?\s*(?:off|on|down)\b"
-    rf"|^\s*(?:done|all\s+set)[,.!]\s*{_CLAIM_SUBJECT}",
+    rf"|^\s*(?:done|all\s+set)[,.!]\s*{_CLAIM_SUBJECT}"
+    # Promises: chat never ran anything, so "I'll dump the notes in a second" is a false claim too.
+    # ("say it as a command and I'll do it" is an offer, not a promise).
+    r"|(?<!and )(?<!then )(?<!so )\bi(?:'ll|\u2019ll|\s+will)\s+(?:go\s+ahead\s+and\s+|just\s+|quickly\s+|now\s+)?"
+    r"(?:open|write|dump|put|send|create|make|add|turn|set|move|save|do|handle|take\s+care|drop|type|close|start|"
+    r"play|launch|switch|clean|organi[sz]e|copy|delete|mute|unmute|toggle|change|fix|get\s+(?:it|that|this)\s+done)\b"
+    r"|\b(?:in\s+a\s+(?:sec(?:ond)?|moment|jiffy|minute|bit)|right\s+away|coming\s+right\s+up|on\s+it)\b",
     re.IGNORECASE,
 )
 HONEST_NO_ACTION_LINE_SPICY = "Real talk, I didn't change a damn thing. Say it as a command and I'll actually do it."

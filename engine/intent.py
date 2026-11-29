@@ -222,6 +222,11 @@ _QUESTION_START_RE = re.compile(
 )
 
 
+def is_action_request(prompt: str) -> bool:
+    """An imperative request ("write a note...", "can you open X", "make a new folder")."""
+    return bool(_ACTION_START_RE.match(strip_wake_name(prompt or "")))
+
+
 def is_conversational_question(prompt: str) -> bool:
     """A chat turn phrased as a question ("are you smarter than siri") needs no UI decision call."""
     text = strip_wake_name(prompt)

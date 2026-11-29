@@ -305,3 +305,25 @@ def test_spicy_mode_keeps_the_facts_and_adds_bips_attitude() -> None:
     failed = _run(_lane(mac).handle("turn off the wifi", spicy=True))
     assert "Wi-Fi is still on" in failed.speech
     assert failed.speech.split(" ")[0] in {"Damn.", "Shit.", "Ugh,"}
+
+
+@pytest.mark.parametrize(
+    "sentence",
+    [
+        "Got it, I'll dump the messy notes into your inbox in a second.",
+        "I'll open Notes for you.",
+        "On it, boss.",
+        "I will write that note right away.",
+    ],
+)
+def test_chat_promises_count_as_claims(sentence: str) -> None:
+    from persona import claims_completed_action
+
+    assert claims_completed_action(sentence)
+
+
+def test_honest_offer_lines_are_not_claims() -> None:
+    from persona import HONEST_NO_ACTION_LINE_CLEAN, HONEST_NO_ACTION_LINE_SPICY, claims_completed_action
+
+    assert not claims_completed_action(HONEST_NO_ACTION_LINE_CLEAN)
+    assert not claims_completed_action(HONEST_NO_ACTION_LINE_SPICY)
