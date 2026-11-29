@@ -42,6 +42,7 @@ LAUNCH_UI="${PLOV_LAUNCH_UI:-1}"
 BIP_HARNESS="${PLOV_BIP_HARNESS:-1}"
 BIP_DOWNLOAD="${PLOV_BIP_DOWNLOAD:-1}"
 BIP_OVERLAY="${PLOV_BIP_OVERLAY:-1}"
+BIP_RELEASE_REPO="${BIP_RELEASE_REPO:-B0yko/bip}"
 BIP_RELEASE_URL="${BIP_RELEASE_URL:-https://github.com/B0yko/bip/releases/download/models-iter5}"
 BIP_CACHE_DIR="$HOME/Library/Caches/Bip"
 BIP_NATIVE_SOCK="${BIP_NATIVE_SOCK:-$BIP_CACHE_DIR/native.sock}"
@@ -101,7 +102,7 @@ Environment overrides:
   PLOV_BIP_HARNESS         1 (default: BipNative + Bip daemon executor from bip/) | 0
   PLOV_EXECUTOR            auto (default: Bip harness when up) | bip | plov
   BIP_MODEL_DIR            Explicit Distil MLX executor dir (default: Iter 5 2B, Q4 on <=16 GB, Q8 above)
-  PLOV_BIP_DOWNLOAD        1 (default: fetch the Iter 5 2B Q4 MLX model, ~1.1 GB, SHA256-checked, when missing) | 0
+  PLOV_BIP_DOWNLOAD        1 (default: fetch the Iter 5 2B MLX executor when missing: Q4 ~1.1 GB on 16 GB, Q8 ~2.0 GB on >= 24 GB; SHA256-checked) | 0
   PLOV_BIP_OVERLAY         1 (default: Andrii's BipOverlay draws pointing, highlights and mascot states) | 0
 EOF
             exit 0
@@ -317,16 +318,28 @@ discover_bip_model() {
     done
 }
 
-# Andrii's Distil Iter 5 2B executor (Q4 MLX, ~1.1 GB) from the B0yko/bip models-iter5 release.
+# Andrii's Distil Iter 5 2B executor from the B0yko/bip models-iter5 release: Q8 (~2.0 GB) on Macs
+# with >= 24 GB, Q4 (~1.1 GB) on 16 GB Macs.
 fetch_bip_model() {
-    local name="bip-mlx-iter5-qwen35-2b-q4-g64.tar"
+    local mem_gb quant
+    mem_gb=$(( $(sysctl -n hw.memsize 2>/dev/null || echo 0) / 1073741824 ))
+    if (( mem_gb >= 24 )); then quant="q8-g64"; else quant="q4-g64"; fi
+    local name="bip-mlx-iter5-qwen35-2b-$quant.tar"
     local dest="$BIP_DIR/models/distil_iter5_qwen35_2b/mlx"
     local tmp="$BIP_DIR/models/.download"
     mkdir -p "$tmp" "$dest"
-    echo "[plov] Downloading Bip executor model $name (~1.1 GB)..."
-    if ! curl -fL -C - --progress-bar -o "$tmp/$name" "$BIP_RELEASE_URL/$name" \
-        || ! curl -fsSL -o "$tmp/SHA256SUMS.txt" "$BIP_RELEASE_URL/SHA256SUMS.txt"; then
-        echo "[plov] WARNING: Bip model download failed; the executor runs in rule mode."
+    echo "[plov] Downloading Bip executor model $name (${mem_gb} GB RAM)..."
+    # B0yko/bip is private: an authenticated gh download first, then plain curl for a public mirror.
+    local fetched=0
+    if command -v gh >/dev/null 2>&1 && gh release download models-iter5 -R "${BIP_RELEASE_REPO}" \
+        -p "$name" -p SHA256SUMS.txt -D "$tmp" --clobber 2>/dev/null; then
+        fetched=1
+    elif curl -fL -C - --progress-bar -o "$tmp/$name" "$BIP_RELEASE_URL/$name" \
+        && curl -fsSL -o "$tmp/SHA256SUMS.txt" "$BIP_RELEASE_URL/SHA256SUMS.txt"; then
+        fetched=1
+    fi
+    if [[ "$fetched" != "1" ]]; then
+        echo "[plov] WARNING: Bip model download failed (B0yko/bip is private: run 'gh auth login' with access); the executor runs in rule mode."
         return 1
     fi
     if ! (cd "$tmp" && grep "  $name\$" SHA256SUMS.txt | shasum -a 256 -c - >/dev/null); then
